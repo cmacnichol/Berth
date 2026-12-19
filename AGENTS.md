@@ -1,16 +1,73 @@
 # Berth repository guidelines
 
-Berth is a front door for the inference engines on one host. Use the vocabulary in [CONTEXT.md](CONTEXT.md) exactly. In particular: an **engine** is a configured inference server and an **engine instance** is one running process; **resident** is about memory and has nothing to do with where files are stored; the **catalog** owns model files and Berth never touches them.
+Berth is a front door for the inference engines on one host: it receives a model request, picks the engine, loads the model, holds the request until it is ready, forwards it, and keeps loaded models inside a memory budget. Use the vocabulary in [CONTEXT.md](CONTEXT.md) exactly. In particular: an **engine** is a configured inference server and an **engine instance** is one running process; **resident** is about memory and has nothing to do with where files are stored; an **alias** names an artifact and a **workload** names what clients ask for; the **catalog** owns model files and Berth never touches them.
+
+## Start here
+
+The project is at the design stage: a Python skeleton, no serving code. Read in this order:
+
+1. [docs/plan.md](docs/plan.md): build order, what is unverified, open questions. **The next task is build step 1.**
+2. [docs/design.md](docs/design.md): every decision and why, with the options not chosen.
+3. [docs/hook-contract.md](docs/hook-contract.md): the draft contract with the catalog. Field names are a proposal until step 2 is built.
+4. [config/berth.example.yml](config/berth.example.yml): a sketch of the host config. Nothing reads it yet.
+5. `CONTEXT.local.md`, when it exists: real paths and host facts.
+
+Background, in [docs/research/](docs/research/):
+
+| File | Holds |
+|---|---|
+| [2026-12-18-analysis.md](docs/research/2026-12-18-analysis.md) | The reasoning that led to a separate project, with size estimates |
+| [2026-12-18-llama-swap-features.md](docs/research/2026-12-18-llama-swap-features.md) | What llama-swap does: the behaviour Berth replaces |
+| [2026-12-18-llm-gateway-manifest.md](docs/research/2026-12-18-llm-gateway-manifest.md) | What the LLM gateway (Manifest) can and cannot do, its timeouts and admin API |
+| [2026-12-18-existing-projects-survey.md](docs/research/2026-12-18-existing-projects-survey.md) | Other projects considered, and why none fits |
+| [2026-12-18-modelharbor-code-inventory.md](docs/research/2026-12-18-modelharbor-code-inventory.md) | What ModelHarbor's code has today that the hooks build on |
+| [modelharbor-earlier-serving-design.md](docs/research/modelharbor-earlier-serving-design.md) | ModelHarbor's superseded design, with its llama-swap test results and its oMLX and LM Studio research |
+
+The research was read from documentation and source, not run. Check a fact against the engine before building on it.
+
+## Related repositories
+
+Berth is one of three repositories that together run the inference host. Each owns different facts; change a fact in the repository that owns it.
+
+### ModelHarbor (the catalog)
+
+Public: <https://github.com/cmacnichol/ModelHarbor>. A model browser, catalog and storage-tier manager. Python (FastAPI, SQLAlchemy) backend, React frontend, and a host agent (`modelharbor-agent`) on each machine that holds model files.
+
+- **Owns**: the registry and lock (which artifacts exist, at which commit, with which files and sha256), every copy of every model file on every storage tier, the transfers between tiers, the guards on removing files, workloads, and each artifact's default engine and engine profile.
+- **How it works**: the policy engine only proposes; agents run approved transfer jobs where the bytes are. An agent only connects out to the service (job poll 10 s, engine poll 15 s, ping 30 s). The service never connects in to an agent.
+- **Its decision about Berth**: `docs/adr/0006-serving-moves-to-a-front-door.md`. Its glossary (`CONTEXT.md`) defines Front door, Engine, Engine instance, Engine profile, Resident, Workload and In use with the same meaning as here; keep the two glossaries in step. Both were written on 2026-12-19; if they are not on its main branch yet, they are in an open change there.
+- **What it must build for Berth** (none of it exists yet; these are changes in that repository, not this one):
+  - Inventory and prepare hooks in the host agent, over loopback, and a cache of workloads so inventory answers while the service is down.
+  - Prepare as a move request from a new requester kind, the front door, starting automatic. A retired artifact is refused.
+  - A state adapter that reads Berth, feeding the in-use guard and the idle rule; a release request, sent only for an action the user started.
+  - Workload pages, default engine and engine profile per artifact, and later a gateway sync on the user's click.
+- **What it already has that the hooks reuse**: the make-ready flow behind `modelharbor-agent ready <alias> -- <command>` (`backend/src/modelharbor/agent/ready.py`), a loopback listener (`agent/listener.py`), read-only engine adapters for oMLX, LM Studio, llama-swap and `llama-server` (`agent/engines/adapters.py`), the in-use logic (`tiers/state.py`), and `workload` and `engine_profile` tables with no API or pages (`catalog/models.py`).
+- **Rules there that bind the hooks**: model files are moved only by agents running approved transfer jobs; no request handler copies or deletes weights; nothing a language model outputs approves an action. Berth's prepare call is a request, and the catalog decides.
+- Engines read models only from the serving tier's library folder, `<tier root>/models/hf/<owner>/<repo>`; the paths prepare returns point there.
+
+### The provisioning repo
+
+Private. It provisions the inference host: accounts, service definitions, firewall rules, engine installs and their configuration. Its name and location are in `CONTEXT.local.md`.
+
+- **Owns**: which engines are installed and how each is started, their ports, the service manager entries, key and secret locations, the firewall rule for clients, and acceptance tests for the host. Berth's host config (`berth.yml`) and service definition will be installed from there.
+- **Decisions there that bind Berth**:
+  - One owner per process. This is why Berth attaches to a multi-model engine the service manager keeps running, and owns the instances of a one-model engine itself.
+  - The catalog owns desired workload assignments; the host applies them within declared limits.
+  - Operators cannot supply executable commands. This is why an engine profile holds only named settings and the command template is in the host config.
+  - Engine choice order: workload override, then model preference, then host default. The catalog applies this order and names the result in the inventory; Berth does not choose.
+  - Inference must survive a catalog outage.
+- **What changes there for Berth**: its current choice of llama-swap as the front door is replaced, Berth takes llama-swap's planned client port and firewall rule, engines move to loopback, and the fixed `llama-server` service is retired. That decision is drafted but **not applied** (a copy may be in `local/`). Do not edit that repository without the owner's go-ahead.
+
+### How a request crosses the three
+
+Client → LLM gateway (another host; routing, client keys, cloud providers) → Berth (this repository; one per inference host) → engine. Berth asks ModelHarbor's agent on the same host for inventory and prepare; the agent reads Berth's state. The provisioning repo installs and configures all of it. Embeddings and rerank clients may call Berth directly.
 
 ## This repo is public
 
 - Tracked files use placeholders: `*.example.lan` hostnames, `192.0.2.0/24` addresses (RFC 5737), `<service-user>`-style tokens, and generic role names (inference host, gateway host, LLM gateway, catalog, provisioning repo).
-- Real hostnames, addresses, account names and key locations live only in gitignored files: `config/berth.yml`, `*.local.md` and `local/`.
-- Before committing, search the diff for real values.
-
-## Where things stand
-
-[docs/plan.md](docs/plan.md) holds the build order and what is unverified. [docs/design.md](docs/design.md) holds the decisions and why. [docs/hook-contract.md](docs/hook-contract.md) is the contract with the catalog. Update the owner of a fact; do not repeat it elsewhere.
+- Real hostnames, addresses, account names, key locations and the provisioning repo's name live only in gitignored files: `CONTEXT.local.md`, `config/berth.yml`, other `*.local.md` files and `local/`. On a fresh clone these do not exist; ask the owner.
+- When you learn a new private fact, add it to `CONTEXT.local.md` and only the generic concept to tracked files.
+- GitHub issues are public too. Before committing, search the diff for the real values listed in `CONTEXT.local.md`.
 
 ## Guardrails
 
@@ -20,11 +77,13 @@ Berth is a front door for the inference engines on one host. Use the vocabulary 
 - **Never evict a model with a request in flight, or a resident model.**
 - **Request and response bodies are not stored or logged.** Only the `model` field of a request is read.
 - **Secrets** come from files or environment variables, never command-line arguments or committed files.
-- **Ask before changing a real inference host**: its services, firewall, engine configuration or LLM gateway.
+- **Ask before changing a real inference host**: its services, firewall, engine configuration or LLM gateway. Reading state is fine. Build and test against a local `llama-server` or a fake engine first.
 - **Commit** only when the user asks.
 
 ## Conventions
 
 - Python 3.12+, typed, `ruff` clean. The memory and eviction logic stays pure (no I/O) so it is fully unit-tested.
 - Before reporting a change as done: `uv run pytest` and `uv run ruff check`.
+- Update [docs/plan.md](docs/plan.md) in the same change when a step finishes or a fact is confirmed.
 - LF line endings (`.gitattributes`).
+- Docs: one fact, one place. Update the owner of a fact rather than repeating it.

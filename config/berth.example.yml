@@ -2,6 +2,7 @@
 # A sketch of the design in docs/design.md: nothing reads this file yet.
 
 listen: 192.0.2.20:8080          # the one address clients and the LLM gateway use
+hooks_listen: 127.0.0.1:8767     # where the catalog reads state and asks for a release
 
 keys:
   inference_file: /usr/local/etc/berth/inference.keys   # one key per line
@@ -10,11 +11,11 @@ keys:
 hold_s: 120                      # how long a request waits before 503 with Retry-After
 
 memory:
-  budget_gb: 110                 # what loaded models may use together
+  budget_gb: 110                 # what loaded models may use together, engine pools included
 
 catalog:
   url: http://127.0.0.1:8766     # the catalog's agent on this host
-  token_file: /usr/local/etc/berth/catalog.token
+  token_file: /usr/local/etc/berth/catalog.token   # the one token both directions use
   inventory_poll_s: 30
   inventory_cache: /usr/local/var/berth/inventory.json
   # static_inventory: /usr/local/etc/berth/inventory.json   # in place of a catalog
@@ -25,7 +26,7 @@ engines:
     endpoint: http://127.0.0.1:8001
     admin_key_file: /usr/local/etc/berth/omlx-admin.key
     formats: [mlx]
-    memory_pool_gb: 60
+    memory_pool_gb: 60           # part of the budget, reserved for this engine
     overhead_factor: 1.15
     settings: [idle_unload_s, resident]
 
@@ -38,4 +39,5 @@ engines:
     formats: [gguf]
     overhead_factor: 1.2
     settings: [context_length, parallel, draft, gpu_layers, idle_unload_s, resident]
-    start_timeout_s: 300
+    start_timeout_s: 300         # may exceed hold_s: the client gets 503 and the load carries on
+    # How optional settings (draft, gpu_layers) become arguments is settled in build step 1.

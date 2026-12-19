@@ -5,7 +5,7 @@ Berth is the front door for the inference engines on one inference host. Hostnam
 ## Language
 
 **Front door**:
-The service a model request arrives at on the inference host. It picks the engine, makes the model ready, loads it and forwards the request. Berth is a front door.
+The service a model request arrives at on the inference host. It finds the engine the catalog named for the model, has the model made ready, loads it and forwards the request. Berth is a front door.
 _Avoid_: "gateway" (the LLM gateway sits in front of the front door), "proxy"
 
 **Inference host**:
@@ -43,11 +43,23 @@ The catalog's storage location that engines read models from, on the inference h
 **Prepare**:
 Berth asking the catalog to make one model's files ready on the serving tier, dependencies included. The answer is the file paths, a "still preparing" with progress, or a refusal with a reason.
 
+**Load**:
+One artifact in memory on one engine with one engine profile. Names that agree on all three share one load.
+
 **Loaded**:
-A model in memory in an engine instance, able to answer at once.
+A load that is in memory in an engine instance and able to answer at once.
+
+**Hook**:
+One of the four calls between Berth and the catalog: inventory and prepare (Berth asks), state and release (the catalog asks).
 
 **Hold**:
 Keeping a request's connection open while its model is made ready, loaded or busy, up to the hold limit.
+
+**Queue**:
+Requests for one load beyond the number its engine profile runs at once. They wait in arrival order, inside the hold.
+
+**Service manager**:
+The operating system's own supervisor (launchd, systemd, a Windows service). It keeps Berth and each multi-model engine running.
 
 **Memory budget**:
 How much memory the loaded models may use together. Each model's size comes from the inventory, multiplied by its engine's overhead factor.
@@ -67,3 +79,28 @@ The catalog asking Berth to unload a model so its files can be replaced or remov
 
 **State**:
 What Berth reports about itself: loaded models, engine instances, requests in flight and each model's last request time.
+
+## The catalog's words
+
+Terms that belong to the catalog and appear in these documents. ModelHarbor's own glossary defines them fully.
+
+**Verified copy**:
+A copy of an artifact's files on one storage tier whose checksums the catalog has confirmed.
+
+**Ready tier**:
+A storage tier, usually on a network share, that holds copies ready to be brought to the serving tier.
+
+**Dependency**:
+Another artifact a model needs to serve, such as a draft model or a vision projector. It is loaded with the model and is not served under its own name.
+
+**Retired**, **removed**, **superseded**:
+States in which the catalog will not serve an artifact: kept only on the archive, deleted from every tier, or replaced by a newer revision.
+
+**Move request**:
+A request to the catalog to bring an artifact to a tier. Prepare is one, made by the front door. The catalog's user decides whether such requests run at once or wait for approval.
+
+**In-use guard**:
+The catalog's rule that the files of a model that is loaded, or that a workload points to, are not removed or replaced.
+
+**Idle rule**:
+The catalog's rule that takes an unused model's files off the serving tier. It is separate from Berth's idle unload, which only frees memory.
