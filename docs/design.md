@@ -1,0 +1,58 @@
+# Design
+
+Decided in a design session on 2026-12-18 and 2026-12-19. Nothing here is built or tested yet; [plan.md](plan.md) holds the build order.
+
+## Why Berth exists
+
+The inference host runs several engines that share one machine's memory. Some load models themselves (oMLX); some serve one model per process (`llama-server`). Something has to sit in front of them, load the model a request names, hold the request until it answers, and unload another model when memory runs out.
+
+llama-swap does this for engines it starts from a command. It cannot hold a request in front of an engine it did not start, it has no memory budget across engines, and it has no call-out before a load, so a catalog cannot be asked to bring the files first. A survey of other projects (2026-12-18, from their documentation) found none that combines a memory budget across self-loading engines with a call-out to a catalog before a load.
+
+The catalog (ModelHarbor) stays a model and storage manager. Berth is a separate project because it sits on the path of every request: it must keep serving when the catalog is down, restart in a second, and change rarely.
+
+## Request flow
+
+1. A request arrives with a `model` name. Berth reads that field and nothing else.
+2. **Loaded**: the request is forwarded and the answer streamed back unbuffered. No hook is called.
+3. **Not loaded, files on the serving tier**: Berth calls prepare (it answers at once with the paths), evicts idle models if the budget needs it, loads the model and forwards the request.
+4. **Files not on the serving tier**: prepare starts the copy and reports progress. Berth holds the request up to the hold limit.
+5. **Hold limit passed**: `503` with `Retry-After` and an OpenAI-style error saying the model is being made ready. The copy or load carries on, and a later request finds it done.
+
+## Decisions
+
+| Topic | Decision | Why |
+|---|---|---|
+| Ownership | Berth owns every engine it fronts. llama-swap is not used behind it | One owner per process and one place that knows what is in memory |
+| Engines in the first version | oMLX (load and unload through its API) and `llama-server` (one process per model). LM Studio and others later | These two cover both engine kinds |
+| Engine processes | A multi-model engine's process stays with the service manager; Berth attaches and only loads and unloads. Berth starts and stops the instances of a one-model engine as its own children | One owner per process |
+| What clients see | The LLM gateway lists workloads only. Berth's own endpoint lists workloads and aliases, with loaded state | Clients keep stable names; an operator can try any artifact |
+| Request by alias | Uses the artifact's default engine and default engine profile from the catalog. A workload starts from them and overrides what it needs | Engine choice order: workload, model default, host default |
+| Engine profile | Named settings from a fixed list per engine kind (context length, parallel requests, draft model, GPU layers, idle unload time, resident). Berth validates every value. The command template is in the host config | Nobody can send an executable command or free-text arguments |
+| Endpoints | Chat, completions and responses pass through; embeddings and rerank too. Chat normally comes through the LLM gateway; embeddings and rerank may come straight to Berth | Some gateways have no embeddings or rerank route |
+| Keys | Inference keys and a separate admin key, read from files | Direct clients exist from the first version |
+| Hooks | A generic HTTP contract ([hook-contract.md](hook-contract.md)). ModelHarbor's host agent is the only implementation built. A static inventory file works with no catalog | Berth is usable alone and testable without a catalog |
+| Who answers the hooks | The catalog's agent on the same host, over loopback | No network dependency for a local decision; nothing new connects in to the catalog service |
+| Memory | A declared budget. Size = file bytes from the inventory × the engine's overhead factor. A multi-model engine gets a fixed pool. Measured memory may replace the estimate later | Simple, predictable, and the catalog already knows the sizes |
+| Eviction | Least recently used idle model first. Never a resident model. Never a model with a request in flight: the new request waits inside the hold | An answer in progress is never cut off |
+| Idle unload | Per engine profile, default 15 minutes; resident means never | Unloading from memory is Berth's decision; removing files from the serving tier is the catalog's, on a longer clock |
+| Hold limit | Default 120 s, set per deployment. Then `503` with `Retry-After` | Engine starts and loads fit; a large copy does not, and the client gets a clear error instead of a timeout |
+| Parallel requests | Up to the engine profile's number are forwarded; the rest queue in arrival order inside the hold. No client priorities | Enough for one host with a handful of clients |
+| Catalog down | Berth keeps its last inventory on disk. Any model whose files were on the serving tier can still be loaded and unloaded. A model that needs a copy gets `503` | Inference survives a catalog outage |
+| State | Berth reports loaded models, instances, requests in flight and last request time per model. The catalog's agent reads it | The catalog's in-use guard and idle rule need it |
+| Release | The catalog may ask Berth to unload one model, only as part of an action its user started. Refused while a request is in flight and for a resident model | An update or removal should not wait for the idle unload |
+| More than one host | One Berth per inference host; the contract names the host. Nothing here chooses between hosts | That is the LLM gateway's job |
+| Listening | One address on the LAN for clients; engines listen on loopback only | One firewall rule; no client reaches an engine directly |
+| User interface | None. JSON endpoints, shown by the catalog's own pages | Less to build and secure |
+| Language | Python 3.12, `uv`, `ruff`, `pytest` | Same toolchain as the catalog; one host with a few streams does not need more |
+| Bodies | Request and response bodies are never stored or logged | Prompts are private |
+
+## Considered and not chosen
+
+- **Build this into the catalog's host agent.** The agent does long file jobs and is updated often; the request path should be neither. A catalog outage would then also be an inference outage.
+- **Keep llama-swap and add an agent in front of self-loading engines.** Two things would decide what is in memory, with no shared budget, and a config reload unloads running models.
+- **Let the catalog start engines.** Start, health and eviction belong to the same component as the hold, or a request waits on a round trip to another service.
+- **Go.** A single binary and simpler process handling, against a second toolchain.
+
+## Host config (sketch)
+
+See [config/berth.example.yml](../config/berth.example.yml). The host config is installed with the host, not edited through the catalog: it holds the listen address, key files, the memory budget and each engine's kind, endpoint, command template, allowed settings and overhead factor.

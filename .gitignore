@@ -1,0 +1,28 @@
+# Model files never go in Git
+*.gguf
+*.safetensors
+models/
+
+# Local state and real values
+config/berth.yml
+*.local.md
+local/
+.env
+.env.*
+!.env.example
+state/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
