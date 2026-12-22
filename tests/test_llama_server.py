@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from berth.llama_server import build_command, split_command
+from berth.llama_server import build_command, check_command, listen_host, split_command
 from berth.profile import EffectiveProfile
 
 TEMPLATE = split_command(
@@ -91,3 +91,38 @@ def test_splitting_keeps_quoted_words_and_backslashes() -> None:
         "#",
         "x",
     )
+
+
+@pytest.mark.parametrize(
+    ("extra", "named"),
+    [
+        ("--kv-unified", "--kv-unified"),
+        ("--kv_unified", "--kv-unified"),  # llama-server reads _ as - in a long option
+        ("--kv-unified=1", "--kv-unified"),
+        ("-kvu", "--kv-unified"),
+        ("--api-key-file /k", "--api-key-file"),
+        ("--api_key_file /k", "--api-key-file"),
+        ("--api-key_file=/k", "--api-key-file"),
+        ("--api-key k", "--api-key"),
+        ("--api_key k", "--api-key"),
+        ("--no_slots", "--no-slots"),
+        ("--log-file /l", "--log-file"),
+        ("--log-prompts-dir /l", "--log-prompts-dir"),
+    ],
+)
+def test_options_the_template_may_not_contain(extra: str, named: str) -> None:
+    with pytest.raises(ValueError, match=f"^must not contain {named}: "):
+        check_command((*TEMPLATE, *split_command(extra)))
+
+
+@pytest.mark.parametrize("extra", ["--no-kv-unified", "-no-kvu", "--slots", "--threads 4"])
+def test_options_the_template_may_contain(extra: str) -> None:
+    check_command((*TEMPLATE, *split_command(extra)))
+
+
+@pytest.mark.parametrize(
+    ("options", "host"),
+    [("", "127.0.0.1"), ("--host ::1", "::1"), ("--host=localhost", "localhost")],
+)
+def test_the_address_an_engine_instance_listens_on(options: str, host: str) -> None:
+    assert listen_host(split_command(f"llama-server {options}")) == host

@@ -17,6 +17,18 @@ PLACEHOLDERS = ("port", "model", "alias", "total_context", "parallel")
 
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
+_KEYS = "secrets do not belong in arguments, and the engine would refuse Berth's requests"
+_REQUEST_TEXT = "it would write parts of requests to disk"
+# The spellings of each option, and why the template may not contain it.
+_REFUSED = {
+    ("--api-key",): _KEYS,
+    ("--api-key-file",): _KEYS,
+    ("--kv-unified", "-kvu"): "the context would not be split between the parallel requests",
+    ("--no-slots",): "Berth asks the engine which requests are running",
+    ("--log-file",): _REQUEST_TEXT,
+    ("--log-prompts-dir",): _REQUEST_TEXT,
+}
+
 _TASK_OPTIONS = {"chat": (), "embeddings": ("--embeddings",), "rerank": ("--rerank",)}
 
 
@@ -56,8 +68,14 @@ def check_command(command: Sequence[str]) -> None:
         )
     if not all(_is_loopback(host) for host in _option_values(command, "--host")):
         raise ValueError("must give --host a loopback address, such as 127.0.0.1")
-    if _option_values(command, "--api-key"):
-        raise ValueError("must not contain --api-key: secrets do not belong in arguments")
+    for names, reason in _REFUSED.items():
+        if _option_values(command, *names):
+            raise ValueError(f"must not contain {names[0]}: {reason}")
+
+
+def listen_host(command: Sequence[str]) -> str:
+    """The loopback address an engine instance listens on."""
+    return (_option_values(command, "--host") or ["127.0.0.1"])[-1]
 
 
 def build_command(
@@ -101,10 +119,15 @@ def build_command(
 
 
 def _option_values(command: Sequence[str], *names: str) -> list[str]:
-    """The values given to an option, in either form: `--name value` or `--name=value`."""
+    """The values given to an option, in either form: `--name value` or `--name=value`.
+
+    `llama-server` reads `_` as `-` in the name of a long option.
+    """
     values = []
     for index, part in enumerate(command):
         name, equals, value = part.partition("=")
+        if name.startswith("--"):
+            name = name.replace("_", "-")
         if name in names:
             if not equals:
                 value = command[index + 1] if index + 1 < len(command) else ""

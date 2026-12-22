@@ -1,0 +1,63 @@
+"""A program that starts, answers and fails like `llama-server`. The launcher tests run it.
+
+The first argument says how it behaves; the rest is Berth's command line.
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
+READY_AT = time.monotonic() + 0.4
+busy = 0
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        global busy
+        path, _, value = self.path.partition("?")
+        if path == "/health":
+            loading = HOW == "never-ready" or time.monotonic() < READY_AT
+            self.answer(503 if loading else 200, {})
+        elif path == "/slots":
+            slots = [{"id": n, "is_processing": n < busy, "prompt": "PRIVATE"} for n in range(4)]
+            self.answer(500 if busy < 0 else 200, slots)
+        elif path == "/busy":
+            busy = int(value)
+            self.answer(200, {})
+        elif path == "/seen":
+            names = [name for name in os.environ if name.upper().startswith("LLAMA")]
+            self.answer(200, {"arguments": ARGUMENTS, "environment": names})
+        elif path == "/exit":
+            # As the real one does, the output quotes requests. More than a pipe holds.
+            print("PRIVATE " * 50_000, flush=True)
+            self.answer(200, {})
+            os._exit(int(value))
+
+    def answer(self, status: int, data: object) -> None:
+        body = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+print("loading the model", flush=True)
+if HOW == "fails":
+    print("error loading model", file=sys.stderr, flush=True)
+    sys.exit(3)
+if HOW == "deaf":
+    time.sleep(60)
+if HOW == "stubborn":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+if HOW == "parent":
+    subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *ARGUMENTS])
+port = int(ARGUMENTS[ARGUMENTS.index("--port") + 1])
+ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
