@@ -1,7 +1,8 @@
 """The `llama-server` command line: the host config's template and the settings Berth fills in.
 
 Option names were read from llama.cpp's source and server README on 2026-12-22 (commit a1798ca),
-not from a run. Pure: nothing here starts a process.
+not from a run; what was then seen in a run is in docs/design.md, "What `llama-server` does".
+Pure: nothing here starts a process.
 """
 
 import ipaddress

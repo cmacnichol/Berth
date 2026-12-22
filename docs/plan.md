@@ -8,7 +8,7 @@ Each step is usable alone.
 
 | Step | What | State |
 |---|---|---|
-| 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Started: `berth check` and the settings in [configuration.md](configuration.md) are built; nothing is served |
+| 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Started: `berth check` and the settings in [configuration.md](configuration.md) are built, and the transport ([design.md](design.md), "Transport"); nothing is served |
 | 2 | Management API and a small web UI: register models, edit workloads and model defaults, export and import, state, manual unload. See [design.md](design.md), "Workloads, the management API and the UI" | Not started |
 | 3 | oMLX: attach, load and unload through its API, with its memory pool inside the shared budget. Select the draft at runtime for the requested engine profile and handle reloads when switching settings | Not started |
 | 4 | The catalog model source: inventory and prepare against ModelHarbor's host agent, inventory kept on disk for outages, state with workloads, release. See the [hook contract](hook-contract.md) | Not started |
@@ -25,7 +25,7 @@ The design leaves these to the first build step. Each has a proposal; record the
 
 | Question | Proposal |
 |---|---|
-| HTTP server and client library | One async library pair that streams without buffering; chosen by a short spike against `llama-server` |
+| HTTP server and client library | **Settled**: `aiohttp` for both. See [design.md](design.md), "Transport" |
 | Unknown model name | `404` with an OpenAI-style error |
 | Catalog refuses (step 4) | `503` with the reason and no `Retry-After` |
 | A model that can never fit the budget or its pool | Listed under `rejected` in state; a request for it gets `503` with that reason |
@@ -38,13 +38,14 @@ The design leaves these to the first build step. Each has a proposal; record the
 
 ## Unverified
 
-Everything that touches an engine, a catalog or the inference host. In particular, taken from documentation and source reading only, not from a run:
+Everything that touches an engine, a catalog or the inference host, except the transport and what [design.md](design.md) lists under "What `llama-server` does". In particular, taken from documentation and source reading only, not from a run:
 
 - oMLX's load, unload and reload endpoints and what it reports while a model loads.
-- That `llama-server` splits `--ctx-size` evenly across its `--parallel` slots, so Berth passes the context length times the parallel requests. Its source does this when `--parallel` is given and the slots do not share one buffer (`--kv-unified`), and rounds each slot up to a multiple of 256.
-- That `--embeddings` and `--rerank` are the start options those tasks need, and what it does with a request for another task. Berth also raises `--batch-size` and `--ubatch-size` to the context length for them; inputs over 2048 tokens have not been run.
+- The configuration checks and the transport on macOS. They have been tested on Windows only; macOS is tested later, with issue 9.
+- The `llama-server` findings on the build and platform the inference host uses: they were seen on one Windows build. Rerank with a real rerank model.
+- Embeddings and rerank inputs over 2048 tokens. Berth raises `--batch-size` and `--ubatch-size` to the context length for them.
+- Whether the LLM gateway's 15-second limit counts the empty comment lines of `--sse-ping-interval`. If it does not, a long prompt on `llama-server` can exceed it.
 - That `--model-draft` alone turns drafting on. Its source works out the kind of draft from the draft's own metadata.
-- How `llama-server` reports that it is ready and how many requests it is running.
 - The overhead factor per engine: how much memory a model uses beyond its file size, with its context.
 - The LLM gateway's timeouts against the hold limit, and what it does with a `503` and `Retry-After` ([design.md](design.md), "What the LLM gateway does with Berth's answers").
 - oMLX's own loading, eviction, idle and pinning behaviour, how to keep it from acting beside Berth, and the catalog agent's rescan unloading its models ([design.md](design.md), "Engines that manage themselves").
@@ -53,6 +54,7 @@ Everything that touches an engine, a catalog or the inference host. In particula
 
 ## Open questions
 
+- `llama-server` finishes an answer that is not streamed after its client has left. Berth's count then says a place is free while the engine is still busy, so the next request waits inside the engine. Accept that, or keep the place taken until the engine is idle?
 - Where step 5 keeps the LLM gateway's admin key, and whether the sync belongs in Berth once several hosts offer the same workload name.
 - How ModelHarbor describes more than one serving tier, one per inference host (its issue 134). Needed before a second host uses it.
 - Measured memory in place of the declared estimate.
@@ -63,6 +65,7 @@ Everything that touches an engine, a catalog or the inference host. In particula
 
 | Date | Change |
 |---|---|
+| 2026-12-22 | Transport chosen and proved (issue 3): `aiohttp` for both sides, with the checks and what `llama-server` was seen to do in [design.md](design.md). |
 | 2026-12-22 | `berth check` built (issue 2): the host config, `workloads.json`, engine profiles, memory fit and the `llama-server` command line, described in [configuration.md](configuration.md). An engine now has a `type` in place of `kind`. |
 | 2026-12-22 | Design session on serving behaviour: load settings and shared loads, `memory_gb`, the `task` setting, draining a busy model, resident models load at start and are reloaded by hand, context length per request with a default and a maximum, saves that cannot run are refused, browsers through a reverse proxy, rewriting the `model` field, one JSON file for workloads, the management API on the client address, and no use on the real host before step 4. State in the [hook contract](hook-contract.md) gives each load an `id` and `names`; ModelHarbor's adapter has to follow. |
 | 2026-12-21 | [Hook contract](hook-contract.md): defined what counts as the catalog not answering (its agent sends `502` while its service is down) and the engine type names. The example config calls the catalog's agent on port 8770, as ModelHarbor's example does; 8766 is the default port of ModelHarbor's MCP server. |
