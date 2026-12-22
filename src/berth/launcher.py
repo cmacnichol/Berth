@@ -12,6 +12,7 @@ import os
 import socket
 import sys
 from contextlib import suppress
+from pathlib import Path
 from types import TracebackType
 from typing import Self
 
@@ -167,7 +168,7 @@ class LlamaServerInstance:
             done, _ = await asyncio.wait({self._ended}, timeout=None if force else STOP_TIMEOUT_S)
             if done:
                 return
-            log.warning("engine instance on port %s did not stop and is killed", self._port)
+            log.warning("the engine of %s did not stop and is killed", self._load.alias)
 
     async def wait_exited(self) -> str | None:
         return await asyncio.shield(self._ended)
@@ -254,7 +255,7 @@ class LlamaServerInstance:
                 log.error("the file of engine instances cannot be written: %s", error.strerror)
         reason = None if self._stop_asked else f"the engine ended with exit code {code}"
         if reason:
-            log.warning("engine instance on port %s: %s", self._port, reason)
+            log.warning("engine instance of %s: %s", self._load.alias, reason)
         self._end(reason)
 
     def _end(self, reason: str | None) -> None:
@@ -274,8 +275,20 @@ class LlamaServerInstance:
         if self._reader is not None:
             await asyncio.wait({self._reader}, timeout=1)
         if self._output:
-            text = self._output.decode("utf-8", "replace").strip()
+            text = self._without_folders(self._output.decode("utf-8", "replace").strip())
             log.warning("engine %s, last output before it failed:\n%s", self._load.engine, text)
+
+    def _without_folders(self, text: str) -> str:
+        """File names say enough about what went wrong. Paths do not go into the log."""
+        load = self._load
+        draft = load.draft.path if load.draft else None
+        for path in (load.model, load.projector, draft, Path(self._engine.command[0])):
+            if path is not None and path.is_absolute():
+                folder = str(path.parent)
+                # Also as it reads inside JSON, where a backslash is doubled.
+                for written in (json.dumps(folder)[1:-1], folder):
+                    text = text.replace(written, "...")
+        return text
 
 
 def _environment() -> dict[str, str]:

@@ -9,7 +9,7 @@ trusted_proxies: [192.0.2.30]    # whose forwarded headers Berth believes
 hooks_listen: 127.0.0.1:8767     # where the catalog reads state and asks for a release; catalog source only
 
 keys:
-  inference_file: /usr/local/etc/berth/inference.keys   # one key per line
+  inference_file: /usr/local/etc/berth/inference.keys   # one key per line, read again when it changes
   admin_file: /usr/local/etc/berth/admin.key
 
 hold_s: 120                      # how long a request waits before 503 with Retry-After

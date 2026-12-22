@@ -198,6 +198,39 @@ async def test_an_engine_that_dies_is_started_again_by_the_next_request_only() -
 
 
 @on_fake_clock
+async def test_a_client_that_leaves_after_its_engine_died_is_not_asked_about(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    launcher = FakeLauncher()
+    async with running(launcher, model("a")) as runner:
+        client = asyncio.create_task(ask(runner, "a", 100))
+        await asyncio.sleep(10)
+        launcher.instances[0].die("it ran out of memory")
+        await asyncio.sleep(3)
+        await leave(client)
+        await asyncio.sleep(10)
+        assert launcher.instances[0].asked == 0
+    assert "failed" not in caplog.text
+
+
+@on_fake_clock
+async def test_before_stopping_waiting_requests_are_refused_and_running_ones_go_on() -> None:
+    launcher = FakeLauncher()
+    async with running(launcher, model("a")) as runner:
+        answered = asyncio.create_task(ask(runner, "a", 20))
+        queued = asyncio.create_task(ask(runner, "a"))
+        await asyncio.sleep(10)
+        runner.refuse_waiting()
+        with pytest.raises(ShuttingDown):
+            await queued
+        with pytest.raises(ShuttingDown):
+            await ask(runner, "a")
+        assert now() == 10
+        await answered
+        assert launcher.alive() == ["a"]
+
+
+@on_fake_clock
 async def test_a_stop_that_fails_is_tried_again_and_its_memory_stays_reserved() -> None:
     launcher = FakeLauncher()
     async with running(launcher, model("a"), model("b")) as runner:

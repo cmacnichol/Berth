@@ -3,6 +3,7 @@ from conftest import Files
 
 from berth import __version__
 from berth.cli import main
+from berth.resolve import Checked
 
 
 def test_version_flag_prints_the_version(capsys: pytest.CaptureFixture[str]) -> None:
@@ -41,10 +42,14 @@ def test_check_lists_what_each_name_gets(files: Files, capsys: pytest.CaptureFix
 @pytest.mark.usefixtures("no_child")
 @pytest.mark.parametrize("command", ["check", "serve"])
 def test_both_commands_report_the_same_problems(
-    files: Files, capsys: pytest.CaptureFixture[str], command: str
+    files: Files,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
 ) -> None:
+    monkeypatch.setattr("berth.cli.serve", lambda checked, file: None)
     files.store["workloads"]["coding"]["engine"] = "gone"
-    assert main([command, "--config", str(files.write())]) == 1
+    assert main([command, "--config", str(files.write())]) == (1 if command == "check" else 0)
     problem = "error: workloads.json: workloads.coding: there is no engine gone in the host config"
     assert problem in capsys.readouterr().err
 
@@ -66,7 +71,16 @@ def test_keys_and_commands_are_never_printed(
     assert "fake engine" not in output.out + output.err
 
 
-@pytest.mark.usefixtures("no_child")
-def test_serve_says_it_is_not_built(files: Files, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["serve", "--config", str(files.write())]) == 1
-    assert "serving is not built yet" in capsys.readouterr().err
+def test_serve_goes_on_without_the_names_that_cannot_be_served(
+    files: Files, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served: list[Checked] = []
+    monkeypatch.setattr("berth.cli.serve", lambda checked, file: served.append(checked))
+    files.store["workloads"]["broken"] = {"alias": "gone"}
+    assert main(["serve", "--config", str(files.write())]) == 0
+    [checked] = served
+    assert sorted(checked.names) == ["coder", "coding"]
+    assert sorted(checked.rejected) == ["broken", "chat", "small"]
+    errors = capsys.readouterr().err
+    assert "workloads.broken: there is no registered model" in errors
+    assert "workloads.chat: Berth cannot run engine omlx yet" in errors

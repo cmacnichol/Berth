@@ -1,0 +1,511 @@
+"""What clients and the operator get over HTTP. The engine is a fake on plain sockets, and no
+process is started; tests/test_serve.py has the whole program."""
+
+import asyncio
+import gzip
+import json
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+from aiohttp import web
+from conftest import Files
+from fake_engine import LAST_CHUNK, STREAM_HEAD, FakeEngine, chunk, post, read_head
+from scheduling import FakeInstance, FakeLauncher
+from serving import run_async
+
+from berth import keys as keys_module
+from berth import load_runner as load_runner_module
+from berth import loads as loads_module
+from berth.forward import new_engine_session, new_runner
+from berth.front_door import INFERENCE_PATHS, FrontDoor
+from berth.instance import EngineError
+from berth.keys import KeyRing
+from berth.load_runner import LoadRunner
+from berth.resolve import Resolved, reject_engines_not_built
+
+CHAT = "/v1/chat/completions"
+STATE = "/api/v1/state"
+USER = {"Authorization": "Bearer inference-key"}
+OPERATOR = {"Authorization": "Bearer admin-key"}
+
+
+@dataclass
+class Answer:
+    status: int
+    headers: dict[str, str]
+    data: Any
+
+    @property
+    def error(self) -> tuple[int, str | None]:
+        assert set(self.data) == {"error"}
+        assert set(self.data["error"]) == {"message", "type", "param", "code"}
+        return self.status, self.data["error"]["code"]
+
+    @property
+    def message(self) -> str:
+        return self.data["error"]["message"]
+
+
+class Launcher(FakeLauncher):
+    """Every engine instance is the one fake engine."""
+
+    def __init__(self, engine: FakeEngine) -> None:
+        super().__init__(start_s=0.05, stop_s=0)
+        self.engine = engine
+
+    def new_instance(self, load: Resolved) -> FakeInstance:
+        instance = super().new_instance(load)
+        instance.url = self.engine.url
+        return instance
+
+
+class Door:
+    def __init__(self, port: int, launcher: Launcher, loads: LoadRunner) -> None:
+        self.port, self.launcher, self.loads = port, launcher, loads
+        self.session = new_engine_session()
+
+    async def call(
+        self, method: str, path: str, body: bytes = b"", headers: dict[str, str] = USER
+    ) -> Answer:
+        url = f"http://127.0.0.1:{self.port}{path}"
+        async with self.session.request(method, url, data=body, headers=headers) as answer:
+            data = await answer.read()
+            assert answer.content_type == "application/json"
+            return Answer(answer.status, dict(answer.headers), json.loads(data) if data else None)
+
+    async def chat(self, name: str = "coding", path: str = CHAT) -> Answer:
+        return await self.call("POST", path, json.dumps({"model": name}).encode())
+
+    async def state(self) -> Any:
+        return (await self.call("GET", STATE, headers=OPERATOR)).data
+
+    async def models(self) -> dict[str, dict[str, Any]]:
+        data = (await self.call("GET", "/v1/models")).data
+        assert data["object"] == "list"
+        assert all(model["object"] == "model" for model in data["data"])
+        return {model["id"]: model["berth"] for model in data["data"]}
+
+    async def until_loads_are(self, *phases: str) -> list[dict[str, Any]]:
+        async with asyncio.timeout(5):
+            while True:
+                loads = (await self.state())["loads"]
+                if [load["phase"] for load in loads] == [*phases]:
+                    return loads
+                await asyncio.sleep(0.01)
+
+
+@asynccontextmanager
+async def door(files: Files, engine: FakeEngine) -> AsyncIterator[Door]:
+    (files.root / "inference.keys").write_text("inference-key\n")
+    (files.root / "admin.key").write_text("admin-key\n")
+    checked = files.check()
+    reject_engines_not_built(checked)
+    launcher = Launcher(engine)
+    async with (
+        engine.running(),
+        new_engine_session() as session,
+        LoadRunner(checked.config, checked.names, checked.rejected, launcher) as loads,
+    ):
+        app = FrontDoor(checked, loads, KeyRing(checked.config.keys, "berth.yml"), session).app()
+        runner = new_runner(app, shutdown_timeout=1)
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        opened = Door(runner.addresses[0][1], launcher, loads)
+        try:
+            yield opened
+        finally:
+            await opened.session.close()
+            await runner.cleanup()
+
+
+async def echo(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+    body = engine.received[-1].body
+    writer.write(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+        % (len(body), body)
+    )
+    await writer.drain()
+
+
+async def stream(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+    writer.write(STREAM_HEAD + chunk(b"data: 1\n\n"))
+    await writer.drain()
+    await engine.go_on.wait()
+    writer.write(chunk(b"data: 2\n\n") + LAST_CHUNK)
+    await writer.drain()
+
+
+@pytest.fixture
+def quick_questions(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(load_runner_module, "ASK_EVERY_S", 0.05)
+    monkeypatch.setattr(loads_module, "SETTLE_S", 0.05)
+
+
+@pytest.mark.parametrize(("path", "task"), INFERENCE_PATHS.items())
+@run_async
+async def test_each_endpoint_reaches_the_load_with_only_the_model_changed(
+    files: Files, path: str, task: str
+) -> None:
+    files.store["workloads"]["coding"]["profile"] = {"task": task}
+    body = b'{"input": "x",  "top_k":40, "model" : "coding", "seed":1.0}'
+    engine = FakeEngine(echo)
+    async with door(files, engine) as berth:
+        for _ in range(2):
+            answer = await berth.call("POST", path + "?a=b", body, USER | {"X-Client": "yes"})
+            assert answer.status == 200
+        assert len(berth.launcher.instances) == 1  # the second one used the same load
+    for received in engine.received:
+        assert received.line == f"POST {path}?a=b HTTP/1.1"
+        assert received.body == body.replace(b"coding", b"coder")
+        assert received.headers["x-client"] == "yes"
+
+
+@run_async
+async def test_the_first_byte_arrives_while_the_engine_is_answering(files: Files) -> None:
+    engine = FakeEngine(stream)
+    async with (
+        door(files, engine) as berth,
+        post(berth.port, CHAT, b'{"model":"coding","stream":true}', USER) as answer,
+    ):
+        line, headers = await read_head(answer)
+        assert line == "HTTP/1.1 200 OK"
+        assert headers["content-type"] == "text/event-stream"
+        await answer.readuntil(b"data: 1\n\n")
+        [load] = (await berth.state())["loads"]
+        assert load["in_flight"] == 1
+        assert not engine.go_on.is_set()
+        engine.go_on.set()
+        assert b"data: 2\n\n" in await answer.readuntil(LAST_CHUNK)
+        await asyncio.sleep(0.05)
+        assert (await berth.state())["loads"][0]["in_flight"] == 0
+
+
+@run_async
+async def test_a_request_for_another_task_is_refused_and_loads_nothing(files: Files) -> None:
+    files.store["workloads"]["search"] = {"alias": "coder", "profile": {"task": "embeddings"}}
+    async with door(files, FakeEngine(echo)) as berth:
+        for name, path in (("search", CHAT), ("search", "/v1/rerank"), ("coding", "/v1/rerank")):
+            answer = await berth.chat(name, path)
+            assert answer.error == (400, "wrong_task")
+        assert answer.message == "coding is for chat, and this endpoint is for rerank."
+        assert berth.launcher.instances == []
+
+
+@run_async
+async def test_what_berth_refuses(files: Files) -> None:
+    files.store["workloads"]["broken"] = {"alias": "gone"}
+    async with door(files, FakeEngine(echo)) as berth:
+        answer = await berth.chat("nobody")
+        assert answer.error == (404, "model_not_found")
+        assert answer.message == "There is no workload or model named nobody."
+
+        answer = await berth.chat("broken")
+        assert answer.error == (503, "model_unavailable")
+        assert "no registered model with the alias gone" in answer.message
+        assert "Retry-After" not in answer.headers
+
+        # An engine that is not built yet, of build step 3.
+        assert (await berth.chat("chat")).error == (503, "model_unavailable")
+
+        for body in (b"", b"[]", b'{"model":7}', b'{"messages":[]}', b'{"model":"a","model":"b"}'):
+            assert (await berth.call("POST", CHAT, body)).status == 400
+        zipped = USER | {"Content-Encoding": "gzip"}
+        assert (await berth.call("POST", CHAT, b"not gzip!", zipped)).error == (400, None)
+
+        assert (await berth.call("POST", "/v1/messages", b"{}")).error == (404, None)
+        answer = await berth.call("GET", CHAT)
+        assert answer.error == (405, None)
+        assert answer.headers["Allow"] == "POST"
+        assert berth.launcher.instances == []
+
+
+@run_async
+async def test_a_request_that_is_too_large(files: Files, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("berth.forward.MAX_REQUEST_BYTES", 1000)
+    async with door(files, FakeEngine(echo)) as berth:
+        bomb = gzip.compress(b'{"model":"coding","x":"%s"}' % (b"x" * 2000))
+        answer = await berth.call("POST", CHAT, bomb, USER | {"Content-Encoding": "gzip"})
+        assert answer.error == (413, None)
+
+
+@run_async
+async def test_a_model_that_can_never_fit(files: Files) -> None:
+    files.store["workloads"]["coding"]["profile"] = {"memory_gb": 5}
+    async with door(files, FakeEngine(echo)) as berth:
+        answer = await berth.chat()
+        assert answer.error == (503, "model_unavailable")
+        assert "needs 5 GB" in answer.message
+        assert "Retry-After" not in answer.headers
+        assert "needs 5 GB" in (await berth.state())["rejected"]["coding"][0]
+
+
+@run_async
+async def test_the_hold_ends_and_the_load_goes_on(files: Files) -> None:
+    files.host["hold_s"] = 0.2
+    async with door(files, FakeEngine(echo)) as berth:
+        berth.launcher.start_s = 0.6
+        answer = await berth.chat()
+        assert answer.error == (503, "model_not_ready")
+        assert answer.headers["Retry-After"] == "10"
+        assert "still loading" in answer.message
+        await berth.until_loads_are("loaded")
+        assert (await berth.chat()).status == 200
+        assert len(berth.launcher.instances) == 1
+
+
+@run_async
+async def test_an_engine_that_fails(files: Files) -> None:
+    async def hang_up(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+        writer.transport.abort()
+
+    async with door(files, FakeEngine(hang_up)) as berth:
+        berth.launcher.start_error = EngineError("the engine ended with exit code 3")
+        answer = await berth.chat()
+        assert answer.error == (502, "load_failed")
+        assert "exit code 3" in answer.message
+        assert (await berth.state())["failed"]["coding"] == "the engine ended with exit code 3"
+
+        berth.launcher.start_error = None
+        answer = await berth.chat()  # the next request tries again
+        assert answer.error == (502, None)
+        assert answer.message == "The engine did not answer."
+        [load] = await berth.until_loads_are("loaded")
+        assert load["in_flight"] == 0
+
+
+@pytest.mark.usefixtures("quick_questions")
+@run_async
+async def test_a_client_that_leaves_a_streamed_answer_frees_its_place_at_once(files: Files) -> None:
+    engine = FakeEngine(stream)
+    async with door(files, engine) as berth:
+        async with post(berth.port, CHAT, b'{"model":"coding"}', USER) as answer:
+            await answer.readuntil(b"data: 1\n\n")
+            instance = berth.launcher.instances[0]
+            instance.working_on = 1  # were it asked, the place would stay taken
+        await asyncio.wait_for(engine.caller_left.wait(), 5)
+        await asyncio.sleep(0.1)
+        assert (await berth.state())["loads"][0]["in_flight"] == 0
+        assert instance.asked == 0
+
+
+@pytest.mark.parametrize("head", [b"", STREAM_HEAD], ids=["no answer yet", "only the status"])
+@pytest.mark.usefixtures("quick_questions")
+@run_async
+async def test_a_client_that_leaves_before_the_answer_keeps_its_place_until_the_engine_is_done(
+    files: Files, head: bytes
+) -> None:
+    async def slow(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+        writer.write(head)
+        await writer.drain()
+        await engine.go_on.wait()
+
+    engine = FakeEngine(slow)
+    async with door(files, engine) as berth:
+        async with post(berth.port, CHAT, b'{"model":"coding"}', USER) as answer:
+            await engine.got_request.wait()
+            instance = berth.launcher.instances[0]
+            instance.working_on = 1
+            if head:
+                await read_head(answer)
+        await asyncio.wait_for(engine.caller_left.wait(), 5)
+        await asyncio.sleep(0.2)
+        assert (await berth.state())["loads"][0]["in_flight"] == 1
+        instance.working_on = 0
+        async with asyncio.timeout(5):
+            while (await berth.state())["loads"][0]["in_flight"]:
+                await asyncio.sleep(0.02)
+
+
+@run_async
+async def test_a_client_that_leaves_while_it_waits(files: Files) -> None:
+    engine = FakeEngine(echo)
+    async with door(files, engine) as berth:
+        berth.launcher.start_s = 0.4
+        async with post(berth.port, CHAT, b'{"model":"coding"}', USER):
+            [load] = await berth.until_loads_are("loading")
+            assert load["queued"] == 1
+        [load] = await berth.until_loads_are("loaded")
+        assert (load["queued"], load["in_flight"]) == (0, 0)
+        assert engine.received == []
+
+
+@run_async
+async def test_no_key_and_the_wrong_key_open_nothing(files: Files) -> None:
+    unload = "/api/v1/loads/x/unload"
+    everything = [("POST", path) for path in INFERENCE_PATHS]
+    everything += [("GET", "/v1/models"), ("GET", STATE), ("POST", unload), ("GET", "/nothing")]
+    async with door(files, FakeEngine(echo)) as berth:
+
+        async def refused(method: str, path: str, headers: dict[str, str]) -> None:
+            answer = await berth.call(method, path, b'{"model":"coding"}', headers)
+            assert answer.error == (401, "invalid_api_key"), (method, path)
+            assert answer.headers["WWW-Authenticate"] == "Bearer"
+
+        for method, path in everything:
+            await refused(method, path, {})
+            await refused(method, path, {"Authorization": "Bearer guess"})
+        for method, path in everything[:-1]:
+            operator = path.startswith("/api/")
+            await refused(method, path, USER if operator else OPERATOR)
+        for path in ("/%61pi/v1/state", "/api/v1/st%61te", "/v1/../api/v1/state", "//api/v1/state"):
+            reader, writer = await asyncio.open_connection("127.0.0.1", berth.port)
+            key = "Authorization: Bearer inference-key"
+            writer.write(f"GET {path} HTTP/1.1\r\nHost: a\r\n{key}\r\n\r\n".encode())
+            line, _ = await read_head(reader)
+            assert line.split()[1] in ("401", "404"), path
+            writer.close()
+        assert berth.launcher.instances == []
+
+
+@run_async
+async def test_keys_change_without_a_restart(files: Files, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(keys_module, "RECHECK_S", 0)
+    async with door(files, FakeEngine(echo)) as berth:
+        assert (await berth.chat()).status == 200
+        (files.root / "inference.keys").write_text("new-key\n")
+        assert (await berth.chat()).status == 401
+        new = {"Authorization": "Bearer new-key"}
+        assert (await berth.call("GET", "/v1/models", headers=new)).status == 200
+
+
+@run_async
+async def test_no_key_reaches_the_engine(files: Files) -> None:
+    engine = FakeEngine(echo)
+    async with door(files, engine) as berth:
+        headers = USER | {"X-Api-Key": "inference-key"}
+        assert (await berth.call("POST", CHAT, b'{"model":"coding"}', headers)).status == 200
+    [received] = engine.received
+    assert "inference-key" not in str(received.headers)
+
+
+@run_async
+async def test_the_model_list(files: Files) -> None:
+    files.store["workloads"]["broken"] = {"alias": "gone"}
+    files.store["workloads"]["search"] = {"alias": "coder", "profile": {"task": "embeddings"}}
+    async with door(files, FakeEngine(echo)) as berth:
+        models = await berth.models()
+        assert models == {
+            "coding": {"kind": "workload", "task": "chat", "ready": True, "load": "unloaded"},
+            "chat": {"kind": "workload", "task": None, "ready": False, "load": "unloaded"},
+            "broken": {"kind": "workload", "task": None, "ready": False, "load": "unloaded"},
+            "search": {
+                "kind": "workload",
+                "task": "embeddings",
+                "ready": True,
+                "load": "unloaded",
+            },
+            "coder": {"kind": "alias", "task": "chat", "ready": True, "load": "unloaded"},
+            "small": {"kind": "alias", "task": None, "ready": False, "load": "unloaded"},
+        }
+        berth.launcher.start_s = 0.3
+        asking = asyncio.create_task(berth.chat())
+        await berth.until_loads_are("loading")
+        assert (await berth.models())["coder"]["load"] == "loading"
+        await asking
+        models = await berth.models()
+        # The alias shares the workload's load, and the embeddings one does not.
+        assert [models[name]["load"] for name in ("coding", "coder", "search")] == [
+            *("loaded", "loaded", "unloaded")
+        ]
+
+
+@run_async
+async def test_state_and_unload(files: Files) -> None:
+    engine = FakeEngine(stream)
+    async with door(files, engine) as berth:
+        state = await berth.state()
+        assert state["loads"] == []
+        assert state["memory"] == [
+            {"engine": None, "capacity_bytes": 6_000_000, "used_bytes": 0},
+            {"engine": "omlx", "capacity_bytes": 4_000_000, "used_bytes": 0},
+        ]
+        assert state["workloads"][0] == {
+            "name": "coding",
+            "alias": "coder",
+            "task": "chat",
+            "engine": "llama",
+            "draft": None,
+        }
+
+        async with post(berth.port, CHAT, b'{"model":"coding"}', USER) as answer:
+            await answer.readuntil(b"data: 1\n\n")
+            [load] = (await berth.state())["loads"]
+            assert load["last_request_at"].endswith("+00:00")
+            unload = f"/api/v1/loads/{load['id']}/unload"
+
+            # A busy load is drained: its answer goes on, and it is still there.
+            result = await berth.call("POST", unload, headers=OPERATOR)
+            assert result.status == 202
+            assert result.data == load | {"draining": "unload"}
+            assert berth.launcher.alive() != []
+            engine.go_on.set()
+            await answer.readuntil(LAST_CHUNK)
+        await berth.until_loads_are()
+        assert berth.launcher.alive() == []
+
+        result = await berth.call("POST", unload, headers=OPERATOR)
+        assert result.error == (404, "load_not_found")
+
+        # The next request loads it again. One that is loading cannot be unloaded.
+        berth.launcher.start_s = 0.3
+        asking = asyncio.create_task(berth.chat())
+        [load] = await berth.until_loads_are("loading")
+        result = await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+        assert result.error == (409, "not_possible")
+        async with asyncio.timeout(5):
+            while len(engine.received) < 2:
+                await asyncio.sleep(0.01)
+        asking.cancel()
+
+
+@run_async
+async def test_nothing_private_is_answered_or_logged(
+    files: Files, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    seen = []
+    async with door(files, FakeEngine(echo)) as berth:
+        for body in (
+            b'{"model":"coding","p":"PRIVATE"}',
+            b'{"p":"PRIVATE"',
+            b'{"model":"PRIVATE"}',
+        ):
+            await berth.call("POST", CHAT, body)
+        # The errors aiohttp has for these quote the request.
+        for head in ("Authorization: Bearer PRIVATE\x01", "Authorization Bearer PRIVATE"):
+            reader, writer = await asyncio.open_connection("127.0.0.1", berth.port)
+            writer.write(f"POST {CHAT} HTTP/1.1\r\nHost: a\r\n{head}\r\n\r\n".encode())
+            assert "400" in (await read_head(reader))[0]
+            writer.close()
+        seen.append(await berth.state())
+        seen.append(await berth.models())
+        seen.append((await berth.chat("small")).data)
+    assert "berth.http" in caplog.text
+    for text in (caplog.text, json.dumps(seen)):
+        for private in ("PRIVATE", "inference-key", "admin-key", "fake engine", "--port"):
+            assert private not in text
+    for text in (json.dumps(seen), "\n".join(r.getMessage() for r in caplog.records)):
+        assert files.root.name not in text
+
+
+@run_async
+async def test_an_error_in_berth_itself_is_a_500_that_says_nothing(
+    files: Files, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    quoted = "PRIVATE"  # not in the line below, which the log shows
+
+    def fail(*args: object) -> None:
+        raise ValueError(quoted)
+
+    async with door(files, FakeEngine(echo)) as berth:
+        monkeypatch.setattr(berth.loads, "state", fail)
+        answer = await berth.call("GET", "/v1/models")
+        assert answer.status == 500
+        assert "PRIVATE" not in str(answer.data) + caplog.text
+        assert "ValueError" in caplog.text
+        assert "front_door.py" in caplog.text
+        monkeypatch.undo()

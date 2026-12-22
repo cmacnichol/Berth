@@ -19,6 +19,7 @@ from berth.loads import (
     Forward,
     Load,
     Loads,
+    Phase,
     Refuse,
     Request,
     RequestRefused,
@@ -73,6 +74,7 @@ class LoadRunner:
         self._asking: dict[str, asyncio.Task[None]] = {}
         self._stopping: dict[str, asyncio.Task[None]] = {}
         self._timer: asyncio.TimerHandle | None = None
+        self._refusing = False
         self._closed = False
 
     async def __aenter__(self) -> Self:
@@ -81,12 +83,10 @@ class LoadRunner:
 
     async def __aexit__(self, *_: object) -> None:
         """Stop every engine instance. Let requests in flight finish before this."""
+        self.refuse_waiting()
         self._closed = True
         if self._timer is not None:
             self._timer.cancel()
-        for waiter in self._waiters.values():
-            if not waiter.done():
-                waiter.set_exception(ShuttingDown("Berth is stopping"))
         tasks = [*self._running.values(), *self._asking.values()]
         for task in tasks:
             task.cancel()
@@ -95,6 +95,14 @@ class LoadRunner:
             if load_id not in self._stopping:
                 self._stopping[load_id] = asyncio.create_task(self._stop_instance(instance))
         await asyncio.gather(*self._stopping.values(), return_exceptions=True)
+
+    def refuse_waiting(self) -> None:
+        """Berth is about to stop: refuse the requests that wait for a place, and any new one.
+        Those that have a place go on."""
+        self._refusing = True
+        for waiter in self._waiters.values():
+            if not waiter.done():
+                waiter.set_exception(ShuttingDown("Berth is stopping"))
 
     def set_names(
         self, names: Mapping[str, Resolved], rejected: Mapping[str, Sequence[str]]
@@ -111,7 +119,7 @@ class LoadRunner:
         An exception out of the block, a cancelled handler included, means the client did not get
         a whole answer.
         """
-        if self._closed:
+        if self._refusing:
             raise ShuttingDown("Berth is stopping")
         request = self._loads.arrive(name, self._now(), datetime.now(UTC))
         self._waiters[request] = waiter = asyncio.get_running_loop().create_future()
@@ -155,7 +163,12 @@ class LoadRunner:
         self._loads.leave(request, self._now(), engine_may_work_on=engine_may_work_on)
         self._step()
         load = request.load
-        if request.dropped and load is not None and not self._closed:
+        if (
+            request.dropped
+            and load is not None
+            and load.phase is Phase.LOADED  # else its engine has ended, and nobody can be asked
+            and not self._closed
+        ):
             asking = self._asking.get(load.id)
             if asking is None or asking.done():
                 self._spawn(self._asking, load.id, self._ask(load))

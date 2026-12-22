@@ -370,6 +370,13 @@ def _refuse_displaced(checked: Checked, loads: dict[Hashable, SharedLoad]) -> No
                 )
 
 
+def reject_engines_not_built(checked: Checked) -> None:
+    """Refuse names on an engine Berth cannot run yet. Goes with build step 3 (docs/plan.md)."""
+    for name, resolved in list(checked.names.items()):
+        if isinstance(checked.config.engines[resolved.engine], OmlxEngine):
+            _refuse(checked, name, f"Berth cannot run engine {resolved.engine} yet: it is omlx")
+
+
 def _refuse(checked: Checked, name: str, reason: str) -> None:
     del checked.names[name]
     checked.rejected[name] = [reason]

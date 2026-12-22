@@ -89,7 +89,8 @@ class Host:
         found = []
         for process in psutil.process_iter(["cmdline"]):
             line = " ".join(process.info["cmdline"] or [])
-            if str(self.files.root) in line and "crashing_berth" not in line:
+            berth = "crashing_berth" in line or "berth.cli" in line
+            if str(self.files.root) in line and not berth:
                 found.append(process)
         return found
 
@@ -165,6 +166,10 @@ async def test_a_failed_start_gives_the_reason_and_the_next_one_may_work(
             await instance.start()
         # What the engine wrote is for the log, not for a client.
         assert "error loading model" in caplog.text
+        assert caplog.text.count("coder.gguf") == 2
+        logged = [record.getMessage() for record in caplog.records]
+        assert host.files.root.name not in "".join(logged)
+        assert str(host.port) not in "".join(logged)
         assert "error loading model" not in str(error.value)
         assert await instance.wait_exited() == str(error.value)
         assert host.on_file() == []
