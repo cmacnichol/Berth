@@ -27,7 +27,7 @@ The design leaves these to the first build step. Each has a proposal; record the
 | Commands | `berth serve --config <path>`, `berth check --config <path>` (validate the host config, models and workloads, start nothing) |
 | Unknown model name | `404` with an OpenAI-style error |
 | Models and workloads file | One format that a person can write in step 1 and the management API can save in step 2: a JSON file replaced atomically, or SQLite with JSON export and import |
-| Engine types | How an engine in the host config says which type it is, so that the catalog's `engines` hints can be matched to it |
+| Engine types | How an engine in the host config says which type it is, so that the catalog's `engines` hints can be matched to it. The type names are in the [hook contract](hook-contract.md), "Transport" |
 | Catalog refuses (step 4) | `503` with the reason and no `Retry-After` |
 | A model that can never fit the budget or its pool | Listed under `rejected` in state; a request for it gets `503` with that reason |
 | Engine fails to start, or dies while loaded | The waiting requests get `502`; the load is forgotten and the next request tries again. No restart loop |
@@ -63,6 +63,7 @@ Everything. In particular, taken from documentation and source reading only, not
 
 | Date | Change |
 |---|---|
+| 2026-12-21 | [Hook contract](hook-contract.md): defined what counts as the catalog not answering (its agent sends `502` while its service is down) and the engine type names. The example config calls the catalog's agent on port 8770, as ModelHarbor's example does; 8766 is the default port of ModelHarbor's MCP server. |
 | 2026-12-21 | Berth owns workloads, engine choice and engine profiles, with a management API and a small web UI, and runs without a catalog. ModelHarbor becomes an optional model source. The [hook contract](hook-contract.md) now works by alias: inventory lists models and matching drafts, prepare takes an alias and a draft, state reports workloads. New build order: the editor is step 2, the catalog moves to step 4, the hosts view is step 6. Reasons and rejected options are in [design.md](design.md). |
 | 2026-12-21 | The engine profile setting is named `drafting` in the design, glossary and example config, as in the hook contract, and is allowed for oMLX. State gained a `loading` list, and release is refused while a model is loading. |
 | 2026-12-19 | Defined draft ownership and profile-scoped readiness in the [hook contract](hook-contract.md). ModelHarbor matches and prepares the draft, and Berth selects it when loading a profile that enables drafting. |
