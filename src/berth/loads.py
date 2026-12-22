@@ -192,6 +192,8 @@ class LoadState:
     last_request_at: datetime | None
     resident: bool
     draining: Literal["unload", "reload", "room"] | None
+    outdated: bool
+    """Its alias has moved to other files since it was loaded. A reload gives it those."""
 
 
 @dataclass(frozen=True)
@@ -648,4 +650,5 @@ def _load_state(load: Load) -> LoadState:
         last_request_at=group.last_request_at,
         resident=load.resident,
         draining="room" if load.for_room and load.by_hand is None else load.by_hand,
+        outdated=current and bool(group.names) and _files(load.given) != _files(group.spec),
     )

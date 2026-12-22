@@ -2,7 +2,7 @@
 
 What Berth answers on the `listen` address of the host config. The reasons are in [design.md](design.md), "How Berth answers". The hooks the catalog uses are separate and not built yet ([hook-contract.md](hook-contract.md)).
 
-Every request needs `Authorization: Bearer <key>`. There are two kinds of key, and neither opens the other's part ([configuration.md](configuration.md), "Key files").
+Every request needs `Authorization: Bearer <key>`, or for the management API a browser session (see "Browser sessions"). There are two kinds of key, and neither opens the other's part ([configuration.md](configuration.md), "Key files").
 
 ## With an inference key
 
@@ -26,12 +26,66 @@ The `model` field names a workload or an alias. Berth replaces it with the name 
 | `ready` | Whether the name can be served. When it is `false`, a request gets the reason |
 | `load` | `unloaded`, `waiting` (for room in memory), `loading`, `loaded` or `unloading` |
 
-## With the admin key
+## With the admin key: the management API
+
+All of it is under `/api/v1/`. Paths of model files appear here and nowhere else; engine commands, engine addresses, keys and key file paths appear nowhere.
 
 | Endpoint | What it does |
 |---|---|
-| `GET /api/v1/state` | Memory used in each part of the budget, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons |
-| `POST /api/v1/loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and state shows what it still waits for. `404` when there is no such load, `409` while it is waiting, loading or unloading |
+| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings and context length limits |
+| `GET state` | Memory used in each part of the budget, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. Also the host name, `api_version` and the entries' `version` |
+| `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
+| `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
+| `POST loads/<id>/cancel` | Takes back an unload or reload that is still waiting |
+| `GET entries` | Every registered model, model default and workload, and the `version` an edit needs. Looks at the model files again first, so a file that has come back counts from then on |
+| `PUT models/<alias>`, `PUT model-defaults/<alias>`, `PUT workloads/<name>` | Creates or replaces one entry. The body is the entry as in [`workloads.json`](configuration.md#models-and-workloads-file) |
+| `DELETE` on the same paths | Deletes one entry |
+| `GET export` | All entries, in the form of `workloads.json`. This is the backup |
+| `POST import` | Uses such a file **in place of** all entries. What it has that cannot be served is kept, with the reason |
+| `GET files?folder=<path>` | What one folder inside the model folders holds: name, path, `kind` (`folder`, `file` or `link`) and size. Without `folder`, the model folders. A `link` leads out of the model folders, or to nothing, and is not followed |
+
+For the three on a load: `404` when there is no such load, `409` when it cannot be done now, for example while the model is loading.
+
+In state, a load is `outdated` when its alias has moved to other files since it was loaded. It goes on answering, and a reload gives it the new files. Berth never reloads by itself. A file replaced under the same path is not noticed.
+
+### Entries
+
+| Field | Of | Value |
+|---|---|---|
+| `reasons` | All three | Why the entry cannot be served, empty when it can. The entry is kept |
+| `served` | Models, workloads | What a request gets, with every default filled in, and the memory it counts for. `size_stated` says whether that is `memory_gb` or an estimate. `null` when the name cannot be served |
+| `switches_with` | Workloads | Workloads that need the same model with other load settings on a multi-model engine, so that each request would switch it. Always empty until oMLX can be run (build step 3) |
+
+A name can have both `reasons` and `served`: its files were there and are missing now. It answers while it is loaded.
+
+`problems` lists what is wrong with the host itself, such as a missing model folder.
+
+### Edits
+
+Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, and answers with all entries as they are afterwards. An edit is written to disk before it is used, and applies to requests that arrive after it. Requests in flight or queued finish on the load they were given.
+
+| Status | `code` | When |
+|---|---|---|
+| `400` | `version_required` | There is no `version` |
+| `400` | `invalid_entry` | The body or the name has the wrong form. `reasons` lists what is wrong |
+| `404` | `entry_not_found` | There is nothing with this name to delete |
+| `409` | `stale_version` | Something was edited since. `entries` holds the current ones |
+| `409` | `confirm_needed` | The edit affects more than its own entry, and nothing is saved yet. Send it again with `&confirm=true` to go ahead. `unavailable` lists names that could no longer be served, with the reasons; `switches_with` as above; `replaces` what an import would remove or change |
+| `422` | `cannot_be_served` | The entry cannot run on this host, or the resident models would not fit together. `reasons` says why |
+| `500` | `not_saved` | The file cannot be written. Nothing has changed |
+
+### Browser sessions
+
+For the web UI. They do not exist when `ui` is off.
+
+| Endpoint | What it does |
+|---|---|
+| `POST session` | With the admin key as in any request: sets the cookie `berth_session`, good for the management API for 12 hours |
+| `DELETE session` | Ends it |
+
+- A session also ends when its key is taken out of the key file, and when Berth restarts.
+- Signing in, and any request with a session that is not a `GET`, must come from Berth's own page: the browser's `Origin` has to be the address the UI is opened at. Otherwise it gets `403` with `code: cross_site`. Requests with a key are not checked for this, because another page cannot send one.
+- That address is `public_url`. Without one, it is the request's `Host` over `http`, or what `X-Forwarded-Host` and `X-Forwarded-Proto` say when the request comes from one of `trusted_proxies`. No other forwarded header is read. The cookie is marked `Secure` when the address is `https`.
 
 ## Errors
 
@@ -41,7 +95,7 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 |---|---|---|
 | `400` | None | The body is not a JSON object with one `model` name, or cannot be decompressed |
 | `400` | `wrong_task` | The model is for another task than the endpoint |
-| `401` | `invalid_api_key` | No key, or one that does not open this endpoint |
+| `401` | `invalid_api_key` | No key or session, or one that does not open this endpoint |
 | `404` | `model_not_found` | No workload or alias has this name |
 | `404`, `405` | None | No such endpoint, or not with this method |
 | `413` | None | The request is above 128 MB, after decompression |

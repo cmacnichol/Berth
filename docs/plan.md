@@ -9,7 +9,7 @@ Each step is usable alone.
 | Step | What | State |
 |---|---|---|
 | 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Built and tested on Windows: `berth serve` answers as [http-api.md](http-api.md) says, and [smoke-test.md](smoke-test.md) checks it by hand. **Not done until it has run on macOS** (issue 9) |
-| 2 | Management API and a small web UI: register models, edit workloads and model defaults, export and import, state, manual unload. See [design.md](design.md), "Workloads, the management API and the UI" | Not started |
+| 2 | Management API and a small web UI: register models, edit workloads and model defaults, export and import, state, manual unload. See [design.md](design.md), "Workloads, the management API and the UI" | Management API built and tested on Windows with a fake engine. The web UI is not started |
 | 3 | oMLX: attach, load and unload through its API, with its memory pool inside the shared budget. Select the draft at runtime for the requested engine profile and handle reloads when switching settings | Not started |
 | 4 | The catalog model source: inventory and prepare against ModelHarbor's host agent, inventory kept on disk for outages, state with workloads, release. See the [hook contract](hook-contract.md) | Not started |
 | 5 | Sync workload names from Berth to the LLM gateway on the user's click. Until then they are added there by hand | Not started |
@@ -26,6 +26,8 @@ Everything that touches an engine, a catalog or the inference host, except what 
 - oMLX's load, unload and reload endpoints and what it reports while a model loads.
 - All of Berth on macOS, with issue 9, the stop by `SIGTERM` among it. All was tested on Windows; on Linux only the configuration checks, the transport and the launcher, with the fake engines, and not `berth serve`.
 - The `llama-server` findings on the build and platform the inference host uses: they were seen on one Windows build. Rerank with a real rerank model.
+- The management API on macOS and Linux, and signing in through a real reverse proxy with HTTPS. Forwarded headers were tested with made-up ones on Windows.
+- For step 3: the warning about two workloads that switch one oMLX model back and forth. For step 4: `outdated` when a catalog revision changes. Both are built and have only run in tests ([design.md](design.md), "How the management API works").
 - Embeddings and rerank inputs over 2048 tokens. Berth raises `--batch-size` and `--ubatch-size` to the context length for them.
 - Whether the LLM gateway's 15-second limit counts the empty comment lines of `--sse-ping-interval`. If it does not, a long prompt on `llama-server` can exceed it.
 - That `--model-draft` alone turns drafting on. Its source works out the kind of draft from the draft's own metadata.
@@ -48,6 +50,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2026-12-22 | Management API built (first part of issue 16): entries with versions, export and import, reload and cancel, listing model files, and browser sessions. The choices made are in [design.md](design.md), "How the management API works". `workloads.json` is now written by Berth while it runs. |
 | 2026-12-22 | `berth serve` built (issue 6): the inference endpoints, `/v1/models`, operator state and unload, keys and an orderly stop. What the design had left to step 1 is settled in [design.md](design.md), "How Berth answers". Fixed on the way: a request dropped after its engine had died left an error in the log, and a failed start logged the model's folder. |
 | 2026-12-22 | Scheduling built (issue 4): shared loads, admission, eviction, draining, queues, idle unload, resident models, unload and reload by hand. The choices made are in [design.md](design.md), "How loads are scheduled". |
 | 2026-12-22 | Launcher built (issue 5): Berth starts, watches and stops `llama-server`, and cleans up after a crash. The command template may no longer contain `--kv-unified`, `--api-key-file`, `--no-slots`, `--log-file` or `--log-prompts-dir`. |

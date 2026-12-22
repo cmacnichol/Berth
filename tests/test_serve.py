@@ -177,6 +177,39 @@ async def test_stopping_refuses_requests_that_wait_and_finishes_running_ones(ber
         assert berth.engine.engines() == []
 
 
+@run_async
+async def test_what_is_edited_while_serving_is_there_after_a_restart(berth: Berth) -> None:
+    """Real processes: from nothing to a workload that moves to another model."""
+    berth.files.store = {"version": 1}
+    berth.files.add_file("second.gguf", 1_000_000)
+
+    async def edit(path: str, body: Any) -> Any:
+        version = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR))[1]["version"]
+        url = f"/api/v1/{path}?version={version}"
+        status, answer = await berth.call("PUT", url, body, OPERATOR)
+        assert status == 200, answer
+        return answer
+
+    berth.engine.use(ports=2)
+    async with berth.running():
+        for alias, file in (("first", "coder.gguf"), ("second", "second.gguf")):
+            model = {"format": "gguf", "files": {"model": berth.files.path(file)}}
+            await edit(f"models/{alias}", model)
+        await edit("workloads/coding", {"alias": "first"})
+        async with berth.stream() as answer:
+            saved = await edit("workloads/coding", {"alias": "second"})
+            status, second = await berth.chat()
+            assert (status, second["request"]["model"]) == (200, "second")
+            assert sorted(berth.engine.engines()) == ["first", "second"]
+            assert (await answer.content.read()).endswith(b"data: 4\n\ndata: [DONE]\n\n")
+
+    berth.files.store = json.loads(berth.files.store_path.read_text())
+    berth.stop = Stop()
+    async with berth.running():
+        assert (await berth.call("GET", "/api/v1/entries", headers=OPERATOR))[1] == saved
+        assert (await berth.chat())[1]["request"]["model"] == "second"
+
+
 @pytest.mark.parametrize("how", ["limit", "asked twice"])
 @run_async
 async def test_an_answer_that_takes_too_long_is_cut_off(

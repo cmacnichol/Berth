@@ -312,6 +312,56 @@ def test_paths_outside_the_model_folders(files: Files) -> None:
         assert "is outside the model folders" in reasons(files.check())
 
 
+def outside_paths(files: Files) -> list[str]:
+    """The last one names another computer, which following it would contact."""
+    paths = [str(files.root / "outside.gguf"), files.path("../outside.gguf")]
+    return paths + ([r"\\192.0.2.1\share\outside.gguf"] if sys.platform == "win32" else [])
+
+
+@pytest.fixture
+def followed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every path whose links are followed."""
+    paths = []
+    real = os.path.realpath
+
+    def watch(path: str | Path, **more: bool) -> str:
+        paths.append(str(path))
+        assert "192.0.2" not in str(path), "would contact another computer"
+        return real(path, **more)
+
+    monkeypatch.setattr(os.path, "realpath", watch)
+    return paths
+
+
+def test_a_path_outside_is_refused_without_following_it(files: Files, followed: list[str]) -> None:
+    files.store["workloads"]["coding"]["profile"] = {"drafting": True}
+    for path in outside_paths(files):
+        files.store["models"]["coder"] = {
+            "format": "gguf",
+            "files": {"model": path, "projector": path},
+            "drafts": {"fast": path},
+        }
+        files.store["models"]["small"]["files"]["model"] = path.removesuffix(".gguf")
+        text = reasons(files.check())
+        for role in ("files.model", "files.projector", "drafts.fast"):
+            assert f"{role}: outside.gguf is outside the model folders" in text
+        assert "files.model: outside is outside the model folders" in text
+    assert set(followed) == {str(files.models)}  # the host config's own
+
+
+def test_a_model_folder_that_is_a_link(files: Files) -> None:
+    shelf = files.root / "shelf"
+    link(shelf, files.models)
+    files.host["models"]["folders"] = [str(shelf)]
+    folders = ModelFolders([shelf])
+    for folder in (shelf, files.models):  # as the host config has it, and where it really is
+        files.store["models"]["coder"]["files"]["model"] = str(folder / "coder.gguf")
+        files.store["models"]["small"]["files"]["model"] = str(folder / "small-mlx")
+        assert not files.check().problems
+        found = [one.path for one in folders.contents(folder)]
+        assert folder / "coder.gguf" in found
+
+
 def link(path: Path, target: Path) -> None:
     """On Windows an ordinary account can link folders (as a junction) and often not files."""
     if sys.platform == "win32" and target.is_dir():

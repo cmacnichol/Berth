@@ -100,6 +100,10 @@ The catalog asking Berth to unload a model so its files can be replaced or remov
 **State**:
 What Berth reports about itself: its workloads, models loaded and loading, engine instances, requests in flight and each model's last request time.
 
+**Entry**:
+One registered model, model default or workload: what an edit creates, changes or deletes. All entries together have one **version**, which an edit has to name.
+_Avoid_: "revision" for this version; a revision is the catalog's
+
 **Management API**:
 The JSON endpoints that show state, unload a model and edit workloads, model defaults and registered models. They need the admin key. Berth's web UI uses nothing else.
 

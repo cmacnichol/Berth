@@ -1,0 +1,364 @@
+"""The management API, under `/api/v1/`: state, loads, and the registered models, model defaults and
+workloads. Every part needs the admin key, which `berth.front_door` checks. What each endpoint takes
+and answers: docs/http-api.md.
+
+No answer holds an engine command, an engine address, a key or the path of a key file. Paths of
+model files are answered only here, never to an inference key.
+"""
+
+import asyncio
+import socket
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+from aiohttp import web
+from pydantic import TypeAdapter, ValidationError
+
+from berth import __version__
+from berth.answers import SERVER, error, error_with, sentence
+from berth.entries import (
+    CannotServe,
+    Entries,
+    Entry,
+    NeedsConfirming,
+    NoSuchEntry,
+    Stale,
+)
+from berth.load_runner import LoadRunner
+from berth.loads import LoadState, NotPossible
+from berth.model_files import FileProblem, ModelFolders
+from berth.problems import ConfigError
+from berth.profile import Name
+from berth.resolve import Resolved, Section, switching
+from berth.sessions import Sessions
+from berth.workloads_file import (
+    ModelDefault,
+    RegisteredModel,
+    Workload,
+    WorkloadsFile,
+    parse,
+    written,
+)
+
+API_VERSION = 1
+ROOT = "/api/v1"
+
+Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
+
+_ENTRIES: dict[str, tuple[Section, type[Entry]]] = {
+    "models": ("models", RegisteredModel),
+    "model-defaults": ("model_defaults", ModelDefault),
+    "workloads": ("workloads", Workload),
+}
+_NAME = TypeAdapter(Name)
+
+
+class Management:
+    def __init__(self, entries: Entries, loads: LoadRunner, sessions: Sessions | None) -> None:
+        """`sessions` is None when the UI is turned off: only a browser needs them."""
+        self._entries = entries
+        self._loads = loads
+        self._sessions = sessions
+
+    def routes(self) -> list[tuple[str, str, Handler]]:
+        routes: list[tuple[str, str, Handler]] = [
+            ("GET", "/host", self._show_host),
+            ("GET", "/state", self._show_state),
+            ("POST", "/loads/{load_id}/unload", self._by_hand(self._loads.unload)),
+            ("POST", "/loads/{load_id}/reload", self._by_hand(self._loads.reload)),
+            ("POST", "/loads/{load_id}/cancel", self._by_hand(self._loads.cancel)),
+            ("GET", "/entries", self._show_entries),
+            ("GET", "/files", self._list_files),
+            ("GET", "/export", self._export),
+            ("POST", "/import", self._import),
+        ]
+        for path, (section, form) in _ENTRIES.items():
+            # A name may hold a slash, which a proxy may have decoded.
+            routes.append(("PUT", f"/{path}/{{name:.+}}", self._save(section, form)))
+            routes.append(("DELETE", f"/{path}/{{name:.+}}", self._delete(section)))
+        if self._sessions is not None:
+            routes.append(("POST", "/session", self._sign_in))
+            routes.append(("DELETE", "/session", self._sign_out))
+        return [(method, ROOT + path, handler) for method, path, handler in routes]
+
+    # Host and session.
+
+    async def _show_host(self, request: web.Request) -> web.Response:
+        config = self._entries.checked.config
+        engines = [
+            {
+                "name": name,
+                "formats": engine.formats,
+                "settings": engine.settings,
+                "context_length": {"default": engine.context.default, "max": engine.context.max}
+                if engine.context is not None
+                else None,
+            }
+            for name, engine in config.engines.items()
+        ]
+        return web.json_response(
+            {
+                "host": socket.gethostname(),
+                "api_version": API_VERSION,
+                "berth_version": __version__,
+                "model_source": config.models.source,
+                "engines": engines,
+                "default_engine": config.models.default_engine,
+            }
+        )
+
+    async def _sign_in(self, request: web.Request) -> web.Response:
+        assert self._sessions is not None
+        if not self._sessions.from_own_page(request):
+            return cross_site()
+        response = web.json_response({"signed_in": True})
+        if not self._sessions.sign_in(request, response):
+            return error(401, "Signing in needs the admin key.", code="invalid_api_key")
+        return response
+
+    async def _sign_out(self, request: web.Request) -> web.Response:
+        assert self._sessions is not None
+        response = web.json_response({"signed_in": False})
+        self._sessions.sign_out(request, response)
+        return response
+
+    # State and loads.
+
+    async def _show_state(self, request: web.Request) -> web.Response:
+        checked = self._entries.checked
+        state = self._loads.state()
+        workloads = []
+        for name, workload in checked.file.workloads.items():
+            served = checked.names.get(name)
+            workloads.append(
+                {
+                    "name": name,
+                    "alias": workload.alias,
+                    "task": served.profile.task if served else None,
+                    "engine": served.engine if served else workload.engine,
+                    "draft": served.draft.alias if served and served.draft else None,
+                }
+            )
+        return web.json_response(
+            {
+                "host": socket.gethostname(),
+                "api_version": API_VERSION,
+                "version": self._entries.version,
+                "memory": [
+                    {
+                        "engine": room.engine,
+                        "capacity_bytes": room.capacity,
+                        "used_bytes": room.used,
+                    }
+                    for room in state.rooms
+                ],
+                "workloads": workloads,
+                "loads": [_load(load) for load in state.loads],
+                "rejected": state.rejected,
+                "failed": state.failed,
+            }
+        )
+
+    def _by_hand(self, action: Callable[[str], None]) -> Handler:
+        async def handle(request: web.Request) -> web.Response:
+            """A busy load is drained first, so the answer does not wait for it: state shows it."""
+            load_id = request.match_info["load_id"]
+            if all(load.id != load_id for load in self._loads.state().loads):
+                return error(404, "There is no load with this id.", code="load_not_found")
+            try:
+                action(load_id)
+            except NotPossible as problem:
+                return error(409, sentence(str(problem)), code="not_possible")
+            [load] = [load for load in self._loads.state().loads if load.id == load_id]
+            return web.json_response(_load(load), status=202)
+
+        return handle
+
+    # Models, model defaults and workloads.
+
+    async def _show_entries(self, request: web.Request) -> web.Response:
+        await self._entries.refresh()
+        return web.json_response(self._all_entries())
+
+    def _all_entries(self) -> dict[str, Any]:
+        checked = self._entries.checked
+        file = checked.file
+        switches = switching(checked)
+        hidden = file.workloads  # A name that is both means the workload.
+        return {
+            "version": self._entries.version,
+            "models": {
+                alias: written(model)
+                | {
+                    "reasons": checked.reasons("models", alias),
+                    "served": None if alias in hidden else _served(checked.names.get(alias)),
+                }
+                for alias, model in file.models.items()
+            },
+            "model_defaults": {
+                alias: written(default) | {"reasons": checked.reasons("model_defaults", alias)}
+                for alias, default in file.model_defaults.items()
+            },
+            "workloads": {
+                name: written(workload)
+                | {
+                    "reasons": checked.reasons("workloads", name),
+                    "served": _served(checked.names.get(name)),
+                    "switches_with": switches.get(name, []),
+                }
+                for name, workload in file.workloads.items()
+            },
+            "problems": [str(problem) for problem in checked.host_problems()]
+            + self._entries.trouble,
+        }
+
+    def _save(self, section: Section, form: type[Entry]) -> Handler:
+        async def handle(request: web.Request) -> web.Response:
+            name = request.match_info["name"]
+            try:
+                _NAME.validate_python(name)
+            except ValidationError:
+                message = (
+                    "A name has up to 128 letters, digits, . _ : / @ and -, and starts with a "
+                    "letter or digit."
+                )
+                return error_with(400, message, "invalid_entry", reasons=[message])
+            try:
+                entry = parse(await request.read(), form, name)
+            except ConfigError as problem:
+                return _invalid(problem)
+            return await self._change(
+                request, lambda *given: self._entries.save(section, name, entry, *given)
+            )
+
+        return handle
+
+    def _delete(self, section: Section) -> Handler:
+        async def handle(request: web.Request) -> web.Response:
+            name = request.match_info["name"]
+            return await self._change(
+                request, lambda *given: self._entries.delete(section, name, *given)
+            )
+
+        return handle
+
+    async def _export(self, request: web.Request) -> web.Response:
+        headers = {"Content-Disposition": 'attachment; filename="berth-export.json"'}
+        return web.json_response(written(self._entries.checked.file), headers=headers)
+
+    async def _import(self, request: web.Request) -> web.Response:
+        try:
+            file = parse(await request.read(), WorkloadsFile, "import")
+        except ConfigError as problem:
+            return _invalid(problem)
+        return await self._change(request, lambda *given: self._entries.replace(file, *given))
+
+    async def _change(
+        self, request: web.Request, edit: Callable[[str, bool], Awaitable[None]]
+    ) -> web.Response:
+        """Every edit answers with all entries, as they are after it."""
+        version = request.query.get("version")
+        if not version:
+            message = "Say which version the edit is based on: ?version=, from the entries."
+            return error(400, message, code="version_required")
+        try:
+            await edit(version, request.query.get("confirm") == "true")
+        except Stale:
+            message = "The entries have changed since the version this edit is based on."
+            return error_with(409, message, "stale_version", entries=self._all_entries())
+        except NoSuchEntry:
+            return error(404, "There is no entry with this name.", code="entry_not_found")
+        except CannotServe as problem:
+            message = f"Not saved: {problem}."
+            return error_with(422, message, "cannot_be_served", reasons=problem.reasons)
+        except NeedsConfirming as question:
+            return error_with(
+                409,
+                "Not saved yet: this affects other entries. Send it again with &confirm=true.",
+                "confirm_needed",
+                unavailable=question.unavailable,
+                switches_with=question.switches_with,
+                replaces=question.replaces,
+            )
+        except OSError as problem:
+            message = f"Not saved: the file cannot be written: {problem.strerror}."
+            return error(500, message, SERVER, "not_saved")
+        return web.json_response(self._all_entries())
+
+    async def _list_files(self, request: web.Request) -> web.Response:
+        """One folder at a time, so that a large tree is never read as a whole."""
+        folder = request.query.get("folder")
+        if folder is not None and ("\0" in folder or not Path(folder).is_absolute()):
+            return error(400, "The folder must be an absolute path.", code="invalid_folder")
+
+        def look() -> list[dict[str, Any]]:
+            folders = ModelFolders(self._entries.checked.config.models.folders)
+            return [
+                {
+                    "name": found.path.name,
+                    "path": str(found.path),
+                    "kind": found.kind,
+                    "size_bytes": found.size,
+                }
+                for found in folders.contents(Path(folder) if folder is not None else None)
+            ]
+
+        try:
+            return web.json_response({"folder": folder, "contents": await asyncio.to_thread(look)})
+        except FileProblem as problem:
+            return error(400, sentence(str(problem)), code="invalid_folder")
+
+
+def cross_site() -> web.Response:
+    message = (
+        "The request does not come from Berth's own page. When this is that page, the address it "
+        "was opened at is not public_url in the host config, or Berth does not know the proxy "
+        "before it (trusted_proxies)."
+    )
+    return error(403, message, code="cross_site")
+
+
+def _invalid(problem: ConfigError) -> web.Response:
+    reasons = [str(one) for one in problem.problems]
+    return error_with(400, f"Not saved: {'; '.join(reasons)}.", "invalid_entry", reasons=reasons)
+
+
+def _served(resolved: Resolved | None) -> dict[str, Any] | None:
+    """What a name gets, with every default filled in."""
+    if resolved is None:
+        return None
+    profile = resolved.profile
+    return {
+        "engine": resolved.engine,
+        "task": profile.task,
+        "context_length": profile.context_length,
+        "parallel": profile.parallel,
+        "drafting": profile.drafting,
+        "draft": resolved.draft.alias if resolved.draft is not None else None,
+        "gpu_layers": profile.gpu_layers,
+        "idle_unload_s": profile.idle_unload_s,
+        "resident": profile.resident,
+        "size_bytes": resolved.size.size,
+        "size_stated": resolved.size.stated,
+    }
+
+
+def _load(load: LoadState) -> dict[str, Any]:
+    at = load.last_request_at
+    return {
+        "id": load.id,
+        "names": load.names,
+        "alias": load.alias,
+        "engine": load.engine,
+        "draft": load.draft,
+        "phase": load.phase,
+        "draining": load.draining,
+        "outdated": load.outdated,
+        "resident": load.resident,
+        "size_bytes": load.size,
+        "size_stated": load.size_stated,
+        "in_flight": load.in_flight,
+        "queued": load.queued,
+        "last_request_at": at.isoformat(timespec="seconds") if at is not None else None,
+    }

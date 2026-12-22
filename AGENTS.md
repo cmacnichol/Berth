@@ -4,13 +4,13 @@ Berth is a front door for the inference engines on one host: it receives a model
 
 ## Start here
 
-`berth check` validates the configuration and `berth serve` serves models with `llama-server` and the local model source. A request goes through `src/berth/front_door.py` (endpoints, keys, errors), `src/berth/load_runner.py` (schedules loads; the rules are in `loads.py`), `src/berth/launcher.py` (runs `llama-server`) and `src/berth/forward.py` (passes the answer on). oMLX, the catalog, the management API and the UI are not built. Read in this order:
+`berth check` validates the configuration and `berth serve` serves models with `llama-server` and the local model source. Models and workloads are edited while it runs through the management API: `src/berth/management.py` (endpoints), `src/berth/entries.py` (checks, versions, writing the file) and `src/berth/sessions.py` (browser sessions). A request goes through `src/berth/front_door.py` (endpoints, keys, errors), `src/berth/load_runner.py` (schedules loads; the rules are in `loads.py`), `src/berth/launcher.py` (runs `llama-server`) and `src/berth/forward.py` (passes the answer on). oMLX, the catalog and the UI are not built. Read in this order:
 
-1. [docs/plan.md](docs/plan.md): build order, what is unverified, open questions. **Build step 1 is built and has not run on macOS yet.**
+1. [docs/plan.md](docs/plan.md): build order, what is unverified, open questions. **Build step 1 and the management API of step 2 are built and have not run on macOS yet.**
 2. [docs/design.md](docs/design.md): every decision and why, with the options not chosen.
 3. [docs/hook-contract.md](docs/hook-contract.md): the draft contract with the catalog. Field names are a proposal until step 4 is built.
 4. [docs/configuration.md](docs/configuration.md): both files Berth reads and every setting. [config/berth.example.yml](config/berth.example.yml) is a host config to copy.
-5. [docs/http-api.md](docs/http-api.md): the endpoints, the model list, state and every error. [docs/smoke-test.md](docs/smoke-test.md) checks a real model by hand.
+5. [docs/http-api.md](docs/http-api.md): the endpoints, the model list, the management API and every error. [docs/smoke-test.md](docs/smoke-test.md) checks a real model by hand.
 6. `CONTEXT.local.md`, when it exists: real paths and host facts.
 
 Background, in [docs/research/](docs/research/):

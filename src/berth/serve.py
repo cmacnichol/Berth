@@ -15,6 +15,7 @@ from types import FrameType
 
 from aiohttp import web
 
+from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
 from berth.front_door import FrontDoor
 from berth.host_config import Address
@@ -68,7 +69,7 @@ async def run(
             LlamaServerLauncher(config, session) as launcher,
             LoadRunner(config, checked.names, checked.rejected, launcher) as loads,
         ):
-            door = FrontDoor(checked, loads, keys, session)
+            door = FrontDoor(Entries(checked, loads.set_names), loads, keys, session)
             runner = new_runner(door.app(), shutdown_timeout=CUT_OFF_S)
             await runner.setup()
             try:

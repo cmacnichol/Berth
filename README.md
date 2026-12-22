@@ -6,12 +6,12 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Berth serves GGUF models with `llama-server`**, from models and workloads written in a file by hand. It has been tested on Windows only; macOS, which it is made for, comes next. There is no UI, no oMLX and no catalog yet. The repository also holds the design, a draft contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
+**Berth serves GGUF models with `llama-server`.** Models and workloads are edited while it runs through a management API. It has been tested on Windows only; macOS, which it is made for, comes later. There is no UI, no oMLX and no catalog yet. The repository also holds the design, a draft contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|
 | 1 | Front door with `llama-server` only, models and workloads from a hand-written file | Built, not yet run on macOS |
-| 2 | Management API and a small web UI to register models and edit workloads | Not started |
+| 2 | Management API and a small web UI to register models and edit workloads | API built, UI not started |
 | 3 | oMLX: load and unload through its API, inside the shared memory budget | Not started |
 | 4 | An optional catalog (ModelHarbor) as the source of models | Not started |
 | 5 | Sync workload names to the LLM gateway | Not started |
@@ -52,7 +52,7 @@ A request for a loaded model calls no hook, so a loaded model keeps answering wh
 
 ## With or without a catalog
 
-**Alone**: you put model files on disk, register them in Berth and create workloads, in a file now and in its UI later.
+**Alone**: you put model files on disk, register them in Berth and create workloads, through the management API now and in its UI later.
 
 **With a catalog**: the catalog supplies the models, and Berth still owns the workloads. Berth asks it two things over a small HTTP contract: which models exist (**inventory**), and to make one model's files ready (**prepare**). The catalog reads Berth's **state** and may ask it to **release** a model. The draft is in [docs/hook-contract.md](docs/hook-contract.md); its field names may change until step 4 is built.
 
@@ -63,7 +63,7 @@ A request for a loaded model calls no hook, so a loaded model keeps answering wh
 Berth reads two files. Every setting, default and unit is in [docs/configuration.md](docs/configuration.md).
 
 - The **host config** (YAML) holds the listen address, key files, the memory budget, the model folders, and each engine with its command template and allowed settings. Copy [config/berth.example.yml](config/berth.example.yml) to `config/berth.yml`, which Git ignores, and set real values there.
-- The **models and workloads file** (`workloads.json` in the data folder) holds the registered models, their defaults and the workloads.
+- The **models and workloads file** (`workloads.json` in the data folder) holds the registered models, their defaults and the workloads. Start with `{ "version": 1 }`; while Berth runs, only Berth writes it.
 
 Check both without starting anything:
 
@@ -77,7 +77,7 @@ uv run berth check --config config/berth.yml
 uv run berth serve --config config/berth.yml
 ```
 
-Point an OpenAI-compatible client at `http://<listen address>/v1`, with a key from the inference key file and a workload's name as the model. Ctrl-C lets running answers end, then stops the engines. The endpoints and errors are in [docs/http-api.md](docs/http-api.md); [docs/smoke-test.md](docs/smoke-test.md) is a complete example with one local model.
+Point an OpenAI-compatible client at `http://<listen address>/v1`, with a key from the inference key file and a workload's name as the model. Ctrl-C lets running answers end, then stops the engines. The endpoints and errors, and the management API with the admin key, are in [docs/http-api.md](docs/http-api.md); [docs/smoke-test.md](docs/smoke-test.md) is a complete example with one local model.
 
 ## Development
 
@@ -107,7 +107,7 @@ Conventions and guardrails for contributors and coding agents are in [AGENTS.md]
 |---|---|
 | [docs/plan.md](docs/plan.md) | Build order, what is unverified, open questions |
 | [docs/configuration.md](docs/configuration.md) | The commands, both files and every setting |
-| [docs/http-api.md](docs/http-api.md) | Endpoints, the model list, state and errors |
+| [docs/http-api.md](docs/http-api.md) | Endpoints, the model list, the management API and errors |
 | [docs/smoke-test.md](docs/smoke-test.md) | Checking a real model by hand |
 | [docs/design.md](docs/design.md) | Every decision and why |
 | [docs/hook-contract.md](docs/hook-contract.md) | The draft contract with the catalog |
