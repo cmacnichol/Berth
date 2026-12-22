@@ -38,6 +38,13 @@ One exact model in the catalog: a repository, commit, format and file list. The 
 A stable name a client asks for, which Berth maps to one artifact or registered model, an engine and an engine profile. Workloads belong to Berth, on each inference host, with or without a catalog. Changing what a workload points to swaps the model without touching clients.
 _Avoid_: "alias" for this; an alias names an artifact
 
+**Task**:
+What a load is for: chat, embeddings or rerank. An engine profile sets it, and a load serves one task.
+
+**Context length**:
+How much text one request may use, prompt and answer together. It is per request, whatever the number of requests in parallel.
+_Avoid_: using it for an engine's total across parallel requests
+
 **Engine profile**:
 The load settings for one model on one engine: context length, requests in parallel, whether drafting is on and with which draft, idle unload time, the resident mark. Only named settings from a fixed list per engine kind. Kept in Berth, by a workload or as a model's default.
 
@@ -51,7 +58,10 @@ The catalog's storage location that engines read models from, on the inference h
 Berth asking the catalog to make one model's files ready on the serving tier, with its dependencies and the draft Berth names. The answer is the file paths, a "still preparing" with progress, or a refusal with a reason.
 
 **Load**:
-One artifact or registered model in memory on one engine with one engine profile. Names that agree on all three share one load.
+One artifact or registered model in memory on one engine with one set of load settings. Names that agree on all three share one load.
+
+**Load setting**:
+A setting in an engine profile that the engine is given when it loads the model, such as context length. Two profiles that differ in one need separate loads. Idle unload time and the resident mark are not load settings.
 
 **Loaded**:
 A load that is in memory in an engine instance and able to answer at once.
@@ -69,17 +79,20 @@ Requests for one load beyond the number its engine profile runs at once. They wa
 The operating system's own supervisor (launchd, systemd, a Windows service). It keeps Berth and each multi-model engine running.
 
 **Memory budget**:
-How much memory the loaded models may use together. Each model's size comes from the inventory, multiplied by its engine's overhead factor.
+How much memory the loaded models may use together. Each load's size is an estimate from its files, or the size its engine profile states.
 
 **Memory pool**:
 The fixed part of the memory budget given to one multi-model engine.
 
 **Resident**:
-A mark in an engine profile: the model stays loaded and is never unloaded for room or idleness.
+A mark in an engine profile: the model is loaded when Berth starts and is never unloaded for room or idleness.
 _Avoid_: "pinned" (in the catalog that is a storage policy)
 
 **Evict**:
 To unload an idle model so another fits. Least recently used first; never a resident model, never one with a request in flight.
+
+**Drain**:
+To stop giving a busy model new requests so that it becomes idle and can be evicted, unloaded or reloaded. Running requests finish; new ones queue. Never done to a resident model to make room.
 
 **Release**:
 The catalog asking Berth to unload a model so its files can be replaced or removed. Berth refuses while the model is loading, while a request is in flight and for a resident model.
