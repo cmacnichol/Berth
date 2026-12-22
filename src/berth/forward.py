@@ -6,6 +6,7 @@ aiohttp is both the server and the client. Why, and what was measured: docs/desi
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 
 import aiohttp
@@ -40,6 +41,15 @@ _NOT_TO_ENGINE = {
     "authorization",
     "x-api-key",
 }
+
+
+# Events `llama-server` sends while it still reads the prompt: its progress, when the request asks
+# for that, and the first two of `/v1/responses`. Text in an answer cannot look like these, because
+# JSON escapes its quotes.
+_STILL_READING = re.compile(
+    rb'"prompt_progress"\s*:|"type"\s*:\s*"response\.(?:created|in_progress)"'
+)
+_LONGEST_STATUS_EVENT = 4096
 
 
 class _WithoutDetails(logging.Filter):
@@ -107,8 +117,8 @@ async def forward(
     Nothing is sent to the client until the engine answers. If the client leaves, this is
     cancelled, which closes the connection to the engine.
 
-    `streaming` is called when the first data of a streamed answer has come. `llama-server` sends
-    the status long before that, while it still reads the prompt.
+    `streaming` is called when the first output of a streamed answer has come. `llama-server` sends
+    the status long before that, and pings and progress while it reads the prompt.
     """
     try:
         answer = await session.post(
@@ -130,11 +140,11 @@ async def forward(
         )
         await response.prepare(request)
         try:
-            streamed = answer.content_type == "text/event-stream"
+            start = _Start() if answer.content_type == "text/event-stream" else None
             async for data in answer.content.iter_any():
-                if streamed:
+                if start is not None and start.is_in(data):
                     streaming()
-                    streamed = False
+                    start = None
                 await response.write(data)
         except (
             aiohttp.ClientPayloadError,
@@ -149,6 +159,19 @@ async def forward(
             raise ConnectionResetError("engine stopped in the middle of an answer") from None
         await response.write_eof()
         return response
+
+
+class _Start:
+    """Finds the first output in an event stream, which comes in pieces of any size."""
+
+    def __init__(self) -> None:
+        self._unfinished = b""
+
+    def is_in(self, data: bytes) -> bool:
+        *lines, self._unfinished = re.split(rb"[\r\n]", self._unfinished + data)
+        return len(self._unfinished) > _LONGEST_STATUS_EVENT or any(
+            line.startswith(b"data:") and not _STILL_READING.search(line) for line in lines
+        )
 
 
 async def is_ready(engine_url: str, session: aiohttp.ClientSession) -> bool:

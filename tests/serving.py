@@ -23,7 +23,11 @@ def run_async(test: Callable[..., Coroutine[Any, Any, None]]) -> Callable[..., N
 
 
 @asynccontextmanager
-async def serving(engine_url: str, engine_model: str = "engine-name") -> AsyncIterator[int]:
+async def serving(
+    engine_url: str,
+    engine_model: str = "engine-name",
+    streaming: Callable[[], None] = lambda: None,
+) -> AsyncIterator[int]:
     """Serve on a free port and give the port."""
     async with new_engine_session() as session:
 
@@ -33,7 +37,7 @@ async def serving(engine_url: str, engine_model: str = "engine-name") -> AsyncIt
                 body = find_model(body).replace(body, engine_model)
             except BadRequestBody as error:
                 return error_response(400, str(error), "invalid_request_error")
-            return await forward(request, body, engine_url, session)
+            return await forward(request, body, engine_url, session, streaming)
 
         app = new_app()
         app.router.add_post("/v1/{path:.*}", handle)

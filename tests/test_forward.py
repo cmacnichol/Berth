@@ -188,6 +188,57 @@ async def test_a_client_that_leaves_closes_the_engine_request(answering: bool) -
         await asyncio.wait_for(engine.caller_left.wait(), 5)
 
 
+PROGRESS = b'"prompt_progress":{"total":530,"processed":14}'
+
+
+@pytest.mark.parametrize(
+    ("before", "first"),
+    [
+        ([b":\n\n", b": wai", b"ting\n", b"\n", b":\r\n\r\n"], b":\n\ndata: 1\n\n"),
+        (
+            [b'data: {"choices":[],' + PROGRESS + b"}\n\n"] * 2,
+            # An answer that speaks of it is still an answer.
+            b'data: {"choices":[{"delta":{"content":"\\"prompt_progress\\":"}}]}\n\n',
+        ),
+        (
+            [
+                b'event: response.created\ndata: {"type":"response.cre',
+                b'ated","response":{}}\n\nevent: response.in_progress\n',
+                b'data: {"type":"response.in_progress","response":{},' + PROGRESS + b"}\n\n",
+            ],
+            b'event: response.output_item.added\ndata: {"type":"response.output_item.added"}\n\n',
+        ),
+    ],
+    ids=["pings", "progress", "responses"],
+)
+@run_async
+async def test_a_streamed_answer_begins_with_its_first_output(
+    before: list[bytes], first: bytes
+) -> None:
+    begun: list[bool] = []
+
+    async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+        writer.write(STREAM_HEAD)
+        for piece in before:
+            writer.write(chunk(piece))
+            await writer.drain()
+            await asyncio.sleep(0.02)  # so that the pieces arrive one by one
+        await engine.go_on.wait()
+        writer.write(chunk(first) + chunk(first) + LAST_CHUNK)
+        await writer.drain()
+
+    async with (
+        FakeEngine(script).running() as engine,
+        serving(engine.url, streaming=lambda: begun.append(True)) as port,
+        post(port, CHAT, BODY) as answer,
+    ):
+        await answer.readuntil(before[-1])  # they are passed on
+        assert begun == []
+        engine.go_on.set()
+        await answer.readuntil(LAST_CHUNK)
+    assert begun == [True]
+
+
 @run_async
 async def test_a_slow_client_slows_the_engine_and_can_still_leave() -> None:
     total = 200 * 1024 * 1024
