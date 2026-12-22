@@ -170,7 +170,7 @@ Built on 2026-12-22 (issue 4). `src/berth/loads.py` makes every decision and is 
 - **Memory is counted** from the start of an engine instance until its process is gone. A load that replaces another of the same names starts only after that. If stopping fails, it is tried again and the memory stays counted.
 - **A changed `memory_gb`** counts at once for a load in memory. A new estimate does not, when it comes from other files than the load was given.
 - **Unload and reload** are refused while the model is waiting or loading. A reload loads the model again also when no request waits.
-- **A dropped request**: the engine gives a number, not which requests. Berth asks every second and frees the place when the number leaves none for it, counting only requests that were forwarded at least a second earlier. When the engine does not answer, the place stays taken. Until a streamed answer has begun, a request counts as not streamed.
+- **A dropped request**: the engine gives a number, not which requests. Berth asks every second, and counts only requests forwarded at least a second earlier as having arrived. A dropped request is over when the number is too low for every dropped one to be running. An answer Berth is still passing on is no proof that the engine still works on it, because its client may read slowly. Until then the dropped request counts as in flight, and queued requests are forwarded only when the number shows that the engine has a place free. When the engine does not answer, the place stays taken. Until a streamed answer has begun, a request counts as not streamed.
 
 A multi-model engine that cannot hold one model twice is not handled yet; that belongs to step 3.
 

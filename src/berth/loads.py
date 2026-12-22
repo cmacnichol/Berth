@@ -87,6 +87,10 @@ class Load:
     first: set[Request] = field(default_factory=set)
     """Requests that were queued when it became ready and still are. It is not drained for room
     before they are forwarded, so it answers all of them."""
+    engine_at_most: int | None = None
+    """While there are dropped requests: how many the engine can be working on, from its last
+    answer and what was forwarded since. An answer that ends does not lower it, because the engine
+    may have been done with that one before."""
     last_used: float = 0
     by_hand: ByHand | None = None
     """The user drains it."""
@@ -182,7 +186,8 @@ class LoadState:
     size: int
     size_stated: bool
     in_flight: int
-    """Dropped requests the engine may still be working on are included."""
+    """Dropped requests the engine may still be working on are included, so for a short time it can
+    be above the parallel limit."""
     queued: int
     last_request_at: datetime | None
     resident: bool
@@ -316,16 +321,20 @@ class Loads:
     def engine_reports(self, load: Load, working_on: int, asked: float, now: float) -> None:
         """The engine, asked at `asked`, says how many requests it is working on.
 
-        It does not say which. A request that got its place just before may not have reached it, so
-        only settled ones are counted against the number, and the rest can only make Berth keep a
-        place for longer.
+        It does not say which. An answer Berth is still passing on proves nothing: the engine may be
+        done with it while its client reads slowly. So a dropped request is over only when the
+        number is too low for all of them. Until then the number shows whether the engine has a
+        place free, which `_forward` uses.
         """
-        settled = [r for r in load.in_flight if r.placed <= asked - SETTLE_S]
-        dropped = [request for request in settled if request.dropped]
-        waited_for = len(settled) - len(dropped)
-        ended = len(dropped) - max(0, working_on - waited_for)
-        for request in dropped[: max(0, ended)]:
+        settled = asked - SETTLE_S
+        dropped = [r for r in load.in_flight if r.dropped and r.placed <= settled]
+        for request in dropped[: max(0, len(dropped) - working_on)]:
             self._free(request, now)
+        if any(request.dropped for request in load.in_flight):
+            on_the_way = sum(request.placed > settled for request in load.in_flight)
+            load.engine_at_most = working_on + on_the_way
+        else:
+            load.engine_at_most = None
 
     def ready(self, load: Load, now: float) -> None:
         load.phase = Phase.LOADED
@@ -464,11 +473,16 @@ class Loads:
         load = group.load
         if load is None or load.phase is not Phase.LOADED or load.draining:
             return
-        while group.queue and len(load.in_flight) < group.parallel:
+        while group.queue and (
+            len(load.in_flight) < group.parallel
+            or (load.engine_at_most is not None and load.engine_at_most < group.parallel)
+        ):
             request = group.queue.pop(0)
             load.first.discard(request)
             request.load, request.placed = load, now
             load.in_flight.append(request)
+            if load.engine_at_most is not None:
+                load.engine_at_most += 1
             load.last_used = now
             self._actions.append(Forward(request, load))
 

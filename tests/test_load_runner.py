@@ -264,6 +264,7 @@ def test_random_traffic_never_overspends_and_leaves_nothing_behind(seed: int) ->
 
         async def client(name: str) -> None:
             streaming, seconds = chance.random() < 0.5, chance.uniform(0.1, 20)
+            slow_client = chance.choice([0, 0, 15])  # still reads what the engine has finished
             try:
                 async with (
                     asyncio.timeout(chance.choice([None, 3, 40])),
@@ -276,9 +277,9 @@ def test_random_traffic_never_overspends_and_leaves_nothing_behind(seed: int) ->
                     # An answer that is not streamed is generated to its end, client or not.
                     end = asyncio.get_running_loop().call_later(seconds, engine.finish_one)
                     try:
-                        await asyncio.sleep(seconds)
+                        await asyncio.sleep(seconds + slow_client)
                     except asyncio.CancelledError:
-                        if streaming:
+                        if streaming and end.when() > now():
                             end.cancel()
                             engine.finish_one()
                         raise

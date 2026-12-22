@@ -744,23 +744,51 @@ def test_a_dropped_request_keeps_its_place_until_the_engine_is_done() -> None:
     assert queued in berth.placed
 
 
-def test_other_requests_of_the_engine_are_told_apart_from_a_dropped_one() -> None:
-    berth = Host(model("a", parallel=3))
-    dropped, old = berth.ask("a"), berth.ask("a")
+def with_a_dropped_request() -> tuple[Host, Load, Request, Request]:
+    """One place of two is a dropped request's, the other is still being answered."""
+    berth = Host(model("a", parallel=2), model("b"))
+    dropped, answered = berth.ask("a"), berth.ask("a")
     berth.settle()
     berth.finish(dropped, dropped=True)
-    load = dropped.load
-    assert load is not None
     berth.wait(10)
-    young = berth.ask("a")  # may not have reached the engine
+    assert dropped.load is not None
+    return berth, dropped.load, dropped, answered
 
+
+def test_a_dropped_request_stays_in_flight_while_the_engine_may_mean_it() -> None:
+    """The engine may be done with an answer that its slow client is still reading."""
+    berth, load, dropped, answered = with_a_dropped_request()
+    berth.loads.engine_reports(load, 1, berth.now, berth.now)
+    berth.decide()
+    berth.finish(answered)
+    berth.ask("b")
+    assert load.in_flight == [dropped]
+    assert berth.log == ["start a"]  # not evicted
+    berth.loads.engine_reports(load, 0, berth.now, berth.now)
+    berth.decide()
+    assert berth.log == ["start a", "stop a"]
+
+
+def test_a_place_the_engine_has_free_is_used_while_a_dropped_request_is_unclear() -> None:
+    berth, load, _, answered = with_a_dropped_request()
+    queued = [berth.ask("a") for _ in range(3)]
     berth.loads.engine_reports(load, 2, berth.now, berth.now)
-    assert dropped in load.in_flight  # old and dropped, or old and young: not sure yet
+    berth.decide()
+    assert queued[0] not in berth.placed
+    berth.loads.engine_reports(load, 1, berth.now, berth.now)
+    berth.decide()
+    assert queued[0] in berth.placed
+    # Whether the engine's one was this answer or the dropped request is not known.
+    berth.finish(answered)
+    assert queued[1] not in berth.placed
+    berth.loads.engine_reports(load, 1, berth.now, berth.now)
+    berth.decide()
+    assert queued[1] not in berth.placed  # the one just forwarded may not have arrived yet
     berth.wait(2)
-    berth.loads.engine_reports(load, 3, berth.now, berth.now)
-    assert dropped in load.in_flight
-    berth.loads.engine_reports(load, 2, berth.now, berth.now)
-    assert load.in_flight == [old, young]
+    berth.loads.engine_reports(load, 1, berth.now, berth.now)
+    berth.decide()
+    assert queued[1] in berth.placed
+    assert queued[2] not in berth.placed
 
 
 def test_a_request_dropped_before_the_engine_has_it_is_not_freed_early() -> None:
