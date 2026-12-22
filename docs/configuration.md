@@ -81,11 +81,13 @@ Berth splits `command` into arguments itself, without a shell. Quotes group word
 
 | Setting or file | Arguments |
 |---|---|
-| `task: embeddings` | `--embeddings` |
-| `task: rerank` | `--rerank` |
+| `task: embeddings` | `--embeddings --batch-size <context_length> --ubatch-size <context_length>` |
+| `task: rerank` | `--rerank --batch-size <context_length> --ubatch-size <context_length>` |
 | `gpu_layers` | `--n-gpu-layers <value>` |
 | Projector | `--mmproj <path>` |
 | Draft, with `drafting` on | `--model-draft <path>` |
+
+For embeddings and rerank, `llama-server` has to read one input in a single batch, so both batch sizes are what one request gets. A large batch takes more memory: give such a model the context length its inputs need, not the engine's default.
 
 ## Models and workloads file
 

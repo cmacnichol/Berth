@@ -42,7 +42,7 @@ Everything that touches an engine, a catalog or the inference host. In particula
 
 - oMLX's load, unload and reload endpoints and what it reports while a model loads.
 - That `llama-server` splits `--ctx-size` evenly across its `--parallel` slots, so Berth passes the context length times the parallel requests. Its source does this when `--parallel` is given and the slots do not share one buffer (`--kv-unified`), and rounds each slot up to a multiple of 256.
-- That `--embeddings` and `--rerank` are the only start options those tasks need, and what it does with a request for another task. Its README says an embeddings input has to fit in `--ubatch-size`, 512 by default, so longer inputs may need that option in the command template.
+- That `--embeddings` and `--rerank` are the start options those tasks need, and what it does with a request for another task. Berth also raises `--batch-size` and `--ubatch-size` to the context length for them; inputs over 2048 tokens have not been run.
 - That `--model-draft` alone turns drafting on. Its source works out the kind of draft from the draft's own metadata.
 - How `llama-server` reports that it is ready and how many requests it is running.
 - The overhead factor per engine: how much memory a model uses beyond its file size, with its context.

@@ -50,8 +50,6 @@ def test_a_plain_profile() -> None:
 @pytest.mark.parametrize(
     ("changes", "added"),
     [
-        ({"task": "embeddings"}, ["--embeddings"]),
-        ({"task": "rerank"}, ["--rerank"]),
         ({"gpu_layers": 0}, ["--n-gpu-layers", "0"]),
         ({"gpu_layers": "all"}, ["--n-gpu-layers", "all"]),
         ({"projector": Path("p.gguf")}, ["--mmproj", "p.gguf"]),
@@ -60,6 +58,22 @@ def test_a_plain_profile() -> None:
 )
 def test_optional_settings_follow_the_template(changes: dict, added: list[str]) -> None:
     assert build(**changes) == build() + added
+
+
+@pytest.mark.parametrize("parallel", [1, 4])
+@pytest.mark.parametrize(
+    ("task", "option"), [("embeddings", "--embeddings"), ("rerank", "--rerank")]
+)
+def test_embeddings_and_rerank_read_a_whole_request_in_one_batch(
+    task: str, option: str, parallel: int
+) -> None:
+    # What one request gets, not the total: 8192 whatever the requests in parallel.
+    added = [option, "--batch-size", "8192", "--ubatch-size", "8192"]
+    assert build(task=task, parallel=parallel) == build(parallel=parallel) + added
+
+
+def test_chat_keeps_the_engines_batch_sizes() -> None:
+    assert not {"--batch-size", "--ubatch-size"} & set(build(task="chat"))
 
 
 def test_a_value_stays_one_argument_whatever_it_contains() -> None:

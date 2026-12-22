@@ -85,6 +85,11 @@ def build_command(
     }
     arguments = [_PLACEHOLDER.sub(lambda found: values[found[1]], part) for part in command]
     arguments += _TASK_OPTIONS[profile.task]
+    if profile.task != "chat":
+        # These tasks read one input in a single physical batch, so it must hold a whole request.
+        # llama-server lowers --ubatch-size to --batch-size, which is 2048 unless given.
+        batch = str(profile.context_length)
+        arguments += ["--batch-size", batch, "--ubatch-size", batch]
     if profile.gpu_layers is not None:
         arguments += ["--n-gpu-layers", str(profile.gpu_layers)]
     if projector is not None:
