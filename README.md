@@ -2,7 +2,7 @@
 
 # Berth
 
-Berth is a front door for the inference engines on one host. A client asks for a model by name on one OpenAI-compatible address. Berth finds the engine for that model, loads the model if it is not loaded, holds the request until it is ready, and forwards it. It keeps the loaded models inside a memory budget.
+Berth is a front door for the inference engines on one host. A client asks for a model by name on one OpenAI-compatible address. Berth looks up which model and engine that name stands for, loads the model if it is not loaded, holds the request until it is ready, and forwards it. It keeps the loaded models inside a memory budget.
 
 ## Status
 
@@ -10,10 +10,12 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 | Step | What | State |
 |---|---|---|
-| 1 | Front door with a static inventory file and `llama-server` only | Not started |
-| 2 | Inventory and prepare against a catalog; release | Not started |
+| 1 | Front door with `llama-server` only, models and workloads from a hand-written file | Not started |
+| 2 | Management API and a small web UI to register models and edit workloads | Not started |
 | 3 | oMLX: load and unload through its API, inside the shared memory budget | Not started |
-| 4 | In the catalog: workload pages, then a sync of workload names to the LLM gateway | Not started |
+| 4 | An optional catalog (ModelHarbor) as the source of models | Not started |
+| 5 | Sync workload names to the LLM gateway | Not started |
+| 6 | One UI for the Berths of several inference hosts | Not started |
 
 ## What it will and will not do
 
@@ -21,12 +23,15 @@ Berth is a front door for the inference engines on one host. A client asks for a
 |---|---|
 | Starts one `llama-server` process per model and stops it | Downloading, copying, verifying and deleting model files (a catalog such as [ModelHarbor](https://github.com/cmacnichol/ModelHarbor)) |
 | Loads and unloads models inside a multi-model engine such as oMLX | Routing between hosts and cloud providers, client keys, spend limits (an LLM gateway) |
-| Holds a request while a model loads | Deciding which models exist and which engine settings they get (the catalog) |
+| Holds a request while a model loads | Finding and choosing models to keep (you, or a catalog) |
+| Keeps the workloads: which model, engine and settings each client-facing name gets | Installing engines and defining how they are started (the host config) |
 | Decides which loaded model leaves memory | Keeping a multi-model engine's own process running (the service manager) |
 
-Berth never reads, writes, moves or deletes a model file, and it does not store or log request or response bodies.
+Berth never opens, writes, moves or deletes a model file (it lists names and sizes in the folders you give it), and it does not store or log request or response bodies.
 
 ## How a request will flow
+
+With a catalog connected. Without one there is no prepare: Berth loads the registered files.
 
 ```mermaid
 flowchart TD
@@ -45,15 +50,17 @@ flowchart TD
 
 A request for a loaded model calls no hook, so a loaded model keeps answering when the catalog is down. The decisions behind this, and the options not chosen, are in [docs/design.md](docs/design.md).
 
-## The catalog
+## With or without a catalog
 
-Berth asks a catalog two things over a small HTTP contract: what can be served (**inventory**), and to make one model's files ready (**prepare**). The catalog reads Berth's **state** and may ask it to **release** a model. The draft is in [docs/hook-contract.md](docs/hook-contract.md); its field names may change until step 2 is built. Without a catalog, Berth is designed to read the same inventory from a file.
+**Alone**: you put model files on disk, register them in Berth and create workloads in its UI.
 
-[ModelHarbor](https://github.com/cmacnichol/ModelHarbor) is the catalog Berth is built against. Its side of the contract is not built yet either.
+**With a catalog**: the catalog supplies the models, and Berth still owns the workloads. Berth asks it two things over a small HTTP contract: which models exist (**inventory**), and to make one model's files ready (**prepare**). The catalog reads Berth's **state** and may ask it to **release** a model. The draft is in [docs/hook-contract.md](docs/hook-contract.md); its field names may change until step 4 is built.
+
+[ModelHarbor](https://github.com/cmacnichol/ModelHarbor) is the catalog Berth is built against. Its side has to follow the current contract before the two can be connected.
 
 ## Configuration
 
-[config/berth.example.yml](config/berth.example.yml) sketches the host config: the listen address, key files, the hold limit, the memory budget, the catalog's address, and each engine's kind, address, command template and allowed settings. **Nothing reads this file yet**, and its keys may change as step 1 is built. Real values go in `config/berth.yml`, which Git ignores.
+[config/berth.example.yml](config/berth.example.yml) sketches the host config: the listen address, key files, the hold limit, the memory budget, where models come from, the catalog's address, and each engine's kind, address, command template and allowed settings. **Nothing reads this file yet**, and its keys may change as step 1 is built. Real values go in `config/berth.yml`, which Git ignores.
 
 ## Development
 

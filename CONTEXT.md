@@ -5,7 +5,7 @@ Berth is the front door for the inference engines on one inference host. Hostnam
 ## Language
 
 **Front door**:
-The service a model request arrives at on the inference host. It finds the engine the catalog named for the model, has the model made ready, loads it and forwards the request. Berth is a front door.
+The service a model request arrives at on the inference host. It finds the model and engine behind the requested name, has the model made ready, loads it and forwards the request. Berth is a front door.
 _Avoid_: "gateway" (the LLM gateway sits in front of the front door), "proxy"
 
 **Inference host**:
@@ -15,7 +15,14 @@ The machine that runs the engines. One front door per inference host.
 The router clients use to reach every inference host and any cloud provider. It is a client of the front door.
 
 **Catalog**:
-The service that owns the model files and says what can be served. ModelHarbor is the catalog Berth is built against. Berth never touches a model file.
+The service that owns the model files and says which models exist and where they are. It is optional. ModelHarbor is the catalog Berth is built against. Berth never opens or changes a model file.
+
+**Model source**:
+Where Berth learns which models exist: **local** (models registered in Berth) or **catalog**. Set in the host config; one at a time.
+
+**Registered model**:
+A model the user has given Berth by alias and path, with the local model source. The user puts the files on disk.
+_Avoid_: "artifact" for this; an artifact is the catalog's
 
 **Engine**:
 One configured inference server on the inference host, such as oMLX or llama.cpp `llama-server`. A multi-model engine holds several loaded models in one engine instance; a one-model engine has one engine instance per loaded model.
@@ -28,23 +35,23 @@ One running process of an engine. Berth starts and stops the instances of a one-
 One exact model in the catalog: a repository, commit, format and file list. The catalog names each by an **alias**.
 
 **Workload**:
-A stable name a client asks for, which the catalog maps to one artifact, an engine and an engine profile. Changing what a workload points to swaps the model without touching clients.
+A stable name a client asks for, which Berth maps to one artifact or registered model, an engine and an engine profile. Workloads belong to Berth, on each inference host, with or without a catalog. Changing what a workload points to swaps the model without touching clients.
 _Avoid_: "alias" for this; an alias names an artifact
 
 **Engine profile**:
-The load settings for one model on one engine: context length, requests in parallel, a draft model, idle unload time, the resident mark. Only named settings from a fixed list per engine kind.
+The load settings for one model on one engine: context length, requests in parallel, whether drafting is on and with which draft, idle unload time, the resident mark. Only named settings from a fixed list per engine kind. Kept in Berth, by a workload or as a model's default.
 
 **Inventory**:
-The catalog's list of every name Berth may serve: workloads and aliases, each with its engine, engine profile, size and whether its files are on the serving tier. Berth keeps the last one it received.
+The catalog's list of every model Berth may serve, by alias: format, size, dependencies, matching drafts and whether the files are on the serving tier. It holds no workloads. Berth keeps the last one it received.
 
 **Serving tier**:
 The catalog's storage location that engines read models from, on the inference host's own disk.
 
 **Prepare**:
-Berth asking the catalog to make one model's files ready on the serving tier, dependencies included. The answer is the file paths, a "still preparing" with progress, or a refusal with a reason.
+Berth asking the catalog to make one model's files ready on the serving tier, with its dependencies and the draft Berth names. The answer is the file paths, a "still preparing" with progress, or a refusal with a reason.
 
 **Load**:
-One artifact in memory on one engine with one engine profile. Names that agree on all three share one load.
+One artifact or registered model in memory on one engine with one engine profile. Names that agree on all three share one load.
 
 **Loaded**:
 A load that is in memory in an engine instance and able to answer at once.
@@ -75,10 +82,16 @@ _Avoid_: "pinned" (in the catalog that is a storage policy)
 To unload an idle model so another fits. Least recently used first; never a resident model, never one with a request in flight.
 
 **Release**:
-The catalog asking Berth to unload a model so its files can be replaced or removed. Berth refuses while a request is in flight and for a resident model.
+The catalog asking Berth to unload a model so its files can be replaced or removed. Berth refuses while the model is loading, while a request is in flight and for a resident model.
 
 **State**:
-What Berth reports about itself: loaded models, engine instances, requests in flight and each model's last request time.
+What Berth reports about itself: its workloads, models loaded and loading, engine instances, requests in flight and each model's last request time.
+
+**Management API**:
+The JSON endpoints that show state, unload a model and edit workloads, model defaults and registered models. They need the admin key. Berth's web UI uses nothing else.
+
+**Hosts view**:
+A later part of Berth's UI that manages the Berths of other inference hosts through their management APIs.
 
 ## The catalog's words
 

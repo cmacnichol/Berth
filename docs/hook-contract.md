@@ -1,6 +1,8 @@
 # Hook contract (draft, version 1)
 
-How Berth and a catalog talk. This is a draft: field names may change until build step 2 in [plan.md](plan.md) is done, and nothing here is implemented.
+How Berth and a catalog talk. This is a draft: field names may change until build step 4 in [plan.md](plan.md) is done, and nothing here is implemented in Berth. A catalog is optional: with the local model source, none of this is used.
+
+The split: **the catalog says which models exist and where their files are; Berth says how they are served.** Workloads, engine choice and engine profiles are Berth's and never come from the catalog.
 
 ## Transport
 
@@ -8,7 +10,8 @@ How Berth and a catalog talk. This is a draft: field names may change until buil
 - Berth calls the catalog for **inventory** and **prepare**. The catalog calls Berth for **state** and **release**, on a loopback listener of Berth's that is separate from the address clients use. The hook paths below therefore never meet the client paths (`/v1/models`, `/v1/chat/completions`).
 - A version number in the path: `/v1/...`.
 - One shared token, read from a file by each side and sent as `Authorization: Bearer <token>`. It is not one of Berth's inference keys or its admin key.
-- A **name** is what a client asks for (a workload or an alias). An **alias** names the artifact behind it. Inventory and prepare work by name; release works by alias.
+- Every hook names a model by its catalog **alias**. An alias names the artifact's current revision; Berth does not choose revisions. The names clients use (workloads) appear only in state.
+- An alias can move to a newer revision while the older one is still loaded. So every artifact in an inventory or prepare answer also carries a **revision**: a string the catalog makes that names that exact artifact and never changes or gets reused. Berth does not interpret it. It keeps the revisions of the files a load uses and reports them in state.
 
 ## Inventory (Berth asks the catalog)
 
@@ -19,45 +22,54 @@ Polled on a timer and after every prepare. Berth writes the last answer to disk 
 ```json
 {
   "host": "ai-01.example.lan",
-  "generated_at": "2026-12-19T10:00:00Z",
+  "generated_at": "2026-12-21T10:00:00Z",
   "models": [
     {
-      "name": "coding-default",
-      "kind": "workload",
       "alias": "coder-large",
-      "engine": "llama-server",
-      "profile": { "context_length": 32768, "parallel": 2, "idle_unload_s": 900, "resident": false },
+      "revision": "coder-large@3f2a9c1",
       "format": "gguf",
+      "engines": ["llama-server"],
       "bytes": 21474836480,
       "on_serving_tier": true,
-      "files": { "model": "/opt/ai/models/hf/example/coder-large-GGUF/coder-large-Q5_K_M-00001-of-00002.gguf",
-                 "draft": "/opt/ai/models/hf/example/coder-draft-GGUF/coder-draft-Q8_0.gguf" },
-      "dependencies": [ { "alias": "coder-draft", "role": "draft", "bytes": 1073741824 } ]
+      "files": { "model": "/opt/ai/models/hf/example/coder-large-GGUF/coder-large-Q5_K_M-00001-of-00002.gguf" },
+      "dependencies": [],
+      "drafts": [
+        { "alias": "coder-draft", "revision": "coder-draft@b81e04d",
+          "engines": ["llama-server"], "bytes": 1073741824,
+          "on_serving_tier": true,
+          "file": "/opt/ai/models/hf/example/coder-draft-GGUF/coder-draft-Q8_0.gguf" }
+      ]
     }
   ]
 }
 ```
 
-- `kind` is `workload` or `alias`. The LLM gateway is given workloads only; Berth's own `/v1/models` lists both.
-- A name is listed only when its artifact has a verified copy the catalog can bring to the serving tier and an engine on this host can serve its format. Retired, removed and superseded artifacts are not listed, and a dependency is not listed under its own name.
-- `engine` is the catalog's choice (the workload's engine, else the artifact's default, else the catalog's default for the host). Berth does not choose; it rejects a model whose engine is not in its host config.
-- `files` is present when `on_serving_tier` is true: one path per role (`model`, and a role per dependency such as `draft` or `mmproj`). `model` is the first shard of a split GGUF, or the folder of an MLX model. Berth loads from these paths when the catalog does not answer prepare. (Proposal; to be confirmed against both engines.)
-- `bytes` and each dependency's `bytes` are file sizes. Berth adds them for the load's size.
-- `profile` holds only settings from the fixed list for the engine's kind. Berth rejects a model whose profile has an unknown setting or a value out of range, and reports it in state.
+- A model is listed when its artifact has a verified copy the catalog can bring to the serving tier. Retired, removed and superseded artifacts are not listed. The catalog does not filter by engine: it does not know which engines the host has.
+- `engines` is a hint: the engine types the catalog knows the artifact works with. It may be empty. Berth chooses the engine and checks `format` against its host config.
+- `dependencies` lists what the model always needs, such as an `mmproj`, each with `alias`, `revision`, `role` and `bytes`.
+- `drafts` lists every draft the catalog has matched to this exact artifact, with the engine types each works with. It may be empty. Listing a draft does not turn drafting on: the engine profile in Berth does. A draft bundled in the model's own files is listed with the model's own alias and revision.
+- `on_serving_tier` means the model and all its `dependencies` have verified copies on the serving tier. `files` is present when it is true and gives one path per role: `model` is the first shard of a split GGUF or the folder of an MLX model. Each draft has its own `on_serving_tier` and, when that is true, `file`.
+- `bytes` counts each file once: the model's `bytes` leave out a bundled draft or projector that is listed separately. Berth adds up the parts a load uses.
 
 ## Prepare (Berth asks the catalog)
 
-`POST /v1/prepare` with `{ "name": "coding-default", "request_id": "..." }`
+`POST /v1/prepare` with `{ "alias": "coder-large", "draft": "coder-draft", "request_id": "..." }`
 
-Berth calls it for each load, before anything is evicted, and calls it again while the answer is `preparing` and the request is inside the hold. Safe to repeat: every call for the same artifact joins the work already running, and none starts a second copy.
+`draft` is the alias of one listed draft, or `null` when the engine profile has drafting off. The catalog makes the model, its dependencies and that draft ready.
+
+Berth calls it for each load, before anything is evicted, and calls it again while the answer is `preparing` and the request is inside the hold. Calls that need the same copy join the work already running. A prepare without a draft does not wait for a draft copy.
 
 | Answer | Meaning |
 |---|---|
-| `200` `{ "state": "ready", "files": { "model": "/opt/ai/models/...", "draft": "/opt/ai/models/..." } }` | Files are on the serving tier. Berth loads from these paths (same shape as `files` in the inventory) |
+| `200` `{ "state": "ready", "files": { "model": "/opt/ai/models/...", "draft": "/opt/ai/models/..." }, "revisions": { "model": "coder-large@3f2a9c1", "draft": "coder-draft@b81e04d" } }` | Every required role has a verified serving-tier path. `draft` is present only when one was asked for. `revisions` has the same roles as `files` and names the artifact each path holds. Berth loads from these paths |
 | `202` `{ "state": "preparing", "done_bytes": 1, "total_bytes": 2, "retry_after_s": 5 }` | A copy is running. Berth asks again while the request is inside the hold |
-| `409` `{ "state": "refused", "reason": "..." }` | The catalog will not make it ready (retired, waiting for the user's approval, no room). Berth answers the client with the reason |
+| `409` `{ "state": "refused", "reason": "..." }` | The catalog cannot make a required file ready. Reasons include an unknown or retired artifact, an approval still pending, insufficient room, or a draft that does not match the model. Berth answers the client with the reason |
 
-The catalog must not remove or replace the files of a model while Berth's state reports it loaded or loading, however the load began (after a prepare, or from the last inventory while the catalog was down). To replace or remove them it asks for a release first.
+When the catalog does not answer, Berth may use cached inventory paths only if they cover every role the load needs. The load then has the revisions from that same inventory, not from a later one.
+
+### Which draft
+
+When an engine profile has `drafting` on, Berth uses the draft the profile names, else the only listed draft that works with the chosen engine. Berth records that choice when the workload or model default is saved, so a draft matched later changes nothing. With none, or with several and no name, the load fails with that reason. Berth never falls back to a plain load: serving with drafting off requires a request for a profile with drafting off.
 
 ## State (the catalog asks Berth)
 
@@ -68,20 +80,44 @@ The catalog must not remove or replace the files of a model while Berth's state 
   "host": "ai-01.example.lan",
   "memory": { "budget_bytes": 1, "used_bytes": 1 },
   "engines": [ { "name": "omlx", "kind": "multi-model", "reachable": true } ],
+  "workloads": [
+    { "name": "coding-default", "alias": "coder-large", "draft": "coder-draft", "engine": "llama-server" },
+    { "name": "chat-default", "alias": "chat-small", "draft": null, "engine": "omlx" }
+  ],
   "loaded": [
-    { "name": "coding-default", "alias": "coder-large", "engine": "llama-server",
-      "in_flight": 1, "queued": 0, "last_request_at": "2026-12-19T10:00:00Z", "resident": false }
+    { "name": "coding-default", "alias": "coder-large", "revision": "coder-large@3f2a9c1", "engine": "llama-server",
+      "dependencies": [ { "alias": "coder-draft", "revision": "coder-draft@b81e04d", "role": "draft" } ],
+      "in_flight": 1, "queued": 0, "last_request_at": "2026-12-21T10:00:00Z", "resident": false }
+  ],
+  "loading": [
+    { "name": "chat-default", "alias": "chat-small", "revision": "chat-small@90d7e55", "engine": "omlx",
+      "dependencies": [],
+      "in_flight": 0, "queued": 1, "last_request_at": "2026-12-21T10:00:05Z", "resident": false }
   ],
   "rejected": [ { "name": "example", "reason": "unknown setting" } ]
 }
 ```
 
+`workloads` lists every workload Berth holds, loaded or not, with the artifact it points to and the draft it would be served with. A workload whose draft cannot be chosen is still listed, with `draft` set to `null` and the reason under `rejected`.
+
+`loading` lists each load from the moment Berth has its file paths, from prepare or the cached inventory, and before it evicts anything or the engine opens a file. It moves to `loaded` when it can answer, and is dropped if the load fails. Both lists have the same shape. A model whose files are still being prepared is in neither. Each load's `dependencies` are the ones actually selected: a load with drafting off omits the draft. `revision`, on the load and on each dependency, names the files the engine was given. It does not change when the alias moves.
+
+`workloads`, `loaded` and `loading` are always present, empty when there is nothing to report, and so are each load's `revision` and `dependencies`, and each dependency's `revision`. The catalog treats a state without them as unreadable.
+
+### Protecting files in use
+
+The catalog's in-use guard covers every artifact in `workloads`, `loaded` and `loading`, with the drafts named there and the artifact's own dependencies. The catalog has no other record of workloads, so:
+
+- While Berth cannot be read, the catalog keeps its last report.
+- Before it removes or replaces a serving-tier file, the catalog reads state again. Before it removes an artifact altogether, it needs a report that is not stale. **Without a current answer it does not go ahead.**
+- A workload protects its alias's current artifact. An older revision is protected only while state lists that `revision` as loaded or loading, so a workload does not hold back updates of its model.
+- A load keeps its revision until it is unloaded, and answers requests until then. The next load gets the alias's current revision. An update that needs the older files gone waits for the unload, or asks for a release.
+- A `revision` the catalog does not know protects every revision of that alias.
+- An artifact a workload points to cannot be removed. The user points the workload elsewhere in Berth first.
+- A workload saved after that check finds its files gone at its next load. Prepare then brings them back or refuses with a reason.
+
 ## Release (the catalog asks Berth)
 
 `POST /v1/release` with `{ "alias": "coder-large" }`
 
-Unloads every load of that artifact, including loads that use it as a dependency. `200` when all are unloaded or none was loaded. `409` with a reason while a request is in flight or when the model is resident; the catalog shows its action as waiting and asks again.
-
-## Static inventory
-
-With no catalog, Berth reads the inventory document above from a file. Every model in it must have `files` and already be on the host; there is no prepare, state reader or release.
+Unloads every load of that alias, whatever its revision, including loads that use it as a dependency. `200` when all are unloaded or none was loaded or loading. `409` with a reason while one is loading, while a request is in flight or when the model is resident; the catalog shows its action as waiting and asks again. Release does not change a workload.

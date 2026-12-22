@@ -2,7 +2,7 @@
 # A sketch of the design in docs/design.md: nothing reads this file yet.
 
 listen: 192.0.2.20:8080          # the one address clients and the LLM gateway use
-hooks_listen: 127.0.0.1:8767     # where the catalog reads state and asks for a release
+hooks_listen: 127.0.0.1:8767     # where the catalog reads state and asks for a release; catalog source only
 
 keys:
   inference_file: /usr/local/etc/berth/inference.keys   # one key per line
@@ -13,12 +13,23 @@ hold_s: 120                      # how long a request waits before 503 with Retr
 memory:
   budget_gb: 110                 # what loaded models may use together, engine pools included
 
-catalog:
+data_dir: /usr/local/var/berth   # workloads, model defaults, registered models: back this up
+
+ui: true                         # the web UI on the client address; needs the admin key
+
+models:
+  source: local                  # local: models registered in Berth. catalog: from the catalog below
+  folders:                       # local only: Berth lists names and sizes here and nowhere else
+    - /opt/models
+  default_engine:                # when neither the workload nor the model names an engine
+    gguf: llama-server
+    mlx: omlx
+
+catalog:                         # used only with source: catalog
   url: http://127.0.0.1:8766     # the catalog's agent on this host
   token_file: /usr/local/etc/berth/catalog.token   # the one token both directions use
   inventory_poll_s: 30
   inventory_cache: /usr/local/var/berth/inventory.json
-  # static_inventory: /usr/local/etc/berth/inventory.json   # in place of a catalog
 
 engines:
   omlx:
@@ -28,7 +39,7 @@ engines:
     formats: [mlx]
     memory_pool_gb: 60           # part of the budget, reserved for this engine
     overhead_factor: 1.15
-    settings: [idle_unload_s, resident]
+    settings: [drafting, idle_unload_s, resident]
 
   llama-server:
     kind: one-model              # Berth starts one instance per loaded model
@@ -38,6 +49,6 @@ engines:
     ports: 9100-9119
     formats: [gguf]
     overhead_factor: 1.2
-    settings: [context_length, parallel, draft, gpu_layers, idle_unload_s, resident]
+    settings: [context_length, parallel, drafting, gpu_layers, idle_unload_s, resident]
     start_timeout_s: 300         # may exceed hold_s: the client gets 503 and the load carries on
-    # How optional settings (draft, gpu_layers) become arguments is settled in build step 1.
+    # How optional settings (drafting, gpu_layers) become arguments is settled in build step 1.
