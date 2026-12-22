@@ -6,7 +6,7 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Nothing is served yet.** `berth check` validates the configuration; the rest of step 1 is next. The repository also holds the design, a draft contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
+**Nothing is served yet.** `berth check` validates the configuration, and the parts that forward requests, schedule loads and run `llama-server` are built; connecting them to HTTP is next. The repository also holds the design, a draft contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|

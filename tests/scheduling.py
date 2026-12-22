@@ -1,0 +1,209 @@
+"""What the tests of loads share: a host config, names, a clock that jumps, and a fake engine."""
+
+import asyncio
+import selectors
+from collections.abc import Callable, Coroutine
+from functools import wraps
+from pathlib import Path
+from typing import Any
+
+from berth.host_config import HostConfig
+from berth.instance import EngineError
+from berth.memory import load_size
+from berth.profile import EffectiveProfile
+from berth.resolve import DraftFile, Resolved
+
+GB = 1_000_000_000
+MODELS = Path.cwd() / "models"
+"""Never opened. The host config only takes absolute paths."""
+
+
+def host(budget_gb: float = 10, pool_gb: float | None = None, **changes: Any) -> HostConfig:
+    engines: dict[str, Any] = {
+        "llama": {
+            "type": "llama-server",
+            "command": "llama-server --port {port} --model {model} --alias {alias} --fit off "
+            "--ctx-size {total_context} --parallel {parallel}",
+            "ports": "9100-9119",
+            "formats": ["gguf"],
+            "overhead_factor": 1,
+            "settings": [],
+            "context_length": {"default": 4096, "max": 32768},
+        }
+    }
+    if pool_gb is not None:
+        engines["omlx"] = {
+            "type": "omlx",
+            "endpoint": "http://127.0.0.1:8001",
+            "formats": ["mlx"],
+            "memory_pool_gb": pool_gb,
+            "overhead_factor": 1,
+            "settings": [],
+        }
+    return HostConfig.model_validate(
+        {
+            "listen": "127.0.0.1:8080",
+            "keys": {"inference_file": str(MODELS / "a"), "admin_file": str(MODELS / "b")},
+            "memory": {"budget_gb": budget_gb},
+            "data_dir": str(MODELS),
+            "models": {"folders": [str(MODELS)]},
+            "engines": engines,
+        }
+        | changes
+    )
+
+
+def model(
+    name: str,
+    gb: float = 6,
+    *,
+    alias: str | None = None,
+    engine: str = "llama",
+    revision: str | None = None,
+    draft: str | None = None,
+    **settings: Any,
+) -> Resolved:
+    """What `name` gets, with files of `gb` GB and no overhead."""
+    alias = alias or name
+    profile = EffectiveProfile(
+        **{
+            "task": "chat",
+            "context_length": 4096,
+            "parallel": 1,
+            "drafting": draft is not None,
+            "draft": draft,
+            "gpu_layers": None,
+            "idle_unload_s": 900,
+            "resident": False,
+            "memory_gb": None,
+        }
+        | settings
+    )
+    folder = MODELS / (revision or "")
+    revisions = {} if revision is None else {"model": f"{alias}@{revision}"}
+    if revision is not None and draft is not None:
+        revisions["draft"] = f"{draft}@{revision}"
+    return Resolved(
+        name=name,
+        alias=alias,
+        engine=engine,
+        profile=profile,
+        model=folder / f"{alias}.gguf",
+        projector=None,
+        draft=None if draft is None else DraftFile(draft, folder / f"{draft}.gguf"),
+        size=load_size(round(gb * GB), 1, profile.memory_gb),
+        revisions=revisions,
+    )
+
+
+def named(*models: Resolved) -> dict[str, Resolved]:
+    return {resolved.name: resolved for resolved in models}
+
+
+class _JumpingSelector(selectors.DefaultSelector):
+    """Instead of waiting until a timer is due, moves the clock there."""
+
+    now = 0.0
+
+    def select(self, timeout: float | None = None) -> list[Any]:
+        ready = super().select(0)
+        if not ready:
+            if timeout is None:
+                raise AssertionError("everything waits and no timer is set")
+            self.now += timeout
+        return ready
+
+
+def _jumping_loop() -> asyncio.AbstractEventLoop:
+    selector = _JumpingSelector()
+    loop = asyncio.SelectorEventLoop(selector)
+    loop.time = lambda: selector.now  # type: ignore[method-assign]
+    return loop
+
+
+def on_fake_clock(test: Callable[..., Coroutine[Any, Any, None]]) -> Callable[..., None]:
+    """Run an async test on a clock that jumps to the next timer, so that nothing takes time."""
+
+    @wraps(test)
+    def run(*args: Any, **kwargs: Any) -> None:
+        with asyncio.Runner(loop_factory=_jumping_loop) as runner:
+            runner.run(test(*args, **kwargs))
+
+    return run
+
+
+class FakeInstance:
+    """An engine instance without a process. Tests set how it behaves."""
+
+    def __init__(self, launcher: "FakeLauncher", load: Resolved, number: int) -> None:
+        self._launcher = launcher
+        self.load = load
+        self.url = f"http://127.0.0.1:{9100 + number}"
+        self.state = "new"
+        self.working_on = 0
+        self.asked = 0
+        self._gone: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
+
+    async def start(self) -> None:
+        self.state = "starting"
+        self._launcher.measure()
+        try:
+            await asyncio.sleep(self._launcher.start_s)
+        except asyncio.CancelledError:
+            self.state = "gone"
+            raise
+        if self._launcher.start_error is not None:
+            self.state = "gone"
+            raise self._launcher.start_error
+        self.state = "ready"
+
+    def finish_one(self) -> None:
+        assert self.state == "ready", "stopped while it was working on a request"
+        self.working_on -= 1
+
+    async def stop(self) -> None:
+        if self.state != "gone":
+            if self._launcher.stop_errors:
+                raise self._launcher.stop_errors.pop()
+            self.state = "stopping"
+            await asyncio.sleep(self._launcher.stop_s)
+            self.state = "gone"
+        if not self._gone.done():
+            self._gone.set_result(None)
+
+    async def wait_exited(self) -> str | None:
+        return await asyncio.shield(self._gone)
+
+    async def running_requests(self) -> int:
+        self.asked += 1
+        if self.working_on < 0:
+            raise EngineError("the engine does not answer")
+        return self.working_on
+
+    def die(self, reason: str) -> None:
+        self.state = "gone"
+        self._gone.set_result(reason)
+
+
+class FakeLauncher:
+    def __init__(self, start_s: float = 5, stop_s: float = 1, budget_gb: float = 10) -> None:
+        self.start_s = start_s
+        self.stop_s = stop_s
+        self.start_error: Exception | None = None
+        self.stop_errors: list[Exception] = []
+        self.budget = budget_gb * GB
+        self.most_used = 0
+        self.instances: list[FakeInstance] = []
+
+    def new_instance(self, load: Resolved) -> FakeInstance:
+        instance = FakeInstance(self, load, len(self.instances))
+        self.instances.append(instance)
+        return instance
+
+    def measure(self) -> None:
+        """What the processes that exist take, whatever Berth believes."""
+        used = sum(i.load.size.size for i in self.instances if i.state not in ("new", "gone"))
+        self.most_used = max(self.most_used, used)
+
+    def alive(self) -> list[str]:
+        return [i.load.name for i in self.instances if i.state not in ("new", "gone")]

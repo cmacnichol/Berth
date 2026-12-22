@@ -4,7 +4,7 @@ Berth is a front door for the inference engines on one host: it receives a model
 
 ## Start here
 
-`berth check` validates the configuration and `src/berth/forward.py` can forward a request to an engine and `src/berth/launcher.py` can run a `llama-server`, but nothing is served yet. Read in this order:
+`berth check` validates the configuration, `src/berth/forward.py` forwards a request to an engine, `src/berth/load_runner.py` schedules loads and `src/berth/launcher.py` runs `llama-server`. Nothing connects them to HTTP yet, so nothing is served. Read in this order:
 
 1. [docs/plan.md](docs/plan.md): build order, what is unverified, open questions. **Build step 1 is in progress.**
 2. [docs/design.md](docs/design.md): every decision and why, with the options not chosen.

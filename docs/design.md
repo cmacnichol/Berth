@@ -1,6 +1,6 @@
 # Design
 
-Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Only the checking of the configuration, the transport (see "Transport") and the launcher (see "Engine instances") are built, and nothing connects them yet; [plan.md](plan.md) holds the build order.
+Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Only the checking of the configuration, the transport (see "Transport"), the scheduling of loads (see "How loads are scheduled") and the launcher (see "Engine instances") are built, and nothing connects them to HTTP yet (issue 6); [plan.md](plan.md) holds the build order.
 
 ## Why Berth exists
 
@@ -86,7 +86,7 @@ flowchart TD
 | Who answers the hooks | The catalog's agent on the same host, over loopback | No network dependency for a local decision; nothing new connects in to the catalog service |
 | Memory | A declared budget. A load's size = the file bytes of the artifact and its dependencies, from the inventory, × the engine's overhead factor. The factor stands in for context memory until it is measured. An engine profile may state `memory_gb` instead, which replaces the estimate for the whole load, draft included, with no overhead factor. A value below the size of the files is refused. The management API and UI show whether a size is stated or estimated. `llama-server` is started with `--fit off`: by default it changes unset options to fit the memory it finds, which would hide a wrong budget. A multi-model engine gets a fixed pool: it is part of the budget, reserved whether or not it is full, and that engine's models are evicted only against each other. Measured memory may replace the estimate later | Simple, predictable, and the catalog already knows the sizes |
 | Eviction | Least recently used idle model first. Never a resident model. Never a model with a request in flight: the new request waits inside the hold | An answer in progress is never cut off |
-| Waiting for a busy model | When a request has waited 30 s for room that only busy models can give, Berth **drains** one that would make room, least recently used first: new requests for it queue, the running ones finish, it is unloaded and the waiting model loads. A model that has just loaded first answers every request that was queued when it became ready; only then can it be drained. A resident model is never drained for room. The 30 s is set in the host config | Otherwise steady traffic to one model would keep another out for good, or two busy models would swap without answering much |
+| Waiting for a busy model | When a request has waited 30 s for room that only busy models can give, Berth **drains** one that would make room, least recently used first: new requests for it queue, the running ones finish, it is unloaded and the waiting model loads. A model that has just loaded first answers every request that was queued when it became ready: it cannot be drained before the last of them is forwarded. A resident model is never drained for room. The 30 s is set in the host config | Otherwise steady traffic to one model would keep another out for good, or two busy models would swap without answering much |
 | Resident | Loaded when Berth starts and when the mark is set, without waiting for a request. The mark is refused when the resident models together would not fit the budget or their pool. If the load at start fails, the reason is shown and the next request tries again; while the catalog is still copying the files, Berth waits for them. What the resident models take is not available to others, so the UI lists the workloads a new mark would make unavailable and asks before saving it. Unloading by hand is allowed and lasts until the next request or a restart. When the alias has moved to a newer revision, the UI says so and offers **Reload**; Berth never reloads by itself | The point of the mark is that the first request does not wait |
 | Unload and Reload by hand | A busy model, resident or not, is drained: running answers finish, new requests queue, then it is unloaded, or loaded again on the alias's current revision. The UI shows how many requests it waits for and offers Cancel. After an unload, queued requests load the model again | The user asked for it, and an answer in progress is still never cut off. The catalog's release is refused instead, because the catalog can ask again |
 | Idle unload | Per engine profile, default 15 minutes; resident means never | Unloading from memory is Berth's decision; removing files from the serving tier is the catalog's, on a longer clock |
@@ -156,6 +156,23 @@ What the code relies on, because aiohttp's defaults differ:
 - **`Authorization` is not forwarded**: it holds Berth's inference key.
 
 `uv run pytest` checks this against the fake engine, except the total timeout, redirects and connection reuse. `tests/test_real_llama_server.py` repeats the main ones with a real engine when `BERTH_TEST_LLAMA_SERVER` and `BERTH_TEST_CHAT_MODEL` are set to the program and a GGUF chat model.
+
+## How loads are scheduled
+
+Built on 2026-12-22 (issue 4). `src/berth/loads.py` makes every decision and is pure: it is told what happened and the time, and answers what to start, stop, forward and refuse. `src/berth/load_runner.py` carries that out in tasks of its own. The rules are in the table under "Decisions"; these are the choices made where the table left room:
+
+- **Which load it is** depends on aliases, never on paths or revisions. That is what lets a load go on answering after its alias has moved.
+- **Order**: the load that has waited longest for room goes first, a resident one before all others. A later, smaller load may pass one that only waits for a busy model. Once something is evicted or drained for a load, or it has waited `drain_after_s`, that room is kept for it.
+- **Nothing is unloaded in vain**: idle loads are evicted only when that makes enough room, and one whose room is not needed is left. When draining is needed too, the idle ones are kept until the drain is done. A drain is taken back when nobody waits for the room any more.
+- **Which busy load to drain**: the least recently used one that is enough alone, else several.
+- **The 30 s** start when a request has no load that will answer it, so for the requests of a model that is being drained they start with the drain. A resident model that loads without a request waits and drains in the same way.
+- **The requests queued when a model became ready** must all have been forwarded before it can be drained. It may drain while it answers the last of them.
+- **Memory is counted** from the start of an engine instance until its process is gone. A load that replaces another of the same names starts only after that. If stopping fails, it is tried again and the memory stays counted.
+- **A changed `memory_gb`** counts at once for a load in memory. A new estimate does not, when it comes from other files than the load was given.
+- **Unload and reload** are refused while the model is waiting or loading. A reload loads the model again also when no request waits.
+- **A dropped request**: the engine gives a number, not which requests. Berth asks every second, and counts only requests forwarded at least a second earlier as having arrived. A dropped request is over when the number is too low for every dropped one to be running. An answer Berth is still passing on is no proof that the engine still works on it, because its client may read slowly. Until then the dropped request counts as in flight, and queued requests are forwarded only when the number shows that the engine has a place free. When the engine does not answer, the place stays taken. Until a streamed answer has begun, a request counts as not streamed.
+
+A multi-model engine that cannot hold one model twice is not handled yet; that belongs to step 3.
 
 ## What `llama-server` does
 

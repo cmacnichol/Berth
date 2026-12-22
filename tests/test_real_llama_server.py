@@ -1,4 +1,6 @@
-"""The transport and the launcher against a real `llama-server`. Skipped unless both are set:
+"""The transport, the launcher and the scheduler against a real `llama-server`.
+
+Skipped unless both are set:
 
 BERTH_TEST_LLAMA_SERVER   the path of the `llama-server` program
 BERTH_TEST_CHAT_MODEL     the path of a GGUF chat model; a small one is enough
@@ -26,6 +28,7 @@ from berth.forward import is_ready, new_engine_session
 from berth.instance import EngineError
 from berth.launcher import LlamaServerLauncher
 from berth.llama_server import build_command, check_command, split_command
+from berth.load_runner import LoadRunner
 from berth.processes import FILE_NAME, Started
 from berth.profile import ALL_SETTINGS, EngineProfile, Layer, resolve_profile
 
@@ -209,4 +212,34 @@ async def test_the_launcher(files: Files, caplog: pytest.LogCaptureFixture) -> N
         [running] = on_file(files)
         await instance.stop()
         assert await instance.wait_exited() is None
+        assert not running.running()
+
+        # The scheduler starts it for a request, and stops it at the end.
+        async with LoadRunner(checked.config, checked.names, checked.rejected, launcher) as runner:
+            async with (
+                runner.place("coding") as place,
+                serving(place.url, place.alias) as port,
+                post(port, CHAT, chat(max_tokens=5)) as answer,
+            ):
+                assert (await read_head(answer))[0] == "HTTP/1.1 200 OK"
+            [running] = on_file(files)
+
+            # A client that leaves keeps its place until the engine is done.
+            async def client() -> None:
+                async with (
+                    runner.place("coding") as place,
+                    serving(place.url) as port,
+                    post(port, CHAT, chat(max_tokens=60, ignore_eos=True)) as answer,
+                ):
+                    await read_head(answer)
+
+            leaving = asyncio.create_task(client())
+            await wait_busy(place.url, session, 1)
+            leaving.cancel()
+            await asyncio.wait({leaving})
+            assert [load.in_flight for load in runner.state().loads] == [1]
+            async with asyncio.timeout(60):
+                while runner.state().loads[0].in_flight:
+                    await asyncio.sleep(0.05)
+            await wait_busy(place.url, session, 0)
         assert not running.running()

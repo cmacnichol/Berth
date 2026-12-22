@@ -20,10 +20,13 @@ from conftest import Files
 from serving import run_async
 
 from berth import launcher as launcher_module
+from berth import load_runner as load_runner_module
+from berth import loads as loads_module
 from berth import processes as processes_module
 from berth.forward import new_engine_session
 from berth.instance import EngineError, EngineInstance, Launcher
 from berth.launcher import LlamaServerLauncher
+from berth.load_runner import LoadRunner
 from berth.problems import ConfigError
 from berth.processes import FILE_NAME, Started, own_group
 
@@ -89,6 +92,14 @@ class Host:
             if str(self.files.root) in line and "crashing_berth" not in line:
                 found.append(process)
         return found
+
+    def engines(self) -> list[str]:
+        """The alias of each engine instance. On Windows, the Python of a virtual environment runs
+        as two processes with the same command line, so only the first of them counts."""
+        found = self.running()
+        own = {process.pid for process in found}
+        lines = [process.cmdline() for process in found if process.ppid() not in own]
+        return [line[line.index("--alias") + 1] for line in lines]
 
 
 @pytest.fixture
@@ -433,3 +444,71 @@ async def test_a_data_folder_that_cannot_be_written(
         with pytest.raises(EngineError, match="data folder cannot be written"):
             await host.new(launcher).start()
         assert host.running() == []
+
+
+@run_async
+async def test_loads_on_real_processes(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scheduler with this launcher; tests/test_load_runner.py has every rule with a fake."""
+    monkeypatch.setattr(load_runner_module, "ASK_EVERY_S", 0.1)
+    monkeypatch.setattr(loads_module, "SETTLE_S", 0.1)
+    host.use(ports=2)
+    store = host.files.store
+    store["models"]["other"] = {"format": "gguf", "files": {"model": host.files.path("draft.gguf")}}
+    # 6 MB are left beside the pool, so there is room for one of them.
+    size = {"profile": {"memory_gb": 0.004}}
+    store["model_defaults"] = {"coder": size, "other": size}
+    checked = host.files.check()
+    assert not checked.problems
+
+    async with (
+        new_engine_session() as session,
+        LlamaServerLauncher(checked.config, session) as launcher,
+        LoadRunner(checked.config, checked.names, checked.rejected, launcher) as runner,
+    ):
+
+        async def request(name: str, path: str) -> str:
+            async with runner.place(name) as place, session.get(place.url + path) as answer:
+                assert answer.status == 200
+                await answer.read()
+                return place.url
+
+        # Two names of one load share its process.
+        first, second = await asyncio.gather(request("coder", "/seen"), request("coding", "/seen"))
+        assert first == second
+        assert host.engines() == ["coder"]
+
+        # A model that does not fit beside it takes its place.
+        await request("other", "/seen")
+        assert host.engines() == ["other"]
+
+        # An engine that ends is started again by the next request, not before.
+        await request("other", "/exit?7")
+        async with asyncio.timeout(5):
+            while runner.state().loads:
+                await asyncio.sleep(0.02)
+        assert runner.state().failed == {"other": "the engine ended with exit code 7"}
+        assert host.engines() == []
+        await request("other", "/seen")
+        assert runner.state().failed == {}
+
+        # A dropped request keeps its model loaded until the engine is done with it.
+        working: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+
+        async def long_request() -> None:
+            async with runner.place("other") as place:
+                async with session.get(place.url + "/busy?1"):
+                    working.set_result(place.url)
+                await asyncio.sleep(60)
+
+        client = asyncio.create_task(long_request())
+        url = await working
+        client.cancel()
+        waiting = asyncio.create_task(request("coder", "/seen"))
+        await asyncio.sleep(0.5)
+        assert host.engines() == ["other"]
+        assert [load.in_flight for load in runner.state().loads if load.alias == "other"] == [1]
+        async with session.get(url + "/busy?0"):
+            pass
+        await waiting
+        assert host.engines() == ["coder"]
+    assert host.running() == []

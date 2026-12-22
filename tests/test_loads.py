@@ -1,0 +1,838 @@
+"""The decisions alone: no tasks, no engine, and the time is a number."""
+
+from datetime import UTC, datetime
+from itertools import count
+from typing import Any
+
+import pytest
+from conftest import Files
+from scheduling import GB, host, model, named
+
+from berth.host_config import HostConfig
+from berth.loads import (
+    Forward,
+    HoldExpired,
+    Load,
+    LoadFailed,
+    Loads,
+    NotPossible,
+    Phase,
+    Refuse,
+    Rejected,
+    Request,
+    Start,
+    Stop,
+    UnknownName,
+)
+from berth.resolve import Resolved
+
+NOON = datetime(2026, 12, 22, 12, tzinfo=UTC)
+
+
+class Host:
+    """Loads with a clock. Instances start and stop when the test says so."""
+
+    def __init__(
+        self,
+        *models: Resolved,
+        config: HostConfig | None = None,
+        rejected: dict[str, list[str]] | None = None,
+    ) -> None:
+        ids = count(1)
+        self.loads = Loads(config or host(), new_id=lambda: str(next(ids)))
+        self.now = 0.0
+        self.log: list[str] = []
+        """What was decided: `start a`, `stop a`, by the alias of the load."""
+        self.starting: list[Load] = []
+        self.stopping: list[Load] = []
+        self.placed: list[Request] = []
+        self.refused: dict[Request, Exception] = {}
+        self.rename(*models, rejected=rejected)
+
+    def rename(self, *models: Resolved, rejected: dict[str, list[str]] | None = None) -> None:
+        self.loads.set_names(named(*models), rejected or {}, self.now)
+        self.decide()
+
+    def decide(self) -> None:
+        for action in self.loads.decide(self.now):
+            match action:
+                case Start(load):
+                    self.log.append(f"start {load.given.alias}")
+                    self.starting.append(load)
+                case Stop(load):
+                    self.log.append(f"stop {load.given.alias}")
+                    self.stopping.append(load)
+                case Forward(request, load):
+                    assert request.load is load
+                    self.placed.append(request)
+                case Refuse(request, error):
+                    self.refused[request] = error
+        for room in self.loads.state().rooms:
+            assert room.used <= room.capacity
+
+    def wait(self, seconds: float) -> None:
+        """Let time pass, deciding whenever something is due."""
+        end = self.now + seconds
+        while (at := self.loads.next_time()) is not None and at <= end:
+            self.now = max(self.now, at)
+            self.decide()
+        self.now = end
+        self.decide()
+
+    def ask(self, name: str) -> Request:
+        request = self.loads.arrive(name, self.now, NOON)
+        self.decide()
+        return request
+
+    def finish(self, *requests: Request, dropped: bool = False) -> None:
+        for request in requests:
+            self.loads.leave(request, self.now, engine_may_work_on=dropped)
+            self.decide()
+
+    def settle(self) -> None:
+        """Every start and stop asked for succeeds at once."""
+        while self.starting or self.stopping:
+            if self.stopping:
+                self.loads.stopped(self.stopping.pop(0))
+            else:
+                self.loads.ready(self.starting.pop(0), self.now)
+            self.decide()
+
+    def serve(self, name: str) -> None:
+        """One request from start to end, a second long, so that last use differs."""
+        request = self.ask(name)
+        self.settle()
+        assert request in self.placed
+        self.now += 1
+        self.finish(request)
+
+    def phases(self) -> dict[str, str]:
+        return {load.alias: load.phase for load in self.loads.state().loads}
+
+    def load(self, alias: str) -> Any:
+        [load] = [load for load in self.loads.state().loads if load.alias == alias]
+        return load
+
+
+# --- Shared and distinct loads ---
+
+
+def test_names_that_agree_share_one_load_and_one_start() -> None:
+    berth = Host(model("a"), model("work", alias="a", idle_unload_s=60, memory_gb=7))
+    first, second = berth.ask("a"), berth.ask("work")
+    assert berth.log == ["start a"]
+    berth.settle()
+    assert berth.placed == [first]
+    berth.finish(first)
+    assert berth.placed == [first, second]
+    load = berth.load("a")
+    assert load.names == ["a", "work"]
+    assert (load.size, load.size_stated) == (7 * GB, True)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"context_length": 8192},
+        {"parallel": 2},
+        {"gpu_layers": 10},
+        {"task": "embeddings"},
+        {"draft": "d"},
+    ],
+)
+def test_another_load_setting_is_another_load_with_its_own_memory(setting: dict[str, Any]) -> None:
+    berth = Host(model("a", 4), model("work", 4, alias="a", **setting))
+    berth.ask("a")
+    berth.ask("work")
+    assert berth.log == ["start a", "start a"]
+    assert berth.loads.state().rooms[0].used == 8 * GB
+
+
+def test_a_shared_load_keeps_the_longest_idle_time() -> None:
+    berth = Host(model("a", idle_unload_s=60), model("work", alias="a", idle_unload_s=300))
+    berth.serve("a")
+    berth.wait(299)
+    assert berth.log == ["start a"]
+    berth.wait(1)
+    assert berth.log == ["start a", "stop a"]
+
+
+def test_a_shared_load_is_resident_when_one_name_is() -> None:
+    berth = Host(model("a", idle_unload_s=60), model("work", alias="a", resident=True))
+    berth.settle()
+    berth.wait(10_000)
+    assert berth.log == ["start a"]
+
+
+def test_a_changed_workload_affects_new_requests_only() -> None:
+    berth = Host(model("work", 4, alias="a"), model("b", 4))
+    running, queued = berth.ask("work"), berth.ask("work")
+    berth.settle()
+    berth.rename(model("work", 4, alias="b"), model("b", 4))
+    assert berth.load("a").names == []
+    new = berth.ask("work")
+    berth.settle()
+    berth.finish(running)
+    assert [request.load.given.alias for request in berth.placed] == ["a", "b", "a"]
+    assert berth.placed == [running, new, queued]
+    berth.finish(queued)
+    berth.wait(900)
+    berth.settle()
+    assert "a" not in berth.phases()
+
+
+def test_a_request_queued_before_its_workload_changed_still_gets_its_load() -> None:
+    berth = Host(model("work", alias="a"), model("b"))
+    busy = berth.ask("b")
+    berth.settle()
+    queued = berth.ask("work")
+    berth.rename(model("work", alias="b"), model("b"))
+    berth.finish(busy)
+    berth.settle()
+    assert queued.load is not None
+    assert queued.load.given.alias == "a"
+
+
+# --- Revisions ---
+
+
+def test_an_alias_that_moves_keeps_its_load_until_that_is_unloaded() -> None:
+    berth = Host(model("a", 3, revision="r1", draft="d"))
+    berth.serve("a")
+    berth.rename(model("a", 5, revision="r2", draft="d"))
+    berth.serve("a")
+    assert berth.log == ["start a"]
+    load = berth.load("a")
+    assert load.revisions == {"model": "a@r1", "draft": "d@r1"}
+    assert load.size == 3 * GB
+
+    berth.loads.unload(load.id)
+    berth.decide()
+    berth.serve("a")
+    moved = berth.load("a")
+    assert moved.revisions == {"model": "a@r2", "draft": "d@r2"}
+    assert moved.size == 5 * GB
+    assert moved.id != load.id
+
+
+def test_registered_models_have_no_revision() -> None:
+    berth = Host(model("a"))
+    berth.serve("a")
+    assert berth.load("a").revisions == {}
+
+
+# --- Admission ---
+
+
+def test_loads_that_start_together_do_not_overspend() -> None:
+    berth = Host(model("a", 4), model("b", 4), model("c", 4))
+    for name in "abc":
+        berth.ask(name)
+    assert berth.log == ["start a", "start b"]
+    assert berth.phases() == {"a": "loading", "b": "loading", "c": "waiting"}
+
+
+def test_memory_stays_reserved_until_the_instance_is_gone() -> None:
+    berth = Host(model("a"), model("b"))
+    berth.serve("a")
+    berth.ask("b")
+    assert berth.log == ["start a", "stop a"]
+    assert berth.phases() == {"a": "unloading", "b": "waiting"}
+    berth.settle()
+    assert berth.log[2:] == ["start b"]
+
+
+def test_a_later_load_does_not_take_room_that_was_made_for_an_earlier_one() -> None:
+    berth = Host(model("a", 6), model("b", 8), model("c", 3))
+    berth.serve("a")
+    berth.ask("b")  # evicts a
+    berth.ask("c")  # would fit beside a, but not beside b
+    assert berth.log == ["start a", "stop a"]
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start b"]
+
+
+def test_a_small_load_may_pass_one_that_waits_for_a_busy_model() -> None:
+    berth = Host(model("a", 6), model("b", 8), model("c", 3))
+    berth.ask("a")
+    berth.settle()
+    berth.ask("b")
+    berth.ask("c")
+    assert berth.log == ["start a", "start c"]
+
+
+def test_a_load_that_can_never_fit_is_refused_with_the_reason() -> None:
+    berth = Host(model("big", 11), model("a", 6))
+    berth.serve("a")
+    request = berth.ask("big")
+    assert isinstance(berth.refused[request], Rejected)
+    reason = "needs 11 GB and the resident models leave 10 GB of 10 GB"
+    assert str(berth.refused[request]) == reason
+    assert berth.loads.state().rejected == {"big": [reason]}
+    assert berth.log == ["start a"]  # nothing was unloaded for it
+
+
+def test_only_what_the_resident_models_leave_counts() -> None:
+    berth = Host(model("r", 5, resident=True), model("a", 6), model("b", 5))
+    assert isinstance(berth.refused[berth.ask("a")], Rejected)
+    assert berth.ask("b") not in berth.refused
+
+
+def test_a_new_resident_mark_refuses_requests_that_can_no_longer_fit() -> None:
+    berth = Host(model("a", 6), model("b", 6))
+    busy = berth.ask("a")
+    berth.settle()
+    waiting = berth.ask("b")
+    berth.rename(model("a", 6, resident=True), model("b", 6))
+    assert isinstance(berth.refused[waiting], Rejected)
+    assert busy not in berth.refused
+
+
+def test_resident_models_that_do_not_fit_together_change_nothing() -> None:
+    berth = Host(model("a"))
+    with pytest.raises(ValueError, match="resident models need 12 GB"):
+        berth.loads.set_names(
+            named(model("b", resident=True), model("c", resident=True)), {}, berth.now
+        )
+    assert berth.ask("a") not in berth.refused
+
+
+def test_unknown_and_rejected_names() -> None:
+    berth = Host(model("a"), rejected={"broken": ["one reason", "another"]})
+    with pytest.raises(UnknownName):
+        berth.ask("nobody")
+    with pytest.raises(Rejected, match="one reason; another"):
+        berth.ask("broken")
+    assert berth.loads.state().rejected == {"broken": ["one reason", "another"]}
+
+
+def test_an_engine_pool_is_reserved_and_its_models_compete_only_with_each_other() -> None:
+    config = host(budget_gb=10, pool_gb=4)
+    pooled = {"engine": "omlx", "context_length": None}
+    berth = Host(
+        model("a", 6),
+        model("m", 3, **pooled),
+        model("n", 3, **pooled),
+        model("b", 7),
+        config=config,
+    )
+    assert isinstance(berth.refused[berth.ask("b")], Rejected)  # 4 of the 10 GB are the pool's
+    berth.serve("m")
+    berth.serve("a")
+    berth.serve("n")
+    assert berth.log == ["start m", "start a", "stop m", "start n"]
+    assert {room.engine: room.capacity for room in berth.loads.state().rooms} == {
+        None: 6 * GB,
+        "omlx": 4 * GB,
+    }
+
+
+# --- Eviction ---
+
+
+def test_the_least_recently_used_idle_load_is_evicted_first() -> None:
+    berth = Host(model("a", 3), model("b", 3), model("c", 3), model("d", 3))
+    for name in "abca":
+        berth.serve(name)
+    berth.ask("d")
+    assert berth.log[3:] == ["stop b"]
+
+
+def test_a_load_whose_room_does_not_help_is_not_evicted() -> None:
+    berth = Host(model("small", 1), model("large", 8), model("d", 8))
+    berth.serve("small")
+    berth.serve("large")
+    berth.ask("d")
+    assert berth.log[2:] == ["stop large"]
+
+
+def test_busy_and_resident_loads_are_not_evicted() -> None:
+    berth = Host(model("r", 2, resident=True), model("a", 4), model("b", 4), model("c", 4))
+    berth.settle()
+    busy = berth.ask("a")
+    berth.settle()
+    berth.serve("b")
+    berth.ask("c")
+    berth.settle()
+    assert berth.log == ["start r", "start a", "start b", "stop b", "start c"]
+    assert berth.load("a").in_flight == 1
+    berth.finish(busy)
+
+
+def test_nothing_is_evicted_when_it_would_not_be_enough() -> None:
+    berth = Host(model("busy", 5), model("idle", 4), model("c", 6))
+    berth.ask("busy")
+    berth.settle()
+    berth.serve("idle")
+    waiting = berth.ask("c")
+    berth.wait(29)
+    berth.finish(waiting)  # its client gives up
+    berth.wait(100)
+    assert berth.log == ["start busy", "start idle"]
+
+
+def test_an_idle_load_is_unloaded_after_its_own_time() -> None:
+    berth = Host(model("a", 3), model("b", 3, idle_unload_s=60))
+    berth.serve("a")
+    berth.serve("b")
+    berth.wait(60)
+    assert berth.log == ["start a", "start b", "stop b"]
+    berth.wait(838)
+    assert berth.log[3:] == []
+    berth.wait(1)
+    assert berth.log[3:] == ["stop a"]
+
+
+def test_a_long_answer_is_not_idle() -> None:
+    berth = Host(model("a", idle_unload_s=60))
+    request = berth.ask("a")
+    berth.settle()
+    berth.wait(1000)
+    berth.finish(request)
+    berth.wait(59)
+    assert berth.log == ["start a"]
+    berth.wait(1)
+    assert berth.log == ["start a", "stop a"]
+
+
+# --- Draining for room ---
+
+
+def test_a_busy_model_is_drained_after_30_seconds() -> None:
+    berth = Host(model("a"), model("b"))
+    running = berth.ask("a")
+    berth.settle()
+    waiting = berth.ask("b")
+    berth.wait(29)
+    assert berth.load("a").draining is None
+    berth.wait(1)
+    assert berth.load("a").draining == "room"
+    late = berth.ask("a")
+    assert late not in berth.placed  # new requests queue
+    assert berth.log == ["start a"]  # the running one finishes
+    berth.finish(running)
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start b"]
+    assert berth.placed == [running, waiting]
+
+
+def test_two_busy_models_take_turns() -> None:
+    """Steady traffic to both: each new turn starts 30 s after the other began to wait."""
+    berth = Host(model("a"), model("b"))
+    requests = {name: [berth.ask(name) for _ in range(2)] for name in "ab"}
+    berth.settle()
+    turns = []
+    for _ in range(200):
+        berth.wait(1)
+        for name in "ab":
+            for request in list(requests[name]):
+                if request in berth.placed or request in berth.refused:
+                    berth.finish(request)
+                    requests[name].remove(request)
+                    requests[name].append(berth.ask(name))
+        berth.settle()
+        loaded = "".join(berth.phases()[name] == "loaded" and name or "" for name in "ab")
+        if not turns or turns[-1][0] != loaded:
+            turns.append((loaded, berth.now))
+    assert [name for name, _ in turns] == list("abababa")
+    gaps = [later[1] - earlier[1] for earlier, later in zip(turns, turns[1:], strict=False)]
+    assert gaps == [29, 30, 30, 30, 30, 30]  # the first turn is seen only after a second
+    assert not berth.refused
+
+
+def test_a_new_load_first_answers_all_that_queued_for_it() -> None:
+    berth = Host(model("a"), model("b"))
+    busy = berth.ask("a")
+    berth.settle()
+    queued = [berth.ask("b") for _ in range(3)]
+    berth.wait(30)
+    berth.finish(busy)
+    berth.settle()
+    berth.ask("a")
+    berth.wait(35)  # a has waited long enough, b still has the three to answer
+    late = berth.ask("b")
+    seen = []
+    for request in queued:
+        seen.append(berth.load("b").draining)
+        berth.finish(request)
+    assert seen == [None, None, "room"]  # it may drain while it answers the last of them
+    assert set(queued) <= set(berth.placed)
+    assert late not in berth.placed
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start b", "stop b", "start a"]
+
+
+def test_a_drain_is_taken_back_when_nobody_waits_for_it() -> None:
+    berth = Host(model("a"), model("b"))
+    running = berth.ask("a")
+    berth.settle()
+    waiting = berth.ask("b")
+    berth.wait(30)
+    queued = berth.ask("a")
+    berth.finish(waiting)
+    assert berth.load("a").draining is None
+    berth.finish(running)
+    assert queued in berth.placed
+    assert berth.log == ["start a"]
+
+
+def test_a_resident_model_is_never_drained_for_room() -> None:
+    config = host(hold_s=1000)
+    berth = Host(model("r", 4, resident=True), model("a", 4), model("b", 6), config=config)
+    berth.settle()
+    berth.ask("r")
+    berth.ask("a")
+    berth.settle()
+    berth.ask("b")
+    berth.wait(500)
+    assert berth.load("r").draining is None
+    assert berth.load("a").draining == "room"
+
+
+def test_one_model_that_makes_room_is_drained_before_two_that_do() -> None:
+    berth = Host(model("a", 2), model("b", 2), model("c", 6), model("d", 5))
+    for name in "abc":
+        berth.ask(name)
+        berth.settle()
+        berth.now += 1
+    berth.ask("d")
+    berth.wait(30)
+    assert [berth.load(name).draining for name in "abc"] == [None, None, "room"]
+
+
+def test_an_idle_model_is_kept_until_the_drained_one_is_done() -> None:
+    berth = Host(model("idle", 4), model("busy", 6), model("c", 9))
+    berth.serve("idle")
+    running = berth.ask("busy")
+    berth.settle()
+    berth.ask("c")
+    berth.wait(30)
+    assert berth.log == ["start idle", "start busy"]
+    berth.finish(running)
+    berth.settle()
+    assert berth.log[2:] == ["stop busy", "stop idle", "start c"]
+
+
+def test_room_that_is_being_drained_is_kept_for_the_one_that_waited() -> None:
+    berth = Host(model("a", 6), model("b", 8), model("c", 3))
+    running = berth.ask("a")
+    berth.settle()
+    berth.ask("b")
+    berth.wait(30)
+    berth.ask("c")  # fits beside a, but b has a claim now
+    assert berth.log == ["start a"]
+    berth.finish(running)
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start b"]
+
+
+def test_no_model_is_drained_when_that_takes_as_long_as_the_hold() -> None:
+    berth = Host(model("a"), model("b"), config=host(drain_after_s=120, hold_s=120))
+    berth.ask("a")
+    berth.settle()
+    waiting = berth.ask("b")
+    berth.wait(500)
+    assert isinstance(berth.refused[waiting], HoldExpired)
+    assert berth.load("a").draining is None
+
+
+# --- Resident models ---
+
+
+def test_resident_models_load_at_start_without_a_request() -> None:
+    berth = Host(model("r", 3, resident=True), model("s", 3, resident=True), model("a", 3))
+    assert berth.log == ["start r", "start s"]
+    berth.settle()
+    assert berth.phases() == {"r": "loaded", "s": "loaded"}
+
+
+def test_a_new_resident_mark_loads_the_model_and_goes_first() -> None:
+    berth = Host(model("a"), model("b", 4), model("c", 4))
+    busy = berth.ask("a")
+    berth.settle()
+    berth.ask("b")
+    berth.settle()
+    berth.ask("c")
+    berth.rename(model("a"), model("b", 4), model("c", 4), model("r", 6, resident=True))
+    berth.wait(30)
+    berth.finish(busy)
+    berth.settle()
+    assert berth.log == ["start a", "start b", "stop a", "start r"]
+
+
+def test_a_failed_resident_load_is_shown_and_tried_again_on_the_next_request() -> None:
+    berth = Host(model("r", resident=True))
+    berth.loads.failed(berth.starting.pop(), "bad file")
+    berth.decide()
+    berth.wait(1000)
+    assert berth.log == ["start r"]
+    assert berth.loads.state().failed == {"r": "bad file"}
+    berth.serve("r")
+    assert berth.log == ["start r", "start r"]
+    assert berth.loads.state().failed == {}
+
+
+# --- Unload and reload by hand ---
+
+
+@pytest.mark.parametrize("resident", [False, True])
+def test_unloading_a_busy_model_drains_it(resident: bool) -> None:
+    berth = Host(model("a", resident=resident))
+    running = berth.ask("a")
+    berth.settle()
+    queued = berth.ask("a")
+    berth.loads.unload(berth.load("a").id)
+    berth.decide()
+    assert berth.load("a").draining == "unload"
+    assert berth.log == ["start a"]
+    berth.finish(running)
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start a"]  # the queued request loads it again
+    assert berth.placed == [running, queued]
+
+
+def test_an_unloaded_resident_model_stays_away_until_a_request() -> None:
+    berth = Host(model("r", resident=True))
+    berth.settle()
+    berth.loads.unload(berth.load("r").id)
+    berth.decide()
+    berth.settle()
+    berth.wait(1000)
+    assert berth.phases() == {}
+    berth.serve("r")
+    assert berth.log == ["start r", "stop r", "start r"]
+
+
+@pytest.mark.parametrize("resident", [False, True])
+def test_reloading_takes_the_current_revision_without_a_request(resident: bool) -> None:
+    berth = Host(model("a", revision="r1", resident=resident))
+    running = berth.ask("a")
+    berth.settle()
+    berth.rename(model("a", revision="r2", resident=resident))
+    berth.loads.reload(berth.load("a").id)
+    berth.decide()
+    assert berth.load("a").draining == "reload"
+    berth.finish(running)
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start a"]
+    assert berth.load("a").revisions == {"model": "a@r2"}
+
+
+def test_a_reload_waits_until_the_old_instance_is_gone() -> None:
+    berth = Host(model("a", 3))  # there is room for both
+    berth.serve("a")
+    berth.loads.reload(berth.load("a").id)
+    berth.decide()
+    berth.wait(10)
+    assert berth.log == ["start a", "stop a"]
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start a"]
+
+
+def test_a_waiting_unload_can_be_cancelled() -> None:
+    berth = Host(model("a"))
+    running = berth.ask("a")
+    berth.settle()
+    queued = berth.ask("a")
+    load_id = berth.load("a").id
+    berth.loads.unload(load_id)
+    berth.decide()
+    berth.loads.cancel(load_id)
+    berth.decide()
+    berth.finish(running)
+    assert queued in berth.placed
+    assert berth.log == ["start a"]
+    with pytest.raises(NotPossible):
+        berth.loads.cancel(load_id)
+
+
+def test_only_a_loaded_model_can_be_unloaded() -> None:
+    berth = Host(model("a"))
+    with pytest.raises(NotPossible):
+        berth.loads.unload("nothing")
+    berth.ask("a")
+    with pytest.raises(NotPossible, match="not ready"):
+        berth.loads.unload(berth.load("a").id)
+
+
+# --- Queue, hold, failures ---
+
+
+def test_requests_queue_in_order_up_to_the_parallel_limit() -> None:
+    berth = Host(model("a", parallel=2))
+    requests = [berth.ask("a") for _ in range(5)]
+    berth.settle()
+    assert berth.placed == requests[:2]
+    assert (berth.load("a").in_flight, berth.load("a").queued) == (2, 3)
+    berth.finish(requests[1])
+    berth.finish(requests[3])  # its client leaves the queue
+    berth.finish(requests[0])
+    assert berth.placed == [requests[0], requests[1], requests[2], requests[4]]
+
+
+def test_the_hold_covers_a_load_and_the_load_goes_on() -> None:
+    berth = Host(model("a"))
+    request = berth.ask("a")
+    berth.wait(119)
+    assert request not in berth.refused
+    berth.wait(1)
+    assert isinstance(berth.refused[request], HoldExpired)
+    assert "still loading" in str(berth.refused[request])
+    assert berth.phases() == {"a": "loading"}
+    berth.settle()
+    assert berth.ask("a") in berth.placed
+
+
+def test_the_hold_covers_the_queue_and_room() -> None:
+    berth = Host(model("a"), model("b"), config=host(hold_s=20))
+    running = berth.ask("a")
+    berth.settle()
+    queued, short = berth.ask("a"), berth.ask("b")
+    berth.wait(20)
+    assert "loaded" in str(berth.refused[queued])
+    assert "room" in str(berth.refused[short])
+    assert running not in berth.refused  # an answer in progress has no limit
+    assert berth.phases() == {"a": "loaded"}
+
+
+def test_a_failed_start_refuses_those_waiting_and_the_next_request_tries_again() -> None:
+    berth = Host(model("a"))
+    requests = [berth.ask("a"), berth.ask("a")]
+    berth.loads.failed(berth.starting.pop(), "bad file")
+    berth.decide()
+    assert all(isinstance(berth.refused[request], LoadFailed) for request in requests)
+    assert berth.loads.state().rooms[0].used == 0
+    berth.serve("a")
+
+
+def test_an_engine_that_ends_is_forgotten_and_not_restarted() -> None:
+    berth = Host(model("r", resident=True))
+    berth.settle()
+    running, queued = berth.ask("r"), berth.ask("r")
+    [load] = [request.load for request in berth.placed]
+    assert load is not None
+    berth.loads.exited(load, "the engine stopped", berth.now)
+    berth.decide()
+    berth.settle()
+    berth.wait(1000)
+    assert isinstance(berth.refused[queued], LoadFailed)
+    berth.finish(running)
+    assert berth.log == ["start r", "stop r"]
+    berth.serve("r")
+
+
+# --- Dropped requests ---
+
+
+def test_a_dropped_request_keeps_its_place_until_the_engine_is_done() -> None:
+    berth = Host(model("a", idle_unload_s=60), model("b"))
+    dropped = berth.ask("a")
+    berth.settle()
+    queued = berth.ask("a")
+    berth.finish(dropped, dropped=True)
+    berth.ask("b")
+    load = dropped.load
+    assert load is not None
+    berth.wait(10)
+    berth.loads.engine_reports(load, 1, berth.now, berth.now)
+    berth.decide()
+    assert queued not in berth.placed
+    assert berth.load("a").in_flight == 1
+    assert berth.log == ["start a"]  # not evicted for b either
+    berth.loads.engine_reports(load, 0, berth.now, berth.now)
+    berth.decide()
+    assert queued in berth.placed
+
+
+def with_a_dropped_request() -> tuple[Host, Load, Request, Request]:
+    """One place of two is a dropped request's, the other is still being answered."""
+    berth = Host(model("a", parallel=2), model("b"))
+    dropped, answered = berth.ask("a"), berth.ask("a")
+    berth.settle()
+    berth.finish(dropped, dropped=True)
+    berth.wait(10)
+    assert dropped.load is not None
+    return berth, dropped.load, dropped, answered
+
+
+def test_a_dropped_request_stays_in_flight_while_the_engine_may_mean_it() -> None:
+    """The engine may be done with an answer that its slow client is still reading."""
+    berth, load, dropped, answered = with_a_dropped_request()
+    berth.loads.engine_reports(load, 1, berth.now, berth.now)
+    berth.decide()
+    berth.finish(answered)
+    berth.ask("b")
+    assert load.in_flight == [dropped]
+    assert berth.log == ["start a"]  # not evicted
+    berth.loads.engine_reports(load, 0, berth.now, berth.now)
+    berth.decide()
+    assert berth.log == ["start a", "stop a"]
+
+
+def test_a_place_the_engine_has_free_is_used_while_a_dropped_request_is_unclear() -> None:
+    berth, load, _, answered = with_a_dropped_request()
+    queued = [berth.ask("a") for _ in range(3)]
+    berth.loads.engine_reports(load, 2, berth.now, berth.now)
+    berth.decide()
+    assert queued[0] not in berth.placed
+    berth.loads.engine_reports(load, 1, berth.now, berth.now)
+    berth.decide()
+    assert queued[0] in berth.placed
+    # Whether the engine's one was this answer or the dropped request is not known.
+    berth.finish(answered)
+    assert queued[1] not in berth.placed
+    berth.loads.engine_reports(load, 1, berth.now, berth.now)
+    berth.decide()
+    assert queued[1] not in berth.placed  # the one just forwarded may not have arrived yet
+    berth.wait(2)
+    berth.loads.engine_reports(load, 1, berth.now, berth.now)
+    berth.decide()
+    assert queued[1] in berth.placed
+    assert queued[2] not in berth.placed
+
+
+def test_a_request_dropped_before_the_engine_has_it_is_not_freed_early() -> None:
+    berth = Host(model("a"))
+    dropped = berth.ask("a")
+    berth.settle()
+    berth.finish(dropped, dropped=True)
+    load = dropped.load
+    assert load is not None
+    berth.loads.engine_reports(load, 0, berth.now, berth.now)
+    assert dropped in load.in_flight
+
+
+# --- State ---
+
+
+def test_state_tells_waiting_loading_and_loaded_apart() -> None:
+    berth = Host(model("a", 6), model("b", 4), model("c", 5))
+    berth.ask("a")
+    berth.settle()
+    berth.ask("a")
+    berth.ask("b")
+    berth.ask("c")
+    seen = {
+        load.alias: (load.phase, load.in_flight, load.queued) for load in berth.loads.state().loads
+    }
+    assert seen == {
+        "a": (Phase.LOADED, 1, 1),
+        "b": (Phase.LOADING, 0, 1),
+        "c": (Phase.WAITING, 0, 1),
+    }
+    assert berth.load("a").last_request_at == NOON
+    assert berth.loads.state().rooms[0].used == 10 * GB
+
+
+def test_the_checked_files_can_be_scheduled(files: Files) -> None:
+    files.store["workloads"]["broken"] = {"alias": "nothing"}
+    files.store["workloads"]["huge"] = {"alias": "coder", "profile": {"memory_gb": 1}}
+    files.store["models"]["huge-model"] = files.store["models"]["coder"]
+    files.store["workloads"]["huge"]["alias"] = "huge-model"
+    checked = files.check()
+    berth = Host(*checked.names.values(), config=checked.config, rejected=checked.rejected)
+    berth.serve("coding")
+    berth.serve("coder")
+    berth.serve("chat")
+    assert berth.log == ["start coder", "start small"]
+    assert set(berth.loads.state().rejected) == {"broken", "huge", "huge-model"}
