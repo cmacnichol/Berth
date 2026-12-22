@@ -12,6 +12,8 @@ The split: **the catalog says which models exist and where their files are; Bert
 - One shared token, read from a file by each side and sent as `Authorization: Bearer <token>`. It is not one of Berth's inference keys or its admin key.
 - Every hook names a model by its catalog **alias**. An alias names the artifact's current revision; Berth does not choose revisions. The names clients use (workloads) appear only in state.
 - An alias can move to a newer revision while the older one is still loaded. So every artifact in an inventory or prepare answer also carries a **revision**: a string the catalog makes that names that exact artifact and never changes or gets reused. Berth does not interpret it. It keeps the revisions of the files a load uses and reports them in state.
+- **No answer.** Only the statuses listed for a hook, with the body shown there, are answers. For inventory that is `200`. Anything else counts as the catalog not answering: no connection, a timeout, a body Berth cannot read, or any other status. The catalog's agent sends `502` while it cannot reach its own service. A `400`, `401`, `403`, `404` or `415` also counts, but points to a wrong token, setup or version, so Berth logs the status and shows it to the operator. Log neither the token nor the body.
+- **Engine types** have the same names on both sides: `llama-server`, `omlx`, `splash` and `lm-studio`. These are types, not the names Berth's host config gives its engines, which appear in state. Berth ignores a type it does not know.
 
 ## Inventory (Berth asks the catalog)
 
@@ -45,7 +47,7 @@ Polled on a timer and after every prepare. Berth writes the last answer to disk 
 ```
 
 - A model is listed when its artifact has a verified copy the catalog can bring to the serving tier. Retired, removed and superseded artifacts are not listed. The catalog does not filter by engine: it does not know which engines the host has.
-- `engines` is a hint: the engine types the catalog knows the artifact works with. It may be empty. Berth chooses the engine and checks `format` against its host config.
+- `engines` is a hint: the engine types (see "Transport") the catalog expects the artifact to work with. It may be empty, which means unknown. Berth chooses the engine and checks `format` against its host config.
 - `dependencies` lists what the model always needs, such as an `mmproj`, each with `alias`, `revision`, `role` and `bytes`.
 - `drafts` lists every draft the catalog has matched to this exact artifact, with the engine types each works with. It may be empty. Listing a draft does not turn drafting on: the engine profile in Berth does. A draft bundled in the model's own files is listed with the model's own alias and revision.
 - `on_serving_tier` means the model and all its `dependencies` have verified copies on the serving tier. `files` is present when it is true and gives one path per role: `model` is the first shard of a split GGUF or the folder of an MLX model. Each draft has its own `on_serving_tier` and, when that is true, `file`.
@@ -65,7 +67,9 @@ Berth calls it for each load, before anything is evicted, and calls it again whi
 | `202` `{ "state": "preparing", "done_bytes": 1, "total_bytes": 2, "retry_after_s": 5 }` | A copy is running. Berth asks again while the request is inside the hold |
 | `409` `{ "state": "refused", "reason": "..." }` | The catalog cannot make a required file ready. Reasons include an unknown or retired artifact, an approval still pending, insufficient room, or a draft that does not match the model. Berth answers the client with the reason |
 
-When the catalog does not answer, Berth may use cached inventory paths only if they cover every role the load needs. The load then has the revisions from that same inventory, not from a later one.
+A `409` without `"state": "refused"` is no answer, not a refusal.
+
+When the catalog does not answer (see "Transport"), Berth may use cached inventory paths only if they cover every role the load needs. The load then has the revisions from that same inventory, not from a later one.
 
 ### Which draft
 

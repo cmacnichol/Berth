@@ -26,7 +26,7 @@ models:
     mlx: omlx
 
 catalog:                         # used only with source: catalog
-  url: http://127.0.0.1:8766     # the catalog's agent on this host
+  url: http://127.0.0.1:8770     # the catalog's agent on this host (ModelHarbor: ready_listen in agent.yml)
   token_file: /usr/local/etc/berth/catalog.token   # the one token both directions use
   inventory_poll_s: 30
   inventory_cache: /usr/local/var/berth/inventory.json
