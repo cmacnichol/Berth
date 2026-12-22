@@ -174,7 +174,7 @@ Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and e
 | Key files | Read again at most once a second, when a request comes. A file that cannot be read leaves the last keys valid, an empty one lets nobody in | No restart to change a key. Replacing a file must not lock clients out for a moment |
 | Keys in memory | Only a SHA-256 digest of each. Every digest is compared, in constant time | |
 | Ready, and requests running | Ready is the engine's health endpoint; requests are counted by Berth. The engine is asked only after a dropped request | See "A dropped request" under "Decisions" |
-| When a streamed answer has begun | With its first data, not with its status | `llama-server` sends `200` before it reads the prompt, and is still busy with it when a client leaves then |
+| When a streamed answer has begun | With its first output. The status, pings, progress events (`return_progress`) and the opening events of `/v1/responses` do not count | `llama-server` sends all of these before it has read the prompt, and may still be busy with it when a client leaves then |
 | Stopping | Requests that wait get `503`, running answers get 30 s, then the engine instances are stopped. A second signal skips the 30 s | An answer in progress is not cut off by a restart |
 
 **What is never logged or answered**: request and response bodies, keys, engine commands, addresses and folders. aiohttp's own errors for a request it cannot parse quote the request, a key included, so only their type is logged. For an error in Berth itself, the log has the type and the place in the code, not the message.
@@ -219,7 +219,7 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 | Endpoints | `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings` and `/v1/rerank` all answer |
 | Another task's request | An engine started for embeddings or rerank answers chat with `500`. Berth's own `400` is clearer |
 | The `model` field | Ignored: any name is answered. Chat answers carry the `--alias` name, embeddings repeat the name in the request |
-| A streamed answer | `200` is sent at once, before the prompt is processed. Then nothing, 13 s in one run, until the first token. A prompt that is too long still gets a `400`. `--sse-ping-interval` sends an empty comment line during the wait: seen at 2 s, the default is 30 s |
+| A streamed answer | `200` is sent at once, before the prompt is processed. Then nothing, 13 s in one run, until the first token. A prompt that is too long still gets a `400`. `--sse-ping-interval` sends an empty comment line during the wait: seen at 1 s and 2 s, the default is 30 s. With `return_progress` in the request, `prompt_progress` events come during the wait too, and on `/v1/responses` the events `response.created` and `response.in_progress` with them |
 | Client leaves a streamed answer | The engine stops within a second |
 | Client leaves an answer that is not streamed | **The engine does not notice and generates the whole answer**, also when called without Berth. Its slot stays busy until then |
 | Requests running | `GET /slots` shows `is_processing` for each slot. Berth counts for itself and asks only after a dropped request that was not streamed. The answer can take seconds while a prompt is read (4 s seen), and with `--no-slots` it is `501` |

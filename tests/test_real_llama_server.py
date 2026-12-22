@@ -307,9 +307,9 @@ async def test_all_of_berth(files: Files, caplog: pytest.LogCaptureFixture) -> N
             assert len(ranked["results"]) == 2
 
         @asynccontextmanager
-        async def stream(prompt: str) -> AsyncIterator[aiohttp.ClientResponse]:
+        async def stream(prompt: str, **settings: object) -> AsyncIterator[aiohttp.ClientResponse]:
             url = f"http://127.0.0.1:{berth.port}{CHAT}"
-            sent = {"model": "coding", **body(prompt, stream=True, max_tokens=400)}
+            sent = {"model": "coding", **body(prompt, stream=True, max_tokens=400, **settings)}
             async with berth.session.post(url, json=sent, headers=USER) as answer:
                 assert answer.status == 200
                 yield answer
@@ -323,7 +323,8 @@ async def test_all_of_berth(files: Files, caplog: pytest.LogCaptureFixture) -> N
         await ask("coding", CHAT, **body("Say hello."))
 
         # One that leaves while the engine reads the prompt: once the engine says it is free.
-        async with stream("PRIVATE " * 900):
+        async with stream("PRIVATE " * 900, return_progress=True) as answer:
+            assert b"prompt_progress" in await answer.content.readuntil(b"\n\n")
             assert await in_flight() == 1
         await asyncio.sleep(0.1)
         assert await in_flight() == 1

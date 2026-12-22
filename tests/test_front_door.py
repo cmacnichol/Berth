@@ -292,7 +292,11 @@ async def test_a_client_that_leaves_a_streamed_answer_frees_its_place_at_once(fi
         assert instance.asked == 0
 
 
-@pytest.mark.parametrize("head", [b"", STREAM_HEAD], ids=["no answer yet", "only the status"])
+@pytest.mark.parametrize(
+    "head",
+    [b"", STREAM_HEAD, STREAM_HEAD + chunk(b":\n\n")],
+    ids=["no answer yet", "only the status", "only a ping"],
+)
 @pytest.mark.usefixtures("quick_questions")
 @run_async
 async def test_a_client_that_leaves_before_the_answer_keeps_its_place_until_the_engine_is_done(
@@ -311,6 +315,8 @@ async def test_a_client_that_leaves_before_the_answer_keeps_its_place_until_the_
             instance.working_on = 1
             if head:
                 await read_head(answer)
+            if head.endswith(chunk(b":\n\n")):
+                await answer.readuntil(b":\n\n")
         await asyncio.wait_for(engine.caller_left.wait(), 5)
         await asyncio.sleep(0.2)
         assert (await berth.state())["loads"][0]["in_flight"] == 1
