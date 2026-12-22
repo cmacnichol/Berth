@@ -8,7 +8,7 @@ Each step is usable alone.
 
 | Step | What | State |
 |---|---|---|
-| 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Started: `berth check` and the settings in [configuration.md](configuration.md) are built, the transport ([design.md](design.md), "Transport") and the scheduling of loads ([design.md](design.md), "How loads are scheduled"), tested with a fake engine; nothing is served |
+| 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Started: `berth check` and the settings in [configuration.md](configuration.md) are built, and so are the transport, the scheduling of loads and the `llama-server` launcher ([design.md](design.md), "Transport", "How loads are scheduled" and "Engine instances"). Nothing connects them to HTTP yet (issue 6), so nothing is served |
 | 2 | Management API and a small web UI: register models, edit workloads and model defaults, export and import, state, manual unload. See [design.md](design.md), "Workloads, the management API and the UI" | Not started |
 | 3 | oMLX: attach, load and unload through its API, with its memory pool inside the shared budget. Select the draft at runtime for the requested engine profile and handle reloads when switching settings | Not started |
 | 4 | The catalog model source: inventory and prepare against ModelHarbor's host agent, inventory kept on disk for outages, state with workloads, release. See the [hook contract](hook-contract.md) | Not started |
@@ -34,15 +34,14 @@ The design leaves these to the first build step. Each has a proposal; record the
 | `/v1/models` | The engine-neutral OpenAI list plus one extra object per model: kind, loaded or not, on the serving tier or not |
 | Readiness and running requests | Readiness from the engine's health endpoint; running requests counted by Berth itself. The engine is asked only after a dropped request ([design.md](design.md), "A dropped request") |
 | Key files | Re-read when they change, without a restart |
-| Child processes | Stopped when Berth stops; found and stopped at start if a crash left any |
+| Child processes | **Settled**: stopped when Berth stops; found and stopped at start if a crash left any. See [design.md](design.md), "Engine instances" |
 
 ## Unverified
 
 Everything that touches an engine, a catalog or the inference host, except the transport and what [design.md](design.md) lists under "What `llama-server` does". In particular, taken from documentation and source reading only, not from a run:
 
 - oMLX's load, unload and reload endpoints and what it reports while a model loads.
-- The configuration checks and the transport on macOS. They have been tested on Windows only; macOS is tested later, with issue 9.
-- The scheduling of loads with a real engine: it has run only against a fake one, on Windows.
+- The configuration checks, the transport, the scheduling and the launcher on macOS, with issue 9. All were tested on Windows; on Linux only with the fake engines, and the scheduling not at all.
 - The `llama-server` findings on the build and platform the inference host uses: they were seen on one Windows build. Rerank with a real rerank model.
 - Embeddings and rerank inputs over 2048 tokens. Berth raises `--batch-size` and `--ubatch-size` to the context length for them.
 - Whether the LLM gateway's 15-second limit counts the empty comment lines of `--sse-ping-interval`. If it does not, a long prompt on `llama-server` can exceed it.
@@ -51,7 +50,7 @@ Everything that touches an engine, a catalog or the inference host, except the t
 - The overhead factor per engine: how much memory a model uses beyond its file size, with its context.
 - The LLM gateway's timeouts against the hold limit, and what it does with a `503` and `Retry-After` ([design.md](design.md), "What the LLM gateway does with Berth's answers").
 - oMLX's own loading, eviction, idle and pinning behaviour, how to keep it from acting beside Berth, and the catalog agent's rescan unloading its models ([design.md](design.md), "Engines that manage themselves").
-- Process handling under the macOS service manager: children stopped when Berth stops, and no orphan instance after a crash.
+- Process handling on macOS, with issue 9. With the inference host's `llama-server`: that `SIGTERM` ends it within 10 s, also during an answer (a real one was only stopped on Windows, where it is ended at once). Under launchd: children stopped when Berth stops, whether launchd itself ends them when Berth crashes, and if not, that the next start does; and that launchd gives Berth more than 10 s to stop.
 - Through Berth, verify that a profile with drafting off can serve without a draft, a profile with drafting enabled waits for or receives its matched draft, and switching profiles protects both the target and any draft actually loaded. A missing or incompatible draft for a drafting-enabled profile must produce a readiness error instead of switching to a plain load.
 
 ## Open questions
@@ -67,6 +66,7 @@ Everything that touches an engine, a catalog or the inference host, except the t
 | Date | Change |
 |---|---|
 | 2026-12-22 | Scheduling built (issue 4): shared loads, admission, eviction, draining, queues, idle unload, resident models, unload and reload by hand. The choices made are in [design.md](design.md), "How loads are scheduled". |
+| 2026-12-22 | Launcher built (issue 5): Berth starts, watches and stops `llama-server`, and cleans up after a crash. The command template may no longer contain `--kv-unified`, `--api-key-file`, `--no-slots`, `--log-file` or `--log-prompts-dir`. |
 | 2026-12-22 | Decided: the place of a dropped request that was not streamed stays taken until the engine has stopped working on it. |
 | 2026-12-22 | Transport chosen and proved (issue 3): `aiohttp` for both sides, with the checks and what `llama-server` was seen to do in [design.md](design.md). |
 | 2026-12-22 | `berth check` built (issue 2): the host config, `workloads.json`, engine profiles, memory fit and the `llama-server` command line, described in [configuration.md](configuration.md). An engine now has a `type` in place of `kind`. |

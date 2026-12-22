@@ -1,0 +1,514 @@
+"""The launcher with a fake `llama-server`: a real child process, but no model."""
+
+import asyncio
+import contextlib
+import json
+import os
+import random
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+from typing import Any
+
+import psutil
+import pytest
+from conftest import Files
+from serving import run_async
+
+from berth import launcher as launcher_module
+from berth import load_runner as load_runner_module
+from berth import loads as loads_module
+from berth import processes as processes_module
+from berth.forward import new_engine_session
+from berth.instance import EngineError, EngineInstance, Launcher
+from berth.launcher import LlamaServerLauncher
+from berth.load_runner import LoadRunner
+from berth.problems import ConfigError
+from berth.processes import FILE_NAME, Started, own_group
+
+TESTS = Path(__file__).parent
+FAKE = TESTS / "fake_llama_server.py"
+
+
+def free_ports(count: int) -> int:
+    """The first of some free ports, outside the range systems hand out to connections."""
+    while True:
+        first = random.randrange(20000, 30000)
+        with contextlib.suppress(OSError):
+            for port in range(first, first + count):
+                with socket.socket() as probe:
+                    probe.bind(("0.0.0.0", port))
+            return first
+
+
+class Host:
+    """A host config whose engine is the fake."""
+
+    def __init__(self, files: Files) -> None:
+        self.files = files
+        self.engine = files.host["engines"]["llama"]
+        self.port = free_ports(3)
+        self.engine["start_timeout_s"] = 20
+        self.use(ports=1)
+        self.behaves("well")
+
+    def use(self, ports: int) -> None:
+        self.engine["ports"] = f"{self.port}-{self.port + ports - 1}"
+
+    def behaves(self, how: str) -> None:
+        self.engine["command"] = (
+            f'"{sys.executable}" "{FAKE}" {how} --port {{port}} --model {{model}} '
+            "--alias {alias} --fit off --ctx-size {total_context} --parallel {parallel}"
+        )
+
+    @property
+    def file(self) -> Path:
+        return self.files.root / "data" / FILE_NAME
+
+    def on_file(self) -> list[Started]:
+        return [Started(*each) for each in json.loads(self.file.read_text())["instances"]]
+
+    @contextlib.asynccontextmanager
+    async def launcher(self) -> AsyncIterator[LlamaServerLauncher]:
+        config = self.files.check().config
+        async with (
+            new_engine_session() as session,
+            LlamaServerLauncher(config, session) as launcher,
+        ):
+            yield launcher
+
+    def new(self, launcher: Launcher) -> EngineInstance:
+        return launcher.new_instance(self.files.check().names["coder"])
+
+    def running(self) -> list[psutil.Process]:
+        """This test's fakes and what they started: their command line names its folder."""
+        found = []
+        for process in psutil.process_iter(["cmdline"]):
+            line = " ".join(process.info["cmdline"] or [])
+            if str(self.files.root) in line and "crashing_berth" not in line:
+                found.append(process)
+        return found
+
+    def engines(self) -> list[str]:
+        """The alias of each engine instance. On Windows, the Python of a virtual environment runs
+        as two processes with the same command line, so only the first of them counts."""
+        found = self.running()
+        own = {process.pid for process in found}
+        lines = [process.cmdline() for process in found if process.ppid() not in own]
+        return [line[line.index("--alias") + 1] for line in lines]
+
+
+@pytest.fixture
+def host(files: Files) -> Iterator[Host]:
+    host = Host(files)
+    yield host
+    left = host.running()
+    for process in left:
+        process.kill()
+    assert not left, "processes were left running"
+
+
+async def ask(instance: EngineInstance, path: str) -> Any:
+    async with (
+        new_engine_session() as session,
+        session.get(instance.url + path) as answer,
+    ):
+        return json.loads(await answer.read())
+
+
+@run_async
+async def test_start_use_and_stop(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLAMA_API_KEY", "very-secret-key")
+    monkeypatch.setenv("LLAMA_ARG_KV_UNIFIED", "1")
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        before = time.monotonic()
+        await instance.start()
+        assert time.monotonic() - before > 0.4  # it answered 503 until then
+        assert instance.url == f"http://127.0.0.1:{host.port}"
+
+        seen = await ask(instance, "/seen")
+        model = host.files.path("coder.gguf")
+        assert seen["arguments"][:6] == [
+            *("--port", str(host.port), "--model", model, "--alias", "coder"),
+        ]
+        assert seen["environment"] == []
+        assert [each.running() is not None for each in host.on_file()] == [True]
+
+        exited = asyncio.create_task(instance.wait_exited())
+        await instance.stop()
+        assert await exited is None
+        assert host.running() == []
+        assert host.on_file() == []
+        await instance.stop()  # again is harmless
+
+        # The only port is free again at once.
+        second = host.new(launcher)
+        await second.start()
+    # Leaving the launcher stops what still runs.
+    assert await second.wait_exited() is None
+    assert host.running() == []
+
+
+@run_async
+async def test_a_failed_start_gives_the_reason_and_the_next_one_may_work(
+    host: Host, caplog: pytest.LogCaptureFixture
+) -> None:
+    host.behaves("fails")
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        with pytest.raises(EngineError, match="ended with exit code 3") as error:
+            await instance.start()
+        # What the engine wrote is for the log, not for a client.
+        assert "error loading model" in caplog.text
+        assert "error loading model" not in str(error.value)
+        assert await instance.wait_exited() == str(error.value)
+        assert host.on_file() == []
+    host.behaves("well")
+    async with host.launcher() as launcher:
+        await host.new(launcher).start()
+
+
+@run_async
+async def test_a_program_that_is_not_there(host: Host, caplog: pytest.LogCaptureFixture) -> None:
+    host.engine["command"] = host.engine["command"].replace(sys.executable, "no-such-program")
+    async with host.launcher() as launcher:
+        for _ in range(2):  # the port was given back
+            with pytest.raises(EngineError, match="could not be started") as error:
+                await host.new(launcher).start()
+    assert "no-such-program" not in str(error.value) + caplog.text
+
+
+@run_async
+async def test_start_timeout(host: Host) -> None:
+    host.behaves("never-ready")
+    host.engine["start_timeout_s"] = 1.5
+    async with host.launcher() as launcher:
+        with pytest.raises(EngineError, match="not ready within 1.5 s"):
+            await host.new(launcher).start()
+        assert host.running() == []
+
+
+@pytest.mark.parametrize("wait", [0, 0.01, 0.7])
+@pytest.mark.parametrize("how", ["cancel", "stop"])
+@run_async
+async def test_giving_up_on_a_start(host: Host, how: str, wait: float) -> None:
+    host.behaves("never-ready")
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        start = asyncio.create_task(instance.start())
+        await asyncio.sleep(wait)
+        if how == "cancel":
+            start.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await start
+        else:
+            await instance.stop()
+            assert host.running() == []
+            with pytest.raises(EngineError, match="stopped"):
+                await start
+        assert host.running() == []
+
+
+@run_async
+async def test_stop_before_start(host: Host) -> None:
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        await instance.stop()
+        assert await instance.wait_exited() is None
+        with pytest.raises(EngineError, match="stopped"):
+            await instance.start()
+
+
+@run_async
+async def test_an_unexpected_exit_is_noticed_and_the_next_start_works(
+    host: Host, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        await instance.start()
+        waiting = asyncio.create_task(instance.wait_exited())
+        await asyncio.sleep(0.2)
+        assert not waiting.done()
+        await ask(instance, "/exit?7")
+        assert await waiting == await instance.wait_exited() == "the engine ended with exit code 7"
+        assert host.on_file() == []
+        await host.new(launcher).start()
+    # The engine wrote part of a request just before it ended.
+    assert "PRIVATE" not in caplog.text
+
+
+@run_async
+async def test_running_requests(host: Host) -> None:
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        await instance.start()
+        assert await instance.running_requests() == 0
+        await ask(instance, "/busy?3")
+        assert await instance.running_requests() == 3
+        await ask(instance, "/busy?-1")  # it answers 500 from here on
+        with pytest.raises(EngineError, match="did not say"):
+            await instance.running_requests()
+        await instance.stop()
+        with pytest.raises(EngineError, match="did not say"):
+            await instance.running_requests()
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "0.0.0.0"])
+@run_async
+async def test_ports_in_use_are_skipped(host: Host, address: str) -> None:
+    host.use(ports=3)
+    with socket.socket() as other:
+        other.bind((address, host.port))
+        other.listen()
+        async with host.launcher() as launcher:
+            instances = [host.new(launcher) for _ in range(3)]
+            results = await asyncio.gather(
+                *(instance.start() for instance in instances), return_exceptions=True
+            )
+            assert results[:2] == [None, None]
+            assert [i.url for i in instances[:2]] == [
+                f"http://127.0.0.1:{host.port + n}" for n in (1, 2)
+            ]
+            assert str(results[2]) == "every port in the engine's range is in use"
+
+
+@run_async
+async def test_another_programs_answer_is_not_the_engines(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another program takes the port just after Berth found it free, and answers 200."""
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        writer.close()
+
+    monkeypatch.setattr(launcher_module, "_is_free", lambda address, port: True)
+    host.behaves("deaf")
+    host.engine["start_timeout_s"] = 1.5
+    async with await asyncio.start_server(answer, "127.0.0.1", host.port), host.launcher() as own:
+        with pytest.raises(EngineError, match="not ready"):
+            await host.new(own).start()
+
+
+@run_async
+async def test_what_the_engine_started_is_stopped_too(host: Host) -> None:
+    host.behaves("parent")
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        await instance.start()
+        assert len([p for p in host.running() if "time.sleep" in " ".join(p.cmdline())]) >= 1
+        await instance.stop()
+        psutil.wait_procs(host.running(), timeout=2)
+        assert host.running() == []
+
+
+@run_async
+async def test_an_exit_is_noticed_while_what_the_engine_started_runs_on(host: Host) -> None:
+    host.behaves("parent")  # what it starts keeps the engine's output open
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        await instance.start()
+        started = [p for p in host.running() if "time.sleep" in " ".join(p.cmdline())]
+        assert started
+        await ask(instance, "/exit?7")
+        async with asyncio.timeout(5):
+            assert await instance.wait_exited() == "the engine ended with exit code 7"
+            await instance.stop()
+        assert host.on_file() == []
+        if sys.platform == "win32":  # It cannot be told there whose they are once it is gone.
+            for process in started:
+                process.kill()
+        psutil.wait_procs(started, timeout=5)
+        assert host.running() == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows always ends a process at once")
+@run_async
+async def test_an_engine_that_will_not_stop_is_killed(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(launcher_module, "STOP_TIMEOUT_S", 0.5)
+    host.behaves("stubborn")
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        await instance.start()
+        await instance.stop()
+        assert host.running() == []
+
+
+@run_async
+async def test_after_a_crash_only_berths_own_processes_are_stopped(host: Host) -> None:
+    # The same program with the same arguments, but not started by Berth.
+    other = subprocess.Popen(
+        [sys.executable, FAKE, "deaf", str(host.files.root)], stdout=subprocess.DEVNULL
+    )
+    try:
+        crashed = await asyncio.to_thread(
+            subprocess.run,
+            [sys.executable, TESTS / "crashing_berth.py", host.files.write()],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert crashed.stdout.strip() == f"http://127.0.0.1:{host.port}", crashed.stderr
+        [left] = host.on_file()
+        assert left.running()
+
+        # The system has given a process ID on file to another program since.
+        data = json.loads(host.file.read_text())
+        data["instances"].append([other.pid, Started.of(other.pid).time - 100])
+        host.file.write_text(json.dumps(data))
+
+        async with host.launcher() as launcher:
+            assert not left.running()
+            assert host.on_file() == []
+            assert other.poll() is None
+            await host.new(launcher).start()  # on the same port
+    finally:
+        for process in psutil.Process(other.pid).children(recursive=True):
+            process.kill()
+        other.kill()
+        other.wait()
+
+
+@run_async
+async def test_a_data_folder_another_berth_uses(host: Host) -> None:
+    async with host.launcher() as first:
+        instance = host.new(first)
+        await instance.start()
+        with pytest.raises(ConfigError, match="another Berth is running"):
+            async with host.launcher():
+                pass
+        assert [each.running() is not None for each in host.on_file()] == [True]
+        assert await instance.running_requests() == 0
+    async with host.launcher():  # free again
+        pass
+
+
+@run_async
+async def test_a_second_berth_is_kept_out_while_the_first_cleans_up(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **own_group())
+    try:
+        host.file.write_text(json.dumps({"instances": [Started.of(left.pid)]}))
+        cleaning, go_on = threading.Event(), threading.Event()
+
+        def slow(processes: list[psutil.Process]) -> None:
+            cleaning.set()
+            go_on.wait(10)
+            stop_all(processes)
+
+        stop_all = processes_module._stop_all
+        monkeypatch.setattr(processes_module, "_stop_all", slow)
+
+        async def enter() -> None:
+            async with host.launcher():
+                pass
+
+        first = asyncio.create_task(enter())
+        await asyncio.to_thread(cleaning.wait, 10)
+        with pytest.raises(ConfigError, match="another Berth is running"):
+            await enter()
+        go_on.set()
+        await first
+    finally:
+        left.kill()
+        left.wait()
+
+
+@pytest.mark.parametrize("text", ["", "[]", '{"instances": 1}', '{"instances": [[1]]}'])
+@run_async
+async def test_a_damaged_file_stops_nothing(host: Host, text: str) -> None:
+    host.file.write_text(text)
+    async with host.launcher():
+        assert host.on_file() == []
+
+
+@run_async
+async def test_a_data_folder_that_cannot_be_written(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with host.launcher() as launcher:
+
+        def refuse(*args: object) -> None:
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(os, "replace", refuse)
+        with pytest.raises(EngineError, match="data folder cannot be written"):
+            await host.new(launcher).start()
+        assert host.running() == []
+
+
+@run_async
+async def test_loads_on_real_processes(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scheduler with this launcher; tests/test_load_runner.py has every rule with a fake."""
+    monkeypatch.setattr(load_runner_module, "ASK_EVERY_S", 0.1)
+    monkeypatch.setattr(loads_module, "SETTLE_S", 0.1)
+    host.use(ports=2)
+    store = host.files.store
+    store["models"]["other"] = {"format": "gguf", "files": {"model": host.files.path("draft.gguf")}}
+    # 6 MB are left beside the pool, so there is room for one of them.
+    size = {"profile": {"memory_gb": 0.004}}
+    store["model_defaults"] = {"coder": size, "other": size}
+    checked = host.files.check()
+    assert not checked.problems
+
+    async with (
+        new_engine_session() as session,
+        LlamaServerLauncher(checked.config, session) as launcher,
+        LoadRunner(checked.config, checked.names, checked.rejected, launcher) as runner,
+    ):
+
+        async def request(name: str, path: str) -> str:
+            async with runner.place(name) as place, session.get(place.url + path) as answer:
+                assert answer.status == 200
+                await answer.read()
+                return place.url
+
+        # Two names of one load share its process.
+        first, second = await asyncio.gather(request("coder", "/seen"), request("coding", "/seen"))
+        assert first == second
+        assert host.engines() == ["coder"]
+
+        # A model that does not fit beside it takes its place.
+        await request("other", "/seen")
+        assert host.engines() == ["other"]
+
+        # An engine that ends is started again by the next request, not before.
+        await request("other", "/exit?7")
+        async with asyncio.timeout(5):
+            while runner.state().loads:
+                await asyncio.sleep(0.02)
+        assert runner.state().failed == {"other": "the engine ended with exit code 7"}
+        assert host.engines() == []
+        await request("other", "/seen")
+        assert runner.state().failed == {}
+
+        # A dropped request keeps its model loaded until the engine is done with it.
+        working: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+
+        async def long_request() -> None:
+            async with runner.place("other") as place:
+                async with session.get(place.url + "/busy?1"):
+                    working.set_result(place.url)
+                await asyncio.sleep(60)
+
+        client = asyncio.create_task(long_request())
+        url = await working
+        client.cancel()
+        waiting = asyncio.create_task(request("coder", "/seen"))
+        await asyncio.sleep(0.5)
+        assert host.engines() == ["other"]
+        assert [load.in_flight for load in runner.state().loads if load.alias == "other"] == [1]
+        async with session.get(url + "/busy?0"):
+            pass
+        await waiting
+        assert host.engines() == ["coder"]
+    assert host.running() == []

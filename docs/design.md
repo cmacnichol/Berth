@@ -1,6 +1,6 @@
 # Design
 
-Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Only the checking of the configuration, the transport (see "Transport") and the scheduling of loads (see "How loads are scheduled") are built, and nothing connects them yet; [plan.md](plan.md) holds the build order.
+Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Only the checking of the configuration, the transport (see "Transport"), the scheduling of loads (see "How loads are scheduled") and the launcher (see "Engine instances") are built, and nothing connects them to HTTP yet (issue 6); [plan.md](plan.md) holds the build order.
 
 ## Why Berth exists
 
@@ -182,6 +182,10 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 |---|---|
 | Health while starting | Connections are refused, then `GET /health` gives `503` with `{"error":{"message":"Loading model","type":"unavailable_error","code":503}}`. Every other request gets the same `503`, so Berth must not forward before the engine is ready |
 | Health when ready | `200` with `{"status":"ok"}`. Only `200` counts as ready |
+| A port in use | It exits, but **on Windows it often starts all the same**: two instances then share one port. Berth checks the port itself |
+| Environment variables | `LLAMA_API_KEY` makes it refuse Berth's requests with `401`, and `LLAMA_ARG_…` sets any option. Berth starts it without any `LLAMA_` variable |
+| Spelling of options | `_` counts as `-` in a long option: `--kv_unified` works. `--name=value` is an error |
+| What it prints | At the default level, **parts of requests**: text of a request that is not valid JSON, and a grammar it cannot read |
 | A failed load | The process exits with a non-zero code. Health cannot tell this from "not started", so the process has to be watched too |
 | Is `--ctx-size` split across `--parallel`? | Yes: 4096 with 4 parallel gives each request 1024. Berth passes context length × parallel requests. Each share is rounded up to a multiple of 256 (1000 became 1024) |
 | When is it not split? | With `--kv-unified`, or when `--parallel` is left out (it then takes 4): every request may use the whole 4096, but all share it. Berth always passes `--parallel` |
@@ -193,7 +197,17 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 | A streamed answer | `200` is sent at once, before the prompt is processed. Then nothing, 13 s in one run, until the first token. A prompt that is too long still gets a `400`. `--sse-ping-interval` sends an empty comment line during the wait: seen at 2 s, the default is 30 s |
 | Client leaves a streamed answer | The engine stops within a second |
 | Client leaves an answer that is not streamed | **The engine does not notice and generates the whole answer**, also when called without Berth. Its slot stays busy until then |
-| Requests running | `GET /slots` shows `is_processing` for each slot. Berth counts for itself and asks only after a dropped request that was not streamed |
+| Requests running | `GET /slots` shows `is_processing` for each slot. Berth counts for itself and asks only after a dropped request that was not streamed. The answer can take seconds while a prompt is read (4 s seen), and with `--no-slots` it is `501` |
+
+## Engine instances
+
+Built on 2026-12-22 (issue 5): `src/berth/launcher.py` and `src/berth/processes.py`, behind the interface in `src/berth/instance.py`.
+
+- **Ready** means that health answers `200` and that the port belongs to the process Berth started, so another program's answer is never taken for the engine's.
+- **A failed start or an unexpected exit** gives a reason that may be shown to a client. What the engine printed until then goes to Berth's log. Once it is ready its output is read and thrown away, because it can quote requests.
+- **Stopping** asks first (`SIGTERM`) and kills after 10 s, for the whole process group. Windows has no request that `llama-server` answers, so there the process and those it started are ended at once.
+- **After a crash**, `instances.json` in the data folder says which processes were Berth's, by process ID and start time together. At start Berth stops those and no others. Berth holds a lock on `instances.lock` beside it for as long as it runs, so a second Berth on the same data folder does not start. A crash in the moment between starting a process and writing the file leaves a process Berth will not stop.
+- **`psutil`** finds a process's start time, children and ports. The alternative was separate code for each system.
 
 ## Considered and not chosen
 
