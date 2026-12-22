@@ -68,7 +68,10 @@ class LlamaServerLauncher:
         trace: TracebackType | None,
     ) -> None:
         self._open = False
-        await asyncio.gather(*(instance.stop() for instance in self._instances))
+        try:
+            await asyncio.gather(*(instance.stop() for instance in self._instances))
+        finally:
+            self.file.release()
 
     def new_instance(self, load: Resolved) -> "LlamaServerInstance":
         engine = self._engines[load.engine]
@@ -237,7 +240,12 @@ class LlamaServerInstance:
 
     async def _watch(self, process: asyncio.subprocess.Process, started: Started | None) -> None:
         """Clean up once the process is gone, however that came."""
-        code = await process.wait()
+        # `wait` also waits for the output to end, which a process the engine started can keep open.
+        waiting = asyncio.ensure_future(process.wait())
+        while process.returncode is None:
+            await asyncio.wait({waiting}, timeout=_POLL_S)
+        code = process.returncode
+        waiting.cancel()
         stop_rest(process.pid)
         if started is not None:
             try:

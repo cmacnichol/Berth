@@ -40,7 +40,7 @@ There are two kinds of problem:
 | `hold_s` | `120` | How long a request waits before `503`. Above 0 |
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained. 0 or more; at `hold_s` or above, no model is ever drained for room |
 | `memory.budget_gb` | Required | What loaded models may use together, engine pools included. Above 0 |
-| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` there, to find its engine instances after a crash; do not edit it. One Berth per folder |
+| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash; do not edit them. One Berth per folder |
 | `ui` | `true` | The web UI on the client address |
 | `models.source` | `local` | `local` or `catalog`. **`catalog` is refused until build step 4** |
 | `models.folders` | None | The only folders Berth looks for model files in. Required with `source: local` |

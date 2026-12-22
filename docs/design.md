@@ -189,7 +189,7 @@ Built on 2026-12-22 (issue 5): `src/berth/launcher.py` and `src/berth/processes.
 - **Ready** means that health answers `200` and that the port belongs to the process Berth started, so another program's answer is never taken for the engine's.
 - **A failed start or an unexpected exit** gives a reason that may be shown to a client. What the engine printed until then goes to Berth's log. Once it is ready its output is read and thrown away, because it can quote requests.
 - **Stopping** asks first (`SIGTERM`) and kills after 10 s, for the whole process group. Windows has no request that `llama-server` answers, so there the process and those it started are ended at once.
-- **After a crash**, `instances.json` in the data folder says which processes were Berth's, by process ID and start time together. At start Berth stops those and no others. It names the Berth that wrote it too: while that one runs, a second Berth on the same data folder does not start. A crash in the moment between starting a process and writing the file leaves a process Berth will not stop.
+- **After a crash**, `instances.json` in the data folder says which processes were Berth's, by process ID and start time together. At start Berth stops those and no others. Berth holds a lock on `instances.lock` beside it for as long as it runs, so a second Berth on the same data folder does not start. A crash in the moment between starting a process and writing the file leaves a process Berth will not stop.
 - **`psutil`** finds a process's start time, children and ports. The alternative was separate code for each system.
 
 ## Considered and not chosen

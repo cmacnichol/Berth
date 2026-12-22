@@ -1,7 +1,8 @@
 """Stopping processes Berth started, now or before a crash, and never any other.
 
 A process ID alone does not say whose a process is: the system uses it again. Together with the
-time the process started it does, so both are kept in `instances.json` in the data folder.
+time the process started it does, so both are kept in `instances.json` in the data folder. A lock
+on `instances.lock` beside it keeps a second Berth out.
 """
 
 import asyncio
@@ -13,15 +14,21 @@ import subprocess
 import sys
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import IO, Any, NamedTuple
 
 import psutil
 
 from berth.problems import ConfigError, Problem
 
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
 log = logging.getLogger(__name__)
 
 FILE_NAME = "instances.json"
+LOCK_NAME = "instances.lock"
 STOP_TIMEOUT_S = 10
 """How long a process may take to stop when asked, before it is killed."""
 
@@ -50,18 +57,53 @@ class InstanceFile:
 
     def __init__(self, data_dir: Path) -> None:
         self._path = data_dir / FILE_NAME
-        self._berth = Started.of(os.getpid())
+        self._lock_path = data_dir / LOCK_NAME
+        self._lock: IO[bytes] | None = None
         self._running: set[Started] = set()
 
     async def take_over(self) -> None:
-        """Stop what an earlier Berth left running, and make the file this one's.
+        """Keep the file for this Berth until `release`, and stop what an earlier one left running.
 
         Raises ConfigError while another Berth uses the data folder: its engine instances are not
         left over.
         """
-        berth, left = self._read()
-        if berth is not None and berth != self._berth and berth.running():
-            raise ConfigError([Problem(FILE_NAME, "another Berth is running with this data_dir")])
+        self._take_lock()
+        try:
+            await self._stop_left_over()
+        except OSError as error:
+            self.release()
+            raise ConfigError(
+                [Problem(FILE_NAME, f"cannot be written: {error.strerror}")]
+            ) from None
+        except BaseException:
+            self.release()
+            raise
+
+    def release(self) -> None:
+        if self._lock is not None:
+            self._lock.close()
+            self._lock = None
+
+    def _take_lock(self) -> None:
+        """The system frees the lock when Berth ends, also in a crash. No engine inherits it."""
+        try:
+            lock = self._lock_path.open("ab")
+        except OSError as error:
+            raise ConfigError([Problem(LOCK_NAME, f"cannot be opened: {error.strerror}")]) from None
+        try:
+            if sys.platform == "win32":
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lock.close()
+            reason = "another Berth is running with this data_dir"
+            raise ConfigError([Problem(LOCK_NAME, reason)]) from None
+        self._lock = lock
+
+    async def _stop_left_over(self) -> None:
+        left = self._read()
         processes = [process for started in left if (process := started.running())]
         if processes:
             log.warning("stopping %d engine instances an earlier Berth left", len(processes))
@@ -80,19 +122,19 @@ class InstanceFile:
         self._running.discard(started)
         self._write()
 
-    def _read(self) -> tuple[Started | None, list[Started]]:
+    def _read(self) -> list[Started]:
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
-            return Started(*data["berth"]), [Started(*each) for each in data["instances"]]
+            return [Started(*each) for each in data["instances"]]
         except FileNotFoundError:
-            return None, []
+            return []
         except (OSError, ValueError, TypeError, KeyError) as error:
             # Which processes were Berth's is not known then, so none is stopped.
             log.error("%s cannot be read (%s)", FILE_NAME, type(error).__name__)
-            return None, []
+            return []
 
     def _write(self) -> None:
-        text = json.dumps({"berth": self._berth, "instances": sorted(self._running)})
+        text = json.dumps({"instances": sorted(self._running)})
         new = self._path.with_suffix(".new")
         new.write_text(text, encoding="utf-8")
         os.replace(new, self._path)

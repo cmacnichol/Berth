@@ -8,6 +8,7 @@ import random
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -19,11 +20,12 @@ from conftest import Files
 from serving import run_async
 
 from berth import launcher as launcher_module
+from berth import processes as processes_module
 from berth.forward import new_engine_session
 from berth.instance import EngineError, EngineInstance, Launcher
 from berth.launcher import LlamaServerLauncher
 from berth.problems import ConfigError
-from berth.processes import FILE_NAME, Started
+from berth.processes import FILE_NAME, Started, own_group
 
 TESTS = Path(__file__).parent
 FAKE = TESTS / "fake_llama_server.py"
@@ -295,6 +297,26 @@ async def test_what_the_engine_started_is_stopped_too(host: Host) -> None:
         assert host.running() == []
 
 
+@run_async
+async def test_an_exit_is_noticed_while_what_the_engine_started_runs_on(host: Host) -> None:
+    host.behaves("parent")  # what it starts keeps the engine's output open
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        await instance.start()
+        started = [p for p in host.running() if "time.sleep" in " ".join(p.cmdline())]
+        assert started
+        await ask(instance, "/exit?7")
+        async with asyncio.timeout(5):
+            assert await instance.wait_exited() == "the engine ended with exit code 7"
+            await instance.stop()
+        assert host.on_file() == []
+        if sys.platform == "win32":  # It cannot be told there whose they are once it is gone.
+            for process in started:
+                process.kill()
+        psutil.wait_procs(started, timeout=5)
+        assert host.running() == []
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows always ends a process at once")
 @run_async
 async def test_an_engine_that_will_not_stop_is_killed(
@@ -346,23 +368,51 @@ async def test_after_a_crash_only_berths_own_processes_are_stopped(host: Host) -
 
 @run_async
 async def test_a_data_folder_another_berth_uses(host: Host) -> None:
-    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
-    try:
-        them = Started.of(other.pid)
-        # Any running process will do for the engine instance.
-        text = json.dumps({"berth": them, "instances": [them]})
-        host.file.write_text(text)
+    async with host.launcher() as first:
+        instance = host.new(first)
+        await instance.start()
         with pytest.raises(ConfigError, match="another Berth is running"):
             async with host.launcher():
                 pass
-        assert other.poll() is None
-        assert host.file.read_text() == text
+        assert [each.running() is not None for each in host.on_file()] == [True]
+        assert await instance.running_requests() == 0
+    async with host.launcher():  # free again
+        pass
+
+
+@run_async
+async def test_a_second_berth_is_kept_out_while_the_first_cleans_up(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **own_group())
+    try:
+        host.file.write_text(json.dumps({"instances": [Started.of(left.pid)]}))
+        cleaning, go_on = threading.Event(), threading.Event()
+
+        def slow(processes: list[psutil.Process]) -> None:
+            cleaning.set()
+            go_on.wait(10)
+            stop_all(processes)
+
+        stop_all = processes_module._stop_all
+        monkeypatch.setattr(processes_module, "_stop_all", slow)
+
+        async def enter() -> None:
+            async with host.launcher():
+                pass
+
+        first = asyncio.create_task(enter())
+        await asyncio.to_thread(cleaning.wait, 10)
+        with pytest.raises(ConfigError, match="another Berth is running"):
+            await enter()
+        go_on.set()
+        await first
     finally:
-        other.kill()
-        other.wait()
+        left.kill()
+        left.wait()
 
 
-@pytest.mark.parametrize("text", ["", "[]", '{"berth": 1}', '{"berth": [1, 2]}'])
+@pytest.mark.parametrize("text", ["", "[]", '{"instances": 1}', '{"instances": [[1]]}'])
 @run_async
 async def test_a_damaged_file_stops_nothing(host: Host, text: str) -> None:
     host.file.write_text(text)
