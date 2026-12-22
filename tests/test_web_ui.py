@@ -1,0 +1,110 @@
+"""The web UI's files: who may get them, how, and that they keep to the management API.
+
+How the page behaves in a browser is tried by hand (docs/smoke-test.md).
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+from conftest import Files
+from fake_engine import FakeEngine
+from serving import run_async
+from test_front_door import OPERATOR, USER, Door, door, echo
+
+import berth
+from berth.profile import EngineProfile
+from berth.web_ui import pages
+
+FOLDER = Path(berth.__file__).parent / "ui"
+SOURCES = {file.name: file.read_text(encoding="utf-8") for file in FOLDER.iterdir()}
+SCRIPTS = {name: text for name, text in SOURCES.items() if name.endswith(".js")}
+
+
+async def get(berth: Door, path: str, method: str = "GET") -> tuple[int, dict[str, str], bytes]:
+    url = f"http://127.0.0.1:{berth.port}{path}"
+    async with berth.session.request(method, url) as answer:
+        return answer.status, dict(answer.headers), await answer.read()
+
+
+@run_async
+async def test_a_browser_gets_the_page_without_a_key_and_with_strict_headers(files: Files) -> None:
+    async with door(files, FakeEngine(echo)) as berth:
+        served = set()
+        for path in pages():
+            status, headers, body = await get(berth, path)
+            assert status == 200
+            [name] = [name for name, text in SOURCES.items() if text.encode() == body]
+            served.add(name)
+            policy = dict(
+                part.strip().split(" ", 1) for part in headers["Content-Security-Policy"].split(";")
+            )
+            assert policy["default-src"] == policy["frame-ancestors"] == "'none'"
+            assert policy["form-action"] == policy["base-uri"] == "'none'"
+            assert policy["script-src"] == policy["style-src"] == policy["connect-src"] == "'self'"
+            assert policy["require-trusted-types-for"] == "'script'"
+            assert headers["X-Frame-Options"] == "DENY"
+            assert headers["X-Content-Type-Options"] == "nosniff"
+            assert "Set-Cookie" not in headers
+        assert served == set(SOURCES)  # none is forgotten
+        assert (await get(berth, "/", "HEAD"))[0] == 200
+
+
+@run_async
+async def test_only_the_page_itself_is_open(files: Files) -> None:
+    async with door(files, FakeEngine(echo)) as berth:
+        for path in ("/ui", "/ui/", "/ui/other.js", "/ui/%2e%2e/serve.py", "/api/v1/entries"):
+            assert (await get(berth, path))[0] == 401
+        assert (await berth.call("POST", "/", headers={})).status == 401
+
+
+@run_async
+async def test_the_page_is_gone_when_the_ui_is_off(files: Files) -> None:
+    files.host["ui"] = False
+    async with door(files, FakeEngine(echo)) as berth:
+        for path in pages():
+            assert (await berth.call("GET", path, headers={})).status == 401
+            assert (await berth.call("GET", path, headers=USER)).status == 404
+        assert (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).status == 200
+
+
+def test_every_file_the_page_names_is_served() -> None:
+    named = re.findall(r'(?:src|href)="(/[^"]*)"', SOURCES["index.html"])
+    named += [f"/ui/{name}" for text in SCRIPTS.values() for name in re.findall(r'"\./(.+)"', text)]
+    assert len(named) > 8
+    assert set(named) <= set(pages())
+
+
+@pytest.mark.parametrize("name", SOURCES)
+def test_nothing_comes_from_another_host(name: str) -> None:
+    addresses = re.findall(r"https?://[^\s\"']+|url\(|@import|[\"'(]//", SOURCES[name])
+    assert addresses == (["http://www.w3.org/2000/svg"] if name == "icon.svg" else [])
+
+
+@pytest.mark.parametrize("name", SCRIPTS)
+def test_scripts_make_no_html_and_keep_and_log_nothing(name: str) -> None:
+    unwanted = (
+        "innerHTML outerHTML insertAdjacentHTML document.write DOMParser srcdoc eval( Function( "
+        "localStorage sessionStorage indexedDB document.cookie console."
+    )
+    assert [word for word in unwanted.split() if word in SCRIPTS[name]] == []
+
+
+def test_the_page_asks_nothing_but_the_management_api() -> None:
+    assert [name for name, text in SCRIPTS.items() if "fetch(" in text] == ["api.js"]
+    assert SCRIPTS["api.js"].count("fetch(") == 1
+    assert "fetch(ROOT + path" in SCRIPTS["api.js"]
+    assert 'const ROOT = "/api/v1/";' in SCRIPTS["api.js"]
+
+
+def test_a_name_that_every_object_has_is_not_taken_for_an_entry() -> None:
+    """`constructor` is a valid name, and a plain object answers to it even when it is empty."""
+    assert "JSON.parse(await answer.text(), bare)" in SCRIPTS["api.js"]
+    assert "Object.assign(Object.create(null), value)" in SCRIPTS["api.js"]
+    assert ".json()" not in SCRIPTS["api.js"]
+
+
+def test_the_form_has_every_setting_of_an_engine_profile() -> None:
+    _, _, settings = SCRIPTS["words.js"].partition("export const SETTINGS = {")
+    names = re.findall(r"^  (\w+): \{", settings.partition("\n};")[0], re.MULTILINE)
+    assert names == list(EngineProfile.model_fields)

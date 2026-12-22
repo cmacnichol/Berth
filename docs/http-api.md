@@ -32,7 +32,7 @@ All of it is under `/api/v1/`. Paths of model files appear here and nowhere else
 
 | Endpoint | What it does |
 |---|---|
-| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings and context length limits |
+| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
 | `GET state` | Memory used in each part of the budget, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. Also the host name, `api_version` and the entries' `version` |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
@@ -73,6 +73,10 @@ Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, an
 | `409` | `confirm_needed` | The edit affects more than its own entry, and nothing is saved yet. Send it again with `&confirm=true` to go ahead. `unavailable` lists names that could no longer be served, with the reasons; `switches_with` as above; `replaces` what an import would remove or change |
 | `422` | `cannot_be_served` | The entry cannot run on this host, or the resident models would not fit together. `reasons` says why |
 | `500` | `not_saved` | The file cannot be written. Nothing has changed |
+
+### The web UI
+
+`GET /` is the web UI, and its files are under `/ui/`. They need no key, because they hold nothing about the host: the page asks for the admin key, signs in with it once, and gets all it shows from the management API. Berth sends them with headers that let the page load nothing from elsewhere and let no other page put it in a frame. With `ui` off they do not exist.
 
 ### Browser sessions
 

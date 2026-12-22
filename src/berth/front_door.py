@@ -30,6 +30,7 @@ from berth.management import ROOT, Management, cross_site
 from berth.model_field import BadRequestBody, find_model
 from berth.profile import Task
 from berth.sessions import Sessions
+from berth.web_ui import pages
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +63,7 @@ class FrontDoor:
         self._sessions = Sessions(config, keys) if config.ui else None
         self._management = Management(entries, loads, self._sessions).routes()
         self._operator = {handler for _, _, handler in self._management}
+        self._pages = {path: page.show for path, page in pages().items()} if config.ui else {}
         self._active = 0
         self._idle = asyncio.Event()
         self._idle.set()
@@ -74,6 +76,8 @@ class FrontDoor:
         app.router.add_get(MODELS_PATH, self._list_models)
         for method, path, handler in self._management:
             app.router.add_route(method, path, handler)
+        for path, show in self._pages.items():
+            app.router.add_get(path, show)
         return app
 
     async def finish(self, limit_s: float, hurry: asyncio.Event) -> None:
@@ -118,6 +122,8 @@ class FrontDoor:
 
     def _refuse(self, request: web.Request) -> web.Response | None:
         """The answer to a request without the key or session its endpoint needs."""
+        if request.match_info.handler in self._pages.values():
+            return None
         authorization = request.headers.get("Authorization")
         access: tuple[Access, ...] = ("inference",)
         if request.match_info.http_exception is not None:

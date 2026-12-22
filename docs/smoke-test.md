@@ -85,7 +85,20 @@ $user = "Authorization: Bearer smoke-inference-key"; $admin = "Authorization: Be
 | Wrong task | `curl.exe -s $berth/v1/embeddings -H $user -d "@local/smoke/chat.json"` | An error with `"code": "wrong_task"` |
 | Unload | `curl.exe -s -X POST $berth/api/v1/loads/<id>/unload -H $admin`, with the `id` from state | The load, `unloading`. State then has no loads, and the `llama-server` process is gone |
 
-## 3. Stop
+## 3. The web UI
+
+Open `http://127.0.0.1:18080` in a browser.
+
+| Step | Do | Expected |
+|---|---|---|
+| Wrong key | Sign in with `smoke-inference-key` | "That is not the admin key." |
+| Sign in | Use `smoke-admin-key` | The State page, with the memory budget |
+| Create | Under Workloads, make `smoke-two` for `smoke-model` with 2 requests at once | It is listed with its engine, settings and memory size |
+| Unload while busy | Run the chat request, and choose Unload under State while it streams | The load says how many requests it waits for and offers to cancel. The answer still ends in `data: [DONE]` |
+| Ask first | Under Models, delete `smoke-model` | Berth names the two workloads that would become unavailable. Cancel |
+| Keyboard | Do one of these with Tab, Enter and Escape only | The focus is always visible and never lost |
+
+## 4. Stop
 
 Run the chat request once more, and press Ctrl-C in the first terminal while it streams.
 

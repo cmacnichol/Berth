@@ -29,7 +29,13 @@ from berth.load_runner import LoadRunner
 from berth.loads import LoadState, NotPossible
 from berth.model_files import FileProblem, ModelFolders
 from berth.problems import ConfigError
-from berth.profile import Name
+from berth.profile import (
+    DEFAULT_IDLE_UNLOAD_S,
+    DEFAULT_PARALLEL,
+    DEFAULT_TASK,
+    MAX_PARALLEL,
+    Name,
+)
 from berth.resolve import Resolved, Section, switching
 from berth.sessions import Sessions
 from berth.workloads_file import (
@@ -105,6 +111,14 @@ class Management:
                 "model_source": config.models.source,
                 "engines": engines,
                 "default_engine": config.models.default_engine,
+                "setting_defaults": {
+                    "task": DEFAULT_TASK,
+                    "parallel": DEFAULT_PARALLEL,
+                    "drafting": False,
+                    "idle_unload_s": DEFAULT_IDLE_UNLOAD_S,
+                    "resident": False,
+                },
+                "max_parallel": MAX_PARALLEL,
             }
         )
 

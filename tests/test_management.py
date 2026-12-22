@@ -170,6 +170,12 @@ async def test_host_name_and_api_version(files: Files) -> None:
         assert llama["context_length"] == {"default": 4096, "max": 32768}
         assert set(llama) == {"name", "formats", "settings", "context_length"}
         assert (omlx["formats"], omlx["context_length"]) == (["mlx"], None)
+        assert host["max_parallel"] == 256
+        # They are what a name gets that states nothing.
+        entries = (await Manager(berth).call("GET", "entries")).data
+        served = entries["models"]["coder"]["served"]
+        assert host["setting_defaults"].items() <= served.items()
+        assert len(host["setting_defaults"]) == 5
 
 
 @pytest.mark.parametrize("escaped", [True, False])

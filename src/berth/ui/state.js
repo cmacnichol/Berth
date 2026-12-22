@@ -1,0 +1,176 @@
+// The State page: the memory budget as a quay with the loads moored along it, then each load.
+
+import { call } from "./api.js";
+import { h, list } from "./dom.js";
+import { clock, count, size, sized } from "./words.js";
+
+const PHASES = {
+  waiting: "Waiting for room in memory",
+  loading: "Loading",
+  loaded: "Loaded",
+  unloading: "Unloading",
+};
+
+const title = (load) =>
+  load.names.length ? load.names.join(", ") : `${load.alias} (no name uses this load now)`;
+
+export function statePage({ state, entries }, act) {
+  const unavailable = ["workloads", "models"].flatMap((kind) =>
+    Object.entries(entries[kind])
+      .filter(([, entry]) => entry.reasons.length)
+      .map(([name, entry]) => ({ kind, name, ...entry })),
+  );
+  const nothing = !Object.keys(entries.models).length;
+  return [
+    h("h1", { tabindex: "-1" }, "State"),
+    entries.problems.length > 0 &&
+      h("section", { class: "notice bad" }, h("h2", null, "This host"), list(entries.problems)),
+    state.memory.map((room) => quay(room, state)),
+    h("h2", null, "Loads"),
+    state.loads.length
+      ? h("ul", { class: "rows" }, state.loads.map((load) => loadRow(load, act)))
+      : h(
+          "p",
+          { class: "empty" },
+          nothing
+            ? ["Berth has no models yet. ", h("a", { href: "#/models/new" }, "Register a model")]
+            : "Nothing is loaded. A model loads when a request asks for it.",
+        ),
+    Object.keys(state.failed).length > 0 && [
+      h("h2", null, "Failed at the last load"),
+      h("p", { class: "hint" }, "The next request tries again."),
+      h(
+        "ul",
+        { class: "rows" },
+        Object.entries(state.failed).map(([name, reason]) =>
+          h("li", null, h("h3", null, name), h("p", { class: "reason" }, reason)),
+        ),
+      ),
+    ],
+    unavailable.length > 0 && [
+      h("h2", null, "Unavailable"),
+      h(
+        "ul",
+        { class: "rows" },
+        unavailable.map((one) =>
+          h(
+            "li",
+            null,
+            h(
+              "h3",
+              null,
+              h("a", { href: `#/${one.kind}/edit/${encodeURIComponent(one.name)}` }, one.name),
+              " ",
+              h("span", { class: "kind" }, one.kind === "workloads" ? "workload" : "model"),
+            ),
+            one.reasons.map((reason) => h("p", { class: "reason" }, reason)),
+            one.served && h("p", { class: "hint" }, "It still answers while it is loaded."),
+          ),
+        ),
+      ),
+    ],
+  ];
+}
+
+function quay(room, state) {
+  const pools = state.memory.filter((one) => one.engine !== null).map((one) => one.engine);
+  const here = state.loads.filter(
+    (load) =>
+      load.phase !== "waiting" &&
+      (room.engine === null ? !pools.includes(load.engine) : load.engine === room.engine),
+  );
+  const free = Math.max(0, room.capacity_bytes - room.used_bytes);
+  const name = room.engine === null ? "Memory budget" : `Memory pool of ${room.engine}`;
+  const hulls = here.map((load) => {
+    const hull = h(
+      "span",
+      { class: `hull ${load.phase}${load.draining ? " draining" : ""}` },
+      h("span", null, load.names[0] ?? load.alias),
+    );
+    hull.style.width = `${(100 * load.size_bytes) / room.capacity_bytes}%`;
+    return hull;
+  });
+  return h(
+    "section",
+    { class: "quay" },
+    h("h2", null, name),
+    h(
+      "p",
+      null,
+      h("strong", null, size(room.used_bytes)),
+      ` of ${size(room.capacity_bytes)} used, ${size(free)} free`,
+    ),
+    h("div", { class: "water", "aria-hidden": "true" }, hulls), // The rows below say the same.
+  );
+}
+
+function loadRow(load, act) {
+  const id = (what) => `${what}-${load.id}`;
+  const button = (what, label, look) =>
+    h(
+      "button",
+      {
+        type: "button",
+        id: id(what),
+        class: look,
+        "data-next": id("load"),
+        "aria-label": `${label} ${load.names[0] ?? load.alias}`,
+        onclick: () => act(load, what),
+      },
+      label,
+    );
+  const byHand = load.draining === "unload" || load.draining === "reload";
+  const canAct = load.phase === "loaded" && !byHand;
+  return h(
+    "li",
+    null,
+    h(
+      "h3",
+      { id: id("load"), tabindex: "-1" },
+      title(load),
+      load.resident && [" ", h("span", { class: "kind" }, "resident")],
+    ),
+    h(
+      "dl",
+      { class: "facts" },
+      fact("Phase", PHASES[load.phase]),
+      fact("Model", load.draft ? `${load.alias} with draft ${load.draft}` : load.alias),
+      fact("Engine", load.engine),
+      fact("Memory", sized(load)),
+      fact("In flight", String(load.in_flight)),
+      fact("Queued", String(load.queued)),
+      fact("Last request", load.last_request_at ? clock(load.last_request_at) : "None yet"),
+    ),
+    load.draining && h("p", { class: "attention" }, waitsFor(load)),
+    load.outdated &&
+      h(
+        "p",
+        { class: "attention" },
+        `${load.alias} has moved to other files. This load still has the earlier ones.`,
+      ),
+    (canAct || byHand) &&
+      h(
+        "p",
+        { class: "actions" },
+        canAct && load.names.length > 0 && button("reload", "Reload", load.outdated ? "main" : ""),
+        canAct && button("unload", "Unload", ""),
+        byHand && load.phase === "loaded" && button("cancel", `Cancel ${load.draining}`, ""),
+      ),
+  );
+}
+
+const fact = (name, value) => h("div", null, h("dt", null, name), h("dd", null, value));
+
+function waitsFor(load) {
+  const what = {
+    unload: "Unloads",
+    reload: "Reloads",
+    room: "Unloads to make room for another model",
+  }[load.draining];
+  if (load.phase !== "loaded" || !load.in_flight) return `${what} now.`;
+  return `${what} once ${count(load.in_flight, "running request")} ${
+    load.in_flight === 1 ? "has" : "have"
+  } ended. New requests queue.`;
+}
+
+export const actOn = (load, what) => call("POST", `loads/${load.id}/${what}`);
