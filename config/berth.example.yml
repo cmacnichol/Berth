@@ -1,5 +1,7 @@
 # Example host config. Copy to config/berth.yml (ignored by Git) and set real values there.
-# A sketch of the design in docs/design.md: nothing reads this file yet.
+# Every setting, its range and its default: docs/configuration.md. Check your copy with
+#   berth check --config config/berth.yml
+# 1 GB is 1,000,000,000 bytes, and a name ending in _s is in seconds.
 
 listen: 192.0.2.20:8080          # clients, the LLM gateway, the management API and the UI
 public_url: https://berth.example.lan   # where browsers open the UI, through the reverse proxy
@@ -16,12 +18,12 @@ drain_after_s: 30                # how long it waits for room before a busy mode
 memory:
   budget_gb: 110                 # what loaded models may use together, engine pools included
 
-data_dir: /usr/local/var/berth   # workloads, model defaults, registered models: back this up
+data_dir: /usr/local/var/berth   # holds workloads.json: models, defaults, workloads. Back this up
 
 ui: true                         # the web UI on the client address; needs the admin key
 
 models:
-  source: local                  # local: models registered in Berth. catalog: from the catalog below
+  source: local                  # local: models registered in Berth. catalog: not built yet
   folders:                       # local only: Berth lists names and sizes here and nowhere else
     - /opt/models
   default_engine:                # when neither the workload nor the model names an engine
@@ -35,8 +37,8 @@ catalog:                         # used only with source: catalog
   inventory_cache: /usr/local/var/berth/inventory.json
 
 engines:
-  omlx:
-    kind: multi-model            # one instance, kept running by the service manager
+  omlx:                          # a name of your choice; workloads refer to it
+    type: omlx                   # multi-model: one instance, kept running by the service manager
     endpoint: http://127.0.0.1:8001
     admin_key_file: /usr/local/etc/berth/omlx-admin.key
     formats: [mlx]
@@ -45,8 +47,8 @@ engines:
     settings: [task, parallel, drafting, idle_unload_s, resident, memory_gb]   # Berth applies parallel itself
 
   llama-server:
-    kind: one-model              # Berth starts one instance per loaded model
-    command: >-
+    type: llama-server           # one-model: Berth starts one instance per loaded model
+    command: >-                  # split into arguments without a shell; quotes group words
       /usr/local/bin/llama-server --host 127.0.0.1 --port {port}
       --model {model} --alias {alias} --fit off
       --ctx-size {total_context} --parallel {parallel}
@@ -56,4 +58,4 @@ engines:
     settings: [task, context_length, parallel, drafting, gpu_layers, idle_unload_s, resident, memory_gb]
     context_length: { default: 16384, max: 131072 }   # for one request; Berth works out {total_context}
     start_timeout_s: 300         # may exceed hold_s: the client gets 503 and the load carries on
-    # How optional settings (task, drafting, gpu_layers) become arguments is settled in build step 1.
+    # Berth adds the arguments for task, gpu_layers, a projector and a draft after the command.

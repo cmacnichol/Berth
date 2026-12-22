@@ -8,7 +8,7 @@ Each step is usable alone.
 
 | Step | What | State |
 |---|---|---|
-| 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Not started |
+| 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Started: `berth check` and the settings in [configuration.md](configuration.md) are built; nothing is served |
 | 2 | Management API and a small web UI: register models, edit workloads and model defaults, export and import, state, manual unload. See [design.md](design.md), "Workloads, the management API and the UI" | Not started |
 | 3 | oMLX: attach, load and unload through its API, with its memory pool inside the shared budget. Select the draft at runtime for the requested engine profile and handle reloads when switching settings | Not started |
 | 4 | The catalog model source: inventory and prepare against ModelHarbor's host agent, inventory kept on disk for outages, state with workloads, release. See the [hook contract](hook-contract.md) | Not started |
@@ -26,14 +26,11 @@ The design leaves these to the first build step. Each has a proposal; record the
 | Question | Proposal |
 |---|---|
 | HTTP server and client library | One async library pair that streams without buffering; chosen by a short spike against `llama-server` |
-| Commands | `berth serve --config <path>`, `berth check --config <path>` (validate the host config, models and workloads, start nothing) |
 | Unknown model name | `404` with an OpenAI-style error |
-| Engine types | How an engine in the host config says which type it is, so that the catalog's `engines` hints can be matched to it. The type names are in the [hook contract](hook-contract.md), "Transport" |
 | Catalog refuses (step 4) | `503` with the reason and no `Retry-After` |
 | A model that can never fit the budget or its pool | Listed under `rejected` in state; a request for it gets `503` with that reason |
 | Engine fails to start, or dies while loaded | The waiting requests get `502`; the load is forgotten and the next request tries again. No restart loop |
 | `Retry-After` value | The catalog's `retry_after_s` when a copy is running, else a fixed 10 s |
-| Engine profile settings | The list per engine kind and how each optional setting, `task` included, becomes command arguments without free text. For drafting, the requested profile determines whether Berth passes a draft path |
 | `/v1/models` | The engine-neutral OpenAI list plus one extra object per model: kind, loaded or not, on the serving tier or not |
 | Readiness and running requests | Readiness from the engine's health endpoint; running requests counted by Berth itself, never asked of the engine |
 | Key files | Re-read when they change, without a restart |
@@ -41,11 +38,12 @@ The design leaves these to the first build step. Each has a proposal; record the
 
 ## Unverified
 
-Everything. In particular, taken from documentation and source reading only, not from a run:
+Everything that touches an engine, a catalog or the inference host. In particular, taken from documentation and source reading only, not from a run:
 
 - oMLX's load, unload and reload endpoints and what it reports while a model loads.
-- Whether `llama-server` splits `--ctx-size` across its `--parallel` slots, which decides the total Berth passes. Check in step 1.
-- Which start options `llama-server` needs for embeddings and rerank, and what it does with a request for another task.
+- That `llama-server` splits `--ctx-size` evenly across its `--parallel` slots, so Berth passes the context length times the parallel requests. Its source does this when `--parallel` is given and the slots do not share one buffer (`--kv-unified`), and rounds each slot up to a multiple of 256.
+- That `--embeddings` and `--rerank` are the only start options those tasks need, and what it does with a request for another task. Its README says an embeddings input has to fit in `--ubatch-size`, 512 by default, so longer inputs may need that option in the command template.
+- That `--model-draft` alone turns drafting on. Its source works out the kind of draft from the draft's own metadata.
 - How `llama-server` reports that it is ready and how many requests it is running.
 - The overhead factor per engine: how much memory a model uses beyond its file size, with its context.
 - The LLM gateway's timeouts against the hold limit, and what it does with a `503` and `Retry-After` ([design.md](design.md), "What the LLM gateway does with Berth's answers").
@@ -65,6 +63,7 @@ Everything. In particular, taken from documentation and source reading only, not
 
 | Date | Change |
 |---|---|
+| 2026-12-22 | `berth check` built (issue 2): the host config, `workloads.json`, engine profiles, memory fit and the `llama-server` command line, described in [configuration.md](configuration.md). An engine now has a `type` in place of `kind`. |
 | 2026-12-22 | Design session on serving behaviour: load settings and shared loads, `memory_gb`, the `task` setting, draining a busy model, resident models load at start and are reloaded by hand, context length per request with a default and a maximum, saves that cannot run are refused, browsers through a reverse proxy, rewriting the `model` field, one JSON file for workloads, the management API on the client address, and no use on the real host before step 4. State in the [hook contract](hook-contract.md) gives each load an `id` and `names`; ModelHarbor's adapter has to follow. |
 | 2026-12-21 | [Hook contract](hook-contract.md): defined what counts as the catalog not answering (its agent sends `502` while its service is down) and the engine type names. The example config calls the catalog's agent on port 8770, as ModelHarbor's example does; 8766 is the default port of ModelHarbor's MCP server. |
 | 2026-12-21 | Berth owns workloads, engine choice and engine profiles, with a management API and a small web UI, and runs without a catalog. ModelHarbor becomes an optional model source. The [hook contract](hook-contract.md) now works by alias: inventory lists models and matching drafts, prepare takes an alias and a draft, state reports workloads. New build order: the editor is step 2, the catalog moves to step 4, the hosts view is step 6. Reasons and rejected options are in [design.md](design.md). |

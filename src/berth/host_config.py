@@ -1,0 +1,365 @@
+"""The host config: the YAML file installed with the host. See docs/configuration.md.
+
+Reading it opens this one file and nothing else.
+"""
+
+import ipaddress
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated, Any, ClassVar, Literal, Self
+from urllib.parse import urlsplit
+
+import yaml
+from pydantic import BeforeValidator, Field, StringConstraints, ValidationError, model_validator
+
+from berth import llama_server
+from berth.problems import ConfigError, Problem, from_validation
+from berth.profile import ALL_SETTINGS, ContextLimits, EngineSetting, Strict
+
+ModelFormat = Literal["gguf", "mlx"]
+
+# --- Values. Messages leave the value out: it may be a key pasted in the wrong place. ---
+
+
+@dataclass(frozen=True)
+class Address:
+    host: str
+    port: int
+
+    @property
+    def loopback(self) -> bool:
+        return ipaddress.ip_address(self.host).is_loopback
+
+
+@dataclass(frozen=True)
+class PortRange:
+    first: int
+    last: int
+
+    def __contains__(self, port: int) -> bool:
+        return self.first <= port <= self.last
+
+
+def _text(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError("must be text")
+    return value
+
+
+def _port(text: str) -> int | None:
+    return int(text) if re.fullmatch(r"[0-9]{1,5}", text) and 1 <= int(text) <= 65535 else None
+
+
+def _address(value: Any) -> Address:
+    host, _, port_text = _text(value).rpartition(":")
+    port = _port(port_text)
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        port = None
+    if port is None:
+        raise ValueError('must be an IP address and a port, such as 192.0.2.20:8080 or "[::1]:80"')
+    return Address(host, port)
+
+
+def _loopback_address(value: Any) -> Address:
+    address = _address(value)
+    if not address.loopback:
+        raise ValueError("must be a loopback address, such as 127.0.0.1:8767")
+    return address
+
+
+def _port_range(value: Any) -> PortRange:
+    first_text, _, last_text = _text(value).partition("-")
+    first, last = _port(first_text.strip()), _port(last_text.strip())
+    if first is None or last is None or first > last:
+        raise ValueError("must be a range of ports, such as 9100-9119")
+    return PortRange(first, last)
+
+
+def _absolute_path(value: Any) -> Path:
+    path = Path(_text(value))
+    if not path.is_absolute() or "\0" in value:
+        raise ValueError("must be an absolute path")
+    return path
+
+
+def _network(value: Any) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
+    try:
+        return ipaddress.ip_network(_text(value))
+    except ValueError:
+        raise ValueError(
+            "must be an IP address or a network, such as 192.0.2.30 or 192.0.2.0/24"
+        ) from None
+
+
+def _origin(value: Any) -> str:
+    """A URL of a server only: scheme, host and port."""
+    text = _text(value)
+    problem = ValueError(
+        "must be an http or https URL with a host and nothing after it, "
+        "such as https://berth.example.lan"
+    )
+    try:
+        url = urlsplit(text)
+        _ = url.port  # raises ValueError when it is not a number in range
+    except ValueError:
+        raise problem from None
+    if (
+        url.scheme not in ("http", "https")
+        or not url.hostname
+        or "@" in url.netloc
+        or url.path not in ("", "/")
+        or any(mark in text for mark in "?# \t\r\n")
+    ):
+        raise problem
+    return text.rstrip("/")
+
+
+def _loopback_origin(value: Any) -> str:
+    origin = _origin(value)
+    host = urlsplit(origin).hostname
+    try:
+        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if not loopback:
+        raise ValueError("must be on a loopback address, such as http://127.0.0.1:8001")
+    return origin
+
+
+def _command(value: Any) -> tuple[str, ...]:
+    command = llama_server.split_command(_text(value))
+    llama_server.check_command(command)
+    return command
+
+
+AbsolutePath = Annotated[Path, BeforeValidator(_absolute_path)]
+Seconds = Annotated[float, Field(gt=0)]
+Gigabytes = Annotated[float, Field(gt=0)]
+EngineName = Annotated[
+    str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$", max_length=64)
+]
+
+# --- Sections ---
+
+
+class Keys(Strict):
+    inference_file: AbsolutePath
+    admin_file: AbsolutePath
+
+    @model_validator(mode="after")
+    def _separate(self) -> Self:
+        if self.inference_file == self.admin_file:
+            raise ValueError("inference_file and admin_file must be two different files")
+        return self
+
+
+class Memory(Strict):
+    budget_gb: Gigabytes
+
+
+class Models(Strict):
+    source: Literal["local", "catalog"] = "local"
+    folders: list[AbsolutePath] = []
+    default_engine: dict[ModelFormat, EngineName] = {}
+
+
+class Catalog(Strict):
+    url: Annotated[str, BeforeValidator(_loopback_origin)]
+    token_file: AbsolutePath
+    inventory_poll_s: Seconds = 30
+    inventory_cache: AbsolutePath
+
+
+class ContextLength(Strict):
+    default: Annotated[int, Field(ge=1)]
+    max: Annotated[int, Field(ge=1)]
+
+    @model_validator(mode="after")
+    def _in_order(self) -> Self:
+        if self.default > self.max:
+            raise ValueError(f"default {self.default} is above max {self.max}")
+        return self
+
+
+class _EngineBase(Strict):
+    formats: Annotated[list[ModelFormat], Field(min_length=1)]
+    overhead_factor: Annotated[float, Field(ge=1)]
+    settings: list[EngineSetting]
+
+    known_settings: ClassVar[tuple[EngineSetting, ...]]
+
+    @model_validator(mode="after")
+    def _settings_exist(self) -> Self:
+        unknown = [name for name in self.settings if name not in self.known_settings]
+        if unknown:
+            raise ValueError(f"settings: this engine type has no {', '.join(unknown)}")
+        return self
+
+
+class LlamaServerEngine(_EngineBase):
+    """A one-model engine: Berth starts one engine instance per load."""
+
+    type: Literal["llama-server"]
+    command: Annotated[tuple[str, ...], BeforeValidator(_command)]
+    ports: Annotated[PortRange, BeforeValidator(_port_range)]
+    context_length: ContextLength
+    start_timeout_s: Seconds = 300
+
+    kind: ClassVar[str] = "one-model"
+    known_settings: ClassVar = ALL_SETTINGS
+
+    @property
+    def context(self) -> ContextLimits | None:
+        return ContextLimits(self.context_length.default, self.context_length.max)
+
+
+class OmlxEngine(_EngineBase):
+    """A multi-model engine: the service manager keeps its one instance running."""
+
+    type: Literal["omlx"]
+    endpoint: Annotated[str, BeforeValidator(_loopback_origin)]
+    admin_key_file: AbsolutePath | None = None
+    memory_pool_gb: Gigabytes
+
+    kind: ClassVar[str] = "multi-model"
+    known_settings: ClassVar = tuple(
+        name for name in ALL_SETTINGS if name not in ("context_length", "gpu_layers")
+    )
+
+    @property
+    def context(self) -> ContextLimits | None:
+        return None
+
+
+Engine = Annotated[LlamaServerEngine | OmlxEngine, Field(discriminator="type")]
+
+
+class HostConfig(Strict):
+    listen: Annotated[Address, BeforeValidator(_address)]
+    public_url: Annotated[str, BeforeValidator(_origin)] | None = None
+    trusted_proxies: list[
+        Annotated[ipaddress.IPv4Network | ipaddress.IPv6Network, BeforeValidator(_network)]
+    ] = []
+    hooks_listen: Annotated[Address, BeforeValidator(_loopback_address)] | None = None
+    keys: Keys
+    hold_s: Seconds = 120
+    drain_after_s: Annotated[float, Field(ge=0)] = 30
+    memory: Memory
+    data_dir: AbsolutePath
+    ui: bool = True
+    models: Models
+    catalog: Catalog | None = None
+    engines: Annotated[dict[EngineName, Engine], Field(min_length=1)]
+
+
+# --- Reading ---
+
+
+class _Loader(yaml.SafeLoader):
+    """Refuses a setting written twice; YAML would keep the last one without a word."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
+        seen = set()
+        for key, _ in node.value:
+            if isinstance(key, yaml.ScalarNode) and key.tag != "tag:yaml.org,2002:merge":
+                if key.value in seen:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "the same setting is given twice", key.start_mark
+                    )
+                seen.add(key.value)
+        return super().construct_mapping(node, deep)
+
+
+def read_host_config(path: Path) -> HostConfig:
+    """Read and check the host config, or raise ConfigError with every problem found."""
+    file = path.name
+    try:
+        data = yaml.load(path.read_text(encoding="utf-8-sig"), Loader=_Loader)
+    except OSError as error:
+        raise ConfigError([Problem(file, f"cannot be read: {error.strerror}")]) from None
+    except UnicodeDecodeError:
+        raise ConfigError([Problem(file, "is not UTF-8 text")]) from None
+    except yaml.YAMLError as error:
+        # The error's own text quotes the line, which may hold a key or a command.
+        mark = getattr(error, "problem_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        what = getattr(error, "problem", None) or "cannot be parsed"
+        if "given twice" not in what:
+            what = "is not valid YAML"
+        raise ConfigError([Problem(file, f"{what}{where}")]) from None
+    except (ValueError, RecursionError):  # such as an impossible date
+        raise ConfigError([Problem(file, "is not valid YAML")]) from None
+    if not isinstance(data, dict):
+        raise ConfigError([Problem(file, "must be a group of named settings")])
+
+    try:
+        config = HostConfig.model_validate(data)
+    except ValidationError as error:
+        raise ConfigError(from_validation(file, error)) from None
+    problems = [Problem(f"{file}: {where}", reason) for where, reason in _conflicts(config)]
+    if problems:
+        raise ConfigError(problems)
+    return config
+
+
+def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
+    """Settings that are each fine and do not go together."""
+    found = []
+    if config.models.source == "local" and not config.models.folders:
+        found.append(("models.folders", "is required with source: local"))
+    if config.models.source == "catalog":
+        if config.catalog is None:
+            found.append(("catalog", "is required with source: catalog"))
+        if config.hooks_listen is None:
+            found.append(("hooks_listen", "is required with source: catalog"))
+
+    for model_format, name in config.models.default_engine.items():
+        where = f"models.default_engine.{model_format}"
+        engine = config.engines.get(name)
+        if engine is None:
+            found.append((where, f"there is no engine {name} in engines"))
+        elif model_format not in engine.formats:
+            found.append((where, f"engine {name} does not serve {model_format}"))
+
+    pools = sum(e.memory_pool_gb for e in config.engines.values() if isinstance(e, OmlxEngine))
+    if pools > config.memory.budget_gb:
+        found.append(
+            (
+                "memory.budget_gb",
+                f"the engines' memory pools add up to {pools:g} GB, more than the budget of "
+                f"{config.memory.budget_gb:g} GB",
+            )
+        )
+    return found + _port_conflicts(config)
+
+
+def _port_conflicts(config: HostConfig) -> list[tuple[str, str]]:
+    taken = [("listen", PortRange(config.listen.port, config.listen.port))]
+    if config.hooks_listen is not None:
+        taken.append(
+            ("hooks_listen", PortRange(config.hooks_listen.port, config.hooks_listen.port))
+        )
+    if config.catalog is not None:
+        taken.append(("catalog.url", _url_ports(config.catalog.url)))
+    for name, engine in config.engines.items():
+        if isinstance(engine, OmlxEngine):
+            taken.append((f"engines.{name}.endpoint", _url_ports(engine.endpoint)))
+        else:
+            taken.append((f"engines.{name}.ports", engine.ports))
+    return [
+        (where, f"uses a port that {other} also uses")
+        for index, (where, ports) in enumerate(taken)
+        for other, other_ports in taken[:index]
+        if ports.first <= other_ports.last and other_ports.first <= ports.last
+    ]
+
+
+def _url_ports(url: str) -> PortRange:
+    parts = urlsplit(url)
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    return PortRange(port, port)

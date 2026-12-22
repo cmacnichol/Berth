@@ -1,0 +1,144 @@
+"""A host config and models and workloads file that pass, for a test to change."""
+
+import copy
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from berth.resolve import Checked, check
+
+FAKE_COMMAND = (
+    f'"{sys.executable}" "fake engine.py" --host 127.0.0.1 --port {{port}} --model {{model}} '
+    "--alias {alias} --fit off --ctx-size {total_context} --parallel {parallel}"
+)
+ALL_LLAMA_SETTINGS = [
+    "task",
+    "context_length",
+    "parallel",
+    "drafting",
+    "gpu_layers",
+    "idle_unload_s",
+    "resident",
+    "memory_gb",
+]
+
+
+class Files:
+    """Berth's two files under a temporary folder. 1 MB is 0.001 GB."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.models = root / "models"
+        self.models.mkdir()
+        (root / "data").mkdir()
+        for name in ("inference.keys", "admin.key", "omlx.key"):
+            (root / name).write_text("very-secret-key\n", encoding="utf-8")
+        self.add_file("coder.gguf", 1_000_000)
+        self.add_file("draft.gguf", 200_000)
+        self.add_file("small-mlx/config.json", 1_000)
+        self.add_file("small-mlx/model.safetensors", 499_000)
+
+        self.host: dict[str, Any] = {
+            "listen": "127.0.0.1:8080",
+            "keys": {
+                "inference_file": str(root / "inference.keys"),
+                "admin_file": str(root / "admin.key"),
+            },
+            "memory": {"budget_gb": 0.01},
+            "data_dir": str(root / "data"),
+            "models": {
+                "source": "local",
+                "folders": [str(self.models)],
+                "default_engine": {"gguf": "llama", "mlx": "omlx"},
+            },
+            "engines": {
+                "llama": {
+                    "type": "llama-server",
+                    "command": FAKE_COMMAND,
+                    "ports": "9100-9119",
+                    "formats": ["gguf"],
+                    "overhead_factor": 1.5,
+                    "settings": list(ALL_LLAMA_SETTINGS),
+                    "context_length": {"default": 4096, "max": 32768},
+                },
+                "omlx": {
+                    "type": "omlx",
+                    "endpoint": "http://127.0.0.1:8001",
+                    "admin_key_file": str(root / "omlx.key"),
+                    "formats": ["mlx"],
+                    "memory_pool_gb": 0.004,
+                    "overhead_factor": 1.2,
+                    "settings": ["task", "parallel", "idle_unload_s", "resident", "memory_gb"],
+                },
+            },
+        }
+        self.store: dict[str, Any] = {
+            "version": 1,
+            "models": {
+                "coder": {"format": "gguf", "files": {"model": self.path("coder.gguf")}},
+                "small": {"format": "mlx", "files": {"model": self.path("small-mlx")}},
+            },
+            "model_defaults": {},
+            "workloads": {"coding": {"alias": "coder"}, "chat": {"alias": "small"}},
+        }
+
+    def path(self, name: str) -> str:
+        return str(self.models / name)
+
+    def add_file(self, name: str, size: int) -> None:
+        path = self.models / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0" * size)
+
+    @property
+    def config_path(self) -> Path:
+        return self.root / "berth.yml"
+
+    @property
+    def store_path(self) -> Path:
+        return self.root / "data" / "workloads.json"
+
+    def write(self) -> Path:
+        self.config_path.write_text(yaml.safe_dump(self.host), encoding="utf-8")
+        self.store_path.write_text(json.dumps(self.store), encoding="utf-8")
+        return self.config_path
+
+    def check(self) -> Checked:
+        return check(self.write())
+
+    def add_draft(self, *aliases: str) -> None:
+        self.store["models"]["coder"]["drafts"] = {
+            alias: self.path("draft.gguf") for alias in aliases
+        }
+
+    def second_engine(self, name: str, **changes: Any) -> None:
+        engine = copy.deepcopy(self.host["engines"]["llama"])
+        self.host["engines"][name] = engine | {"ports": "9200-9219"} | changes
+
+
+@pytest.fixture
+def files(tmp_path: Path) -> Files:
+    return Files(tmp_path)
+
+
+@pytest.fixture
+def no_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails the test when anything tries to start a process or open a listener."""
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("started a process or a listener")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    monkeypatch.setattr(os, "system", refuse)
+    monkeypatch.setattr(socket.socket, "bind", refuse)
+
+
+def reasons(checked: Checked) -> str:
+    return "\n".join(str(problem) for problem in checked.problems)

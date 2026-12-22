@@ -4,12 +4,12 @@ Berth is a front door for the inference engines on one host: it receives a model
 
 ## Start here
 
-The project is at the design stage: a Python skeleton, no serving code. Read in this order:
+`berth check` validates the configuration; there is no serving code yet. Read in this order:
 
-1. [docs/plan.md](docs/plan.md): build order, what is unverified, open questions. **The next task is build step 1.**
+1. [docs/plan.md](docs/plan.md): build order, what is unverified, open questions. **Build step 1 is in progress.**
 2. [docs/design.md](docs/design.md): every decision and why, with the options not chosen.
 3. [docs/hook-contract.md](docs/hook-contract.md): the draft contract with the catalog. Field names are a proposal until step 4 is built.
-4. [config/berth.example.yml](config/berth.example.yml): a sketch of the host config. Nothing reads it yet.
+4. [docs/configuration.md](docs/configuration.md): both files Berth reads and every setting. [config/berth.example.yml](config/berth.example.yml) is a host config to copy.
 5. `CONTEXT.local.md`, when it exists: real paths and host facts.
 
 Background, in [docs/research/](docs/research/):

@@ -1,0 +1,157 @@
+# Configuration
+
+What Berth reads: the **host config**, a YAML file installed with the host, and the **models and workloads file**, `workloads.json` in the data folder. This page is the reference for every setting. The reasons are in [design.md](design.md), and a full host config to copy is [berth.example.yml](../config/berth.example.yml).
+
+## Commands
+
+| Command | What it does | Exit code |
+|---|---|---|
+| `berth check --config <path>` | Checks both files, prints each problem, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
+| `berth serve --config <path>` | Makes the same checks. Serving is not built yet, so it then stops | `1` |
+| `berth --version` | Prints the version | `0` |
+
+`--config` has no default. Problems go to standard error, one per line, with the file and the setting. A message never repeats a key, a key file's path or an engine command.
+
+There are two kinds of problem:
+
+- **Berth cannot start**: a file that cannot be read or does not follow this page, a missing key file, or resident models that do not fit together.
+- **A name cannot be served**: the reason is shown and every other name still works. Examples are an unknown alias, a missing model file, a setting the engine does not allow, or a model that can never fit. A model folder or engine program that is not there is reported the same way.
+
+`berth check` fails on both. `berth serve` will stop only on the first kind.
+
+## Units and values
+
+- **Sizes** end in `_gb`. 1 GB is 1,000,000,000 bytes.
+- **Times** end in `_s` and are in seconds. In the host config they may have decimals; in an engine profile they are whole numbers.
+- **Paths** are absolute.
+- Types are not converted: `"8192"` is text, not a number. An unknown setting, or one given twice, is an error.
+
+## Host config
+
+"Required" means there is no default.
+
+| Setting | Default | Value |
+|---|---|---|
+| `listen` | Required | IP address and port for clients, the management API and the UI. Quote IPv6: `"[::1]:8080"` |
+| `public_url` | None | Where browsers open the UI: `http` or `https`, a host and nothing after it |
+| `trusted_proxies` | None | List of IP addresses or networks whose forwarded headers Berth believes |
+| `hooks_listen` | None | Loopback address and port for the catalog's calls. Required with `source: catalog` |
+| `keys.inference_file`, `keys.admin_file` | Required | Two different files. They must exist; `berth check` does not read them |
+| `hold_s` | `120` | How long a request waits before `503`. Above 0 |
+| `drain_after_s` | `30` | How long a request waits for room before a busy model is drained. 0 or more; at `hold_s` or above, no model is ever drained for room |
+| `memory.budget_gb` | Required | What loaded models may use together, engine pools included. Above 0 |
+| `data_dir` | Required | The folder that holds `workloads.json` |
+| `ui` | `true` | The web UI on the client address |
+| `models.source` | `local` | `local` or `catalog`. **`catalog` is refused until build step 4** |
+| `models.folders` | None | The only folders Berth looks for model files in. Required with `source: local` |
+| `models.default_engine` | None | An engine name for each format: `gguf`, `mlx` |
+| `catalog.url` | Required | Loopback URL of the catalog's agent. The `catalog` section is needed only with `source: catalog` |
+| `catalog.token_file`, `catalog.inventory_cache` | Required | Paths |
+| `catalog.inventory_poll_s` | `30` | Above 0 |
+| `engines` | Required | One or more engines, each under a name of your choice: letters, digits, `.`, `_`, `-` |
+
+No two of the listen addresses, engine ports, engine endpoints and the catalog's URL may use the same port.
+
+### Engines
+
+| Setting | Engine type | Default | Value |
+|---|---|---|---|
+| `type` | Both | Required | `llama-server` (a one-model engine) or `omlx` (a multi-model engine) |
+| `formats` | Both | Required | List: `gguf`, `mlx` |
+| `overhead_factor` | Both | Required | Memory used for each byte of model file. 1 or more |
+| `settings` | Both | Required | The engine profile settings a workload or model default may use here |
+| `command` | `llama-server` | Required | The command template, below |
+| `ports` | `llama-server` | Required | Range for its engine instances, such as `9100-9119` |
+| `context_length.default`, `context_length.max` | `llama-server` | Required | Tokens for one request |
+| `start_timeout_s` | `llama-server` | `300` | Above 0. May be longer than `hold_s` |
+| `endpoint` | `omlx` | Required | Loopback URL |
+| `admin_key_file` | `omlx` | None | Path |
+| `memory_pool_gb` | `omlx` | Required | The part of the budget reserved for it. The pools together may not be above the budget |
+
+### The command template
+
+Berth splits `command` into arguments itself, without a shell. Quotes group words, and a backslash is an ordinary character. Each placeholder is then filled in inside its argument, so no value can add another argument.
+
+- It must contain `{port}`, `{model}`, `{alias}`, `{total_context}` and `{parallel}`.
+- It must contain `--fit off`.
+- `--host`, when given, must be a loopback address.
+- `--api-key` is refused.
+
+`{total_context}` is the context length times the parallel requests. After the template Berth adds:
+
+| Setting or file | Arguments |
+|---|---|
+| `task: embeddings` | `--embeddings` |
+| `task: rerank` | `--rerank` |
+| `gpu_layers` | `--n-gpu-layers <value>` |
+| Projector | `--mmproj <path>` |
+| Draft, with `drafting` on | `--model-draft <path>` |
+
+## Models and workloads file
+
+`workloads.json` in `data_dir`. Until the management API exists, write it by hand. It has to exist; `{ "version": 1 }` is an empty one.
+
+```json
+{
+  "version": 1,
+  "models": {
+    "coder-large": {
+      "format": "gguf",
+      "files": { "model": "/opt/models/coder-large/coder-large-Q5_K_M-00001-of-00002.gguf" },
+      "drafts": { "coder-draft": "/opt/models/coder-draft/coder-draft-Q8_0.gguf" }
+    }
+  },
+  "model_defaults": {
+    "coder-large": { "engine": "llama-server", "profile": { "context_length": 32768 } }
+  },
+  "workloads": {
+    "coding-default": {
+      "alias": "coder-large",
+      "profile": { "parallel": 2, "drafting": true }
+    }
+  }
+}
+```
+
+| Setting | Value |
+|---|---|
+| `version` | Required. `1` |
+| `models.<alias>.format` | Required. `gguf` or `mlx` |
+| `models.<alias>.files.model` | Required. The GGUF file, or the first shard of a split one; for MLX, the model's folder |
+| `models.<alias>.files.projector` | A GGUF vision projector |
+| `models.<alias>.drafts` | Draft models by alias, each with its path. Registering one does not turn drafting on |
+| `model_defaults.<alias>` | `engine` and `profile` for the model. They apply to requests by alias and to its workloads |
+| `workloads.<name>` | `alias` (required), `engine` and `profile` |
+
+- An alias or workload name has up to 128 letters, digits, `.`, `_`, `:`, `/`, `@` and `-`, and starts with a letter or digit.
+- A workload may not have the name of a registered model.
+- Every path must be inside a model folder once links are followed. Berth reads names and sizes there and opens no file.
+- An MLX folder needs a `config.json` and a `.safetensors` file, and may not contain a link to another folder.
+
+### Engine profile settings
+
+| Setting | Default | Value |
+|---|---|---|
+| `task` | `chat` | `chat`, `embeddings` or `rerank` |
+| `context_length` | The engine's | Tokens one request gets, prompt and answer together. Up to the engine's maximum. `llama-server` only |
+| `parallel` | `1` | Requests at once, 1 to 256 |
+| `drafting` | `false` | Whether to use a draft |
+| `draft` | The model's only draft | A draft's alias. Used only with `drafting` on. Allowed where `drafting` is |
+| `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |
+| `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
+| `resident` | `false` | Loaded at start and kept |
+| `memory_gb` | Estimated | The size of the whole load, draft included. Not below the size of its files |
+
+### Which value applies
+
+- **Engine**: the workload's, else the model default's, else the host config's for the format.
+- **Each setting**: the workload's, else the model default's, else the default above. `null` is the same as leaving a setting out.
+- An inherited setting is never dropped or lowered to suit an engine. When a workload picks an engine that does not allow a setting from the model default, the workload is refused.
+
+### Memory
+
+A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
+
+- Resident loads must fit together: in their pool on `omlx`, otherwise in the budget less all pools.
+- Any other load must fit in what the resident ones leave.
+- On `omlx`, a resident load keeps out the same model with other load settings.
