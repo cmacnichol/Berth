@@ -1,0 +1,411 @@
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from conftest import Files, reasons
+
+from berth.model_files import FileProblem, ModelFolders
+from berth.problems import ConfigError
+from berth.profile import EffectiveProfile
+from berth.resolve import check
+
+pytestmark = pytest.mark.usefixtures("no_child")
+
+
+def fatal(files: Files) -> str:
+    with pytest.raises(ConfigError) as stop:
+        files.check()
+    return str(stop.value)
+
+
+def workload(files: Files, **profile: object) -> None:
+    files.store["workloads"]["coding"]["profile"] = profile
+
+
+# --- What applies to a name ---
+
+
+def test_workloads_and_aliases_resolve(files: Files) -> None:
+    checked = files.check()
+    assert not checked.problems
+    assert set(checked.names) == {"coding", "chat", "coder", "small"}
+    coding = checked.names["coding"]
+    assert (coding.alias, coding.engine) == ("coder", "llama")
+    assert coding.model == Path(files.path("coder.gguf"))
+    assert coding.profile == EffectiveProfile(
+        task="chat",
+        context_length=4096,
+        parallel=1,
+        drafting=False,
+        draft=None,
+        gpu_layers=None,
+        idle_unload_s=900,
+        resident=False,
+        memory_gb=None,
+    )
+    assert (coding.size.size, coding.size.stated) == (1_500_000, False)
+    chat = checked.names["chat"]
+    assert (chat.engine, chat.profile.context_length) == ("omlx", None)
+    assert chat.size.size == 600_000
+
+
+def test_engine_choice_order(files: Files) -> None:
+    files.second_engine("by-model")
+    files.second_engine("by-workload", ports="9300-9319")
+    assert files.check().names["coding"].engine == "llama"
+    files.store["model_defaults"]["coder"] = {"engine": "by-model"}
+    assert files.check().names["coding"].engine == "by-model"
+    files.store["workloads"]["coding"]["engine"] = "by-workload"
+    names = files.check().names
+    assert names["coding"].engine == "by-workload"
+    assert names["coder"].engine == "by-model"
+
+
+def test_settings_come_from_the_workload_then_the_model_then_the_host(files: Files) -> None:
+    files.store["model_defaults"]["coder"] = {
+        "profile": {"context_length": 8192, "parallel": 2, "resident": True}
+    }
+    workload(files, parallel=4, resident=False, gpu_layers="all", task="embeddings")
+    names = files.check().names
+    coding, coder = names["coding"].profile, names["coder"].profile
+    assert (coding.context_length, coding.parallel, coding.idle_unload_s) == (8192, 4, 900)
+    assert (coding.resident, coding.gpu_layers, coding.task) == (False, "all", "embeddings")
+    assert (coder.parallel, coder.resident, coder.gpu_layers) == (2, True, None)
+
+
+# --- Names that cannot be served: reported, and the others still resolve ---
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"alias": "gone"}, "there is no registered model with the alias gone"),
+        ({"engine": "gone"}, "there is no engine gone in the host config"),
+        ({"engine": "omlx"}, "engine omlx does not serve gguf"),
+        (
+            {"profile": {"context_length": 32769}},
+            "context_length 32769 (workload coding) is above the maximum of 32768",
+        ),
+        ({"profile": {"memory_gb": 0.0009}}, "is below the size of the files, 0.001 GB"),
+        ({"profile": {"drafting": True}}, "drafting is on and the model has no draft"),
+    ],
+)
+def test_workload_that_cannot_be_served(files: Files, change: dict, expected: str) -> None:
+    files.store["workloads"]["coding"] |= change
+    checked = files.check()
+    assert "workloads.json: workloads.coding: " in reasons(checked)
+    assert expected in reasons(checked)
+    assert set(checked.names) == {"chat", "coder", "small"}
+
+
+def test_setting_the_engine_does_not_allow(files: Files) -> None:
+    files.host["engines"]["llama"]["settings"] = ["task"]
+    files.store["model_defaults"]["coder"] = {"profile": {"draft": "x"}}
+    workload(files, parallel=2)
+    text = reasons(files.check())
+    assert "does not allow the setting parallel (workload coding)" in text
+    assert "does not allow the setting draft (default of model coder)" in text
+
+
+def test_no_engine_for_the_format(files: Files) -> None:
+    del files.host["models"]["default_engine"]["gguf"]
+    assert "the host config has no default engine for gguf" in reasons(files.check())
+
+
+def test_workload_with_the_name_of_an_alias(files: Files) -> None:
+    files.store["workloads"]["small"] = {"alias": "coder"}
+    checked = files.check()
+    assert "models.small: a workload has the same name" in reasons(checked)
+    assert checked.names["small"].alias == "coder"
+
+
+def test_default_for_an_unknown_model(files: Files) -> None:
+    files.store["model_defaults"]["gone"] = {}
+    checked = files.check()
+    assert "model_defaults.gone: there is no registered model" in reasons(checked)
+    assert len(checked.names) == 4
+
+
+def test_engine_program_and_model_folder_that_are_not_there(files: Files) -> None:
+    engine = files.host["engines"]["llama"]
+    engine["command"] = "berth-no-such-program " + engine["command"].split('" ', 1)[1]
+    files.host["models"]["folders"].append(str(files.root / "gone"))
+    text = reasons(files.check())
+    assert "engines.llama.command: its program was not found" in text
+    assert "models.folders[1]: there is no folder" in text
+
+
+# --- Drafts ---
+
+
+def test_a_plain_profile_ignores_a_registered_draft(files: Files) -> None:
+    files.add_draft("fast")
+    coding = files.check().names["coding"]
+    assert coding.draft is None
+    assert coding.size.size == 1_500_000
+
+
+def test_a_draft_that_is_missing_does_not_stop_a_plain_profile(files: Files) -> None:
+    files.store["models"]["coder"]["drafts"] = {"fast": files.path("gone.gguf")}
+    assert not files.check().problems
+    workload(files, drafting=True)
+    assert "drafts.fast: gone.gguf not found" in reasons(files.check())
+
+
+def test_drafting_uses_the_named_draft_else_the_only_one(files: Files) -> None:
+    files.add_draft("fast")
+    workload(files, drafting=True)
+    coding = files.check().names["coding"]
+    assert coding.draft is not None and coding.draft.alias == "fast"
+    assert coding.size.size == 1_800_000
+
+    files.add_draft("fast", "faster")
+    assert "has several drafts" in reasons(files.check())
+    workload(files, drafting=True, draft="faster")
+    assert files.check().names["coding"].draft.alias == "faster"
+    workload(files, drafting=True, draft="gone")
+    assert "the model has no draft gone" in reasons(files.check())
+
+
+def test_memory_gb_covers_the_draft_and_has_no_overhead(files: Files) -> None:
+    files.add_draft("fast")
+    workload(files, drafting=True, memory_gb=0.0011)
+    assert "memory_gb 0.0011 is below the size of the files, 0.0012 GB" in reasons(files.check())
+    workload(files, drafting=True, memory_gb=0.0012)
+    size = files.check().names["coding"].size
+    assert (size.size, size.stated) == (1_200_000, True)
+
+
+# --- Memory ---
+
+
+def test_resident_models_that_do_not_fit_the_budget(files: Files) -> None:
+    files.store["model_defaults"]["coder"] = {"profile": {"resident": True, "memory_gb": 0.004}}
+    assert not files.check().problems  # one load, shared by the workload and the alias
+    workload(files, context_length=8192)
+    text = fatal(files)
+    assert "memory budget: the resident models need 0.008 GB together" in text
+    assert "there is 0.006 GB" in text
+    assert "coder 0.004 GB" in text and "coding 0.004 GB" in text
+
+
+def test_resident_models_that_do_not_fit_their_pool(files: Files) -> None:
+    files.store["model_defaults"]["small"] = {"profile": {"resident": True, "memory_gb": 0.005}}
+    assert "memory pool of engine omlx: the resident models need 0.005 GB" in fatal(files)
+
+
+def test_a_model_that_does_not_fit_beside_the_resident_ones(files: Files) -> None:
+    files.store["model_defaults"]["coder"] = {"profile": {"memory_gb": 0.004}}
+    workload(files, resident=True, memory_gb=0.003, context_length=8192)
+    checked = files.check()
+    assert "models.coder: needs 0.004 GB and the resident models leave 0.003" in reasons(checked)
+    assert "coding" in checked.names
+
+
+def test_a_load_that_never_fits_is_refused_for_every_name_that_shares_it(files: Files) -> None:
+    workload(files, memory_gb=0.007)
+    checked = files.check()
+    reason = "its load, shared by coder, coding, needs 0.007 GB and the resident models leave 0.006"
+    assert reasons(checked).count(reason) == 2
+    assert set(checked.names) == {"chat", "small"}
+
+
+def test_a_shared_load_counts_the_highest_stated_size(files: Files) -> None:
+    files.store["model_defaults"]["coder"] = {"profile": {"resident": True}}
+    workload(files, memory_gb=0.007)
+    text = fatal(files)
+    assert "need 0.007 GB together" in text
+    assert "coder/coding" in text
+
+
+def test_a_resident_load_keeps_out_the_models_other_load_on_a_multi_model_engine(
+    files: Files,
+) -> None:
+    files.store["workloads"]["chat"]["profile"] = {"resident": True, "parallel": 4}
+    assert not files.check().problems  # the parallel limit is Berth's own there
+    files.store["workloads"]["embed"] = {"alias": "small", "profile": {"task": "embeddings"}}
+    checked = files.check()
+    assert "workloads.embed: its load settings differ from those of small/chat" in reasons(checked)
+    assert "chat" in checked.names and "embed" not in checked.names
+
+
+# --- The file's form ---
+
+
+@pytest.mark.parametrize(
+    ("profile", "expected"),
+    [
+        ({"context_length": 0}, "context_length: input should be greater than or equal to 1"),
+        ({"context_length": "8192"}, "context_length: input should be a valid integer"),
+        ({"context_length": 8192.0}, "context_length: input should be a valid integer"),
+        ({"parallel": 257}, "parallel: input should be less than or equal to 256"),
+        ({"parallel": True}, "parallel: input should be a valid integer"),
+        ({"drafting": "yes"}, "drafting: input should be a valid boolean"),
+        ({"gpu_layers": -1}, "gpu_layers: must be a whole number, 0 or more"),
+        ({"gpu_layers": "99 --host 0.0.0.0"}, "gpu_layers: must be a whole number, 0 or more"),
+        ({"idle_unload_s": 0}, "idle_unload_s: input should be greater than or equal to 1"),
+        ({"memory_gb": 0}, "memory_gb: input should be greater than 0"),
+        ({"task": "translate"}, "task: input should be 'chat', 'embeddings' or 'rerank'"),
+        ({"args": "--host 0.0.0.0"}, "args: is not a known setting"),
+    ],
+)
+def test_invalid_profile(files: Files, profile: dict, expected: str) -> None:
+    workload(files, **profile)
+    assert f"workloads.json: workloads.coding.profile.{expected}" in fatal(files)
+
+
+def test_missing_model_role(files: Files) -> None:
+    files.store["models"]["coder"]["files"] = {"projector": files.path("coder.gguf")}
+    assert "models.coder.files.model: is required" in fatal(files)
+
+
+@pytest.mark.parametrize("name", ["-m", "a,b", "a b", "", "x\n", "a" * 129])
+def test_names_that_could_be_read_as_something_else(files: Files, name: str) -> None:
+    files.store["workloads"] = {name: {"alias": "coder"}}
+    assert "workloads" in fatal(files)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ('{"version": 1,}', "is not valid JSON at line 1"),
+        ('{"version": 2}', "version: input should be 1"),
+        ("{}", "version: is required"),
+        ("[]", "must be a group of named settings"),
+        ('{"version": 1, "models": {}, "models": {}}', 'has "models" twice'),
+        ('{"version": NaN}', "has NaN, which is not a JSON number"),
+    ],
+)
+def test_unusable_file(files: Files, text: str, expected: str) -> None:
+    path = files.write()
+    files.store_path.write_text(text, encoding="utf-8")
+    with pytest.raises(ConfigError) as stop:
+        check(path)
+    assert expected in str(stop.value)
+
+
+def test_an_empty_file_is_an_empty_start_and_a_missing_one_is_not(files: Files) -> None:
+    files.store = {"version": 1}
+    checked = files.check()
+    assert not checked.names and not checked.problems
+    files.store_path.unlink()
+    with pytest.raises(ConfigError, match="workloads.json: not found in data_dir"):
+        check(files.config_path)
+
+
+def test_a_byte_order_mark_is_accepted(files: Files) -> None:
+    path = files.write()
+    files.store_path.write_text(json.dumps(files.store), encoding="utf-8-sig")
+    assert not check(path).problems
+
+
+# --- Model files ---
+
+
+def test_paths_outside_the_model_folders(files: Files) -> None:
+    outside = files.root / "outside.gguf"
+    outside.write_bytes(b"\0")
+    for path in (str(outside), files.path("../outside.gguf"), str(files.root / "gone.gguf")):
+        files.store["models"]["coder"]["files"]["model"] = path
+        assert "is outside the model folders" in reasons(files.check())
+
+
+def link(path: Path, target: Path) -> None:
+    """On Windows an ordinary account can link folders (as a junction) and often not files."""
+    if sys.platform == "win32" and target.is_dir():
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(path))
+        return
+    try:
+        path.symlink_to(target)
+    except OSError:
+        pytest.skip("this account cannot create links")
+
+
+def test_a_linked_folder(files: Files) -> None:
+    outside = files.root / "outside"
+    outside.mkdir()
+    (outside / "a.gguf").write_bytes(b"\0")
+    link(files.models / "linked", outside)
+    files.store["models"]["coder"]["files"]["model"] = files.path("linked/a.gguf")
+    assert "a.gguf is outside the model folders" in reasons(files.check())
+
+    link(files.models / "small-mlx" / "extra", outside)
+    assert "extra is a link to a folder" in reasons(files.check())
+
+
+def test_a_link_out_of_the_model_folders(files: Files) -> None:
+    outside = files.root / "outside.gguf"
+    outside.write_bytes(b"\0")
+    link(files.models / "linked.gguf", outside)
+    files.store["models"]["coder"]["files"]["model"] = files.path("linked.gguf")
+    assert "linked.gguf is outside the model folders" in reasons(files.check())
+
+
+def test_a_link_inside_keeps_the_registered_path(files: Files) -> None:
+    link(files.models / "linked.gguf", files.models / "coder.gguf")
+    files.store["models"]["coder"]["files"]["model"] = files.path("linked.gguf")
+    coding = files.check().names["coding"]
+    assert coding.model.name == "linked.gguf"
+    assert coding.size.size == 1_500_000
+
+
+def test_a_split_model_counts_every_shard(files: Files) -> None:
+    for number in (1, 2, 3):
+        files.add_file(f"big-{number:05}-of-00003.gguf", 100_000)
+    model = files.store["models"]["coder"]["files"]
+    model["model"] = files.path("big-00001-of-00003.gguf")
+    assert files.check().names["coding"].size.size == 450_000
+    model["model"] = files.path("big-00002-of-00003.gguf")
+    assert "is not the first shard" in reasons(files.check())
+    model["model"] = files.path("big-00001-of-00003.gguf")
+    os.remove(files.path("big-00003-of-00003.gguf"))
+    assert "big-00003-of-00003.gguf not found" in reasons(files.check())
+
+
+def test_a_projector_is_counted_and_a_file_in_two_roles_counts_once(files: Files) -> None:
+    roles = files.store["models"]["coder"]["files"]
+    roles["projector"] = files.path("draft.gguf")
+    assert files.check().names["coding"].size.size == 1_800_000
+    files.add_draft("fast")
+    workload(files, drafting=True)
+    assert files.check().names["coding"].size.size == 1_800_000
+
+
+@pytest.mark.parametrize(
+    ("path", "model_format", "expected"),
+    [
+        ("gone.gguf", "gguf", "gone.gguf not found"),
+        ("small-mlx", "gguf", "is not a .gguf file"),
+        ("coder.gguf", "mlx", "is not a folder"),
+        ("gone", "mlx", "gone not found"),
+        ("empty", "mlx", "has no config.json"),
+        ("folder.gguf", "gguf", "folder.gguf is not a file"),
+    ],
+)
+def test_files_that_do_not_match_the_format(
+    files: Files, path: str, model_format: str, expected: str
+) -> None:
+    (files.models / "empty").mkdir()
+    (files.models / "folder.gguf").mkdir()
+    with pytest.raises(FileProblem, match=expected):
+        ModelFolders([files.models]).measure(files.models / path, model_format)
+
+
+def test_only_the_two_files_are_opened(files: Files) -> None:
+    path = files.write()
+    opened = []
+
+    def record(event: str, arguments: tuple) -> None:
+        if recording and event == "open" and str(arguments[0]).startswith(str(files.root)):
+            opened.append(Path(arguments[0]).name)
+
+    recording = True
+    sys.addaudithook(record)  # sees every way Python opens a file; it cannot be removed
+    checked = check(path)
+    recording = False
+    assert not checked.problems
+    assert opened == ["berth.yml", "workloads.json"]

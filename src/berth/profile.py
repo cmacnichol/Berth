@@ -1,0 +1,157 @@
+"""Engine profiles: the fixed list of settings, and which value applies to a name.
+
+Pure: nothing here reads a file or starts anything.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal, get_args
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
+
+Task = Literal["chat", "embeddings", "rerank"]
+
+EngineSetting = Literal[
+    "task",
+    "context_length",
+    "parallel",
+    "drafting",
+    "gpu_layers",
+    "idle_unload_s",
+    "resident",
+    "memory_gb",
+]
+"""What an engine's `settings` list in the host config may name. `drafting` also allows `draft`."""
+
+# Starts with a letter or digit so that it can never read as a command option, and has no
+# comma because `llama-server --alias` splits its value at commas.
+Name = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$", max_length=128)]
+
+MAX_PARALLEL = 256  # llama.cpp's LLAMA_MAX_SEQ
+
+DEFAULT_TASK: Task = "chat"
+DEFAULT_PARALLEL = 1
+DEFAULT_IDLE_UNLOAD_S = 900
+
+
+class Strict(BaseModel):
+    """No unknown settings, no conversion between types, no infinite numbers."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True,
+        frozen=True,
+        allow_inf_nan=False,
+        hide_input_in_errors=True,
+    )
+
+
+def _gpu_layers(value: Any) -> int | Literal["all"] | None:
+    if value is None or value == "all":
+        return value
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    raise ValueError('must be a whole number, 0 or more, or "all"')
+
+
+GpuLayers = Annotated[Any, BeforeValidator(_gpu_layers)]
+
+
+class EngineProfile(Strict):
+    """Settings as written in a workload or a model default. None means left out."""
+
+    task: Task | None = None
+    context_length: Annotated[int, Field(ge=1)] | None = None
+    parallel: Annotated[int, Field(ge=1, le=MAX_PARALLEL)] | None = None
+    drafting: bool | None = None
+    draft: Name | None = None
+    gpu_layers: GpuLayers = None
+    idle_unload_s: Annotated[int, Field(ge=1)] | None = None
+    resident: bool | None = None
+    memory_gb: Annotated[float, Field(gt=0)] | None = None
+
+
+@dataclass(frozen=True)
+class EffectiveProfile:
+    """Every setting decided. None means the engine is not given the setting."""
+
+    task: Task
+    context_length: int | None
+    parallel: int
+    drafting: bool
+    draft: str | None
+    """The draft the profile names. Which draft is used is in the resolved model's files."""
+    gpu_layers: int | Literal["all"] | None
+    idle_unload_s: int
+    resident: bool
+    memory_gb: float | None
+
+
+@dataclass(frozen=True)
+class ContextLimits:
+    default: int
+    max: int
+
+
+@dataclass(frozen=True)
+class Layer:
+    """One place a profile can come from, with its name for messages."""
+
+    origin: str
+    profile: EngineProfile
+
+
+def resolve_profile(
+    layers: Sequence[Layer],
+    *,
+    engine: str,
+    allowed: Sequence[EngineSetting],
+    context: ContextLimits | None,
+) -> tuple[EffectiveProfile | None, list[str]]:
+    """The profile that applies, taking each setting from the first layer that has it.
+
+    Returns None and the reasons when the engine cannot be given the result.
+    """
+    values: dict[str, Any] = {}
+    origins: dict[str, str] = {}
+    for layer in layers:
+        for setting in EngineProfile.model_fields:
+            value = getattr(layer.profile, setting)
+            if value is not None and setting not in values:
+                values[setting] = value
+                origins[setting] = layer.origin
+
+    reasons = []
+    for setting in values:
+        if ("drafting" if setting == "draft" else setting) not in allowed:
+            reasons.append(
+                f"engine {engine} does not allow the setting {setting} ({origins[setting]})"
+            )
+    length = values.get("context_length")
+    if length is not None and context is not None and length > context.max:
+        reasons.append(
+            f"context_length {length} ({origins['context_length']}) is above the maximum of "
+            f"{context.max} for engine {engine}"
+        )
+    if reasons:
+        return None, reasons
+
+    if length is None and context is not None:
+        length = context.default
+    return (
+        EffectiveProfile(
+            task=values.get("task", DEFAULT_TASK),
+            context_length=length,
+            parallel=values.get("parallel", DEFAULT_PARALLEL),
+            drafting=values.get("drafting", False),
+            draft=values.get("draft"),
+            gpu_layers=values.get("gpu_layers"),
+            idle_unload_s=values.get("idle_unload_s", DEFAULT_IDLE_UNLOAD_S),
+            resident=values.get("resident", False),
+            memory_gb=values.get("memory_gb"),
+        ),
+        [],
+    )
+
+
+ALL_SETTINGS: tuple[EngineSetting, ...] = get_args(EngineSetting)
