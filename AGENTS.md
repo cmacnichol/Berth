@@ -36,7 +36,7 @@ Public: <https://github.com/cmacnichol/ModelHarbor>. A model browser, catalog an
 - **Owns**: the registry and lock (which artifacts exist, at which commit, with which files and sha256), every copy of every model file on every storage tier, the transfers between tiers, the guards on removing files, and which drafts match an artifact. It does **not** own workloads, engine choice or engine profiles: Berth does ([docs/design.md](docs/design.md), "Who owns what").
 - **How it works**: the policy engine only proposes; agents run approved transfer jobs where the bytes are. An agent only connects out to the service (job poll 10 s, engine poll 15 s, ping 30 s). The service never connects in to an agent.
 - **Its decision about Berth**: `docs/adr/0006-serving-moves-to-a-front-door.md`. `docs/adr/0007-the-front-door-owns-workloads.md` (2026-12-21) changes it: workloads, engine choice and engine profiles are Berth's, and the hooks work by alias. Its glossary (`CONTEXT.md`) defines Front door, Engine, Engine instance, Engine profile, Resident, Workload and In use; keep the two glossaries in step.
-- **What it must build for Berth** (changes in that repository, not this one). Built there on 2026-12-21 to the current contract, except the release request (its issue 267), and tested against simulated Berth answers only:
+- **What it must build for Berth** (changes in that repository, not this one). Built there on 2026-12-21 to the current contract, except the release request (its issue 267), and tested against simulated Berth answers only. On 2026-12-22 the contract gave each load in state an `id` and `names` in place of `name`; the state adapter there has to follow:
   - Inventory and prepare hooks in the host agent, over loopback, by alias, with every matching draft listed.
   - Prepare as a move request from a new requester kind, the front door, starting automatic. A retired artifact is refused.
   - A state adapter that reads Berth, feeding the in-use guard and the idle rule from Berth's workloads and loads, with a fresh read before files are removed; a release request, sent only for an action the user started.
@@ -76,7 +76,7 @@ Client → LLM gateway (another host; routing, client keys, cloud providers) →
 - **No free-text engine arguments.** An engine profile holds only named settings from the fixed list for its engine kind; the command template lives in the host config.
 - **A request for a loaded model calls no hook.** The catalog being down must not stop a loaded model from answering.
 - **Never evict a model with a request in flight, or a resident model.**
-- **Request and response bodies are not stored or logged.** Only the `model` field of a request is read.
+- **Request and response bodies are not stored or logged.** Only the `model` field of a request is read or changed.
 - **Secrets** come from files or environment variables, never command-line arguments or committed files.
 - **Ask before changing a real inference host**: its services, firewall, engine configuration or LLM gateway. Reading state is fine. Build and test against a local `llama-server` or a fake engine first.
 - **Commit** only when the user asks.

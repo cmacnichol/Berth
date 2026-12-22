@@ -1,7 +1,9 @@
 # Example host config. Copy to config/berth.yml (ignored by Git) and set real values there.
 # A sketch of the design in docs/design.md: nothing reads this file yet.
 
-listen: 192.0.2.20:8080          # the one address clients and the LLM gateway use
+listen: 192.0.2.20:8080          # clients, the LLM gateway, the management API and the UI
+public_url: https://berth.example.lan   # where browsers open the UI, through the reverse proxy
+trusted_proxies: [192.0.2.30]    # whose forwarded headers Berth believes
 hooks_listen: 127.0.0.1:8767     # where the catalog reads state and asks for a release; catalog source only
 
 keys:
@@ -9,6 +11,7 @@ keys:
   admin_file: /usr/local/etc/berth/admin.key
 
 hold_s: 120                      # how long a request waits before 503 with Retry-After
+drain_after_s: 30                # how long it waits for room before a busy model gets no new requests
 
 memory:
   budget_gb: 110                 # what loaded models may use together, engine pools included
@@ -39,16 +42,18 @@ engines:
     formats: [mlx]
     memory_pool_gb: 60           # part of the budget, reserved for this engine
     overhead_factor: 1.15
-    settings: [drafting, idle_unload_s, resident]
+    settings: [task, parallel, drafting, idle_unload_s, resident, memory_gb]   # Berth applies parallel itself
 
   llama-server:
     kind: one-model              # Berth starts one instance per loaded model
     command: >-
       /usr/local/bin/llama-server --host 127.0.0.1 --port {port}
-      --model {model} --ctx-size {context_length} --parallel {parallel}
+      --model {model} --alias {alias} --fit off
+      --ctx-size {total_context} --parallel {parallel}
     ports: 9100-9119
     formats: [gguf]
     overhead_factor: 1.2
-    settings: [context_length, parallel, drafting, gpu_layers, idle_unload_s, resident]
+    settings: [task, context_length, parallel, drafting, gpu_layers, idle_unload_s, resident, memory_gb]
+    context_length: { default: 16384, max: 131072 }   # for one request; Berth works out {total_context}
     start_timeout_s: 300         # may exceed hold_s: the client gets 503 and the load carries on
-    # How optional settings (drafting, gpu_layers) become arguments is settled in build step 1.
+    # How optional settings (task, drafting, gpu_layers) become arguments is settled in build step 1.

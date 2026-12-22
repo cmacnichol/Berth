@@ -89,12 +89,12 @@ When an engine profile has `drafting` on, Berth uses the draft the profile names
     { "name": "chat-default", "alias": "chat-small", "draft": null, "engine": "omlx" }
   ],
   "loaded": [
-    { "name": "coding-default", "alias": "coder-large", "revision": "coder-large@3f2a9c1", "engine": "llama-server",
+    { "id": "7f3c", "names": ["coding-default"], "alias": "coder-large", "revision": "coder-large@3f2a9c1", "engine": "llama-server",
       "dependencies": [ { "alias": "coder-draft", "revision": "coder-draft@b81e04d", "role": "draft" } ],
       "in_flight": 1, "queued": 0, "last_request_at": "2026-12-21T10:00:00Z", "resident": false }
   ],
   "loading": [
-    { "name": "chat-default", "alias": "chat-small", "revision": "chat-small@90d7e55", "engine": "omlx",
+    { "id": "7f3d", "names": ["chat-default"], "alias": "chat-small", "revision": "chat-small@90d7e55", "engine": "omlx",
       "dependencies": [],
       "in_flight": 0, "queued": 1, "last_request_at": "2026-12-21T10:00:05Z", "resident": false }
   ],
@@ -104,9 +104,13 @@ When an engine profile has `drafting` on, Berth uses the draft the profile names
 
 `workloads` lists every workload Berth holds, loaded or not, with the artifact it points to and the draft it would be served with. A workload whose draft cannot be chosen is still listed, with `draft` set to `null` and the reason under `rejected`.
 
-`loading` lists each load from the moment Berth has its file paths, from prepare or the cached inventory, and before it evicts anything or the engine opens a file. It moves to `loaded` when it can answer, and is dropped if the load fails. Both lists have the same shape. A model whose files are still being prepared is in neither. Each load's `dependencies` are the ones actually selected: a load with drafting off omits the draft. `revision`, on the load and on each dependency, names the files the engine was given. It does not change when the alias moves.
+`loading` lists each load from the moment Berth has its file paths, from prepare or the cached inventory, and before it evicts anything or the engine opens a file. It moves to `loaded` when it can answer, and is dropped if the load fails. Both lists have the same shape, and a load keeps its `id` when it moves.
 
-`workloads`, `loaded` and `loading` are always present, empty when there is nothing to report, and so are each load's `revision` and `dependencies`, and each dependency's `revision`. The catalog treats a state without them as unreadable.
+`id` is a string Berth makes for each load and never reuses, not even after a restart. Tell loads apart by `id` only: one alias can have several at once. `names` lists the workloads and aliases that share the load. It is empty when an edit has pointed them all elsewhere and the load is only finishing its requests or waiting to be unloaded.
+
+A model whose files are still being prepared is in neither. Each load's `dependencies` are the ones actually selected: a load with drafting off omits the draft. `revision`, on the load and on each dependency, names the files the engine was given. It does not change when the alias moves.
+
+`workloads`, `loaded` and `loading` are always present, empty when there is nothing to report, and so are each load's `id`, `names`, `revision` and `dependencies`, and each dependency's `revision`. The catalog treats a state without them as unreadable.
 
 ### Protecting files in use
 
