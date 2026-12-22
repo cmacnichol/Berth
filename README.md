@@ -6,11 +6,11 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Design only. Nothing is served yet.** The repository holds the design, a draft contract with the catalog, research, and a Python skeleton whose only command prints its version and help. The build order is in [docs/plan.md](docs/plan.md); the next task is step 1.
+**Nothing is served yet.** `berth check` validates the configuration; the rest of step 1 is next. The repository also holds the design, a draft contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|
-| 1 | Front door with `llama-server` only, models and workloads from a hand-written file | Not started |
+| 1 | Front door with `llama-server` only, models and workloads from a hand-written file | Started |
 | 2 | Management API and a small web UI to register models and edit workloads | Not started |
 | 3 | oMLX: load and unload through its API, inside the shared memory budget | Not started |
 | 4 | An optional catalog (ModelHarbor) as the source of models | Not started |
@@ -60,7 +60,16 @@ A request for a loaded model calls no hook, so a loaded model keeps answering wh
 
 ## Configuration
 
-[config/berth.example.yml](config/berth.example.yml) sketches the host config: the listen address, key files, the hold limit, the memory budget, where models come from, the catalog's address, and each engine's kind, address, command template and allowed settings. **Nothing reads this file yet**, and its keys may change as step 1 is built. Real values go in `config/berth.yml`, which Git ignores.
+Berth reads two files. Every setting, default and unit is in [docs/configuration.md](docs/configuration.md).
+
+- The **host config** (YAML) holds the listen address, key files, the memory budget, the model folders, and each engine with its command template and allowed settings. Copy [config/berth.example.yml](config/berth.example.yml) to `config/berth.yml`, which Git ignores, and set real values there.
+- The **models and workloads file** (`workloads.json` in the data folder) holds the registered models, their defaults and the workloads.
+
+Check both without starting anything:
+
+```powershell
+uv run berth check --config config/berth.yml
+```
 
 ## Development
 
@@ -89,6 +98,7 @@ Conventions and guardrails for contributors and coding agents are in [AGENTS.md]
 | Document | Holds |
 |---|---|
 | [docs/plan.md](docs/plan.md) | Build order, what is unverified, open questions |
+| [docs/configuration.md](docs/configuration.md) | The commands, both files and every setting |
 | [docs/design.md](docs/design.md) | Every decision and why |
 | [docs/hook-contract.md](docs/hook-contract.md) | The draft contract with the catalog |
 | [docs/research/](docs/research/) | Research behind the design: llama-swap, the LLM gateway, existing projects, ModelHarbor's earlier design. Read from documentation and source, not from runs |

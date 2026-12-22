@@ -21,6 +21,8 @@ from fake_engine import LAST_CHUNK, post, read_head
 from serving import run_async, serving
 
 from berth.forward import is_ready, new_engine_session
+from berth.llama_server import build_command, check_command, split_command
+from berth.profile import ALL_SETTINGS, EngineProfile, Layer, resolve_profile
 
 PROGRAM = os.environ.get("BERTH_TEST_LLAMA_SERVER")
 MODEL = os.environ.get("BERTH_TEST_CHAT_MODEL")
@@ -43,12 +45,33 @@ async def llama_server(log: Path) -> AsyncIterator[tuple[str, aiohttp.ClientSess
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
-    options = "--ctx-size 4096 --parallel 2 --no-kv-unified --fit off --alias engine-name"
-    command = [PROGRAM, "--host", "127.0.0.1", "--port", str(port), "--model", MODEL]
+    template = (
+        "llama-server --host 127.0.0.1 --port {port} --model {model} --alias {alias} --fit off "
+        "--ctx-size {total_context} --parallel {parallel}"
+    )
+    # The program is put in after splitting, because its path may hold spaces.
+    command = (PROGRAM, *split_command(template)[1:])
+    check_command(command)
+    profile, reasons = resolve_profile(
+        [Layer("test", EngineProfile(context_length=2048, parallel=2))],
+        engine="llama-server",
+        allowed=ALL_SETTINGS,
+        context=None,
+    )
+    assert profile is not None, reasons
+    arguments = build_command(
+        command,
+        port=port,
+        alias="engine-name",
+        model=Path(MODEL),
+        projector=None,
+        draft=None,
+        profile=profile,
+    )
     url = f"http://127.0.0.1:{port}"
     with log.open("wb") as output:
         process = subprocess.Popen(
-            [*command, *options.split()], stdout=output, stderr=output, stdin=subprocess.DEVNULL
+            arguments, stdout=output, stderr=output, stdin=subprocess.DEVNULL
         )
         try:
             async with new_engine_session() as session:
