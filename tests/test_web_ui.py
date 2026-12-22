@@ -97,6 +97,13 @@ def test_the_page_asks_nothing_but_the_management_api() -> None:
     assert 'const ROOT = "/api/v1/";' in SCRIPTS["api.js"]
 
 
+def test_a_name_that_every_object_has_is_not_taken_for_an_entry() -> None:
+    """`constructor` is a valid name, and a plain object answers to it even when it is empty."""
+    assert "JSON.parse(await answer.text(), bare)" in SCRIPTS["api.js"]
+    assert "Object.assign(Object.create(null), value)" in SCRIPTS["api.js"]
+    assert ".json()" not in SCRIPTS["api.js"]
+
+
 def test_the_form_has_every_setting_of_an_engine_profile() -> None:
     _, _, settings = SCRIPTS["words.js"].partition("export const SETTINGS = {")
     names = re.findall(r"^  (\w+): \{", settings.partition("\n};")[0], re.MULTILINE)

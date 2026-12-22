@@ -43,7 +43,7 @@ function page() {
     entry = "";
   }
   const pages = { workloads: [workloadsPage, workloadPage], models: [modelsPage, modelPage] };
-  if (name in pages) {
+  if (Object.hasOwn(pages, name)) {
     const [all, one] = pages[name];
     if (action === "new") return { name, draw: () => one(context, null, entry) };
     if (action === "edit") return { name, draw: () => one(context, entry) };

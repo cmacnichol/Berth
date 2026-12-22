@@ -21,6 +21,21 @@ export function whenSignedOut(action) {
   onSignedOut = action;
 }
 
+// Names are the user's, and `constructor` is a valid one. These objects inherit nothing, so looking a
+// name up finds only what Berth sent.
+const bare = (_key, value) =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? Object.assign(Object.create(null), value)
+    : value;
+
+async function read(answer) {
+  try {
+    return JSON.parse(await answer.text(), bare);
+  } catch {
+    return null;
+  }
+}
+
 export async function call(method, path, { body, query, key } = {}) {
   const asked = new URLSearchParams(query);
   const headers = {};
@@ -34,7 +49,7 @@ export async function call(method, path, { body, query, key } = {}) {
       body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
       cache: "no-store",
     });
-    data = await answer.json().catch(() => null);
+    data = await read(answer);
   } catch {
     throw new NoAnswer("Berth does not answer.");
   }
