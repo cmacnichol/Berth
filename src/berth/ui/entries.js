@@ -291,6 +291,7 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
 // One form that edits one entry. `draw` gives its fields, `body` what to send.
 function form({ context, section, key, what, name, fields, body, yes, submit, after, reopen }) {
   let base = context.store.entries;
+  let overwrites = null; // the name of someone else's entry that the user chose to save over
   const place = h("div", { class: "fields" });
   const trouble = h("div");
   let busy = false;
@@ -302,20 +303,20 @@ function form({ context, section, key, what, name, fields, body, yes, submit, af
   };
 
   async function save(event) {
-    event?.preventDefault();
+    event.preventDefault();
     if (busy) return;
     busy = true;
     show(trouble);
     const target = name();
     try {
-      const isNew = what.isNew;
-      if (isNew && base[key][target]) {
+      if (what.isNew && base[key][target] && target !== overwrites) {
         tell(problem(new Error(`There is already a ${what.kind} named ${target}.`)));
         return;
       }
       const request = { version: base.version, body: body(), yes };
       const result = await edit("PUT", entryPath(section, target), request);
       if (result) after(result, target);
+      else send.focus();
     } catch (error) {
       if (error.code !== "stale_version") {
         tell(problem(error));
@@ -330,7 +331,8 @@ function form({ context, section, key, what, name, fields, body, yes, submit, af
           what: what.kind,
           keep: () => {
             base = now;
-            save();
+            overwrites = target;
+            element.requestSubmit(); // the fields are checked as for any save
           },
           discard: () => {
             context.store.entries = now;
@@ -344,7 +346,8 @@ function form({ context, section, key, what, name, fields, body, yes, submit, af
   }
 
   redraw();
-  return h(
+  const send = h("button", { type: "submit", class: "main" }, submit);
+  const element = h(
     "form",
     { onsubmit: save, autocomplete: "off" },
     place,
@@ -352,10 +355,11 @@ function form({ context, section, key, what, name, fields, body, yes, submit, af
     h(
       "p",
       { class: "actions" },
-      h("button", { type: "submit", class: "main" }, submit),
+      send,
       h("a", { class: "button", href: `#/${what.list}` }, "Cancel"),
     ),
   );
+  return element;
 }
 
 const NAME_HINT = "Letters, digits, and . _ : / @ - after the first one.";

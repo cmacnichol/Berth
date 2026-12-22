@@ -199,6 +199,7 @@ dialog .actions { justify-content: flex-end; margin-top: 1.25rem; }
 }
 .chooser li button:hover { background: var(--basin); }
 .chooser .folder span:first-child { font-weight: 600; }
+.chooser li .hint { flex: none; }
 
 table { border-collapse: collapse; margin: 0.5rem 0; width: 100%; }
 caption { text-align: left; font-weight: 600; }

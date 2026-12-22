@@ -303,7 +303,7 @@ Built on 2026-12-22 (issue 16). `src/berth/web_ui.py` serves the files in `src/b
 | Staying current | Asks for state every 2 seconds while the page is visible, and for the entries when their version has changed or after 30 seconds | Simple, and enough for one user. Reading the entries looks at the model files, so it is done less often |
 | A form that is open | Never redrawn by itself, and kept when the session ends or Berth restarts: the sign-in question comes in front of it | What the user has typed must not be lost |
 | A stale edit | Shows what changed in that entry, then saves over it or discards on the user's choice | Another entry may be all that changed |
-| A name that is taken | The form for a new entry refuses it | The API would replace the entry, which is what it is asked |
+| A name that is taken | The form for a new entry refuses it, except the one name the user has chosen to save over after a stale edit | The API would replace the entry, which is what it is asked |
 
 Sessions belong to a host name, not to a port: two Berths opened under one host name sign each other out. There is one Berth per inference host, so this only shows up in tests.
 
