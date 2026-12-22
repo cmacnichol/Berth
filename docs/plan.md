@@ -32,7 +32,7 @@ The design leaves these to the first build step. Each has a proposal; record the
 | Engine fails to start, or dies while loaded | The waiting requests get `502`; the load is forgotten and the next request tries again. No restart loop |
 | `Retry-After` value | The catalog's `retry_after_s` when a copy is running, else a fixed 10 s |
 | `/v1/models` | The engine-neutral OpenAI list plus one extra object per model: kind, loaded or not, on the serving tier or not |
-| Readiness and running requests | Readiness from the engine's health endpoint; running requests counted by Berth itself, never asked of the engine |
+| Readiness and running requests | Readiness from the engine's health endpoint; running requests counted by Berth itself. The engine is asked only after a dropped request ([design.md](design.md), "A dropped request") |
 | Key files | Re-read when they change, without a restart |
 | Child processes | Stopped when Berth stops; found and stopped at start if a crash left any |
 
@@ -46,6 +46,7 @@ Everything that touches an engine, a catalog or the inference host, except the t
 - Embeddings and rerank inputs over 2048 tokens. Berth raises `--batch-size` and `--ubatch-size` to the context length for them.
 - Whether the LLM gateway's 15-second limit counts the empty comment lines of `--sse-ping-interval`. If it does not, a long prompt on `llama-server` can exceed it.
 - That `--model-draft` alone turns drafting on. Its source works out the kind of draft from the draft's own metadata.
+- Whether oMLX keeps generating after a client leaves, and how it reports that. Check in step 3.
 - The overhead factor per engine: how much memory a model uses beyond its file size, with its context.
 - The LLM gateway's timeouts against the hold limit, and what it does with a `503` and `Retry-After` ([design.md](design.md), "What the LLM gateway does with Berth's answers").
 - oMLX's own loading, eviction, idle and pinning behaviour, how to keep it from acting beside Berth, and the catalog agent's rescan unloading its models ([design.md](design.md), "Engines that manage themselves").
@@ -54,7 +55,6 @@ Everything that touches an engine, a catalog or the inference host, except the t
 
 ## Open questions
 
-- `llama-server` finishes an answer that is not streamed after its client has left. Berth's count then says a place is free while the engine is still busy, so the next request waits inside the engine. Accept that, or keep the place taken until the engine is idle?
 - Where step 5 keeps the LLM gateway's admin key, and whether the sync belongs in Berth once several hosts offer the same workload name.
 - How ModelHarbor describes more than one serving tier, one per inference host (its issue 134). Needed before a second host uses it.
 - Measured memory in place of the declared estimate.
@@ -65,6 +65,7 @@ Everything that touches an engine, a catalog or the inference host, except the t
 
 | Date | Change |
 |---|---|
+| 2026-12-22 | Decided: the place of a dropped request that was not streamed stays taken until the engine has stopped working on it. |
 | 2026-12-22 | Transport chosen and proved (issue 3): `aiohttp` for both sides, with the checks and what `llama-server` was seen to do in [design.md](design.md). |
 | 2026-12-22 | `berth check` built (issue 2): the host config, `workloads.json`, engine profiles, memory fit and the `llama-server` command line, described in [configuration.md](configuration.md). An engine now has a `type` in place of `kind`. |
 | 2026-12-22 | Design session on serving behaviour: load settings and shared loads, `memory_gb`, the `task` setting, draining a busy model, resident models load at start and are reloaded by hand, context length per request with a default and a maximum, saves that cannot run are refused, browsers through a reverse proxy, rewriting the `model` field, one JSON file for workloads, the management API on the client address, and no use on the real host before step 4. State in the [hook contract](hook-contract.md) gives each load an `id` and `names`; ModelHarbor's adapter has to follow. |
