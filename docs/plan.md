@@ -41,6 +41,7 @@ The design leaves these to the first build step. Each has a proposal; record the
 Everything that touches an engine, a catalog or the inference host, except the transport and what [design.md](design.md) lists under "What `llama-server` does". In particular, taken from documentation and source reading only, not from a run:
 
 - oMLX's load, unload and reload endpoints and what it reports while a model loads.
+- The configuration checks and the transport on macOS. They have been tested on Windows only; macOS is tested later, with issue 9.
 - The `llama-server` findings on the build and platform the inference host uses: they were seen on one Windows build. Rerank with a real rerank model.
 - Embeddings and rerank inputs over 2048 tokens. Berth raises `--batch-size` and `--ubatch-size` to the context length for them.
 - Whether the LLM gateway's 15-second limit counts the empty comment lines of `--sse-ping-interval`. If it does not, a long prompt on `llama-server` can exceed it.
