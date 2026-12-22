@@ -8,7 +8,7 @@ Each step is usable alone.
 
 | Step | What | State |
 |---|---|---|
-| 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Not started |
+| 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Started: the transport (issue 3) |
 | 2 | Management API and a small web UI: register models, edit workloads and model defaults, export and import, state, manual unload. See [design.md](design.md), "Workloads, the management API and the UI" | Not started |
 | 3 | oMLX: attach, load and unload through its API, with its memory pool inside the shared budget. Select the draft at runtime for the requested engine profile and handle reloads when switching settings | Not started |
 | 4 | The catalog model source: inventory and prepare against ModelHarbor's host agent, inventory kept on disk for outages, state with workloads, release. See the [hook contract](hook-contract.md) | Not started |
@@ -25,7 +25,7 @@ The design leaves these to the first build step. Each has a proposal; record the
 
 | Question | Proposal |
 |---|---|
-| HTTP server and client library | One async library pair that streams without buffering; chosen by a short spike against `llama-server` |
+| HTTP server and client library | **Settled**: `aiohttp` for both. See [design.md](design.md), "Transport" |
 | Commands | `berth serve --config <path>`, `berth check --config <path>` (validate the host config, models and workloads, start nothing) |
 | Unknown model name | `404` with an OpenAI-style error |
 | Engine types | How an engine in the host config says which type it is, so that the catalog's `engines` hints can be matched to it. The type names are in the [hook contract](hook-contract.md), "Transport" |
@@ -41,12 +41,11 @@ The design leaves these to the first build step. Each has a proposal; record the
 
 ## Unverified
 
-Everything. In particular, taken from documentation and source reading only, not from a run:
+Everything except the transport and what [design.md](design.md) lists under "What `llama-server` does". In particular, taken from documentation and source reading only, not from a run:
 
 - oMLX's load, unload and reload endpoints and what it reports while a model loads.
-- Whether `llama-server` splits `--ctx-size` across its `--parallel` slots, which decides the total Berth passes. Check in step 1.
-- Which start options `llama-server` needs for embeddings and rerank, and what it does with a request for another task.
-- How `llama-server` reports that it is ready and how many requests it is running.
+- The `llama-server` findings on the build and platform the inference host uses: they were seen on one Windows build. Rerank with a real rerank model.
+- Whether the LLM gateway's 15-second limit counts the empty comment lines of `--sse-ping-interval`. If it does not, a long prompt on `llama-server` can exceed it.
 - The overhead factor per engine: how much memory a model uses beyond its file size, with its context.
 - The LLM gateway's timeouts against the hold limit, and what it does with a `503` and `Retry-After` ([design.md](design.md), "What the LLM gateway does with Berth's answers").
 - oMLX's own loading, eviction, idle and pinning behaviour, how to keep it from acting beside Berth, and the catalog agent's rescan unloading its models ([design.md](design.md), "Engines that manage themselves").
@@ -55,6 +54,7 @@ Everything. In particular, taken from documentation and source reading only, not
 
 ## Open questions
 
+- `llama-server` finishes an answer that is not streamed after its client has left. Berth's count then says a place is free while the engine is still busy, so the next request waits inside the engine. Accept that, or keep the place taken until the engine is idle?
 - Where step 5 keeps the LLM gateway's admin key, and whether the sync belongs in Berth once several hosts offer the same workload name.
 - How ModelHarbor describes more than one serving tier, one per inference host (its issue 134). Needed before a second host uses it.
 - Measured memory in place of the declared estimate.
@@ -65,6 +65,7 @@ Everything. In particular, taken from documentation and source reading only, not
 
 | Date | Change |
 |---|---|
+| 2026-12-22 | Transport chosen and proved (issue 3): `aiohttp` for both sides, with the checks and what `llama-server` was seen to do in [design.md](design.md). |
 | 2026-12-22 | Design session on serving behaviour: load settings and shared loads, `memory_gb`, the `task` setting, draining a busy model, resident models load at start and are reloaded by hand, context length per request with a default and a maximum, saves that cannot run are refused, browsers through a reverse proxy, rewriting the `model` field, one JSON file for workloads, the management API on the client address, and no use on the real host before step 4. State in the [hook contract](hook-contract.md) gives each load an `id` and `names`; ModelHarbor's adapter has to follow. |
 | 2026-12-21 | [Hook contract](hook-contract.md): defined what counts as the catalog not answering (its agent sends `502` while its service is down) and the engine type names. The example config calls the catalog's agent on port 8770, as ModelHarbor's example does; 8766 is the default port of ModelHarbor's MCP server. |
 | 2026-12-21 | Berth owns workloads, engine choice and engine profiles, with a management API and a small web UI, and runs without a catalog. ModelHarbor becomes an optional model source. The [hook contract](hook-contract.md) now works by alias: inventory lists models and matching drafts, prepare takes an alias and a draft, state reports workloads. New build order: the editor is step 2, the catalog moves to step 4, the hosts view is step 6. Reasons and rejected options are in [design.md](design.md). |

@@ -1,6 +1,6 @@
 # Design
 
-Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Nothing here is built or tested yet; [plan.md](plan.md) holds the build order.
+Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Only the transport is built and tested (see "Transport"); [plan.md](plan.md) holds the build order.
 
 ## Why Berth exists
 
@@ -74,7 +74,7 @@ flowchart TD
 | What clients see | The LLM gateway lists workloads only. Berth's own endpoint lists workloads and aliases, with loaded state | Clients keep stable names; an operator can try any artifact |
 | Request by alias | Uses the model's default engine and engine profile, set in Berth. A workload starts from them and overrides what it needs | An operator can try a model before a workload points to it |
 | Engine profile | Named settings from a fixed list per engine kind (task, context length, parallel requests, drafting on or off and which draft, GPU layers, idle unload time, resident, memory size). Berth validates every value when it is saved and again when it is used. The command template is in the host config | Nobody can send an executable command or free-text arguments |
-| Task | An engine profile setting: `chat` (the default), `embeddings` or `rerank`, set in Berth. A request to an endpoint of another task gets `400` with the reason | `llama-server` needs a start option for rerank and has one that limits it to embeddings (from its documentation), and the catalog's inventory does not say what a model is for |
+| Task | An engine profile setting: `chat` (the default), `embeddings` or `rerank`, set in Berth. A request to an endpoint of another task gets `400` with the reason | `llama-server` needs a different start option for each (see "What `llama-server` does"), and the catalog's inventory does not say what a model is for |
 | Context length | What one request gets. Berth works out the total the engine needs from it and the parallel requests. Each engine that has the setting gives a default and a maximum in the host config, and a profile above the maximum is refused | Raising the parallel requests must not shrink anyone's context, and an engine left to choose may take the model's full length and far more memory than estimated |
 | Endpoints | Chat, completions and responses pass through; embeddings and rerank too. Anthropic's `/v1/messages` is not in the first release: the LLM gateway converts it. Chat normally comes through the LLM gateway; embeddings and rerank may come straight to Berth | Some gateways have no embeddings or rerank route |
 | The `model` field | Replaced in the request with the name the engine knows; the rest of the request and the whole response are forwarded as they are. `llama-server` is started with `--alias`, so that it does not report its file path as the model's name | An engine such as oMLX answers only to its own names for a model |
@@ -99,6 +99,7 @@ flowchart TD
 | User interface | A small web UI over the management API. See "Workloads, the management API and the UI" | A standalone Berth needs a way to edit workloads other than a file |
 | Language | Python 3.12, `uv`, `ruff`, `pytest` | Same toolchain as the catalog; one host with a few streams does not need more |
 | Bodies | Request and response bodies are never stored or logged | Prompts are private |
+| HTTP library | `aiohttp`, as server and client | See "Transport" |
 
 ## Engines that manage themselves
 
@@ -114,9 +115,64 @@ From reading the gateway's source, not from a run ([research](research/2026-12-1
 
 - A client that names a model directly gets Berth's error as it is. On one of the gateway's own routes, any status of 400 or above from Berth makes it try that route's fallback, so a `503` may not reach the client.
 - The gateway gives each attempt 180 s by default, which has to cover the hold and, without streaming, the whole answer.
-- Its 15-second limit on a silent stream starts at a streaming `200`. Berth therefore sends no status until the engine answers, never an early `200`.
+- Its 15-second limit on a silent stream starts at a streaming `200`. Berth therefore sends no status until the engine answers, never an early `200`. This covers the hold but not the prompt: `llama-server` itself sends `200` before it processes the prompt (see "What `llama-server` does").
 
 All of this is in [plan.md](plan.md) as unverified.
+
+## Transport
+
+Chosen on 2026-12-22 (issue 3): **`aiohttp` for both the server and the calls to engines**. The code is `src/berth/forward.py` and `src/berth/model_field.py`.
+
+Three pairs ran the same checks against a fake engine on plain sockets, on Windows 11 with Python 3.12.13, all in one process. Versions: aiohttp 3.14.5, httpx 0.29.0, Starlette 1.11.2, uvicorn 0.58.0 with httptools. Other servers and clients were not tried. The times are from one run and only show the order of size.
+
+| Check | aiohttp, both sides | Starlette on uvicorn, httpx | Starlette on uvicorn, aiohttp client |
+|---|---|---|---|
+| First chunk arrives while the engine is still answering | Yes | Yes | Yes |
+| No status before the engine answers (6 s) | Yes | Yes | Yes |
+| Engine's `400` and `503` passed on with `Retry-After` and body | Yes | Yes | Yes |
+| Engine gone before an answer: `502`, asked once | Yes | Yes | Yes |
+| Engine cut off in an answer: the client's connection is cut too | Yes | Yes | Yes |
+| Client leaves while streaming: engine request closed | Yes | Yes | Yes |
+| Client leaves before the answer starts: engine request closed | Yes, with one setting | Only with a disconnect watcher of our own | Only with a disconnect watcher of our own (not run without it) |
+| A client that does not read stops the engine sending | After 1.7 MB | After 1.0 MB | After 1.8 MB |
+| 200 streams at once | Yes | Yes | Yes |
+| 20,000 small events | 24 ms | 142 ms | 29 ms |
+| One small request | 1.2 ms | 7.3 ms | 1.4 ms |
+
+All three can do the job. aiohttp on both sides is one dependency instead of three, and a request nobody waits for any more is cancelled without code of ours, whatever it is waiting for.
+
+What the code relies on, because aiohttp's defaults differ:
+
+- **A client that leaves cancels its handler** (`handler_cancellation`). Anything that must outlive the client, such as a load or a copy, therefore runs in a task of its own.
+- **No total timeout** (the default is 5 minutes); only connecting is limited. An engine that hangs holds the request until the client leaves.
+- **No connection limit** (the default is 100) and **no reuse of engine connections**: `llama-server` closes an idle one after 5 s, and a request sent on a closing connection cannot safely be sent again.
+- **Requests up to 128 MB** (the default is 1 MB, too small for images).
+- **Answers are not decompressed**, and redirects are not followed.
+- **The `model` value is replaced in place**, and every other byte of the body stays. A body with two top-level `model` fields gets `400`: Berth and the engine might read different ones. A compressed request is forwarded decompressed.
+- **`Authorization` is not forwarded**: it holds Berth's inference key.
+
+`uv run pytest` checks this against the fake engine, except the total timeout, redirects and connection reuse. `tests/test_real_llama_server.py` repeats the main ones with a real engine when `BERTH_TEST_LLAMA_SERVER` and `BERTH_TEST_CHAT_MODEL` are set to the program and a GGUF chat model.
+
+## What `llama-server` does
+
+Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM Studio ships in its llama.cpp 2.27.1 runtime (it reports `b1-1a064ab`). That is LM Studio's own build, so **check these again with the build the inference host uses**.
+
+| Question | Seen |
+|---|---|
+| Health while starting | Connections are refused, then `GET /health` gives `503` with `{"error":{"message":"Loading model","type":"unavailable_error","code":503}}`. Every other request gets the same `503`, so Berth must not forward before the engine is ready |
+| Health when ready | `200` with `{"status":"ok"}`. Only `200` counts as ready |
+| A failed load | The process exits with a non-zero code. Health cannot tell this from "not started", so the process has to be watched too |
+| Is `--ctx-size` split across `--parallel`? | Yes: 4096 with 4 parallel gives each request 1024. Berth passes context length × parallel requests. Each share is rounded up to a multiple of 256 (1000 became 1024) |
+| When is it not split? | With `--kv-unified`, or when `--parallel` is left out (it then takes 4): every request may use the whole 4096, but all share it. Berth always passes `--parallel` |
+| Embeddings | Needs `--embeddings`. Without it a chat model answers `501`, and an embedding model crashed the process at start |
+| Rerank | Needs `--rerank`; without it `501`. Run with an embedding model only, so the scores were not checked |
+| Long inputs for either | One input must fit in `--ubatch-size`, 512 by default, or it gets `500`. Berth has to pass the context length as `--ubatch-size`. Tried up to 2048, which is the default `--batch-size`; a longer one probably needs that raised as well |
+| Another task's request | An engine started for embeddings or rerank answers chat with `500`. Berth's own `400` is clearer |
+| The `model` field | Ignored: any name is answered. Chat answers carry the `--alias` name, embeddings repeat the name in the request |
+| A streamed answer | `200` is sent at once, before the prompt is processed. Then nothing, 13 s in one run, until the first token. A prompt that is too long still gets a `400`. `--sse-ping-interval` sends an empty comment line during the wait: seen at 2 s, the default is 30 s |
+| Client leaves a streamed answer | The engine stops within a second |
+| Client leaves an answer that is not streamed | **The engine does not notice and generates the whole answer**, also when called without Berth. Its slot stays busy until then |
+| Requests running | `GET /slots` shows `is_processing` for each slot. Berth counts for itself, as decided |
 
 ## Considered and not chosen
 
