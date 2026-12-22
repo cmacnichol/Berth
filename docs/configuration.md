@@ -19,7 +19,7 @@ There are two kinds of problem:
 
 `berth check` fails on both. `berth serve` stops only on the first kind. It also refuses names on an `omlx` engine, which Berth cannot run until build step 3; `berth check` does not say so.
 
-`berth serve` reads the host config and `workloads.json` once, at the start. Its log goes to standard error.
+`berth serve` reads the host config and `workloads.json` once, at the start. While it runs, models and workloads are edited through the [management API](http-api.md). Its log goes to standard error.
 
 ### Stopping
 
@@ -39,15 +39,15 @@ Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connec
 | Setting | Default | Value |
 |---|---|---|
 | `listen` | Required | IP address and port for clients, the management API and the UI. Quote IPv6: `"[::1]:8080"` |
-| `public_url` | None | Where browsers open the UI: `http` or `https`, a host and nothing after it |
-| `trusted_proxies` | None | List of IP addresses or networks whose forwarded headers Berth believes |
+| `public_url` | None | Where browsers open the UI: `http` or `https`, a host and nothing after it. When given, signing in works only at this address ([http-api.md](http-api.md), "Browser sessions"). Set it when a reverse proxy provides HTTPS |
+| `trusted_proxies` | None | List of IP addresses or networks whose `X-Forwarded-Host` and `X-Forwarded-Proto` Berth believes. They count only without a `public_url` |
 | `hooks_listen` | None | Loopback address and port for the catalog's calls. Required with `source: catalog` |
 | `keys.inference_file`, `keys.admin_file` | Required | Two different files, see "Key files". They must exist; `berth check` does not read them |
 | `hold_s` | `120` | How long a request waits before `503`. Above 0 |
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained. 0 or more; at `hold_s` or above, no model is ever drained for room |
 | `memory.budget_gb` | Required | What loaded models may use together, engine pools included. Above 0 |
 | `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash; do not edit them. One Berth per folder |
-| `ui` | `true` | The web UI on the client address |
+| `ui` | `true` | The web UI on the client address (not built yet) and the browser sessions it needs. The management API works without it |
 | `models.source` | `local` | `local` or `catalog`. **`catalog` is refused until build step 4** |
 | `models.folders` | None | The only folders Berth looks for model files in. Required with `source: local` |
 | `models.default_engine` | None | An engine name for each format: `gguf`, `mlx` |
@@ -107,7 +107,7 @@ For embeddings and rerank, `llama-server` has to read one input in a single batc
 
 ## Models and workloads file
 
-`workloads.json` in `data_dir`. Until the management API exists, write it by hand. It has to exist; `{ "version": 1 }` is an empty one.
+`workloads.json` in `data_dir`. It has to exist when Berth starts; `{ "version": 1 }` is an empty one. **While Berth runs, only Berth writes it**: an edit through the [management API](http-api.md) replaces the file, and changes made by hand since the start are lost. Stop Berth first, or import them.
 
 ```json
 {
@@ -143,7 +143,7 @@ For embeddings and rerank, `llama-server` has to read one input in a single batc
 
 - An alias or workload name has up to 128 letters, digits, `.`, `_`, `:`, `/`, `@` and `-`, and starts with a letter or digit.
 - A workload may not have the name of a registered model.
-- Every path must be inside a model folder once links are followed. Berth reads names and sizes there and opens no file.
+- Every path must be inside a model folder as it is written, and still be inside one once links are followed. For a model folder that is itself a link, its real location counts too. Berth reads names and sizes there and opens no file.
 - An MLX folder needs a `config.json` and a `.safetensors` file, and may not contain a link to another folder.
 
 ### Engine profile settings

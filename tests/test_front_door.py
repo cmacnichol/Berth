@@ -20,6 +20,7 @@ from serving import run_async
 from berth import keys as keys_module
 from berth import load_runner as load_runner_module
 from berth import loads as loads_module
+from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
 from berth.front_door import INFERENCE_PATHS, FrontDoor
 from berth.instance import EngineError
@@ -110,7 +111,9 @@ async def door(files: Files, engine: FakeEngine) -> AsyncIterator[Door]:
         new_engine_session() as session,
         LoadRunner(checked.config, checked.names, checked.rejected, launcher) as loads,
     ):
-        app = FrontDoor(checked, loads, KeyRing(checked.config.keys, "berth.yml"), session).app()
+        entries = Entries(checked, loads.set_names)
+        keys = KeyRing(checked.config.keys, "berth.yml")
+        app = FrontDoor(entries, loads, keys, session).app()
         runner = new_runner(app, shutdown_timeout=1)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", 0).start()

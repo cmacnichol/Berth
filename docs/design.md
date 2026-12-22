@@ -1,6 +1,6 @@
 # Design
 
-Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Built so far is the front door with the local model source and `llama-server`: see "Transport", "How Berth answers", "How loads are scheduled" and "Engine instances". [plan.md](plan.md) holds the build order.
+Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Built so far is the front door with the local model source and `llama-server`, and the management API: see "Transport", "How Berth answers", "How loads are scheduled", "Engine instances" and "How the management API works". [plan.md](plan.md) holds the build order.
 
 ## Why Berth exists
 
@@ -268,6 +268,26 @@ Rules that keep a hosts view cheap to add later:
 **Security**: the management API and UI need the admin key. The browser session that signing in creates is protected against cross-site requests. The UI can be turned off in the host config.
 
 **Files, with the local source**: Berth lists folder and file names and reads file sizes, inside the model folders in the host config and nowhere else, following no link out of them. It never opens a model file or changes one.
+
+### How the management API works
+
+Built on 2026-12-22 (issue 16). `src/berth/management.py` has the endpoints, `src/berth/entries.py` the edits, and `src/berth/sessions.py` signing in and the cross-site check. Every endpoint and error is in [http-api.md](http-api.md). An **entry** is one registered model, model default or workload.
+
+| Question | Choice | Why |
+|---|---|---|
+| What a version is | A digest of all entries together | It means the same after a restart, when a counter would begin again. One entry can make another unavailable, so an edit is based on all of them |
+| Where it goes | `?version=` in the address | A reverse proxy may change an `ETag`, and a `DELETE` has no body |
+| An edit that makes other names unavailable | Refused at first, with the names and reasons, and accepted when sent again with `confirm=true`. This covers a resident mark, deleting a model that workloads use, and any other edit. A workload that would switch a model back and forth asks in the same way | Every client is told, not only the UI, and with the version the answer cannot be about something older |
+| Import | Replaces all entries, and asks first when that would remove or change any | It is also how a backup is restored |
+| An import that cannot be served | Kept, except when the resident models do not fit together: that is refused | Berth could not start with it |
+| A model file that goes missing while Berth runs | Shown with the reason, and the name is not withdrawn: Berth keeps the size it saw. At a start there is no such size, and the name is rejected | Opening the UI, or editing another workload, must not stop a loaded model from answering because a disk is away for a moment |
+| Looking at the files again | When the entries are read and at each edit | A file put on disk later must not need a restart, and nothing has to run in the background |
+| A client that leaves during an edit | The edit goes on | It must not stop between the file and what is served |
+| `outdated`, for Reload | Compares the files of the load with those its alias has now. With the local source that is a model registered again with another path; with the catalog, also another revision | One rule for both sources |
+| Sessions | Random, kept in memory, tied to the admin key they began with | A key that is taken back ends them. After a restart the user signs in again |
+| The cross-site check | `Origin` must be Berth's own address for every request with a session that changes something. The cookie is also `HttpOnly` and `SameSite=Strict` | Other services under the same domain count as the same site, so `SameSite` alone does not stop them |
+
+**Not tried for real.** The warning about two workloads that switch one oMLX model, and the refusal when the other load is resident, are built and tested on the entries only: Berth refuses every name on an oMLX engine until step 3, so nobody can see them yet. Reload for a newer catalog revision has only been tested with a changed path; step 4 has to supply the revisions.
 
 ## More than one inference host
 

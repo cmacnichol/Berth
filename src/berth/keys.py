@@ -65,19 +65,32 @@ class KeyRing:
 
     def allows(self, access: Access, authorization: str | None) -> bool:
         """Whether this `Authorization` header holds a key for `access`. One never gives both."""
+        self._keep_current()
+        given = _given(authorization)
+        if given is None:
+            return False
+        if access == "admin":
+            return self.is_admin(given)
+        return _is_one_of(given, self._inference.keys)
+
+    def admin_key(self, authorization: str | None) -> bytes | None:
+        """The digest of the admin key in this header, for `is_admin` to ask about later."""
+        return _given(authorization) if self.allows("admin", authorization) else None
+
+    def is_admin(self, digest: bytes) -> bool:
+        """Whether this is still an admin key."""
+        self._keep_current()
+        inference = _is_one_of(digest, self._inference.keys)
+        admin = _is_one_of(digest, self._admin.keys)
+        return admin and not inference
+
+    def _keep_current(self) -> None:
         if self._clock() - self._read_at >= RECHECK_S:
             problems = self._read()
             for setting, problem in problems:
                 if (setting, problem) not in self._problems:
                     log.error("keys.%s: %s", setting, problem)
             self._problems = problems
-        scheme, _, key = (authorization or "").partition(" ")
-        if scheme.lower() != "bearer":
-            return False
-        given = _digest(key.strip().encode("utf-8", "surrogateescape"))
-        inference = _is_one_of(given, self._inference.keys)
-        admin = _is_one_of(given, self._admin.keys)
-        return inference if access == "inference" else admin and not inference
 
     def _read(self) -> list[tuple[str, str]]:
         """Gives what is wrong now, by setting."""
@@ -109,6 +122,14 @@ def _parse(data: bytes) -> tuple[frozenset[bytes], list[str]]:
     if not keys and not problems:
         problems.append("the file holds no key")
     return frozenset(keys), problems
+
+
+def _given(authorization: str | None) -> bytes | None:
+    """The digest of the key in an `Authorization` header."""
+    scheme, _, key = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    return _digest(key.strip().encode("utf-8", "surrogateescape"))
 
 
 def _digest(data: bytes) -> bytes:

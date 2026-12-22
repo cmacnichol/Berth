@@ -8,6 +8,7 @@ import shutil
 from collections.abc import Hashable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from berth.host_config import (
     Engine,
@@ -24,7 +25,7 @@ from berth.memory import (
     loads_that_never_fit,
     residents_that_do_not_fit,
 )
-from berth.model_files import FileProblem, ModelFolders
+from berth.model_files import FileMissing, FileProblem, ModelFolders
 from berth.problems import ConfigError, Problem, place
 from berth.profile import EffectiveProfile, EngineProfile, Layer, resolve_profile
 from berth.units import gb_to_bytes
@@ -78,16 +79,45 @@ class Resolved:
         )
 
 
+Section = Literal["models", "model_defaults", "workloads"]
+
+Measured = dict[tuple[Path, ModelFormat], dict[Path, int]]
+"""The files behind each registered path when they were last there, with their sizes."""
+
+
+class ResidentsDoNotFit(ConfigError):
+    """`refusals` says what does not fit; `problems` also has what else is wrong."""
+
+    def __init__(self, others: list[Problem], refusals: list[Problem]) -> None:
+        super().__init__([*others, *refusals])
+        self.refusals = refusals
+
+
 @dataclass
 class Checked:
     config: HostConfig
+    config_name: str
+    """The host config's file name, for messages."""
     file: WorkloadsFile
+    measured: Measured = field(default_factory=dict)
     names: dict[str, Resolved] = field(default_factory=dict)
     """Workloads and aliases that can be served."""
     rejected: dict[str, list[str]] = field(default_factory=dict)
     """Workloads and aliases that cannot be served, with the reasons. Also in `problems`."""
     problems: list[Problem] = field(default_factory=list)
     """What cannot be served, each with the reason. The other names still can."""
+
+    def reasons(self, section: Section, name: str) -> list[str]:
+        """What is wrong with one entry of the file.
+
+        A name can have reasons and still be in `names`: its files were there and are not now. It
+        goes on answering while it is loaded.
+        """
+        where = place(FILE_NAME, section, name)
+        return [problem.reason for problem in self.problems if problem.where == where]
+
+    def host_problems(self) -> list[Problem]:
+        return [p for p in self.problems if not p.where.startswith(f"{FILE_NAME}: ")]
 
 
 def check(config_path: Path) -> Checked:
@@ -107,9 +137,16 @@ def check(config_path: Path) -> Checked:
         raise ConfigError([*errors, *error.problems]) from None
     if errors:
         raise ConfigError(errors)
+    return resolve_file(config, config_path.name, file, {})
 
-    checked = Checked(config, file)
-    checked.problems += _host_problems(config, config_path.name)
+
+def resolve_file(
+    config: HostConfig, config_name: str, file: WorkloadsFile, measured: Measured
+) -> Checked:
+    """Raises ResidentsDoNotFit. Files that are missing now and are in `measured` count with the
+    size they had, so that a loaded model goes on answering; it is still reported."""
+    checked = Checked(config, config_name, file, dict(measured))
+    checked.problems += _host_problems(config, config_name)
     _resolve_names(checked)
     _apply_memory(checked)
     return checked
@@ -155,7 +192,7 @@ def _host_problems(config: HostConfig, file: str) -> list[Problem]:
 
 def _resolve_names(checked: Checked) -> None:
     file = checked.file
-    resolver = _Resolver(checked.config, file)
+    resolver = _Resolver(checked.config, file, checked.measured)
 
     for alias in file.model_defaults:
         if alias not in file.models:
@@ -192,11 +229,11 @@ def _add(
     profile: EngineProfile | None,
 ) -> None:
     try:
-        checked.names[name] = resolver.resolve(name, alias, engine, profile)
+        checked.names[name], reasons = resolver.resolve(name, alias, engine, profile)
     except _CannotServe as error:
-        checked.rejected[name] = list(error.reasons)
-        where = place(FILE_NAME, section, name)
-        checked.problems += [Problem(where, reason) for reason in error.reasons]
+        checked.rejected[name] = reasons = list(error.reasons)
+    where = place(FILE_NAME, section, name)
+    checked.problems += [Problem(where, reason) for reason in reasons]
 
 
 class _CannotServe(Exception):
@@ -206,14 +243,16 @@ class _CannotServe(Exception):
 
 
 class _Resolver:
-    def __init__(self, config: HostConfig, file: WorkloadsFile) -> None:
+    def __init__(self, config: HostConfig, file: WorkloadsFile, measured: Measured) -> None:
         self._config = config
         self._file = file
+        self._measured = measured
         self._folders = ModelFolders(config.models.folders)
 
     def resolve(
         self, name: str, alias: str, engine_name: str | None, profile: EngineProfile | None
-    ) -> Resolved:
+    ) -> tuple[Resolved, list[str]]:
+        """Also says which files are missing now, when their sizes are known from before."""
         model = self._file.models.get(alias)
         if model is None:
             raise _CannotServe(f"there is no registered model with the alias {alias}")
@@ -230,8 +269,8 @@ class _Resolver:
             raise _CannotServe(*reasons)
 
         draft = _choose_draft(model, effective)
-        size = self._size(model, draft, engine, effective)
-        return Resolved(
+        size, missing = self._size(model, draft, engine, effective)
+        resolved = Resolved(
             name=name,
             alias=alias,
             engine=engine_name,
@@ -241,6 +280,7 @@ class _Resolver:
             draft=draft,
             size=size,
         )
+        return resolved, missing
 
     def _engine(
         self, model_format: ModelFormat, workload: str | None, default: str | None
@@ -265,7 +305,7 @@ class _Resolver:
         draft: DraftFile | None,
         engine: Engine,
         profile: EffectiveProfile,
-    ) -> Size:
+    ) -> tuple[Size, list[str]]:
         roles = {"files.model": model.files.model}
         if model.files.projector is not None:
             if model.format != "gguf":
@@ -275,16 +315,22 @@ class _Resolver:
             roles[f"drafts.{draft.alias}"] = draft.path
 
         files: dict[Path, int] = {}  # keyed by real path, so a shared file counts once
-        reasons = []
+        reasons, missing = [], []
         for role, path in roles.items():
+            known = path, model.format
             try:
-                files |= self._folders.measure(path, model.format)
+                self._measured[known] = self._folders.measure(path, model.format)
             except FileProblem as problem:
-                reasons.append(f"{role}: {problem}")
+                before = isinstance(problem, FileMissing) and known in self._measured
+                (missing if before else reasons).append(f"{role}: {problem}")
+                if not before:
+                    continue
+            files |= self._measured[known]
         if reasons:
-            raise _CannotServe(*reasons)
+            raise _CannotServe(*reasons, *missing)
         try:
-            return load_size(sum(files.values()), engine.overhead_factor, profile.memory_gb)
+            size = load_size(sum(files.values()), engine.overhead_factor, profile.memory_gb)
+            return size, missing
         except ValueError as error:
             raise _CannotServe(str(error)) from None
 
@@ -339,7 +385,7 @@ def _apply_memory(checked: Checked) -> None:
     ]
     if refusals:
         # Keep what is already known: a name's own problem may be the one to fix.
-        raise ConfigError([*checked.problems, *refusals])
+        raise ResidentsDoNotFit(checked.problems, refusals)
 
     for room, shared in loads.items():
         for key, reason in loads_that_never_fit(shared, rooms[room]).items():
@@ -368,6 +414,23 @@ def _refuse_displaced(checked: Checked, loads: dict[Hashable, SharedLoad]) -> No
                     f"its load settings differ from those of {'/'.join(resident.names)}, which "
                     "is resident, and this engine cannot hold one model twice",
                 )
+
+
+def switching(checked: Checked) -> dict[str, list[str]]:
+    """The workloads that would switch one model of a multi-model engine back and forth, each with
+    the others: such an engine holds a model once, and they need it with other load settings."""
+    by_model: dict[Hashable, list[Resolved]] = {}
+    for name in checked.file.workloads:
+        served = checked.names.get(name)
+        if served is not None and isinstance(checked.config.engines[served.engine], OmlxEngine):
+            by_model.setdefault((served.engine, served.alias), []).append(served)
+    found = {}
+    for sharing in by_model.values():
+        keys = {one.name: one.load_key(checked.config.engines[one.engine]) for one in sharing}
+        for name, key in keys.items():
+            if others := [other for other in keys if keys[other] != key]:
+                found[name] = others
+    return found
 
 
 def reject_engines_not_built(checked: Checked) -> None:

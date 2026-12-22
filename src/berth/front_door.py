@@ -1,5 +1,5 @@
-"""What Berth answers over HTTP: inference and the model list with an inference key, state and
-unload with the admin key. `berth.serve` listens and stops.
+"""What Berth answers over HTTP: inference and the model list with an inference key, and with the
+admin key the management API, which is in `berth.management`. `berth.serve` listens and stops.
 
 Every error has the shape OpenAI clients expect. Request bodies are never logged, and of a request
 only its `model` field is read.
@@ -9,27 +9,27 @@ import asyncio
 import logging
 import traceback
 from collections.abc import Awaitable, Callable
-from typing import Any
 
 import aiohttp
 from aiohttp import web
 
-from berth.forward import MAX_REQUEST_BYTES, error_response, forward, new_app
+from berth.answers import ENGINE, INVALID, SERVER, UNAVAILABLE, error, sentence
+from berth.entries import Entries
+from berth.forward import MAX_REQUEST_BYTES, forward, new_app
 from berth.keys import Access, KeyRing
 from berth.load_runner import LoadRunner, ShuttingDown
 from berth.loads import (
     HoldExpired,
     LoadFailed,
-    LoadState,
-    NotPossible,
     Phase,
     Rejected,
     RequestRefused,
     UnknownName,
 )
+from berth.management import ROOT, Management, cross_site
 from berth.model_field import BadRequestBody, find_model
 from berth.profile import Task
-from berth.resolve import Checked
+from berth.sessions import Sessions
 
 log = logging.getLogger(__name__)
 
@@ -43,26 +43,25 @@ INFERENCE_PATHS: dict[str, Task] = {
     "/v1/rerank": "rerank",
 }
 MODELS_PATH = "/v1/models"
-STATE_PATH = "/api/v1/state"
-UNLOAD_PATH = "/api/v1/loads/{load_id}/unload"
 
 RETRY_AFTER_S = 10
 """How long to wait before asking again. The catalog will give a better number for a copy."""
 
-_INVALID = "invalid_request_error"
-_UNAVAILABLE = "unavailable_error"
-_ENGINE = "engine_error"
+_READING = ("GET", "HEAD")
 
 
 class FrontDoor:
     def __init__(
-        self, checked: Checked, loads: LoadRunner, keys: KeyRing, session: aiohttp.ClientSession
+        self, entries: Entries, loads: LoadRunner, keys: KeyRing, session: aiohttp.ClientSession
     ) -> None:
-        self._checked = checked
+        self._entries = entries
         self._loads = loads
         self._keys = keys
         self._session = session
-        self._operator: set[Handler] = {self._show_state, self._unload}
+        config = entries.checked.config
+        self._sessions = Sessions(config, keys) if config.ui else None
+        self._management = Management(entries, loads, self._sessions).routes()
+        self._operator = {handler for _, _, handler in self._management}
         self._active = 0
         self._idle = asyncio.Event()
         self._idle.set()
@@ -73,8 +72,8 @@ class FrontDoor:
         for path, task in INFERENCE_PATHS.items():
             app.router.add_post(path, self._inference(task))
         app.router.add_get(MODELS_PATH, self._list_models)
-        app.router.add_get(STATE_PATH, self._show_state)
-        app.router.add_post(UNLOAD_PATH, self._unload)
+        for method, path, handler in self._management:
+            app.router.add_route(method, path, handler)
         return app
 
     async def finish(self, limit_s: float, hurry: asyncio.Event) -> None:
@@ -93,41 +92,52 @@ class FrontDoor:
         self._active += 1
         self._idle.clear()
         try:
-            if not self._may(request, handler):
-                return _error(
-                    401,
-                    "A valid key is needed: Authorization: Bearer <key>.",
-                    _INVALID,
-                    "invalid_api_key",
-                    {"WWW-Authenticate": "Bearer"},
-                )
-            return await handler(request)
-        except web.HTTPException as error:
-            return _http_error(error)
+            response: web.StreamResponse | None = self._refuse(request)
+            if response is None:
+                response = await handler(request)
+            if request.path.startswith(ROOT) and not response.prepared:
+                response.headers["Cache-Control"] = "no-store"
+            return response
+        except web.HTTPException as problem:
+            return _http_error(problem)
         except web.RequestPayloadError:
-            return _error(400, "The request body cannot be read.", _INVALID)
+            return error(400, "The request body cannot be read.", INVALID)
         except ConnectionError:
             raise  # The client left, or an answer that had begun was cut off.
-        except Exception as error:
+        except Exception as problem:
             # The error's own message is left out: it may quote the request.
-            where = "".join(traceback.format_tb(error.__traceback__))
-            log.error("a request failed: %s\n%s", type(error).__name__, where)
+            where = "".join(traceback.format_tb(problem.__traceback__))
+            log.error("a request failed: %s\n%s", type(problem).__name__, where)
             if request.writer.output_size > 0:
                 raise ConnectionResetError("failed in the middle of an answer") from None
-            return _error(500, "Berth failed to answer. Its log says where.", "server_error")
+            return error(500, "Berth failed to answer. Its log says where.", SERVER)
         finally:
             self._active -= 1
             if not self._active:
                 self._idle.set()
 
-    def _may(self, request: web.Request, handler: Handler) -> bool:
+    def _refuse(self, request: web.Request) -> web.Response | None:
+        """The answer to a request without the key or session its endpoint needs."""
         authorization = request.headers.get("Authorization")
         access: tuple[Access, ...] = ("inference",)
         if request.match_info.http_exception is not None:
             access = ("inference", "admin")  # No such endpoint, which either key may be told.
         elif request.match_info.handler in self._operator:
             access = ("admin",)
-        return any([self._keys.allows(each, authorization) for each in access])
+        if any([self._keys.allows(each, authorization) for each in access]):
+            return None
+        if (
+            "admin" in access
+            and self._sessions is not None
+            # One that gives a key gets what the key opens. A proxy may add a header of its own.
+            and not (authorization or "").lower().startswith("bearer")
+            and self._sessions.allows(request)
+        ):
+            if request.method in _READING or self._sessions.from_own_page(request):
+                return None
+            return cross_site()
+        message = "A valid key is needed: Authorization: Bearer <key>."
+        return error(401, message, INVALID, "invalid_api_key", {"WWW-Authenticate": "Bearer"})
 
     # With an inference key.
 
@@ -141,14 +151,14 @@ class FrontDoor:
         body = await request.read()
         try:
             model = find_model(body)
-        except BadRequestBody as error:
-            return _error(400, _sentence(str(error)), _INVALID)
-        resolved = self._checked.names.get(model.name)
+        except BadRequestBody as problem:
+            return error(400, sentence(str(problem)), INVALID)
+        resolved = self._entries.checked.names.get(model.name)
         if resolved is not None and resolved.profile.task != task:
-            return _error(
+            return error(
                 400,
                 f"{model.name} is for {resolved.profile.task}, and this endpoint is for {task}.",
-                _INVALID,
+                INVALID,
                 "wrong_task",
             )
         try:
@@ -160,12 +170,13 @@ class FrontDoor:
                 return await forward(
                     request, model.replace(body, place.alias), place.url, self._session, streaming
                 )
-        except RequestRefused as error:
-            return _refusal(error)
+        except RequestRefused as problem:
+            return _refusal(problem)
 
     async def _list_models(self, request: web.Request) -> web.Response:
         """Every workload and alias, also those that cannot be served, which are not ready."""
-        file, names = self._checked.file, self._checked.names
+        checked = self._entries.checked
+        file, names = checked.file, checked.names
         state = self._loads.state()
         phases: dict[str, Phase] = {}
         for load in state.loads:
@@ -191,96 +202,31 @@ class FrontDoor:
         ]
         return web.json_response({"object": "list", "data": models})
 
-    # With the admin key.
 
-    async def _show_state(self, request: web.Request) -> web.Response:
-        file, names = self._checked.file, self._checked.names
-        state = self._loads.state()
-        workloads = []
-        for name, workload in file.workloads.items():
-            served = names.get(name)
-            workloads.append(
-                {
-                    "name": name,
-                    "alias": workload.alias,
-                    "task": served.profile.task if served else None,
-                    "engine": served.engine if served else workload.engine,
-                    "draft": served.draft.alias if served and served.draft else None,
-                }
-            )
-        return web.json_response(
-            {
-                "memory": [
-                    {
-                        "engine": room.engine,
-                        "capacity_bytes": room.capacity,
-                        "used_bytes": room.used,
-                    }
-                    for room in state.rooms
-                ],
-                "workloads": workloads,
-                "loads": [_load(load) for load in state.loads],
-                "rejected": state.rejected,
-                "failed": state.failed,
-            }
-        )
-
-    async def _unload(self, request: web.Request) -> web.Response:
-        """A busy load is drained first, so the answer does not wait for it: state shows it."""
-        load_id = request.match_info["load_id"]
-        if all(load.id != load_id for load in self._loads.state().loads):
-            return _error(404, "There is no load with this id.", _INVALID, "load_not_found")
-        try:
-            self._loads.unload(load_id)
-        except NotPossible as error:
-            return _error(409, _sentence(str(error)), _INVALID, "not_possible")
-        [load] = [load for load in self._loads.state().loads if load.id == load_id]
-        return web.json_response(_load(load), status=202)
-
-
-def _load(load: LoadState) -> dict[str, Any]:
-    at = load.last_request_at
-    return {
-        "id": load.id,
-        "names": load.names,
-        "alias": load.alias,
-        "engine": load.engine,
-        "draft": load.draft,
-        "phase": load.phase,
-        "draining": load.draining,
-        "resident": load.resident,
-        "size_bytes": load.size,
-        "size_stated": load.size_stated,
-        "in_flight": load.in_flight,
-        "queued": load.queued,
-        "last_request_at": at.isoformat(timespec="seconds") if at is not None else None,
-    }
-
-
-def _refusal(error: RequestRefused) -> web.Response:
+def _refusal(refused: RequestRefused) -> web.Response:
     retry = {"Retry-After": str(RETRY_AFTER_S)}
-    reason = str(error)
-    match error:
+    reason = str(refused)
+    match refused:
         case UnknownName():
-            return _error(404, _sentence(reason), _INVALID, "model_not_found")
+            return error(404, sentence(reason), INVALID, "model_not_found")
         case HoldExpired():
             message = f"The model is not ready yet: {reason}. Try again later."
-            return _error(503, message, _UNAVAILABLE, "model_not_ready", retry)
+            return error(503, message, UNAVAILABLE, "model_not_ready", retry)
         case ShuttingDown():
-            return _error(503, "Berth is stopping.", _UNAVAILABLE, "shutting_down", retry)
+            return error(503, "Berth is stopping.", UNAVAILABLE, "shutting_down", retry)
         case LoadFailed():
             message = f"The model could not be loaded, or its engine stopped: {reason}."
-            return _error(502, message, _ENGINE, "load_failed")
+            return error(502, message, ENGINE, "load_failed")
         case Rejected():
             message = f"The model cannot be served: {reason}."
-            return _error(503, message, _UNAVAILABLE, "model_unavailable")
-    return _error(503, _sentence(reason), _UNAVAILABLE)
+            return error(503, message, UNAVAILABLE, "model_unavailable")
+    return error(503, sentence(reason), UNAVAILABLE)
 
 
-def _http_error(error: web.HTTPException) -> web.Response:
+def _http_error(problem: web.HTTPException) -> web.Response:
     """What aiohttp itself refuses, in the same shape as the rest."""
-    headers = {"Allow": error.headers["Allow"]} if "Allow" in error.headers else {}
-    match error.status:
+    headers = {"Allow": problem.headers["Allow"]} if "Allow" in problem.headers else {}
+    match problem.status:
         case 404:
             message = "There is no such endpoint."
         case 405:
@@ -288,21 +234,5 @@ def _http_error(error: web.HTTPException) -> web.Response:
         case 413:
             message = f"The request is larger than {MAX_REQUEST_BYTES // 1024**2} MB."
         case _:
-            message = f"{error.reason}."
-    return _error(error.status, message, _INVALID, None, headers)
-
-
-def _error(
-    status: int,
-    message: str,
-    kind: str,
-    code: str | None = None,
-    headers: dict[str, str] | None = None,
-) -> web.Response:
-    response = error_response(status, message, kind, code)
-    response.headers.update(headers or {})
-    return response
-
-
-def _sentence(reason: str) -> str:
-    return f"{reason[:1].upper()}{reason[1:]}."
+            message = f"{problem.reason}."
+    return error(problem.status, message, INVALID, None, headers)

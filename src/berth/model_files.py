@@ -1,13 +1,16 @@
-"""Finds registered model files and their sizes. Lists names and reads sizes; opens no file.
+"""Finds model files and their sizes. Lists names and reads sizes; opens no file.
 
-Every path, after its links are followed, must be inside a model folder of the host config.
+Every path must be inside a model folder of the host config, as it is written and after its links
+are followed.
 """
 
 import os
 import re
 import stat
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from berth.host_config import ModelFormat
 
@@ -15,11 +18,26 @@ _SHARD = re.compile(r"^(?P<stem>.*)-(?P<number>\d{5})-of-(?P<count>\d{5})\.gguf$
 
 
 class FileProblem(Exception):
-    """Why a registered path cannot be used."""
+    """Why a path cannot be used."""
+
+
+class FileMissing(FileProblem):
+    """The file is not there or cannot be read now. It may be back later."""
+
+
+@dataclass(frozen=True)
+class Found:
+    """What a folder holds. A link counts as what it leads to, when that is in a model folder."""
+
+    path: Path
+    kind: Literal["folder", "file", "link"]
+    """`link` is one that leads out of the model folders or to nothing. It is not followed."""
+    size: int | None = None
 
 
 class ModelFolders:
     def __init__(self, folders: Sequence[Path]) -> None:
+        self._given = [Path(os.path.normpath(folder)) for folder in folders]
         self._folders = [Path(os.path.realpath(folder)) for folder in folders]
 
     def measure(self, path: Path, model_format: ModelFormat) -> dict[Path, int]:
@@ -34,9 +52,47 @@ class ModelFolders:
             return self._mlx_files(path)
         except FileNotFoundError as error:
             missing = Path(error.filename).name if error.filename else path.name
-            raise FileProblem(f"{missing} not found") from None
+            raise FileMissing(f"{missing} not found") from None
         except OSError as error:
-            raise FileProblem(f"cannot be read: {error.strerror}") from None
+            raise FileMissing(f"cannot be read: {error.strerror}") from None
+
+    def contents(self, folder: Path | None) -> list[Found]:
+        """What one folder holds, folders first, or the model folders themselves for None.
+
+        Raises FileProblem.
+        """
+        if folder is None:
+            return [Found(path, "folder") for path in self._given]
+        folder = Path(os.path.normpath(folder))
+        found = []
+        try:
+            with os.scandir(self._inside(folder)) as entries:
+                for entry in entries:
+                    one = self._look_at(Path(entry.path), folder / entry.name)
+                    if one is not None:
+                        found.append(one)
+        except NotADirectoryError:
+            raise FileProblem(f"{folder.name} is not a folder") from None
+        except FileNotFoundError:
+            raise FileProblem(f"{folder.name} not found") from None
+        except OSError as error:
+            raise FileProblem(f"{folder.name} cannot be read: {error.strerror}") from None
+        return sorted(found, key=lambda one: (one.kind != "folder", one.path.name.lower()))
+
+    def _look_at(self, path: Path, shown: Path) -> Found | None:
+        """None for what is neither a file nor a folder, or has just gone."""
+        try:
+            status = path.lstat()
+            if _leads_elsewhere(status):
+                try:
+                    status = self._inside(path).stat()
+                except (FileProblem, OSError):
+                    return Found(shown, "link")
+        except OSError:
+            return None
+        if stat.S_ISDIR(status.st_mode):
+            return Found(shown, "folder")
+        return Found(shown, "file", status.st_size) if stat.S_ISREG(status.st_mode) else None
 
     def _file(self, path: Path) -> tuple[Path, int]:
         real = self._inside(path)
@@ -46,16 +102,23 @@ class ModelFolders:
         return real, status.st_size
 
     def _inside(self, path: Path) -> Path:
-        """Follows links to find where the path is. Sizes and names are read only after this."""
+        """Follows links to find where the path is. Sizes and names are read only after this.
+
+        The path is looked at as text first: following one could already contact another computer.
+        """
+        outside = FileProblem(f"{path.name} is outside the model folders in the host config")
+        text = Path(os.path.normpath(path))
+        if not any(text.is_relative_to(folder) for folder in (*self._given, *self._folders)):
+            raise outside
         real = Path(os.path.realpath(path))
         if not any(real.is_relative_to(folder) for folder in self._folders):
-            raise FileProblem(f"{path.name} is outside the model folders in the host config")
+            raise outside
         return real
 
     def _mlx_files(self, path: Path) -> dict[Path, int]:
         if not self._inside(path).is_dir():
             if not path.exists():
-                raise FileProblem(f"{path.name} not found")
+                raise FileMissing(f"{path.name} not found")
             raise FileProblem(f"{path.name} is not a folder; an MLX model is given by its folder")
         sizes: dict[Path, int] = {}
         names = []
@@ -86,6 +149,13 @@ def _gguf_files(path: Path) -> list[Path]:
         path.with_name(f"{shard['stem']}-{number:05}-of-{shard['count']}{path.suffix}")
         for number in range(1, int(shard["count"]) + 1)
     ]
+
+
+def _leads_elsewhere(status: os.stat_result) -> bool:
+    """A symbolic link, and on Windows also a junction or a mounted drive."""
+    if stat.S_ISLNK(status.st_mode):
+        return True
+    return bool(getattr(status, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def _raise(error: OSError) -> None:
