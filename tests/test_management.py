@@ -557,6 +557,21 @@ async def test_a_model_file_that_goes_and_comes_back(files: Files) -> None:
 
 
 @run_async
+async def test_a_name_that_answers_without_its_file_is_not_taken_away_unasked(files: Files) -> None:
+    async with door(files, FakeEngine(echo)) as berth:
+        manager = Manager(berth)
+        assert (await berth.chat()).status == 200
+        (files.models / "coder.gguf").unlink()
+        assert (await manager.entries())["workloads"]["coding"]["reasons"]
+        answer = await manager.edit("DELETE", "models/coder")
+        assert code(answer) == (409, "confirm_needed")
+        assert "no registered model" in answer.data["unavailable"]["coding"][0]
+        assert (await berth.chat()).status == 200
+        assert (await manager.edit("DELETE", "models/coder", confirm=True)).status == 200
+        assert (await berth.chat()).error == (503, "model_unavailable")
+
+
+@run_async
 async def test_a_file_that_was_missing_at_the_start_is_found_without_a_restart(
     files: Files,
 ) -> None:

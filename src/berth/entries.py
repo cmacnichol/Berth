@@ -198,11 +198,16 @@ def _with(file: WorkloadsFile, section: Section, entries: Mapping[str, Entry]) -
 
 
 def _newly_unavailable(before: Checked, after: Checked) -> dict[str, list[str]]:
+    """Names that are served before and get a reason they did not have.
+
+    One whose file is missing has a reason and still answers while it is loaded, so being rejected
+    counts as well.
+    """
     found = {}
     for name in before.names:
         section: Section = "workloads" if name in after.file.workloads else "models"
         reasons = after.reasons(section, name)
-        if reasons and not before.reasons(section, name):
+        if name in after.rejected or (reasons and not before.reasons(section, name)):
             found[name] = reasons
     return found
 
