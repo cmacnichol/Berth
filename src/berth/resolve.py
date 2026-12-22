@@ -5,7 +5,7 @@ reads sizes in the model folders, and starts nothing.
 """
 
 import shutil
-from collections.abc import Hashable
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -55,16 +55,23 @@ class Resolved:
     projector: Path | None
     draft: DraftFile | None
     size: Size
+    revisions: Mapping[str, str] = field(default_factory=dict)
+    """The catalog's revision of each file by role, as prepare gives them. Registered models have
+    none."""
 
     def load_key(self, engine: Engine) -> Hashable:
-        """Names with the same key share one load."""
+        """Names with the same key share one load.
+
+        It holds aliases and no paths or revisions: when an alias moves to other files, the load it
+        has goes on answering until it is unloaded.
+        """
         profile = self.profile
         return (
             self.alias,
             self.engine,
             profile.task,
             profile.context_length,
-            self.draft,
+            self.draft.alias if self.draft is not None else None,
             profile.gpu_layers,
             # On a multi-model engine Berth applies the parallel limit itself.
             profile.parallel if isinstance(engine, LlamaServerEngine) else None,
@@ -77,6 +84,8 @@ class Checked:
     file: WorkloadsFile
     names: dict[str, Resolved] = field(default_factory=dict)
     """Workloads and aliases that can be served."""
+    rejected: dict[str, list[str]] = field(default_factory=dict)
+    """Workloads and aliases that cannot be served, with the reasons. Also in `problems`."""
     problems: list[Problem] = field(default_factory=list)
     """What cannot be served, each with the reason. The other names still can."""
 
@@ -185,6 +194,7 @@ def _add(
     try:
         checked.names[name] = resolver.resolve(name, alias, engine, profile)
     except _CannotServe as error:
+        checked.rejected[name] = list(error.reasons)
         where = place(FILE_NAME, section, name)
         checked.problems += [Problem(where, reason) for reason in error.reasons]
 
@@ -297,20 +307,27 @@ def _choose_draft(model: RegisteredModel, profile: EffectiveProfile) -> DraftFil
     return DraftFile(alias, path)
 
 
-def _apply_memory(checked: Checked) -> None:
-    """Refuse resident marks that do not fit together, and names that can never be loaded."""
-    config = checked.config
+def memory_rooms(config: HostConfig) -> dict[str | None, int]:
+    """The bytes in each engine's pool, and under None what the pools leave of the budget.
+
+    A load counts in its engine's pool when there is one, otherwise under None.
+    """
     pools = {
         name: gb_to_bytes(engine.memory_pool_gb)
         for name, engine in config.engines.items()
         if isinstance(engine, OmlxEngine)
     }
-    # None is the part of the budget that no engine's pool takes.
-    rooms = {None: gb_to_bytes(config.memory.budget_gb) - sum(pools.values()), **pools}
+    return {None: gb_to_bytes(config.memory.budget_gb) - sum(pools.values()), **pools}
+
+
+def _apply_memory(checked: Checked) -> None:
+    """Refuse resident marks that do not fit together, and names that can never be loaded."""
+    config = checked.config
+    rooms = memory_rooms(config)
 
     loads: dict[str | None, dict[Hashable, SharedLoad]] = {room: {} for room in rooms}
     for name, resolved in checked.names.items():
-        room = resolved.engine if resolved.engine in pools else None
+        room = resolved.engine if resolved.engine in rooms else None
         key = resolved.load_key(config.engines[resolved.engine])
         load = loads[room].setdefault(key, SharedLoad())
         load.add(name, resolved.size, resolved.profile.resident)
@@ -355,5 +372,6 @@ def _refuse_displaced(checked: Checked, loads: dict[Hashable, SharedLoad]) -> No
 
 def _refuse(checked: Checked, name: str, reason: str) -> None:
     del checked.names[name]
+    checked.rejected[name] = [reason]
     section = "workloads" if name in checked.file.workloads else "models"
     checked.problems.append(Problem(place(FILE_NAME, section, name), reason))

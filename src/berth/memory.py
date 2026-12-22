@@ -40,6 +40,10 @@ class SharedLoad:
         self.resident = self.resident or resident
 
     @property
+    def stated(self) -> bool:
+        return any(size.stated for size in self._sizes)
+
+    @property
     def size(self) -> int:
         """The highest `memory_gb` among the names, else the estimate, which they all share."""
         stated = [size.size for size in self._sizes if size.stated]

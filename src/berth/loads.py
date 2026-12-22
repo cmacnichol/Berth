@@ -1,0 +1,637 @@
+"""Which loads are in memory and who may use them: admission, eviction, draining, queues and idle
+unloading. Pure: no I/O, no tasks, and the caller gives the time.
+
+`Loads` is told what happened (a request arrived, a load is ready, an instance stopped) and `decide`
+answers what to do now. `berth.load_runner` carries that out. The rules and their reasons are in
+docs/design.md, "Decisions" and "How loads are scheduled".
+"""
+
+import uuid
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from typing import Literal
+
+from berth.host_config import HostConfig
+from berth.memory import SharedLoad, loads_that_never_fit, residents_that_do_not_fit
+from berth.resolve import Resolved, memory_rooms
+
+SETTLE_S = 1.0
+"""How long after its place was given a request is sure to have reached the engine."""
+
+# --- Why a request gets no answer. The text is for the client. ---
+
+
+class RequestRefused(Exception):
+    """The request is not forwarded. The message is the reason."""
+
+
+class UnknownName(RequestRefused):
+    """There is no workload or alias with this name."""
+
+
+class Rejected(RequestRefused):
+    """The name exists and cannot be served, or its load can never fit. Trying again is no use."""
+
+
+class HoldExpired(RequestRefused):
+    """The hold limit passed. What the request waited for goes on, so a later one may succeed."""
+
+
+class LoadFailed(RequestRefused):
+    """The engine instance did not start, or ended. The next request tries again."""
+
+
+class NotPossible(Exception):
+    """An unload, reload or cancel by hand that cannot be done now. The message is the reason."""
+
+
+# --- Loads and requests ---
+
+
+class Phase(StrEnum):
+    WAITING = "waiting"
+    """For room in memory. Nothing is reserved or started."""
+    LOADING = "loading"
+    LOADED = "loaded"
+    UNLOADING = "unloading"
+    """Its memory and files stay in use until the engine instance is gone."""
+
+
+ByHand = Literal["unload", "reload"]
+
+
+@dataclass(eq=False)
+class Request:
+    """One client's request. It waits in its group's queue, then has a place in a load."""
+
+    group: "Group"
+    arrived: float
+    deadline: float
+    load: "Load | None" = None
+    placed: float = 0
+    dropped: bool = False
+    """The client left an answer that is not streamed, and the engine may still be working on it."""
+
+
+@dataclass(eq=False)
+class Load:
+    id: str
+    group: "Group"
+    given: Resolved
+    """The files and settings the engine is given, whatever its alias points to later."""
+    size: int
+    phase: Phase = Phase.WAITING
+    in_flight: list[Request] = field(default_factory=list)
+    first: set[Request] = field(default_factory=set)
+    """Requests that were queued when it became ready and still are. It is not drained for room
+    before they are forwarded, so it answers all of them."""
+    last_used: float = 0
+    by_hand: ByHand | None = None
+    """The user drains it."""
+    for_room: bool = False
+    """Berth drains it because a request waits for its room."""
+
+    @property
+    def draining(self) -> bool:
+        return self.by_hand is not None or self.for_room
+
+    @property
+    def resident(self) -> bool:
+        return self.group.share.resident
+
+
+@dataclass(eq=False)
+class Group:
+    """The names that share one load, their queue, and the load they have or wait for.
+
+    It outlives its loads, and it outlives its names while requests given to it are unanswered.
+    """
+
+    spec: Resolved
+    """What the next load is given."""
+    share: SharedLoad
+    names: list[str] = field(default_factory=list)
+    parallel: int = 1
+    idle_unload_s: float = 0
+    never_fits: str | None = None
+    queue: list[Request] = field(default_factory=list)
+    wanted_since: float | None = None
+    """Loaded without a request: a resident mark was set, or the user asked for a reload."""
+    load: Load | None = None
+    """Not one that is unloading."""
+    short_since: float | None = None
+    """Since when something has waited here with no load to answer it."""
+    overdue: bool = False
+    """It has waited long enough to have a busy load drained."""
+    failure: str | None = None
+    last_request_at: datetime | None = None
+
+    @property
+    def waited_from(self) -> float:
+        """When the oldest wait that is still going on began."""
+        starts = [request.arrived for request in self.queue[:1]]
+        if self.wanted_since is not None:
+            starts.append(self.wanted_since)
+        return max(self.short_since or 0, min(starts))
+
+
+# --- What `decide` asks for ---
+
+
+@dataclass(frozen=True)
+class Start:
+    load: Load
+
+
+@dataclass(frozen=True)
+class Stop:
+    load: Load
+
+
+@dataclass(frozen=True)
+class Forward:
+    """The request has a place in this load."""
+
+    request: Request
+    load: Load
+
+
+@dataclass(frozen=True)
+class Refuse:
+    request: Request
+    error: RequestRefused
+
+
+Action = Start | Stop | Forward | Refuse
+
+
+# --- What state reports ---
+
+
+@dataclass(frozen=True)
+class LoadState:
+    id: str
+    names: list[str]
+    alias: str
+    engine: str
+    draft: str | None
+    revisions: Mapping[str, str]
+    phase: Phase
+    size: int
+    size_stated: bool
+    in_flight: int
+    """Dropped requests the engine may still be working on are included."""
+    queued: int
+    last_request_at: datetime | None
+    resident: bool
+    draining: Literal["unload", "reload", "room"] | None
+
+
+@dataclass(frozen=True)
+class RoomState:
+    engine: str | None
+    """The engine whose pool this is, or None for the part of the budget outside all pools."""
+    capacity: int
+    used: int
+    """Reserved by loads that are loading, loaded or unloading."""
+
+
+@dataclass(frozen=True)
+class State:
+    loads: list[LoadState]
+    rooms: list[RoomState]
+    rejected: dict[str, list[str]]
+    """Names that cannot be served, with the reasons."""
+    failed: dict[str, str]
+    """Names whose last load failed. The next request tries again."""
+
+
+# --- The scheduler ---
+
+
+class Loads:
+    def __init__(
+        self, config: HostConfig, new_id: Callable[[], str] = lambda: uuid.uuid4().hex
+    ) -> None:
+        self._engines = config.engines
+        self._rooms = memory_rooms(config)
+        self._hold_s = config.hold_s
+        # A request never waits longer than the hold, so at or above it nothing is ever drained.
+        self._drain_after_s = config.drain_after_s if config.drain_after_s < config.hold_s else None
+        self._new_id = new_id
+        self._names: dict[str, Group] = {}
+        self._rejected: dict[str, list[str]] = {}
+        self._groups: dict[Hashable, Group] = {}
+        self._loads: dict[str, Load] = {}
+        self._actions: list[Action] = []
+
+    # What happened. Each is followed by `decide`.
+
+    def set_names(
+        self, names: Mapping[str, Resolved], rejected: Mapping[str, Sequence[str]], now: float
+    ) -> None:
+        """Use these names from now on. Requests already given to a load stay with it.
+
+        Raises ValueError, and changes nothing, when the resident loads do not fit together.
+        """
+        members: dict[Hashable, list[Resolved]] = {}
+        shares: dict[Hashable, SharedLoad] = {}
+        for name, resolved in names.items():
+            key = resolved.load_key(self._engines[resolved.engine])
+            members.setdefault(key, []).append(resolved)
+            shares.setdefault(key, SharedLoad()).add(name, resolved.size, resolved.profile.resident)
+        for room, capacity in self._rooms.items():
+            here = [share for key, share in shares.items() if self._room(members[key][0]) == room]
+            if (problem := residents_that_do_not_fit(here, capacity)) is not None:
+                raise ValueError(problem)
+
+        self._names = {}
+        self._rejected = {name: list(reasons) for name, reasons in rejected.items()}
+        for key, group in self._groups.items():
+            if key not in shares:
+                group.names = []
+                if group.share.resident:
+                    group.share.resident = False
+                    group.wanted_since = None
+        for key, share in shares.items():
+            self._set_group(key, share, members[key], now)
+        for room, capacity in self._rooms.items():
+            here = {k: g.share for k, g in self._groups.items() if self._room(g.spec) == room}
+            reasons = loads_that_never_fit(here, capacity)
+            for key in here:
+                self._groups[key].never_fits = reasons.get(key)
+
+    def _set_group(
+        self, key: Hashable, share: SharedLoad, members: list[Resolved], now: float
+    ) -> None:
+        group = self._groups.setdefault(key, Group(members[0], SharedLoad()))
+        was_resident = group.share.resident
+        group.spec, group.share, group.names = members[0], share, share.names
+        group.parallel = max(member.profile.parallel for member in members)
+        group.idle_unload_s = max(member.profile.idle_unload_s for member in members)
+        self._names |= dict.fromkeys(group.names, group)
+
+        load = group.load
+        if load is not None:
+            if load.phase is Phase.WAITING:
+                load.given = group.spec
+            # An estimate made from other files says nothing about this load.
+            if share.stated or _files(load.given) == _files(group.spec):
+                load.size = share.size
+        if share.resident and not was_resident:
+            if load is None or load.phase is Phase.WAITING:
+                group.wanted_since = now
+        elif was_resident and not share.resident:
+            group.wanted_since = None
+
+    def arrive(self, name: str, now: float, at: datetime) -> Request:
+        """A request for `name`. `at` is the time of day, which is only reported."""
+        group = self._names.get(name)
+        if group is None:
+            if name in self._rejected:
+                raise Rejected("; ".join(self._rejected[name]))
+            raise UnknownName(f"there is no workload or model named {name}")
+        request = Request(group, now, now + self._hold_s)
+        group.queue.append(request)
+        group.last_request_at = at
+        return request
+
+    def leave(self, request: Request, now: float, *, engine_may_work_on: bool = False) -> None:
+        """The request is over: answered, or its client left. Safe to call again.
+
+        `engine_may_work_on` keeps its place taken until `engine_reports` finds it free.
+        """
+        if request in request.group.queue:
+            request.group.queue.remove(request)
+            if request.group.load is not None:
+                request.group.load.first.discard(request)
+        elif request.load is not None and request in request.load.in_flight:
+            if engine_may_work_on:
+                request.dropped = True
+            else:
+                self._free(request, now)
+
+    def engine_reports(self, load: Load, working_on: int, asked: float, now: float) -> None:
+        """The engine, asked at `asked`, says how many requests it is working on.
+
+        It does not say which. A request that got its place just before may not have reached it, so
+        only settled ones are counted against the number, and the rest can only make Berth keep a
+        place for longer.
+        """
+        settled = [r for r in load.in_flight if r.placed <= asked - SETTLE_S]
+        dropped = [request for request in settled if request.dropped]
+        waited_for = len(settled) - len(dropped)
+        ended = len(dropped) - max(0, working_on - waited_for)
+        for request in dropped[: max(0, ended)]:
+            self._free(request, now)
+
+    def ready(self, load: Load, now: float) -> None:
+        load.phase = Phase.LOADED
+        load.last_used = now
+        load.first = set(load.group.queue)
+        load.group.failure = None
+
+    def failed(self, load: Load, reason: str) -> None:
+        """The instance did not start, and nothing of it is left."""
+        del self._loads[load.id]
+        load.group.load = None
+        self._fail(load.group, reason)
+
+    def exited(self, load: Load, reason: str, now: float) -> None:
+        """The instance of a loaded load ended by itself."""
+        if load.phase is Phase.LOADED:
+            self._unload(load, now)
+            self._fail(load.group, reason)
+
+    def stopped(self, load: Load) -> None:
+        """The instance is gone and its memory is free."""
+        del self._loads[load.id]
+
+    # What the user asks for.
+
+    def unload(self, load_id: str) -> None:
+        """Drain the load, resident or not, and unload it."""
+        self._drain_by_hand(load_id, "unload")
+
+    def reload(self, load_id: str) -> None:
+        """Drain the load, unload it, and load what its alias points to by then."""
+        self._drain_by_hand(load_id, "reload")
+
+    def cancel(self, load_id: str) -> None:
+        """Take back an unload or reload that still waits for running requests."""
+        load = self._loads.get(load_id)
+        if load is None or load.phase is not Phase.LOADED or load.by_hand is None:
+            raise NotPossible("there is no unload or reload of this load to cancel")
+        load.by_hand = None
+
+    def _drain_by_hand(self, load_id: str, action: ByHand) -> None:
+        load = self._loads.get(load_id)
+        if load is None or load.phase is Phase.UNLOADING:
+            raise NotPossible("this load is not in memory any more")
+        if load.phase is not Phase.LOADED:
+            raise NotPossible("this load is not ready yet")
+        load.by_hand = action
+
+    # What to do.
+
+    def decide(self, now: float) -> list[Action]:
+        """Everything to do now. Call it after each event and at `next_time`."""
+        for group in self._groups.values():
+            self._expire_holds(group, now)
+            self._renew(group, now)
+            self._forward(group, now)
+        for room in self._rooms:
+            self._make_room(room, now)
+        for group in self._groups.values():
+            self._forward(group, now)  # a drain that is no longer needed has been taken back
+        for load in list(self._loads.values()):
+            if load.phase is Phase.LOADED and not load.in_flight:
+                expired = not load.resident and now >= load.last_used + load.group.idle_unload_s
+                if load.draining or (expired and not load.group.queue):
+                    self._unload(load, now)
+        for key, group in list(self._groups.items()):
+            self._renew(group, now)
+            if not group.names and not group.queue and group.load is None:
+                del self._groups[key]
+        actions, self._actions = self._actions, []
+        return actions
+
+    def next_time(self) -> float | None:
+        """When `decide` has something to do if nothing happens before."""
+        times = []
+        for group in self._groups.values():
+            times += [request.deadline for request in group.queue[:1]]
+            load = group.load
+            if load is None:
+                continue
+            if load.phase is Phase.WAITING:
+                if self._drain_after_s is not None and not group.overdue:
+                    times.append(group.waited_from + self._drain_after_s)
+            elif load.phase is Phase.LOADED and not load.resident and not load.in_flight:
+                times.append(load.last_used + group.idle_unload_s)
+        return min(times, default=None)
+
+    def state(self) -> State:
+        return State(
+            loads=[_load_state(load) for load in self._loads.values()],
+            rooms=[
+                RoomState(room, capacity, sum(load.size for load in self._in_memory(room)))
+                for room, capacity in self._rooms.items()
+            ],
+            rejected=self._rejected
+            | {
+                name: [group.never_fits]
+                for name, group in self._names.items()
+                if group.never_fits is not None
+            },
+            failed={
+                name: group.failure
+                for name, group in self._names.items()
+                if group.failure is not None
+            },
+        )
+
+    # The rules.
+
+    def _expire_holds(self, group: Group, now: float) -> None:
+        for request in [request for request in group.queue if now >= request.deadline]:
+            self.leave(request, now)
+            self._actions.append(Refuse(request, HoldExpired(_waiting_for(group))))
+
+    def _renew(self, group: Group, now: float) -> None:
+        """Have a load waiting for room exactly while something needs one, and time the wait."""
+        load = group.load
+        if group.never_fits is not None and (load is None or load.phase is Phase.WAITING):
+            self._refuse_queue(group, Rejected(group.never_fits))
+            group.wanted_since = None
+        needed = bool(group.queue) or group.wanted_since is not None
+        if load is None and needed:
+            load = group.load = Load(self._new_id(), group, group.spec, group.share.size)
+            self._loads[load.id] = load
+        elif load is not None and load.phase is Phase.WAITING and not needed:
+            del self._loads[load.id]
+            load = group.load = None
+
+        short = needed and load is not None and (load.phase is Phase.WAITING or load.draining)
+        if not short:
+            group.short_since, group.overdue = None, False
+        elif group.short_since is None:
+            group.short_since = now
+
+    def _forward(self, group: Group, now: float) -> None:
+        load = group.load
+        if load is None or load.phase is not Phase.LOADED or load.draining:
+            return
+        while group.queue and len(load.in_flight) < group.parallel:
+            request = group.queue.pop(0)
+            load.first.discard(request)
+            request.load, request.placed = load, now
+            load.in_flight.append(request)
+            load.last_used = now
+            self._actions.append(Forward(request, load))
+
+    def _make_room(self, room: str | None, now: float) -> None:
+        """Start the loads that fit, longest wait first, and make room for the others.
+
+        A load that has had something evicted or drained for it, or has waited long enough to, has
+        a claim: a later one gets only what is left. Nothing is unloaded unless it is enough.
+        """
+        loads = self._in_memory(room)
+        free = self._rooms[room] - sum(load.size for load in loads)
+        going = [
+            load
+            for load in loads
+            if load.phase is Phase.UNLOADING or (load.by_hand is not None and not load.resident)
+        ]
+        available = free + sum(load.size for load in going)
+        others = [
+            load
+            for load in sorted(loads, key=lambda load: load.last_used)
+            if load.phase is Phase.LOADED and not load.resident and load.by_hand is None
+        ]
+        idle = [load for load in others if not load.in_flight and not load.for_room]
+        busy = [load for load in others if load.for_room or (load.in_flight and not load.first)]
+
+        drained: list[Load] = []
+        waiting = [
+            load
+            for load in self._loads.values()
+            if load.phase is Phase.WAITING and self._room(load.given) == room
+        ]
+        # A resident load goes first: the others were only promised what it leaves.
+        for load in sorted(waiting, key=lambda load: (not load.resident, load.group.waited_from)):
+            group = load.group
+            if self._drain_after_s is not None and now >= group.waited_from + self._drain_after_s:
+                group.overdue = True
+            missing = load.size - available
+            if missing > 0:
+                evicted = _least_recent(idle, missing)
+                if evicted:
+                    for victim in evicted:
+                        idle.remove(victim)
+                        self._unload(victim, now)
+                    available += _total(evicted)
+                elif group.overdue:
+                    # The idle ones are evicted once this is done, if it still takes them.
+                    chosen = _to_drain(
+                        [victim for victim in busy if victim not in drained], missing - _total(idle)
+                    )
+                    drained += chosen
+                    available += _total(chosen)
+                else:
+                    continue
+            available -= load.size
+            replaces_one = any(
+                other.phase is Phase.UNLOADING and other.group is group for other in loads
+            )
+            if missing <= 0 and load.size <= free and not replaces_one:
+                free -= load.size
+                load.phase = Phase.LOADING
+                group.wanted_since = group.short_since = None
+                group.overdue = False
+                self._actions.append(Start(load))
+        for load in others:
+            load.for_room = load in drained
+
+    def _unload(self, load: Load, now: float) -> None:
+        load.phase = Phase.UNLOADING
+        load.group.load = None
+        if load.by_hand == "reload" and load.group.names:
+            load.group.wanted_since = now
+        self._actions.append(Stop(load))
+
+    def _free(self, request: Request, now: float) -> None:
+        load = request.load
+        assert load is not None
+        load.in_flight.remove(request)
+        load.last_used = now
+
+    def _fail(self, group: Group, reason: str) -> None:
+        group.failure = reason
+        self._refuse_queue(group, LoadFailed(reason))
+
+    def _refuse_queue(self, group: Group, error: RequestRefused) -> None:
+        self._actions += [Refuse(request, error) for request in group.queue]
+        group.queue.clear()
+
+    def _room(self, resolved: Resolved) -> str | None:
+        return resolved.engine if resolved.engine in self._rooms else None
+
+    def _in_memory(self, room: str | None) -> list[Load]:
+        return [
+            load
+            for load in self._loads.values()
+            if load.phase is not Phase.WAITING and self._room(load.given) == room
+        ]
+
+
+def _total(loads: Iterable[Load]) -> int:
+    return sum(load.size for load in loads)
+
+
+def _least_recent(loads: Sequence[Load], room: int) -> list[Load]:
+    """The least recently used loads that make this much room together, or none if all do not.
+
+    `loads` is in order of last use. One that turns out not to be needed is left out.
+    """
+    chosen: list[Load] = []
+    for load in loads:
+        if _total(chosen) >= room:
+            break
+        chosen.append(load)
+    if _total(chosen) < room:
+        return []
+    for load in reversed(chosen):
+        if _total(chosen) - load.size >= room:
+            chosen.remove(load)
+    return chosen
+
+
+def _to_drain(busy: Sequence[Load], room: int) -> list[Load]:
+    """Which busy loads to drain. Ones already draining stay so, and one more is better than two."""
+    already = [load for load in busy if load.for_room]
+    missing = room - _total(already)
+    if missing <= 0:
+        return _least_recent(already, room)
+    others = [load for load in busy if not load.for_room]
+    enough = [load for load in others if load.size >= missing]
+    return already + (enough[:1] or _least_recent(others, missing))
+
+
+def _files(resolved: Resolved) -> tuple[Hashable, ...]:
+    revisions = tuple(sorted(resolved.revisions.items()))
+    return resolved.model, resolved.projector, resolved.draft, revisions
+
+
+def _waiting_for(group: Group) -> str:
+    phase = group.load.phase if group.load is not None else None
+    if group.load is not None and group.load.draining:
+        return "the model is about to be unloaded or loaded again"
+    if phase is Phase.LOADED:
+        return "the model is loaded, and the requests before this one took too long"
+    if phase is Phase.LOADING:
+        return "the model is still loading"
+    return "the model is waiting for room in memory"
+
+
+def _load_state(load: Load) -> LoadState:
+    group = load.group
+    current = group.load is load
+    return LoadState(
+        id=load.id,
+        names=list(group.names),
+        alias=load.given.alias,
+        engine=load.given.engine,
+        draft=load.given.draft.alias if load.given.draft is not None else None,
+        revisions=dict(load.given.revisions),
+        phase=load.phase,
+        size=load.size,
+        size_stated=group.share.stated,
+        in_flight=len(load.in_flight),
+        queued=len(group.queue) if current else 0,
+        last_request_at=group.last_request_at,
+        resident=load.resident,
+        draining="room" if load.for_room and load.by_hand is None else load.by_hand,
+    )

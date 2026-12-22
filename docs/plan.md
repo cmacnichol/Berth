@@ -8,7 +8,7 @@ Each step is usable alone.
 
 | Step | What | State |
 |---|---|---|
-| 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Started: `berth check` and the settings in [configuration.md](configuration.md) are built, and the transport ([design.md](design.md), "Transport"); nothing is served |
+| 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Started: `berth check` and the settings in [configuration.md](configuration.md) are built, the transport ([design.md](design.md), "Transport") and the scheduling of loads ([design.md](design.md), "How loads are scheduled"), tested with a fake engine; nothing is served |
 | 2 | Management API and a small web UI: register models, edit workloads and model defaults, export and import, state, manual unload. See [design.md](design.md), "Workloads, the management API and the UI" | Not started |
 | 3 | oMLX: attach, load and unload through its API, with its memory pool inside the shared budget. Select the draft at runtime for the requested engine profile and handle reloads when switching settings | Not started |
 | 4 | The catalog model source: inventory and prepare against ModelHarbor's host agent, inventory kept on disk for outages, state with workloads, release. See the [hook contract](hook-contract.md) | Not started |
@@ -42,6 +42,7 @@ Everything that touches an engine, a catalog or the inference host, except the t
 
 - oMLX's load, unload and reload endpoints and what it reports while a model loads.
 - The configuration checks and the transport on macOS. They have been tested on Windows only; macOS is tested later, with issue 9.
+- The scheduling of loads with a real engine: it has run only against a fake one, on Windows.
 - The `llama-server` findings on the build and platform the inference host uses: they were seen on one Windows build. Rerank with a real rerank model.
 - Embeddings and rerank inputs over 2048 tokens. Berth raises `--batch-size` and `--ubatch-size` to the context length for them.
 - Whether the LLM gateway's 15-second limit counts the empty comment lines of `--sse-ping-interval`. If it does not, a long prompt on `llama-server` can exceed it.
@@ -65,6 +66,7 @@ Everything that touches an engine, a catalog or the inference host, except the t
 
 | Date | Change |
 |---|---|
+| 2026-12-22 | Scheduling built (issue 4): shared loads, admission, eviction, draining, queues, idle unload, resident models, unload and reload by hand. The choices made are in [design.md](design.md), "How loads are scheduled". |
 | 2026-12-22 | Decided: the place of a dropped request that was not streamed stays taken until the engine has stopped working on it. |
 | 2026-12-22 | Transport chosen and proved (issue 3): `aiohttp` for both sides, with the checks and what `llama-server` was seen to do in [design.md](design.md). |
 | 2026-12-22 | `berth check` built (issue 2): the host config, `workloads.json`, engine profiles, memory fit and the `llama-server` command line, described in [configuration.md](configuration.md). An engine now has a `type` in place of `kind`. |
