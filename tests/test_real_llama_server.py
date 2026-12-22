@@ -1,4 +1,4 @@
-"""The transport against a real `llama-server`. Skipped unless both variables are set:
+"""The transport and the launcher against a real `llama-server`. Skipped unless both are set:
 
 BERTH_TEST_LLAMA_SERVER   the path of the `llama-server` program
 BERTH_TEST_CHAT_MODEL     the path of a GGUF chat model; a small one is enough
@@ -11,17 +11,22 @@ import json
 import os
 import socket
 import subprocess
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import aiohttp
 import pytest
+from conftest import Files
 from fake_engine import LAST_CHUNK, post, read_head
 from serving import run_async, serving
 
 from berth.forward import is_ready, new_engine_session
+from berth.instance import EngineError
+from berth.launcher import LlamaServerLauncher
 from berth.llama_server import build_command, check_command, split_command
+from berth.processes import FILE_NAME, Started
 from berth.profile import ALL_SETTINGS, EngineProfile, Layer, resolve_profile
 
 PROGRAM = os.environ.get("BERTH_TEST_LLAMA_SERVER")
@@ -126,3 +131,82 @@ async def test_llama_server_through_berth(tmp_path: Path) -> None:
             await answer.readuntil(b"data: ")
             await wait_busy(url, session, 1)
         await wait_busy(url, session, 0)
+
+
+def on_file(files: Files) -> list[Started]:
+    text = (files.root / "data" / FILE_NAME).read_text()
+    return [Started(*each) for each in json.loads(text)["instances"]]
+
+
+@run_async
+async def test_the_launcher(files: Files, caplog: pytest.LogCaptureFixture) -> None:
+    assert PROGRAM and MODEL
+    engine = files.host["engines"]["llama"]
+    engine["command"] = engine["command"].replace(
+        f'"{sys.executable}" "fake engine.py"', f'"{PROGRAM}"'
+    )
+    engine["ports"] = "29100-29101"
+    engine["context_length"]["default"] = 2048
+    files.host["models"]["folders"].append(str(Path(MODEL).parent))
+    files.host["memory"]["budget_gb"] = 100
+    files.store["models"]["coder"]["files"]["model"] = MODEL
+    files.store["models"]["broken"] = {
+        "format": "gguf",
+        "files": {"model": files.path("draft.gguf")},
+    }
+    checked = files.check()
+    assert not checked.problems
+
+    # A Berth that crashes leaves its engine instance running.
+    helper = Path(__file__).parent / "crashing_berth.py"
+    crashed = await asyncio.to_thread(
+        subprocess.run, [sys.executable, helper, files.config_path], capture_output=True, text=True
+    )
+    assert crashed.stdout, crashed.stderr
+    [left] = on_file(files)
+    assert left.running()
+
+    async with (
+        new_engine_session() as session,
+        LlamaServerLauncher(checked.config, session) as launcher,
+    ):
+        assert not left.running()
+
+        # A failed load.
+        with pytest.raises(EngineError, match="ended with exit code"):
+            await launcher.new_instance(checked.names["broken"]).start()
+        assert "error loading model" in caplog.text
+
+        # On the port of the instance that was left over.
+        instance = launcher.new_instance(checked.names["coder"])
+        await instance.start()
+        assert instance.url == crashed.stdout.strip()
+        assert await instance.running_requests() == 0
+
+        # A client that leaves an answer that is not streamed: the engine works on.
+        async with serving(instance.url) as port:
+            async with post(port, CHAT, chat(max_tokens=60, ignore_eos=True)):
+                while await instance.running_requests() == 0:
+                    await asyncio.sleep(0.05)
+            assert await instance.running_requests() == 1
+            while await instance.running_requests() == 1:
+                await asyncio.sleep(0.05)
+            # The engine repeats this one in its output.
+            async with post(port, CHAT, chat(max_tokens=1, grammar="PRIVATE")) as answer:
+                assert (await read_head(answer))[0] == "HTTP/1.1 400 Bad Request"
+
+        # It ends by itself.
+        [running] = on_file(files)
+        process = running.running()
+        assert process is not None
+        process.kill()
+        assert "ended with exit code" in str(await instance.wait_exited())
+        assert "PRIVATE" not in caplog.text
+
+        # The next start works, and stopping it leaves nothing.
+        instance = launcher.new_instance(checked.names["coder"])
+        await instance.start()
+        [running] = on_file(files)
+        await instance.stop()
+        assert await instance.wait_exited() is None
+        assert not running.running()

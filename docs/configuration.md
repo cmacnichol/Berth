@@ -40,7 +40,7 @@ There are two kinds of problem:
 | `hold_s` | `120` | How long a request waits before `503`. Above 0 |
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained. 0 or more; at `hold_s` or above, no model is ever drained for room |
 | `memory.budget_gb` | Required | What loaded models may use together, engine pools included. Above 0 |
-| `data_dir` | Required | The folder that holds `workloads.json` |
+| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` there, to find its engine instances after a crash; do not edit it. One Berth per folder |
 | `ui` | `true` | The web UI on the client address |
 | `models.source` | `local` | `local` or `catalog`. **`catalog` is refused until build step 4** |
 | `models.folders` | None | The only folders Berth looks for model files in. Required with `source: local` |
@@ -75,7 +75,9 @@ Berth splits `command` into arguments itself, without a shell. Quotes group word
 - It must contain `{port}`, `{model}`, `{alias}`, `{total_context}` and `{parallel}`.
 - It must contain `--fit off`.
 - `--host`, when given, must be a loopback address.
-- `--api-key` is refused.
+- These are refused, in every spelling `llama-server` accepts: `--api-key` and `--api-key-file` (the engine would refuse Berth's requests), `--kv-unified` (the context would not be split per request), `--no-slots` (Berth asks which requests are running), and `--log-file` and `--log-prompts-dir` (they would write parts of requests to disk).
+
+`llama-server` is started without any environment variable whose name starts with `LLAMA_`, because it reads options from them.
 
 `{total_context}` is the context length times the parallel requests. After the template Berth adds:
 
