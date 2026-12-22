@@ -1,0 +1,822 @@
+// Workloads, registered models, model defaults, export and import.
+
+import { call, entryPath, Refused } from "./api.js";
+import { ask, h, list, show } from "./dom.js";
+import { chooseFile } from "./files.js";
+import { count, SECTIONS, served, SETTINGS } from "./words.js";
+
+// --- Sending an edit ---
+
+// Asks first when Berth says that the edit does more than change its own entry. Resolves to the
+// entries as they are afterwards, or null when the user did not agree.
+async function edit(method, path, { version, body, yes }) {
+  try {
+    return await call(method, path, { query: { version }, body });
+  } catch (error) {
+    if (error.code !== "confirm_needed") throw error;
+    const { unavailable, switches_with: switches, replaces } = error.data;
+    const agreed = await ask({
+      title: "This affects more than you changed",
+      body: [
+        Object.keys(unavailable).length > 0 && [
+          h("p", null, "These can be served now and would become unavailable:"),
+          h(
+            "dl",
+            { class: "effects" },
+            Object.entries(unavailable).map(([name, reasons]) => [
+              h("dt", null, name),
+              reasons.map((reason) => h("dd", null, reason)),
+            ]),
+          ),
+        ],
+        switches.length > 0 &&
+          h(
+            "p",
+            null,
+            `${switches.join(", ")} ${switches.length === 1 ? "uses" : "use"} the same model ` +
+              "with other load settings. Its engine holds a model only once, so requests that " +
+              "alternate would load it again each time.",
+          ),
+        Object.keys(replaces).length > 0 && [
+          h("p", null, "The import would change or remove what Berth has now:"),
+          h(
+            "dl",
+            { class: "effects" },
+            Object.entries(replaces).map(([section, names]) => [
+              h("dt", null, SECTIONS[section]),
+              h("dd", null, names.join(", ")),
+            ]),
+          ),
+        ],
+      ].flat(),
+      yes,
+      danger: true,
+    });
+    return agreed ? call(method, path, { query: { version, confirm: "true" }, body }) : null;
+  }
+}
+
+function problem(error) {
+  const reasons = error instanceof Refused ? error.reasons : [];
+  return h(
+    "div",
+    { class: "notice bad", role: "alert", tabindex: "-1" },
+    reasons.length
+      ? [h("p", null, "Not saved. Berth cannot use this:"), list(reasons)]
+      : h("p", null, error.message),
+  );
+}
+
+async function remove(context, section, kind, name, question) {
+  const agreed = await ask({
+    title: `Delete ${name}?`,
+    body: h("p", null, question),
+    yes: "Delete",
+    danger: true,
+  });
+  if (!agreed) return;
+  try {
+    const { version } = context.store.entries;
+    const after = await edit("DELETE", entryPath(section, name), { version, yes: "Delete anyway" });
+    if (after) context.saved(after, `Deleted ${kind} ${name}.`);
+  } catch (error) {
+    if (error.code === "stale_version") {
+      const message = "Not deleted: something was edited meanwhile. This is the current list.";
+      context.saved(error.data.entries, message, "bad");
+    } else {
+      context.failed(error);
+    }
+  }
+}
+
+// --- What two versions of an entry differ in ---
+
+function flat(value, path = "") {
+  if (value === null || typeof value !== "object") return { [path]: String(value) };
+  return Object.assign(
+    {},
+    ...Object.entries(value).map(([key, inner]) => flat(inner, path ? `${path}.${key}` : key)),
+  );
+}
+
+const SHOWN_ONLY = ["reasons", "served", "switches_with"];
+
+function asWritten(entry) {
+  if (!entry) return {};
+  return flat(Object.fromEntries(Object.entries(entry).filter(([key]) => !SHOWN_ONLY.includes(key))));
+}
+
+function stalePanel({ was, now, what, keep, discard }) {
+  const [before, after] = [asWritten(was), asWritten(now)];
+  const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
+    (key) => before[key] !== after[key],
+  );
+  let said;
+  if (!now && was) said = h("p", null, `This ${what} was deleted meanwhile.`);
+  else if (!changed.length) said = h("p", null, `Another entry has changed. This ${what} has not.`);
+  else {
+    said = h(
+      "table",
+      null,
+      h("caption", null, `${was ? `This ${what} has changed` : `Someone else created this ${what}`}`),
+      h(
+        "thead",
+        null,
+        h("tr", null, ["Setting", "When you opened it", "Now"].map((text) => h("th", { scope: "col" }, text))),
+      ),
+      h(
+        "tbody",
+        null,
+        changed.map((key) =>
+          h(
+            "tr",
+            null,
+            h("th", { scope: "row" }, key),
+            h("td", null, before[key] ?? "Left out"),
+            h("td", null, after[key] ?? "Left out"),
+          ),
+        ),
+      ),
+    );
+  }
+  return h(
+    "div",
+    { class: "notice attention", role: "alert", tabindex: "-1" },
+    h("p", null, "Not saved: something was edited since you opened this page."),
+    said,
+    h(
+      "p",
+      { class: "actions" },
+      h("button", { type: "button", class: "main", onclick: keep }, "Save mine over it"),
+      h("button", { type: "button", onclick: discard }, "Discard mine"),
+    ),
+  );
+}
+
+// --- Forms ---
+
+const field = (id, label, control, hint) =>
+  h(
+    "div",
+    { class: "field" },
+    h("label", { for: id }, label),
+    control,
+    hint && h("p", { class: "hint", id: `${id}-hint` }, hint),
+  );
+
+const asText = (profile = {}) =>
+  Object.fromEntries(Object.entries(profile).map(([name, value]) => [name, String(value)]));
+
+function asProfile(values) {
+  const profile = {};
+  for (const [name, text] of Object.entries(values)) {
+    if (text === "") continue;
+    if (name === "drafting" || name === "resident") profile[name] = text === "true";
+    else if (name === "task" || name === "draft") profile[name] = text;
+    else profile[name] = text.trim() === "" || Number.isNaN(Number(text)) ? text : Number(text);
+  }
+  return profile;
+}
+
+const plain = (setting, value) => {
+  if (typeof value !== "boolean") return String(value);
+  if (setting === "resident") return value ? "yes" : "no";
+  return value ? "on" : "off";
+};
+
+// The engine and settings part, which a workload and a model default share. `values` and `chosen`
+// hold what the user has entered, as text; empty means left out.
+function settingsFields({ host, model, fallback, values, chosen, redraw }) {
+  const format = model?.format;
+  const engines = host.engines.filter((engine) => !format || engine.formats.includes(format));
+  const inheritedEngine = fallback?.engine ?? host.default_engine[format];
+  const name = chosen.engine || inheritedEngine;
+  const engine = host.engines.find((one) => one.name === name);
+  const allowed = (setting) =>
+    engine?.settings.includes(setting === "draft" ? "drafting" : setting) ?? false;
+
+  function inherited(setting) {
+    const given = fallback?.profile?.[setting];
+    if (given !== undefined) return `As the model default: ${plain(setting, given)}`;
+    const value =
+      setting === "context_length"
+        ? engine?.context_length?.default
+        : host.setting_defaults[setting];
+    if (value !== undefined && value !== null) return `Default: ${plain(setting, value)}`;
+    return { gpu_layers: "The engine decides", memory_gb: "Estimated", draft: "The only one" }[
+      setting
+    ];
+  }
+
+  function control(setting) {
+    const id = `f-${setting}`;
+    const shared = {
+      id,
+      value: values[setting] ?? "",
+      "aria-describedby": `${id}-hint`,
+      oninput: (event) => (values[setting] = event.target.value),
+    };
+    const options = {
+      task: ["chat", "embeddings", "rerank"].map((one) => [one, one]),
+      drafting: [["true", "on"], ["false", "off"]],
+      resident: [["true", "yes"], ["false", "no"]],
+      draft: [
+        ...new Set([...Object.keys(model?.drafts ?? {}), values.draft].filter(Boolean)),
+      ].map((one) => [one, one]),
+    }[setting];
+    if (options) {
+      return h(
+        "select",
+        shared,
+        h("option", { value: "" }, inherited(setting) ?? ""),
+        options.map(([value, text]) => h("option", { value }, text)),
+      );
+    }
+    if (setting === "gpu_layers") {
+      return h("input", { ...shared, type: "text", placeholder: inherited(setting), autocomplete: "off" });
+    }
+    const limits = {
+      context_length: { min: 1, max: engine?.context_length?.max, step: 1 },
+      parallel: { min: 1, max: host.max_parallel, step: 1 },
+      idle_unload_s: { min: 1, step: 1 },
+      memory_gb: { min: 0, step: "any" },
+    }[setting];
+    return h("input", { ...shared, ...limits, type: "number", placeholder: inherited(setting) });
+  }
+
+  const hint = (setting) => {
+    if (!allowed(setting)) return `${name ?? "This engine"} does not allow this. Leave it out to save.`;
+    const most = setting === "context_length" && engine?.context_length?.max;
+    if (setting === "drafting" && !Object.keys(model?.drafts ?? {}).length) {
+      return "This model has no draft registered.";
+    }
+    return SETTINGS[setting].hint + (most ? ` Up to ${most}.` : "");
+  };
+
+  return [
+    field(
+      "f-engine",
+      "Engine",
+      h(
+        "select",
+        {
+          id: "f-engine",
+          value: chosen.engine,
+          "aria-describedby": "f-engine-hint",
+          onchange: (event) => {
+            chosen.engine = event.target.value;
+            redraw();
+          },
+        },
+        h(
+          "option",
+          { value: "" },
+          inheritedEngine
+            ? `${fallback?.engine ? "As the model default" : "Default"}: ${inheritedEngine}`
+            : "No default",
+        ),
+        [...new Set([...engines.map((one) => one.name), chosen.engine].filter(Boolean))].map((one) =>
+          h("option", { value: one }, one),
+        ),
+      ),
+      format ? `Only engines that serve ${format} are listed.` : "Choose a model first.",
+    ),
+    Object.keys(SETTINGS)
+      .filter((setting) => allowed(setting) || values[setting])
+      .filter((setting) => setting !== "draft" || Object.keys(model?.drafts ?? {}).length || values.draft)
+      .map((setting) => field(`f-${setting}`, SETTINGS[setting].label, control(setting), hint(setting))),
+  ];
+}
+
+// One form that edits one entry. `draw` gives its fields, `body` what to send.
+function form({ context, section, key, what, name, fields, body, yes, submit, after, reopen }) {
+  let base = context.store.entries;
+  const place = h("div", { class: "fields" });
+  const trouble = h("div");
+  let busy = false;
+
+  const redraw = () => show(place, fields(redraw));
+  const tell = (panel) => {
+    show(trouble, panel);
+    panel.focus();
+  };
+
+  async function save(event) {
+    event?.preventDefault();
+    if (busy) return;
+    busy = true;
+    show(trouble);
+    const target = name();
+    try {
+      const isNew = what.isNew;
+      if (isNew && base[key][target]) {
+        tell(problem(new Error(`There is already a ${what.kind} named ${target}.`)));
+        return;
+      }
+      const request = { version: base.version, body: body(), yes };
+      const result = await edit("PUT", entryPath(section, target), request);
+      if (result) after(result, target);
+    } catch (error) {
+      if (error.code !== "stale_version") {
+        tell(problem(error));
+        return;
+      }
+      const now = error.data.entries;
+      const was = base;
+      tell(
+        stalePanel({
+          was: was[key][target],
+          now: now[key][target],
+          what: what.kind,
+          keep: () => {
+            base = now;
+            save();
+          },
+          discard: () => {
+            context.store.entries = now;
+            reopen();
+          },
+        }),
+      );
+    } finally {
+      busy = false;
+    }
+  }
+
+  redraw();
+  return h(
+    "form",
+    { onsubmit: save, autocomplete: "off" },
+    place,
+    trouble,
+    h(
+      "p",
+      { class: "actions" },
+      h("button", { type: "submit", class: "main" }, submit),
+      h("a", { class: "button", href: `#/${what.list}` }, "Cancel"),
+    ),
+  );
+}
+
+const NAME_HINT = "Letters, digits, and . _ : / @ - after the first one.";
+const nameInput = (id, value, isNew, oninput) =>
+  h("input", {
+    id,
+    type: "text",
+    value,
+    required: true,
+    readonly: !isNew,
+    maxlength: 128,
+    pattern: "[A-Za-z0-9][A-Za-z0-9._:\\/@\\-]*",
+    title: NAME_HINT,
+    spellcheck: "false",
+    autocapitalize: "off",
+    "aria-describedby": `${id}-hint`,
+    oninput,
+  });
+
+// --- Workloads ---
+
+export function workloadsPage(context) {
+  const { workloads } = context.store.entries;
+  return [
+    heading("Workloads", "#/workloads/new", "New workload"),
+    h("p", { class: "lead" }, "The names clients ask for, each with the model behind it."),
+    Object.keys(workloads).length
+      ? h(
+          "ul",
+          { class: "rows" },
+          Object.entries(workloads).map(([name, one]) =>
+            h(
+              "li",
+              null,
+              h("h3", null, h("a", { id: `w-${name}`, href: editing("workloads", name) }, name)),
+              h("p", null, one.alias, one.served && ` on ${one.served.engine}`),
+              one.served && h("p", { class: "hint" }, served(one.served)),
+              reasonsOf(one),
+              one.switches_with.length > 0 &&
+                h(
+                  "p",
+                  { class: "attention" },
+                  `Switches its model back and forth with ${one.switches_with.join(", ")}.`,
+                ),
+              h(
+                "p",
+                { class: "actions" },
+                h("a", { class: "button", href: editing("workloads", name), "aria-label": `Edit ${name}` }, "Edit"),
+                deleteButton(name, () =>
+                  remove(
+                    context,
+                    "workloads",
+                    "workload",
+                    name,
+                    "Clients that ask for it get an error from then on. The model stays registered.",
+                  ),
+                ),
+              ),
+            ),
+          ),
+        )
+      : h("p", { class: "empty" }, "There are no workloads. Clients can still ask for a model by its alias."),
+  ];
+}
+
+export function workloadPage(context, name, alias) {
+  const { entries, host } = context.store;
+  const one = name === null ? null : entries.workloads[name];
+  if (name !== null && !one) return gone("workload", name, "workloads");
+  const chosen = { name: name ?? "", alias: one?.alias ?? alias ?? "", engine: one?.engine ?? "" };
+  const values = asText(one?.profile);
+  const known = Object.keys(entries.models);
+
+  const fields = (redraw) => [
+    field(
+      "f-name",
+      "Name",
+      nameInput("f-name", chosen.name, name === null, (event) => (chosen.name = event.target.value)),
+      name === null ? NAME_HINT : "To rename it, create another one and delete this.",
+    ),
+    field(
+      "f-alias",
+      "Model",
+      h(
+        "select",
+        {
+          id: "f-alias",
+          required: true,
+          value: chosen.alias,
+          "aria-describedby": "f-alias-hint",
+          onchange: (event) => {
+            chosen.alias = event.target.value;
+            redraw();
+          },
+        },
+        h("option", { value: "" }, "Choose a model"),
+        chosen.alias && !known.includes(chosen.alias)
+          ? h("option", { value: chosen.alias }, `${chosen.alias} (not registered)`)
+          : null,
+        known.map((each) => h("option", { value: each }, each)),
+      ),
+      "Requests that are waiting or running finish on the model they were given.",
+    ),
+    h("h2", null, "Engine profile"),
+    h("p", { class: "hint" }, "What you leave empty comes from the model default, then from the host."),
+    settingsFields({
+      host,
+      model: entries.models[chosen.alias],
+      fallback: entries.model_defaults[chosen.alias],
+      values,
+      chosen,
+      redraw,
+    }),
+  ];
+  return [
+    h("h1", { tabindex: "-1" }, name === null ? "New workload" : name),
+    one && now(one),
+    form({
+      context,
+      section: "workloads",
+      key: "workloads",
+      what: { kind: "workload", list: "workloads", isNew: name === null },
+      name: () => chosen.name,
+      fields,
+      body: () => ({ alias: chosen.alias, engine: chosen.engine || null, profile: asProfile(values) }),
+      yes: "Save anyway",
+      submit: "Save workload",
+      after: (result, saved) => context.saved(result, `Saved workload ${saved}.`, "good", "#/workloads"),
+      reopen: context.reopen,
+    }),
+  ];
+}
+
+// --- Models ---
+
+export function modelsPage(context) {
+  const { models, model_defaults: defaults, workloads } = context.store.entries;
+  const stray = Object.entries(defaults).filter(([alias]) => !models[alias]);
+  return [
+    heading("Models", "#/models/new", "Register a model"),
+    h("p", { class: "lead" }, "Model files you have put in the model folders. Berth only reads their names and sizes."),
+    Object.keys(models).length
+      ? h(
+          "ul",
+          { class: "rows" },
+          Object.entries(models).map(([alias, one]) => {
+            const users = Object.keys(workloads).filter((name) => workloads[name].alias === alias);
+            return h(
+              "li",
+              null,
+              h(
+                "h3",
+                null,
+                h("a", { id: `m-${alias}`, href: editing("models", alias) }, alias),
+                " ",
+                h("span", { class: "kind" }, one.format),
+              ),
+              h("p", { class: "path" }, one.files.model),
+              one.served && h("p", { class: "hint" }, `${one.served.engine}, ${served(one.served)}`),
+              reasonsOf(one),
+              h("p", { class: "hint" }, users.length ? `Used by ${users.join(", ")}` : "No workload uses it"),
+              h(
+                "p",
+                { class: "actions" },
+                h("a", { class: "button", href: editing("models", alias), "aria-label": `Edit ${alias}` }, "Edit"),
+                h(
+                  "a",
+                  {
+                    class: "button",
+                    href: `#/workloads/new/${encodeURIComponent(alias)}`,
+                    "aria-label": `New workload for ${alias}`,
+                  },
+                  "New workload",
+                ),
+                deleteButton(alias, () =>
+                  remove(
+                    context,
+                    "models",
+                    "model",
+                    alias,
+                    "Berth forgets the model. Its files stay on disk, and workloads that use it are kept.",
+                  ),
+                ),
+              ),
+            );
+          }),
+        )
+      : h("p", { class: "empty" }, "No model is registered. Put its files in a model folder first."),
+    stray.length > 0 && [
+      h("h2", null, "Defaults without a model"),
+      h(
+        "ul",
+        { class: "rows" },
+        stray.map(([alias, one]) =>
+          h(
+            "li",
+            null,
+            h("h3", null, alias),
+            reasonsOf(one),
+            h(
+              "p",
+              { class: "actions" },
+              deleteButton(`the default of ${alias}`, () =>
+                remove(context, "model-defaults", "the default of", alias, "Registering a model with this alias would use it again."),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ],
+  ];
+}
+
+export function modelPage(context, alias) {
+  const { entries } = context.store;
+  const one = alias === null ? null : entries.models[alias];
+  if (alias !== null && !one) return gone("model", alias, "models");
+  const chosen = {
+    alias: alias ?? "",
+    format: one?.format ?? "gguf",
+    model: one?.files.model ?? "",
+    projector: one?.files.projector ?? "",
+    drafts: Object.entries(one?.drafts ?? {}).map(([name, path]) => ({ name, path })),
+  };
+
+  function pathField(id, label, target, key, redraw, { required, hint, folders = false }) {
+    const pick = async () => {
+      const path = await chooseFile({ folders });
+      if (path !== null) {
+        target[key] = path;
+        redraw();
+      }
+    };
+    return field(
+      id,
+      label,
+      h(
+        "div",
+        { class: "with-button" },
+        h("input", {
+          id,
+          type: "text",
+          class: "path",
+          value: target[key],
+          required,
+          spellcheck: "false",
+          "aria-describedby": `${id}-hint`,
+          oninput: (event) => (target[key] = event.target.value),
+        }),
+        h("button", { type: "button", id: `${id}-choose`, onclick: pick, "aria-label": `Choose: ${label}` }, "Choose"),
+      ),
+      hint,
+    );
+  }
+
+  const fields = (redraw) => {
+    const mlx = chosen.format === "mlx";
+    return [
+      field(
+        "m-alias",
+        "Alias",
+        nameInput("m-alias", chosen.alias, alias === null, (event) => (chosen.alias = event.target.value)),
+        alias === null ? `Your name for this model. ${NAME_HINT}` : "To rename it, register it again and delete this.",
+      ),
+      field(
+        "m-format",
+        "Format",
+        h(
+          "select",
+          {
+            id: "m-format",
+            value: chosen.format,
+            onchange: (event) => {
+              chosen.format = event.target.value;
+              redraw();
+            },
+          },
+          h("option", { value: "gguf" }, "gguf"),
+          h("option", { value: "mlx" }, "mlx"),
+        ),
+      ),
+      pathField("m-model", mlx ? "Model folder" : "Model file", chosen, "model", redraw, {
+        required: true,
+        folders: mlx,
+        hint: mlx ? "The folder with config.json." : "For a split model, the first part.",
+      }),
+      (!mlx || chosen.projector) &&
+        pathField("m-projector", "Projector", chosen, "projector", redraw, {
+          hint: "Only for a model that reads images. Leave empty otherwise.",
+        }),
+      h("h2", null, "Drafts"),
+      h("p", { class: "hint" }, "Smaller models that speed this one up. Turn drafting on in a profile to use one."),
+      chosen.drafts.map((draft, index) =>
+        h(
+          "div",
+          { class: "draft" },
+          field(
+            `d-${index}-name`,
+            `Alias of draft ${index + 1}`,
+            nameInput(`d-${index}-name`, draft.name, true, (event) => (draft.name = event.target.value)),
+          ),
+          pathField(`d-${index}-path`, mlx ? "Draft folder" : "Draft file", draft, "path", redraw, {
+            required: true,
+            folders: mlx,
+          }),
+          h(
+            "button",
+            {
+              type: "button",
+              id: `d-${index}-remove`,
+              onclick: () => {
+                chosen.drafts.splice(index, 1);
+                redraw();
+                document.getElementById("d-add").focus();
+              },
+            },
+            "Remove draft",
+          ),
+        ),
+      ),
+      h(
+        "p",
+        null,
+        h(
+          "button",
+          {
+            type: "button",
+            id: "d-add",
+            onclick: () => {
+              chosen.drafts.push({ name: "", path: "" });
+              redraw();
+              document.getElementById(`d-${chosen.drafts.length - 1}-name`).focus();
+            },
+          },
+          "Add a draft",
+        ),
+      ),
+    ];
+  };
+
+  return [
+    h("h1", { tabindex: "-1" }, alias === null ? "Register a model" : alias),
+    one && now(one),
+    form({
+      context,
+      section: "models",
+      key: "models",
+      what: { kind: "model", list: "models", isNew: alias === null },
+      name: () => chosen.alias,
+      fields,
+      body: () => {
+        if (new Set(chosen.drafts.map((draft) => draft.name)).size < chosen.drafts.length) {
+          throw new Error("Two drafts have the same alias.");
+        }
+        return {
+          format: chosen.format,
+          files: { model: chosen.model.trim(), projector: chosen.projector.trim() || null },
+          drafts: Object.fromEntries(chosen.drafts.map((draft) => [draft.name, draft.path.trim()])),
+        };
+      },
+      yes: "Save anyway",
+      submit: alias === null ? "Register model" : "Save model",
+      after: (result, saved) =>
+        context.saved(result, `Saved model ${saved}.`, "good", alias === null ? editing("models", saved) : "#/models"),
+      reopen: context.reopen,
+    }),
+    one && defaultForm(context, alias, one),
+  ];
+}
+
+function defaultForm(context, alias, model) {
+  const { entries, host } = context.store;
+  const existing = entries.model_defaults[alias];
+  const chosen = { engine: existing?.engine ?? "" };
+  const values = asText(existing?.profile);
+  return h(
+    "section",
+    { class: "second" },
+    h("h2", null, "Model default"),
+    h("p", { class: "lead" }, "Used for requests by alias, and by workloads for what they leave empty."),
+    form({
+      context,
+      section: "model-defaults",
+      key: "model_defaults",
+      what: { kind: "model default", list: "models", isNew: false },
+      name: () => alias,
+      fields: (redraw) => settingsFields({ host, model, fallback: undefined, values, chosen, redraw }),
+      body: () => ({ engine: chosen.engine || null, profile: asProfile(values) }),
+      yes: "Save anyway",
+      submit: "Save model default",
+      after: (result) => context.saved(result, `Saved the default of ${alias}.`, "good", "#/models"),
+      reopen: context.reopen,
+    }),
+  );
+}
+
+// --- Backup ---
+
+export function backupPage(context) {
+  const trouble = h("div");
+  const file = h("input", { type: "file", id: "import", accept: "application/json,.json", required: true });
+  const send = async (event) => {
+    event.preventDefault();
+    show(trouble);
+    try {
+      const { version } = context.store.entries;
+      const result = await edit("POST", "import", {
+        version,
+        body: await file.files[0].text(),
+        yes: "Replace them",
+      });
+      if (!result) return;
+      const names = Object.values(result.workloads).concat(Object.values(result.models));
+      const off = names.filter((one) => one.reasons.length).length;
+      const message = off ? `Imported. ${count(off, "entry", "entries")} cannot be served: see State.` : "Imported.";
+      context.saved(result, message, off ? "attention" : "good", "#/workloads");
+    } catch (error) {
+      if (error.code === "stale_version") context.store.entries = error.data.entries;
+      const panel =
+        error.code === "stale_version"
+          ? problem(new Error("Not imported: something was edited meanwhile. Import again to go on."))
+          : problem(error);
+      show(trouble, panel);
+      panel.focus();
+    }
+  };
+  return [
+    h("h1", { tabindex: "-1" }, "Backup"),
+    h("h2", null, "Export"),
+    h("p", null, "One file with every registered model, model default and workload. It holds no model files and no keys."),
+    h("p", null, h("a", { class: "button main", href: "/api/v1/export", download: "berth-export.json" }, "Export entries")),
+    h("h2", null, "Import"),
+    h("p", null, "An import replaces everything Berth has. Berth asks before it changes or removes anything."),
+    h(
+      "form",
+      { onsubmit: send },
+      field("import", "Exported file", file),
+      trouble,
+      h("p", { class: "actions" }, h("button", { type: "submit" }, "Import")),
+    ),
+  ];
+}
+
+// --- Pieces ---
+
+const editing = (page, name) => `#/${page}/edit/${encodeURIComponent(name)}`;
+
+const heading = (text, href, action) =>
+  h("div", { class: "heading" }, h("h1", { tabindex: "-1" }, text), h("a", { class: "button main", href }, action));
+
+const deleteButton = (name, onclick) =>
+  h("button", { type: "button", id: `delete-${name}`, "aria-label": `Delete ${name}`, onclick }, "Delete");
+
+const reasonsOf = (one) => one.reasons.map((reason) => h("p", { class: "reason" }, `Unavailable: ${reason}`));
+
+const now = (one) =>
+  one.reasons.length
+    ? h("div", { class: "notice bad" }, h("p", null, "This cannot be served now:"), list(one.reasons))
+    : one.served && h("p", { class: "lead" }, `Now: ${one.served.engine}, ${served(one.served)}.`);
+
+const gone = (what, name, page) => [
+  h("h1", { tabindex: "-1" }, `No ${what} named ${name}`),
+  h("p", null, h("a", { href: `#/${page}` }, `All ${page}`)),
+];

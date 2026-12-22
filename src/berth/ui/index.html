@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Berth</title>
+    <link rel="icon" href="/ui/icon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/ui/app.css">
+    <script type="module" src="/ui/app.js"></script>
+  </head>
+  <body>
+    <header class="top">
+      <p class="brand"><img src="/ui/icon.svg" alt="" width="28" height="28"> Berth <span id="host"></span></p>
+      <nav id="nav" aria-label="Pages" hidden>
+        <a href="#/state">State</a>
+        <a href="#/workloads">Workloads</a>
+        <a href="#/models">Models</a>
+        <a href="#/backup">Backup</a>
+      </nav>
+      <button id="sign-out" type="button" class="quiet" hidden>Sign out</button>
+    </header>
+    <p id="connection" class="notice bad" role="alert" hidden></p>
+    <p id="said" class="notice good" role="status" hidden></p>
+    <main id="main" tabindex="-1"></main>
+    <noscript><p class="notice bad">This page needs JavaScript. The management API works without it.</p></noscript>
+  </body>
+</html>

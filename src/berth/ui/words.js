@@ -1,0 +1,53 @@
+// How values read on screen, in the words of the glossary (CONTEXT.md).
+
+export function size(bytes) {
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
+}
+
+export const sized = (one) => `${size(one.size_bytes)} ${one.size_stated ? "stated" : "estimated"}`;
+
+export const count = (number, one, several = `${one}s`) =>
+  `${number} ${number === 1 ? one : several}`;
+
+export function duration(seconds) {
+  if (seconds % 3600 === 0) return count(seconds / 3600, "hour");
+  if (seconds % 60 === 0) return count(seconds / 60, "minute");
+  return count(seconds, "second");
+}
+
+export const clock = (iso) => new Date(iso).toLocaleTimeString();
+
+// What a request for a name gets, in one line.
+export function served(one) {
+  return [
+    one.task,
+    one.context_length && `${one.context_length.toLocaleString("en")} tokens`,
+    `${count(one.parallel, "request")} at once`,
+    one.drafting && `draft ${one.draft}`,
+    sized(one),
+    one.resident ? "resident" : `unloads after ${duration(one.idle_unload_s)} idle`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+export const SETTINGS = {
+  task: { label: "Task", hint: "What requests the model answers." },
+  context_length: { label: "Context length", hint: "Tokens for one request, prompt and answer." },
+  parallel: { label: "Requests at once", hint: "More than this wait in the queue." },
+  drafting: { label: "Drafting", hint: "Use a draft model to answer faster." },
+  draft: { label: "Draft", hint: "Needed when the model has several." },
+  gpu_layers: { label: "GPU layers", hint: "A whole number, or all." },
+  idle_unload_s: { label: "Idle unload time", hint: "Seconds without a request, then unloaded." },
+  resident: { label: "Resident", hint: "Loaded when Berth starts, and kept." },
+  memory_gb: {
+    label: "Memory size",
+    hint: "GB for the whole load. Left empty, Berth estimates it from the files.",
+  },
+};
+
+export const SECTIONS = {
+  models: "Models",
+  model_defaults: "Model defaults",
+  workloads: "Workloads",
+};

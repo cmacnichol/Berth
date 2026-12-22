@@ -1,6 +1,6 @@
 # Design
 
-Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Built so far is the front door with the local model source and `llama-server`, and the management API: see "Transport", "How Berth answers", "How loads are scheduled", "Engine instances" and "How the management API works". [plan.md](plan.md) holds the build order.
+Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Built so far is the front door with the local model source and `llama-server`, the management API and the web UI: see "Transport", "How Berth answers", "How loads are scheduled", "Engine instances", "How the management API works" and "How the web UI works". [plan.md](plan.md) holds the build order.
 
 ## Why Berth exists
 
@@ -287,7 +287,25 @@ Built on 2026-12-22 (issue 16). `src/berth/management.py` has the endpoints, `sr
 | Sessions | Random, kept in memory, tied to the admin key they began with | A key that is taken back ends them. After a restart the user signs in again |
 | The cross-site check | `Origin` must be Berth's own address for every request with a session that changes something. The cookie is also `HttpOnly` and `SameSite=Strict` | Other services under the same domain count as the same site, so `SameSite` alone does not stop them |
 
-**Not tried for real.** The warning about two workloads that switch one oMLX model, and the refusal when the other load is resident, are built and tested on the entries only: Berth refuses every name on an oMLX engine until step 3, so nobody can see them yet. Reload for a newer catalog revision has only been tested with a changed path; step 4 has to supply the revisions.
+**Not tried for real.** The warning about two workloads that switch one oMLX model, and the refusal when the other load is resident, are built and tested on the entries only: Berth refuses every name on an oMLX engine until step 3, so nobody can see them yet. How the UI shows them was tried with a made-up answer. Reload for a newer catalog revision has only been tested with a changed path; step 4 has to supply the revisions.
+
+### How the web UI works
+
+Built on 2026-12-22 (issue 16). `src/berth/web_ui.py` serves the files in `src/berth/ui/`.
+
+| Question | Choice | Why |
+|---|---|---|
+| What it is made of | Plain HTML, CSS and JavaScript modules, with no framework and no build step | A few pages do not need one, and there is nothing to install, build or keep up to date |
+| Where it is | At `/` on the client address, part of the Berth package | One service and one address. It works without internet access, fonts included |
+| Who gets the files | Anyone who reaches the address | They hold nothing about the host. A key on them would mean a second way to sign in |
+| The admin key | Sent once, to sign in, and then forgotten. It is in no address, storage or log | The session's cookie cannot be read by a script |
+| Names, reasons and paths | Always put in as text, and the content security policy forbids turning text into HTML | They may come from an imported file |
+| Staying current | Asks for state every 2 seconds while the page is visible, and for the entries when their version has changed or after 30 seconds | Simple, and enough for one user. Reading the entries looks at the model files, so it is done less often |
+| A form that is open | Never redrawn by itself, and kept when the session ends or Berth restarts: the sign-in question comes in front of it | What the user has typed must not be lost |
+| A stale edit | Shows what changed in that entry, then saves over it or discards on the user's choice | Another entry may be all that changed |
+| A name that is taken | The form for a new entry refuses it | The API would replace the entry, which is what it is asked |
+
+Sessions belong to a host name, not to a port: two Berths opened under one host name sign each other out. There is one Berth per inference host, so this only shows up in tests.
 
 ## More than one inference host
 

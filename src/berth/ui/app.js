@@ -1,0 +1,242 @@
+// The page: signing in, which part is shown, and keeping it current.
+
+import { call, whenSignedOut } from "./api.js";
+import { h, show } from "./dom.js";
+import { backupPage, modelPage, modelsPage, workloadPage, workloadsPage } from "./entries.js";
+import { actOn, statePage } from "./state.js";
+import { clock } from "./words.js";
+
+const STATE_EVERY_MS = 2000;
+const FILES_EVERY_MS = 30000; // Reading the entries makes Berth look at the model files again.
+
+const at = (id) => document.getElementById(id);
+const store = { host: null, state: null, entries: null };
+let shown = ""; // what the page was last drawn from
+let entriesAt = 0;
+let timer;
+let running = 0;
+
+// --- Pages ---
+
+const context = {
+  store,
+  saved(entries, message, look = "good", go = null) {
+    store.entries = entries;
+    say(message, look);
+    if (go && location.hash !== go) {
+      keepMessage = true;
+      location.hash = go;
+    } else {
+      open();
+    }
+  },
+  failed: (error) => say(error.message, "bad"),
+  reopen: () => open(),
+};
+
+function page() {
+  const [name, action, ...rest] = location.hash.replace(/^#\//, "").split("/");
+  let entry;
+  try {
+    entry = decodeURIComponent(rest.join("/"));
+  } catch {
+    entry = "";
+  }
+  const pages = { workloads: [workloadsPage, workloadPage], models: [modelsPage, modelPage] };
+  if (name in pages) {
+    const [all, one] = pages[name];
+    if (action === "new") return { name, draw: () => one(context, null, entry) };
+    if (action === "edit") return { name, draw: () => one(context, entry) };
+    return { name, live: true, draw: () => all(context) };
+  }
+  if (name === "backup") return { name, draw: () => backupPage(context) };
+  return { name: "state", live: true, draw: () => statePage(store, act) };
+}
+
+function open() {
+  shown = "";
+  draw();
+  at("main").querySelector("h1")?.focus({ preventScroll: true });
+  window.scrollTo(0, 0);
+}
+
+function draw() {
+  if (!store.entries || !store.state) return;
+  const current = page();
+  // A form is drawn once: what the user has typed must not go.
+  const from = current.live ? JSON.stringify(store) : location.hash;
+  if (from === shown) return;
+  shown = from;
+  show(at("main"), current.draw());
+  const host = store.host.host;
+  at("host").textContent = `on ${host}`;
+  document.title = `${at("main").querySelector("h1")?.textContent ?? "Berth"} - Berth on ${host}`;
+  for (const link of at("nav").children) {
+    const here = link.getAttribute("href") === `#/${current.name}`;
+    here ? link.setAttribute("aria-current", "page") : link.removeAttribute("aria-current");
+  }
+}
+
+let keepMessage = false;
+window.addEventListener("hashchange", () => {
+  if (!keepMessage) say("");
+  keepMessage = false;
+  open();
+  entriesAt = 0;
+  refresh();
+});
+
+function say(message, look = "good") {
+  at("said").textContent = message;
+  at("said").className = `notice ${look}`;
+  at("said").hidden = !message;
+}
+
+async function act(load, what) {
+  try {
+    await actOn(load, what);
+    say("");
+  } catch (error) {
+    say(error.message, "bad");
+  }
+  refresh();
+}
+
+// --- Keeping current ---
+
+async function refresh() {
+  clearTimeout(timer);
+  const mine = ++running;
+  try {
+    store.host ??= await call("GET", "host");
+    const state = await call("GET", "state");
+    let entries = store.entries;
+    if (state.version !== entries?.version || Date.now() - entriesAt > FILES_EVERY_MS) {
+      const asked = Date.now();
+      entries = await call("GET", "entries");
+      entriesAt = asked;
+    }
+    if (mine !== running) return; // a later one is under way
+    store.state = state;
+    store.entries = entries;
+    at("connection").hidden = true;
+    signedIn(true);
+    draw();
+  } catch (error) {
+    if (mine !== running) return;
+    if (error.status === 401) return; // the sign-in question is open
+    const since = store.state ? ` This is how it was at ${lastSeen}.` : "";
+    at("connection").textContent = error.message + since;
+    at("connection").hidden = false;
+  }
+  if (mine === running) {
+    if (at("connection").hidden) lastSeen = clock(new Date().toISOString());
+    if (!document.hidden) timer = setTimeout(refresh, STATE_EVERY_MS);
+  }
+}
+let lastSeen = "";
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refresh();
+});
+
+// --- Signing in and out ---
+
+function signedIn(yes) {
+  at("nav").hidden = !yes;
+  at("sign-out").hidden = !yes;
+}
+
+at("sign-out").addEventListener("click", async () => {
+  try {
+    await call("DELETE", "session");
+  } catch (error) {
+    if (error.status !== 401) return say(error.message, "bad");
+  }
+  Object.assign(store, { host: null, state: null, entries: null });
+  show(at("main"));
+  say("");
+  shown = at("host").textContent = "";
+  document.title = "Berth";
+  signedIn(false);
+  askForKey();
+});
+
+whenSignedOut(askForKey);
+
+let asking = false;
+// In front of the page rather than in place of it, so that a form survives the end of a session.
+function askForKey() {
+  if (asking) return;
+  asking = true;
+  running++;
+  clearTimeout(timer);
+  let done = false;
+  const trouble = h("div", { role: "alert" });
+  // It has no name, so that no browser ever puts it into an address.
+  const key = h("input", { id: "key", type: "password", required: true, autocomplete: "off", autofocus: true });
+  const submit = async (event) => {
+    event.preventDefault();
+    const given = key.value.trim();
+    key.value = "";
+    show(trouble);
+    try {
+      if (/[^\x21-\x7e]/.test(given)) throw new Error("That is not a key: it holds a space or a special character.");
+      await call("POST", "session", { key: given });
+      await call("GET", "host").catch((error) => {
+        throw error.status === 401
+          ? new Error("The browser did not keep the session cookie. Allow cookies for this address.")
+          : error;
+      });
+      done = true;
+      dialog.close();
+    } catch (error) {
+      show(trouble, whyNot(error));
+      key.focus();
+    }
+  };
+  const dialog = h(
+    "dialog",
+    {
+      "aria-labelledby": "sign-in-title",
+      oncancel: (event) => event.preventDefault(),
+      onclose: () => {
+        if (!done) return dialog.showModal(); // there is nothing to go back to
+        dialog.remove();
+        asking = false;
+        signedIn(true);
+        refresh();
+      },
+    },
+    h("h2", { id: "sign-in-title" }, "Sign in to Berth"),
+    h(
+      "form",
+      { onsubmit: submit },
+      h("div", { class: "field" }, h("label", { for: "key" }, "Admin key"), key),
+      trouble,
+      h("p", { class: "actions" }, h("button", { type: "submit", class: "main" }, "Sign in")),
+    ),
+  );
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function whyNot(error) {
+  if (error.code === "cross_site") {
+    return h(
+      "div",
+      { class: "notice bad" },
+      h("p", null, `Berth does not accept signing in at ${location.origin}.`),
+      h(
+        "p",
+        null,
+        "Open this page at the address that public_url gives in the host config. If this is that " +
+          "address, public_url or trusted_proxies there is wrong.",
+      ),
+    );
+  }
+  const text = error.code === "invalid_api_key" ? "That is not the admin key." : error.message;
+  return h("p", { class: "notice bad" }, text);
+}
+
+refresh();

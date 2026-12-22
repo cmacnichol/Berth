@@ -6,12 +6,12 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Berth serves GGUF models with `llama-server`.** Models and workloads are edited while it runs through a management API. It has been tested on Windows only; macOS, which it is made for, comes later. There is no UI, no oMLX and no catalog yet. The repository also holds the design, a draft contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
+**Berth serves GGUF models with `llama-server`.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows only; macOS, which it is made for, comes later. There is no oMLX and no catalog yet. The repository also holds the design, a draft contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|
 | 1 | Front door with `llama-server` only, models and workloads from a hand-written file | Built, not yet run on macOS |
-| 2 | Management API and a small web UI to register models and edit workloads | API built, UI not started |
+| 2 | Management API and a small web UI to register models and edit workloads | Built, not yet run on macOS |
 | 3 | oMLX: load and unload through its API, inside the shared memory budget | Not started |
 | 4 | An optional catalog (ModelHarbor) as the source of models | Not started |
 | 5 | Sync workload names to the LLM gateway | Not started |
@@ -52,7 +52,7 @@ A request for a loaded model calls no hook, so a loaded model keeps answering wh
 
 ## With or without a catalog
 
-**Alone**: you put model files on disk, register them in Berth and create workloads, through the management API now and in its UI later.
+**Alone**: you put model files on disk, register them in Berth and create workloads, in its web UI or through the management API.
 
 **With a catalog**: the catalog supplies the models, and Berth still owns the workloads. Berth asks it two things over a small HTTP contract: which models exist (**inventory**), and to make one model's files ready (**prepare**). The catalog reads Berth's **state** and may ask it to **release** a model. The draft is in [docs/hook-contract.md](docs/hook-contract.md); its field names may change until step 4 is built.
 
