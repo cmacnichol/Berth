@@ -145,7 +145,9 @@ async def test_an_engine_that_does_not_answer_gives_502_and_is_not_asked_twice()
 
 
 @run_async
-async def test_an_answer_the_engine_cuts_off_does_not_look_complete() -> None:
+async def test_an_answer_the_engine_cuts_off_does_not_look_complete(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
         writer.write(STREAM_HEAD + chunk(b"data: 1\n\n"))
         await writer.drain()
@@ -164,6 +166,8 @@ async def test_an_answer_the_engine_cuts_off_does_not_look_complete() -> None:
         except ConnectionError:
             rest = b""
     assert LAST_CHUNK not in rest
+    [record] = caplog.records
+    assert "engine stopped in the middle of an answer" in record.getMessage()
 
 
 @pytest.mark.parametrize("answering", [False, True], ids=["before the answer", "while streaming"])

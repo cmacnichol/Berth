@@ -7,17 +7,23 @@ What Berth reads: the **host config**, a YAML file installed with the host, and 
 | Command | What it does | Exit code |
 |---|---|---|
 | `berth check --config <path>` | Checks both files, prints each problem, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
-| `berth serve --config <path>` | Makes the same checks. Serving is not built yet, so it then stops | `1` |
+| `berth serve --config <path>` | Makes the same checks, reads the key files, then listens and serves until it is asked to stop. What it answers is in [http-api.md](http-api.md) | `0` after a stop, `1` when it cannot start |
 | `berth --version` | Prints the version | `0` |
 
 `--config` has no default. Problems go to standard error, one per line, with the file and the setting. A message never repeats a key, a key file's path or an engine command.
 
 There are two kinds of problem:
 
-- **Berth cannot start**: a file that cannot be read or does not follow this page, a missing key file, or resident models that do not fit together.
+- **Berth cannot start**: a file that cannot be read or does not follow this page, a missing key file, or resident models that do not fit together. For `berth serve` also a key file without a usable key, a `listen` address in use, or another Berth on the same `data_dir`.
 - **A name cannot be served**: the reason is shown and every other name still works. Examples are an unknown alias, a missing model file, a setting the engine does not allow, or a model that can never fit. A model folder or engine program that is not there is reported the same way.
 
-`berth check` fails on both. `berth serve` will stop only on the first kind.
+`berth check` fails on both. `berth serve` stops only on the first kind. It also refuses names on an `omlx` engine, which Berth cannot run until build step 3; `berth check` does not say so.
+
+`berth serve` reads the host config and `workloads.json` once, at the start. Its log goes to standard error.
+
+### Stopping
+
+Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connections, refuses requests that wait with `503`, and gives running answers 30 s to end. Then it stops the engine instances, which may take 10 s more, so **a service manager has to allow more than 40 s** before it kills Berth. Asked a second time, Berth cuts the running answers off. Ending the process in another way, on Windows also by closing its console, can leave engine instances running; the next start stops them.
 
 ## Units and values
 
@@ -36,7 +42,7 @@ There are two kinds of problem:
 | `public_url` | None | Where browsers open the UI: `http` or `https`, a host and nothing after it |
 | `trusted_proxies` | None | List of IP addresses or networks whose forwarded headers Berth believes |
 | `hooks_listen` | None | Loopback address and port for the catalog's calls. Required with `source: catalog` |
-| `keys.inference_file`, `keys.admin_file` | Required | Two different files. They must exist; `berth check` does not read them |
+| `keys.inference_file`, `keys.admin_file` | Required | Two different files, see "Key files". They must exist; `berth check` does not read them |
 | `hold_s` | `120` | How long a request waits before `503`. Above 0 |
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained. 0 or more; at `hold_s` or above, no model is ever drained for room |
 | `memory.budget_gb` | Required | What loaded models may use together, engine pools included. Above 0 |
@@ -51,6 +57,14 @@ There are two kinds of problem:
 | `engines` | Required | One or more engines, each under a name of your choice: letters, digits, `.`, `_`, `-` |
 
 No two of the listen addresses, engine ports, engine endpoints and the catalog's URL may use the same port.
+
+### Key files
+
+UTF-8 text with one key per line. Empty lines and lines that start with `#` are skipped. A key is any run of visible ASCII characters without spaces; use long random ones.
+
+- `inference_file` holds the keys of clients, `admin_file` those of the operator. A key that is in both gives no operator access, and Berth does not start with it.
+- Changes count within a second, without a restart. To take a key back, remove its line; an empty file lets nobody in.
+- While a file is missing or cannot be read, the keys read last stay valid, because it may be about to be replaced. A line that is no key is ignored. Berth logs both once, without the key or the path.
 
 ### Engines
 

@@ -1,0 +1,124 @@
+"""`berth serve`: listen, answer until asked to stop, then stop in order.
+
+Stopping: no new connections, requests that wait are refused, running answers get `FINISH_S` to end,
+then the engine instances are stopped. Being asked a second time skips the wait for answers.
+"""
+
+import asyncio
+import contextlib
+import logging
+import signal
+import socket
+import sys
+from collections.abc import Callable, Iterator
+from types import FrameType
+
+from aiohttp import web
+
+from berth.forward import new_engine_session, new_runner
+from berth.front_door import FrontDoor
+from berth.host_config import Address
+from berth.keys import KeyRing
+from berth.launcher import LlamaServerLauncher
+from berth.load_runner import LoadRunner
+from berth.problems import ConfigError, Problem, place
+from berth.resolve import Checked
+
+log = logging.getLogger(__name__)
+
+FINISH_S = 30
+"""How long running answers may take to end when Berth stops. Engine instances then get up to 10 s
+more, so the service manager has to allow over 40 s."""
+CUT_OFF_S = 1
+"""For the answers that are left then: to be sent out, and once more after they are cancelled."""
+
+
+class Stop:
+    """Set `asked` to stop Berth, and `hurry` as well not to wait for running answers."""
+
+    def __init__(self) -> None:
+        self.asked = asyncio.Event()
+        self.hurry = asyncio.Event()
+
+    def ask(self) -> None:
+        (self.hurry if self.asked.is_set() else self.asked).set()
+
+
+def serve(checked: Checked, file: str) -> None:
+    """Runs until a signal. Raises ConfigError when Berth cannot start. `file` is the host config's
+    name, for messages."""
+
+    async def until_a_signal() -> None:
+        stop = Stop()
+        with _signals(stop.ask):
+            await run(checked, file, stop)
+
+    asyncio.run(until_a_signal())
+
+
+async def run(
+    checked: Checked, file: str, stop: Stop, listening: Callable[[], None] = lambda: None
+) -> None:
+    config = checked.config
+    keys = KeyRing(config.keys, file)
+    # The address is taken first: when it is in use, no resident model is loaded in vain.
+    with _take(config.listen, file) as address:
+        async with (
+            new_engine_session() as session,
+            LlamaServerLauncher(config, session) as launcher,
+            LoadRunner(config, checked.names, checked.rejected, launcher) as loads,
+        ):
+            door = FrontDoor(checked, loads, keys, session)
+            runner = new_runner(door.app(), shutdown_timeout=CUT_OFF_S)
+            await runner.setup()
+            try:
+                site = web.SockSite(runner, address)
+                await site.start()
+                log.info("listening on %s port %d", config.listen.host, config.listen.port)
+                listening()
+                await stop.asked.wait()
+
+                log.info("stopping")
+                await site.stop()
+                loads.refuse_waiting()
+                await door.finish(FINISH_S, stop.hurry)
+            finally:
+                await runner.cleanup()
+    log.info("stopped")
+
+
+def _take(listen: Address, file: str) -> socket.socket:
+    family = socket.AF_INET6 if ":" in listen.host else socket.AF_INET
+    taken = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        # On Windows the other option would let two programs use the port.
+        windows = sys.platform == "win32"
+        option = socket.SO_EXCLUSIVEADDRUSE if windows else socket.SO_REUSEADDR
+        taken.setsockopt(socket.SOL_SOCKET, option, 1)
+        if family == socket.AF_INET6:
+            taken.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        taken.bind((listen.host, listen.port))
+    except OSError as error:
+        taken.close()
+        reason = f"Berth cannot listen there: {error.strerror}"
+        raise ConfigError([Problem(place(file, "listen"), reason)]) from None
+    return taken
+
+
+@contextlib.contextmanager
+def _signals(ask: Callable[[], None]) -> Iterator[None]:
+    """Ctrl-C and what a service manager sends; on Windows also Ctrl-Break."""
+    loop = asyncio.get_running_loop()
+
+    def asked(number: int, frame: FrameType | None) -> None:
+        loop.call_soon_threadsafe(ask)
+
+    numbers = [signal.SIGINT, signal.SIGTERM]
+    if sys.platform == "win32":
+        numbers.append(signal.SIGBREAK)
+    before = {number: signal.signal(number, asked) for number in numbers}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)

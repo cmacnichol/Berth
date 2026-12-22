@@ -1,0 +1,227 @@
+"""`berth serve` as a whole: from its two files and a request to a stopped engine, with the fake
+`llama-server`. How it stops is also tested inside this process, where a test can ask it twice."""
+
+import asyncio
+import json
+import signal
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import pytest
+from conftest import Files
+from serving import run_async
+from test_launcher import Host, free_ports
+
+from berth import serve as serve_module
+from berth.cli import main
+from berth.forward import new_engine_session
+from berth.serve import Stop, run
+
+CHAT = "/v1/chat/completions"
+USER = {"Authorization": "Bearer inference-key"}
+OPERATOR = {"Authorization": "Bearer admin-key"}
+
+
+class Berth:
+    def __init__(self, files: Files) -> None:
+        self.files = files
+        self.engine = Host(files)
+        self.port = free_ports(1)
+        self.stop = Stop()
+        files.host["listen"] = f"127.0.0.1:{self.port}"
+        (files.root / "inference.keys").write_text("inference-key\n")
+        (files.root / "admin.key").write_text("admin-key\n")
+        del files.store["workloads"]["chat"]
+        del files.store["models"]["small"]
+        self.session: Any = None
+
+    async def call(
+        self, method: str, path: str, body: Any = None, headers: dict[str, str] = USER
+    ) -> tuple[int, Any]:
+        url = f"http://127.0.0.1:{self.port}{path}"
+        data = json.dumps(body).encode()
+        async with self.session.request(method, url, data=data, headers=headers) as answer:
+            return answer.status, json.loads(await answer.read())
+
+    async def chat(self, **settings: Any) -> tuple[int, Any]:
+        return await self.call("POST", CHAT, {"model": "coding", **settings})
+
+    @asynccontextmanager
+    async def stream(self) -> AsyncIterator[Any]:
+        """An answer of which the first event has come."""
+        url = f"http://127.0.0.1:{self.port}{CHAT}"
+        body = b'{"model":"coding","stream":true,"p":"PRIVATE"}'
+        async with self.session.post(url, data=body, headers=USER) as answer:
+            assert answer.status == 200
+            assert await answer.content.readuntil(b"\n\n") == b"data: 0\n\n"
+            yield answer
+
+    async def loads(self) -> list[dict[str, Any]]:
+        return (await self.call("GET", "/api/v1/state", headers=OPERATOR))[1]["loads"]
+
+    @asynccontextmanager
+    async def running(self) -> AsyncIterator[asyncio.Task[None]]:
+        """Inside this process."""
+        listening = asyncio.Event()
+        checked = self.files.check()
+        assert not checked.problems
+        task = asyncio.create_task(run(checked, "berth.yml", self.stop, listening.set))
+        async with new_engine_session() as self.session:
+            waiting = asyncio.create_task(listening.wait())
+            await asyncio.wait({task, waiting}, return_when=asyncio.FIRST_COMPLETED)
+            waiting.cancel()
+            try:
+                yield task
+            finally:
+                self.stop.ask()
+                self.stop.ask()
+                await asyncio.wait({task})
+
+
+@pytest.fixture
+def berth(files: Files) -> Iterator[Berth]:
+    berth = Berth(files)
+    yield berth
+    left = berth.engine.running()
+    for process in left:
+        process.kill()
+    assert not left, "processes were left running"
+
+
+@run_async
+async def test_from_a_cold_start_to_a_clean_stop(berth: Berth) -> None:
+    """The program itself, asked to stop by a signal while it streams an answer."""
+    started = subprocess.Popen(
+        [sys.executable, "-m", "berth.cli", "serve", "--config", berth.files.write()],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0,
+    )
+    try:
+        async with new_engine_session() as berth.session:
+            async with asyncio.timeout(20):
+                while True:
+                    with socket.socket() as probe:
+                        if probe.connect_ex(("127.0.0.1", berth.port)) == 0:
+                            break
+                    assert started.poll() is None, started.stdout.read().decode()
+                    await asyncio.sleep(0.1)
+            assert berth.engine.engines() == []
+
+            # Cold: the request waits for the load. Warm: the same process answers again.
+            status, first = await berth.chat(temperature=0.5)
+            assert status == 200
+            assert first["path"] == CHAT
+            assert first["request"] == {"model": "coder", "temperature": 0.5}
+            assert "inference-key" not in str(first["headers"])
+            async with berth.stream() as answer:
+                assert [load["in_flight"] for load in await berth.loads()] == [1]
+                assert (await answer.content.read()).endswith(b"data: 4\n\ndata: [DONE]\n\n")
+            status, second = await berth.chat()
+            assert second["pid"] == first["pid"]
+
+            # Unload by hand, then the next request loads it again.
+            [load] = await berth.loads()
+            unload = f"/api/v1/loads/{load['id']}/unload"
+            assert (await berth.call("POST", unload, headers=OPERATOR))[0] == 202
+            async with asyncio.timeout(5):
+                while await berth.loads():
+                    await asyncio.sleep(0.05)
+            assert berth.engine.engines() == []
+
+            # A new key works without a restart.
+            (berth.files.root / "inference.keys").write_text("inference-key\nsecond-key\n")
+            await asyncio.sleep(1.1)
+            new = {"Authorization": "Bearer second-key"}
+            assert (await berth.call("GET", "/v1/models", headers=new))[0] == 200
+
+            async with berth.stream() as answer:
+                started.send_signal(
+                    signal.CTRL_BREAK_EVENT if sys.platform == "win32" else signal.SIGTERM
+                )
+                assert (await answer.content.read()).endswith(b"data: [DONE]\n\n")
+        output = (await asyncio.to_thread(started.communicate, timeout=20))[0].decode()
+        assert started.returncode == 0, output
+    finally:
+        if started.poll() is None:
+            started.kill()
+            started.communicate()
+    assert berth.engine.engines() == []
+    assert berth.engine.on_file() == []
+    assert "listening on 127.0.0.1" in output
+    assert output.rstrip().endswith("stopped")
+    for private in ("PRIVATE", "-key", "--port", berth.files.root.name, "Traceback"):
+        assert private not in output
+
+
+@run_async
+async def test_stopping_refuses_requests_that_wait_and_finishes_running_ones(berth: Berth) -> None:
+    async with berth.running() as task, berth.stream() as answer:
+        waiting = asyncio.create_task(berth.chat())  # one at a time, so it queues
+        async with asyncio.timeout(5):
+            while (await berth.loads())[0]["queued"] == 0:
+                await asyncio.sleep(0.01)
+        berth.stop.ask()
+        status, refused = await waiting
+        assert (status, refused["error"]["code"]) == (503, "shutting_down")
+        with socket.socket() as probe:
+            assert probe.connect_ex(("127.0.0.1", berth.port)) != 0
+        assert not task.done()
+        assert (await answer.content.read()).endswith(b"data: [DONE]\n\n")
+        await task
+        assert berth.engine.engines() == []
+
+
+@pytest.mark.parametrize("how", ["limit", "asked twice"])
+@run_async
+async def test_an_answer_that_takes_too_long_is_cut_off(
+    berth: Berth, how: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(serve_module, "FINISH_S", 0 if how == "limit" else 60)
+    monkeypatch.setattr(serve_module, "CUT_OFF_S", 0.05)
+    async with berth.running() as task, berth.stream() as answer:
+        berth.stop.ask()
+        if how == "asked twice":
+            berth.stop.ask()
+        before = time.monotonic()
+        try:
+            rest = await answer.content.read()
+        except Exception:
+            rest = b""
+        assert b"[DONE]" not in rest
+        await task
+        assert time.monotonic() - before < 5
+    assert "1 requests unanswered" in caplog.text
+
+
+@run_async
+async def test_a_resident_model_loads_without_a_request(berth: Berth) -> None:
+    berth.files.store["workloads"]["coding"]["profile"] = {"resident": True}
+    async with berth.running():
+        async with asyncio.timeout(10):
+            while [load["phase"] for load in await berth.loads()] != ["loaded"]:
+                await asyncio.sleep(0.05)
+        assert berth.engine.engines() == ["coder"]
+
+
+@pytest.mark.usefixtures("restored_logging")
+def test_an_address_in_use(berth: Berth, capsys: pytest.CaptureFixture[str]) -> None:
+    berth.files.store["workloads"]["coding"]["profile"] = {"resident": True}
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", berth.port))
+        other.listen()
+        assert main(["serve", "--config", str(berth.files.write())]) == 1
+    assert "error: berth.yml: listen: Berth cannot listen there" in capsys.readouterr().err
+    assert not berth.engine.file.exists()  # nothing was started
+
+
+@pytest.mark.usefixtures("restored_logging")
+def test_a_key_file_without_a_key(berth: Berth, capsys: pytest.CaptureFixture[str]) -> None:
+    (berth.files.root / "admin.key").write_text("")
+    assert main(["serve", "--config", str(berth.files.write())]) == 1
+    assert "keys.admin_file: the file holds no key" in capsys.readouterr().err

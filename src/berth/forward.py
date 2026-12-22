@@ -6,6 +6,7 @@ aiohttp is both the server and the client. Why, and what was measured: docs/desi
 
 import asyncio
 import logging
+from collections.abc import Callable
 
 import aiohttp
 from aiohttp import web
@@ -29,8 +30,33 @@ _HOP_BY_HOP = {
     "upgrade",
 }
 # aiohttp sets the first two for the engine, has already answered `Expect` and has already
-# decompressed the body. `Authorization` holds Berth's own inference key.
-_NOT_TO_ENGINE = {"host", "content-length", "expect", "content-encoding", "authorization"}
+# decompressed the body. `Authorization` holds Berth's own inference key, and `llama-server` also
+# reads a key from `X-Api-Key`, where some clients send theirs a second time.
+_NOT_TO_ENGINE = {
+    "host",
+    "content-length",
+    "expect",
+    "content-encoding",
+    "authorization",
+    "x-api-key",
+}
+
+
+class _WithoutDetails(logging.Filter):
+    """aiohttp logs a request it cannot parse with an error that quotes it, a key included."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.exc_info:
+            kind = record.exc_info[0]
+            if kind is not None and issubclass(kind, ConnectionError):
+                return False  # The client left, or `forward` has logged why it cut the answer off.
+            record.msg = f"{record.msg}: {kind.__name__ if kind else 'unknown'}"
+            record.exc_info = record.exc_text = None
+        return True
+
+
+_aiohttp_log = logging.getLogger("berth.http")
+_aiohttp_log.addFilter(_WithoutDetails())
 
 
 def new_app() -> web.Application:
@@ -43,7 +69,11 @@ def new_runner(app: web.Application, shutdown_timeout: float = 60) -> web.AppRun
     Work that must outlive the client, such as a load, needs a task of its own.
     """
     return web.AppRunner(
-        app, handler_cancellation=True, access_log=None, shutdown_timeout=shutdown_timeout
+        app,
+        handler_cancellation=True,
+        access_log=None,
+        logger=_aiohttp_log,
+        shutdown_timeout=shutdown_timeout,
     )
 
 
@@ -66,12 +96,19 @@ def new_engine_session() -> aiohttp.ClientSession:
 
 
 async def forward(
-    request: web.Request, body: bytes, engine_url: str, session: aiohttp.ClientSession
+    request: web.Request,
+    body: bytes,
+    engine_url: str,
+    session: aiohttp.ClientSession,
+    streaming: Callable[[], None] = lambda: None,
 ) -> web.StreamResponse:
     """Forward `request` with `body` to the same path on the engine.
 
     Nothing is sent to the client until the engine answers. If the client leaves, this is
     cancelled, which closes the connection to the engine.
+
+    `streaming` is called when the first data of a streamed answer has come. `llama-server` sends
+    the status long before that, while it still reads the prompt.
     """
     try:
         answer = await session.post(
@@ -93,9 +130,17 @@ async def forward(
         )
         await response.prepare(request)
         try:
+            streamed = answer.content_type == "text/event-stream"
             async for data in answer.content.iter_any():
+                if streamed:
+                    streaming()
+                    streamed = False
                 await response.write(data)
-        except (aiohttp.ClientPayloadError, aiohttp.ServerDisconnectedError) as error:
+        except (
+            aiohttp.ClientPayloadError,
+            aiohttp.ServerDisconnectedError,
+            aiohttp.ClientOSError,
+        ) as error:
             # The status has gone out, so the only way to report a cut-off answer is to cut the
             # connection. Ending normally would make it look complete.
             log.warning("engine stopped in the middle of an answer: %s", type(error).__name__)
@@ -119,9 +164,9 @@ async def is_ready(engine_url: str, session: aiohttp.ClientSession) -> bool:
         return False
 
 
-def error_response(status: int, message: str, kind: str) -> web.Response:
+def error_response(status: int, message: str, kind: str, code: str | None = None) -> web.Response:
     return web.json_response(
-        {"error": {"message": message, "type": kind, "param": None, "code": None}}, status=status
+        {"error": {"message": message, "type": kind, "param": None, "code": code}}, status=status
     )
 
 

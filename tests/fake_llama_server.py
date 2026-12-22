@@ -38,6 +38,24 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(200, {})
             os._exit(int(value))
 
+    def do_POST(self) -> None:
+        """Gives the request back. With `stream`, five events a fifth of a second apart."""
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        # As the real one does, it quotes requests.
+        print(request, flush=True)
+        if not request.get("stream"):
+            headers = {name.lower(): value for name, value in self.headers.items()}
+            seen = {"pid": os.getpid(), "path": self.path, "request": request, "headers": headers}
+            self.answer(200, seen)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for number in range(5):
+            self.wfile.write(b"data: %d\n\n" % number)
+            time.sleep(0.2)
+        self.wfile.write(b"data: [DONE]\n\n")
+
     def answer(self, status: int, data: object) -> None:
         body = json.dumps(data).encode()
         self.send_response(status)
@@ -51,7 +69,8 @@ class Handler(BaseHTTPRequestHandler):
 
 print("loading the model", flush=True)
 if HOW == "fails":
-    print("error loading model", file=sys.stderr, flush=True)
+    model = ARGUMENTS[ARGUMENTS.index("--model") + 1]
+    print("error loading model", model, json.dumps(model), file=sys.stderr, flush=True)
     sys.exit(3)
 if HOW == "deaf":
     time.sleep(60)

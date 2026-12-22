@@ -1,0 +1,110 @@
+# Smoke test
+
+Checks by hand that Berth loads a real model, streams, reuses the load, unloads and stops cleanly. It takes about five minutes and needs a `llama-server` program and one GGUF chat model that are already on this machine. Nothing is downloaded, and Berth listens on `127.0.0.1` only.
+
+The commands are for PowerShell 7, run in the repository's folder. `local/` is ignored by Git.
+
+## 1. Set up
+
+Set these two to your own paths:
+
+```powershell
+$program = "C:\path\to\llama-server.exe"
+```
+
+```powershell
+$model = "C:\path\to\models\chat-model.gguf"
+```
+
+Write the four files:
+
+```powershell
+$smoke = "$PWD\local\smoke"; New-Item -ItemType Directory -Force "$smoke\data" | Out-Null
+"smoke-inference-key" | Set-Content "$smoke\inference.keys"
+"smoke-admin-key" | Set-Content "$smoke\admin.key"
+@"
+listen: 127.0.0.1:18080
+keys:
+  inference_file: '$smoke\inference.keys'
+  admin_file: '$smoke\admin.key'
+memory: { budget_gb: 100 }
+data_dir: '$smoke\data'
+models:
+  folders: ['$(Split-Path $model)']
+  default_engine: { gguf: llama-server }
+engines:
+  llama-server:
+    type: llama-server
+    command: >-
+      "$program" --host 127.0.0.1 --port {port} --model {model} --alias {alias}
+      --fit off --ctx-size {total_context} --parallel {parallel}
+    ports: 19100-19109
+    formats: [gguf]
+    overhead_factor: 1.2
+    settings: [task, context_length, parallel, idle_unload_s, resident, memory_gb]
+    context_length: { default: 4096, max: 8192 }
+"@ | Set-Content "$smoke\berth.yml"
+@{
+  version = 1
+  models = @{ "smoke-model" = @{ format = "gguf"; files = @{ model = $model } } }
+  workloads = @{ "smoke-chat" = @{ alias = "smoke-model" } }
+} | ConvertTo-Json -Depth 6 | Set-Content "$smoke\data\workloads.json"
+```
+
+The budget is far above what one model needs, so that this test does not depend on the size. Check that the machine has the memory free.
+
+```powershell
+uv run berth check --config local/smoke/berth.yml
+```
+
+Expected: a line for `smoke-chat` and one for `smoke-model`, then `2 names can be served`.
+
+## 2. Serve
+
+```powershell
+uv run berth serve --config local/smoke/berth.yml
+```
+
+Expected: `listening on 127.0.0.1 port 18080`, and no `llama-server` process yet. Leave it running and open a second terminal in the same folder:
+
+```powershell
+$user = "Authorization: Bearer smoke-inference-key"; $admin = "Authorization: Bearer smoke-admin-key"; $berth = "http://127.0.0.1:18080"
+```
+
+```powershell
+'{"model":"smoke-chat","stream":true,"max_tokens":300,"messages":[{"role":"user","content":"Count from one to fifty in words."}]}' | Set-Content local/smoke/chat.json
+```
+
+| Step | Run | Expected |
+|---|---|---|
+| Model list | `curl.exe -s $berth/v1/models -H $user` | `smoke-chat` and `smoke-model`, both `"ready": true` and `"load": "unloaded"` |
+| Cold load | `curl.exe -N $berth/v1/chat/completions -H $user -d "@local/smoke/chat.json"` | A pause while the model loads, then `data:` lines one by one, ending in `data: [DONE]`. The `model` in them is `smoke-model` |
+| Warm reuse | The same again | The answer starts without the pause |
+| State | `curl.exe -s $berth/api/v1/state -H $admin` | One load, `"phase": "loaded"`, with both names |
+| Wrong key | `curl.exe -s $berth/api/v1/state -H $user` | An error with `"code": "invalid_api_key"` |
+| Wrong task | `curl.exe -s $berth/v1/embeddings -H $user -d "@local/smoke/chat.json"` | An error with `"code": "wrong_task"` |
+| Unload | `curl.exe -s -X POST $berth/api/v1/loads/<id>/unload -H $admin`, with the `id` from state | The load, `unloading`. State then has no loads, and the `llama-server` process is gone |
+
+## 3. Stop
+
+Run the chat request once more, and press Ctrl-C in the first terminal while it streams.
+
+Expected: the answer still ends in `data: [DONE]`, then Berth prints `stopped`. A second Ctrl-C would cut the answer off. Nothing is left:
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name = 'llama-server.exe'" | Where-Object CommandLine -Match "--alias smoke-model"
+```
+
+## With pytest
+
+The same, and more, without typing. The embedding model may be left out.
+
+```powershell
+$env:BERTH_TEST_LLAMA_SERVER = $program; $env:BERTH_TEST_CHAT_MODEL = $model; $env:BERTH_TEST_EMBEDDING_MODEL = "C:\path\to\embedding-model.gguf"
+```
+
+```powershell
+uv run pytest tests/test_real_llama_server.py
+```
+
+What was seen, and with which versions, is in [design.md](design.md), "What `llama-server` does".

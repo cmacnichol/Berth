@@ -1,25 +1,27 @@
-"""The `berth` command. Nothing is served yet; see docs/plan.md for the build order."""
+"""The `berth` command. What it does: docs/configuration.md, "Commands"."""
 
 import argparse
+import logging
 import sys
 from pathlib import Path
 
 from berth import __version__
 from berth.problems import ConfigError, Problem
-from berth.resolve import Checked, check
+from berth.resolve import Checked, check, reject_engines_not_built
+from berth.serve import serve
 from berth.units import show_gb
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="berth",
-        description="Front door for local inference engines (not built yet: see docs/plan.md).",
+        description="Front door for local inference engines. What is built: docs/plan.md.",
     )
     parser.add_argument("--version", action="version", version=f"berth {__version__}")
     commands = parser.add_subparsers(dest="command", metavar="command")
     for name, description in (
         ("check", "check the host config, models and workloads, and start nothing"),
-        ("serve", "check the same, then serve (not built yet)"),
+        ("serve", "check the same, then serve until asked to stop"),
     ):
         command = commands.add_parser(name, help=description, description=description)
         command.add_argument(
@@ -35,12 +37,25 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as error:
         _print_problems(error.problems)
         return 1
-    _print_problems(checked.problems)
     if arguments.command == "serve":
-        print("berth: serving is not built yet; see docs/plan.md", file=sys.stderr)
-        return 1
+        reject_engines_not_built(checked)
+        _print_problems(checked.problems)
+        return _serve(checked, arguments.config.name)
+    _print_problems(checked.problems)
     _print_names(checked)
     return 1 if checked.problems else 0
+
+
+def _serve(checked: Checked, file: str) -> int:
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    try:
+        serve(checked, file)
+    except ConfigError as error:
+        _print_problems(error.problems)
+        return 1
+    return 0
 
 
 def _print_problems(problems: tuple[Problem, ...] | list[Problem]) -> None:

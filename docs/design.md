@@ -1,6 +1,6 @@
 # Design
 
-Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Only the checking of the configuration, the transport (see "Transport"), the scheduling of loads (see "How loads are scheduled") and the launcher (see "Engine instances") are built, and nothing connects them to HTTP yet (issue 6); [plan.md](plan.md) holds the build order.
+Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Built so far is the front door with the local model source and `llama-server`: see "Transport", "How Berth answers", "How loads are scheduled" and "Engine instances". [plan.md](plan.md) holds the build order.
 
 ## Why Berth exists
 
@@ -153,9 +153,33 @@ What the code relies on, because aiohttp's defaults differ:
 - **Requests up to 128 MB** (the default is 1 MB, too small for images).
 - **Answers are not decompressed**, and redirects are not followed.
 - **The `model` value is replaced in place**, and every other byte of the body stays. A body with two top-level `model` fields gets `400`: Berth and the engine might read different ones. A compressed request is forwarded decompressed.
-- **`Authorization` is not forwarded**: it holds Berth's inference key.
+- **`Authorization` and `X-Api-Key` are not forwarded**: they can hold Berth's inference key, and `llama-server` reads both.
 
 `uv run pytest` checks this against the fake engine, except the total timeout, redirects and connection reuse. `tests/test_real_llama_server.py` repeats the main ones with a real engine when `BERTH_TEST_LLAMA_SERVER` and `BERTH_TEST_CHAT_MODEL` are set to the program and a GGUF chat model.
+
+## How Berth answers
+
+Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and errors, `src/berth/keys.py` the keys, and `src/berth/serve.py` starting and stopping. Every endpoint, field and status is in [http-api.md](http-api.md). These choices settle what the design had left to build step 1:
+
+| Question | Choice | Why |
+|---|---|---|
+| Unknown name | `404` | What OpenAI clients expect |
+| A model that can never fit, or cannot be served for another reason | `503` with the reason and no `Retry-After`. It is listed under `rejected` in state, and in `/v1/models` with `ready: false` | Trying again does not help until the configuration changes. A name that vanished from the list would look like a typing error |
+| The catalog refuses (step 4) | The same `503`, with the catalog's reason | The same meaning for the client |
+| The engine fails to start, or dies while loaded | `502` for the requests that wait. The load is forgotten and the next request tries again | No restart loop |
+| `Retry-After` | 10 s after the hold limit and while Berth stops. The catalog's number when a copy is running (step 4) | |
+| `/v1/models` | The OpenAI list plus one object, `berth`, for each name | A client that does not know the object ignores it |
+| Operator endpoints | Under `/api/v1/`, apart from the clients' `/v1/`. An unload names a load by its `id`, not a model | The management API (step 2) goes there too. One name can have two loads at once |
+| Which key opens what | An inference key opens the clients' endpoints and the admin key the operator's, never both. A key in both files opens only the clients' | A key pasted into the wrong file must not give operator access |
+| Key files | Read again at most once a second, when a request comes. A file that cannot be read leaves the last keys valid, an empty one lets nobody in | No restart to change a key. Replacing a file must not lock clients out for a moment |
+| Keys in memory | Only a SHA-256 digest of each. Every digest is compared, in constant time | |
+| Ready, and requests running | Ready is the engine's health endpoint; requests are counted by Berth. The engine is asked only after a dropped request | See "A dropped request" under "Decisions" |
+| When a streamed answer has begun | With its first data, not with its status | `llama-server` sends `200` before it reads the prompt, and is still busy with it when a client leaves then |
+| Stopping | Requests that wait get `503`, running answers get 30 s, then the engine instances are stopped. A second signal skips the 30 s | An answer in progress is not cut off by a restart |
+
+**What is never logged or answered**: request and response bodies, keys, engine commands, addresses and folders. aiohttp's own errors for a request it cannot parse quote the request, a key included, so only their type is logged. For an error in Berth itself, the log has the type and the place in the code, not the message.
+
+For about 0.1 s after an engine instance has died, until Berth notices, a request can still be forwarded to it and gets `502`.
 
 ## How loads are scheduled
 
@@ -192,6 +216,7 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 | Embeddings | Needs `--embeddings`. Without it a chat model answers `501`, and an embedding model crashed the process at start |
 | Rerank | Needs `--rerank`; without it `501`. Run with an embedding model only, so the scores were not checked |
 | Long inputs for either | One input must fit in `--ubatch-size`, 512 by default, or it gets `500`. Berth passes the context length as both `--batch-size` and `--ubatch-size` ([configuration.md](configuration.md)). Inputs over 2048 tokens have not been run |
+| Endpoints | `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings` and `/v1/rerank` all answer |
 | Another task's request | An engine started for embeddings or rerank answers chat with `500`. Berth's own `400` is clearer |
 | The `model` field | Ignored: any name is answered. Chat answers carry the `--alias` name, embeddings repeat the name in the request |
 | A streamed answer | `200` is sent at once, before the prompt is processed. Then nothing, 13 s in one run, until the first token. A prompt that is too long still gets a `400`. `--sse-ping-interval` sends an empty comment line during the wait: seen at 2 s, the default is 30 s |
@@ -204,7 +229,7 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 Built on 2026-12-22 (issue 5): `src/berth/launcher.py` and `src/berth/processes.py`, behind the interface in `src/berth/instance.py`.
 
 - **Ready** means that health answers `200` and that the port belongs to the process Berth started, so another program's answer is never taken for the engine's.
-- **A failed start or an unexpected exit** gives a reason that may be shown to a client. What the engine printed until then goes to Berth's log. Once it is ready its output is read and thrown away, because it can quote requests.
+- **A failed start or an unexpected exit** gives a reason that may be shown to a client. What the engine printed until then goes to Berth's log, with the folders of the program and the model files left out. Once it is ready its output is read and thrown away, because it can quote requests.
 - **Stopping** asks first (`SIGTERM`) and kills after 10 s, for the whole process group. Windows has no request that `llama-server` answers, so there the process and those it started are ended at once.
 - **After a crash**, `instances.json` in the data folder says which processes were Berth's, by process ID and start time together. At start Berth stops those and no others. Berth holds a lock on `instances.lock` beside it for as long as it runs, so a second Berth on the same data folder does not start. A crash in the moment between starting a process and writing the file leaves a process Berth will not stop.
 - **`psutil`** finds a process's start time, children and ports. The alternative was separate code for each system.

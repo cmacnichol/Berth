@@ -1,9 +1,11 @@
-"""The transport, the launcher and the scheduler against a real `llama-server`.
+"""The transport, the launcher, the scheduler and all of Berth against a real `llama-server`.
 
 Skipped unless both are set:
 
 BERTH_TEST_LLAMA_SERVER   the path of the `llama-server` program
 BERTH_TEST_CHAT_MODEL     the path of a GGUF chat model; a small one is enough
+
+BERTH_TEST_EMBEDDING_MODEL, the path of a GGUF embedding model, adds embeddings and rerank.
 
 Findings, with the version they were seen on: docs/design.md, "What `llama-server` does".
 """
@@ -17,12 +19,14 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import aiohttp
 import pytest
 from conftest import Files
 from fake_engine import LAST_CHUNK, post, read_head
 from serving import run_async, serving
+from test_serve import USER, Berth
 
 from berth.forward import is_ready, new_engine_session
 from berth.instance import EngineError
@@ -34,6 +38,7 @@ from berth.profile import ALL_SETTINGS, EngineProfile, Layer, resolve_profile
 
 PROGRAM = os.environ.get("BERTH_TEST_LLAMA_SERVER")
 MODEL = os.environ.get("BERTH_TEST_CHAT_MODEL")
+EMBEDDING_MODEL = os.environ.get("BERTH_TEST_EMBEDDING_MODEL")
 CHAT = "/v1/chat/completions"
 
 pytestmark = pytest.mark.skipif(
@@ -243,3 +248,106 @@ async def test_the_launcher(files: Files, caplog: pytest.LogCaptureFixture) -> N
                     await asyncio.sleep(0.05)
             await wait_busy(place.url, session, 0)
         assert not running.running()
+
+
+def use_real_models(berth: Berth) -> None:
+    assert PROGRAM and MODEL
+    files = berth.files
+    engine = files.host["engines"]["llama"]
+    engine["command"] = (
+        f'"{PROGRAM}" --host 127.0.0.1 --port {{port}} --model {{model}} --alias {{alias}} '
+        "--fit off --ctx-size {total_context} --parallel {parallel}"
+    )
+    engine["start_timeout_s"] = 300
+    berth.engine.use(ports=3)
+    files.host["memory"]["budget_gb"] = 100
+    files.host["models"]["folders"].append(str(Path(MODEL).parent))
+    files.store["models"]["coder"]["files"]["model"] = MODEL
+    if EMBEDDING_MODEL:
+        files.host["models"]["folders"].append(str(Path(EMBEDDING_MODEL).parent))
+        files.store["models"]["vectors"] = {
+            "format": "gguf",
+            "files": {"model": EMBEDDING_MODEL},
+        }
+        for name, task in (("search", "embeddings"), ("sort", "rerank")):
+            files.store["workloads"][name] = {
+                "alias": "vectors",
+                "profile": {"task": task, "context_length": 512},
+            }
+
+
+@run_async
+async def test_all_of_berth(files: Files, caplog: pytest.LogCaptureFixture) -> None:
+    berth = Berth(files)
+    use_real_models(berth)
+    async with berth.running() as task:
+
+        async def ask(name: str, path: str, **body: object) -> dict[str, Any]:
+            status, answer = await berth.call("POST", path, {"model": name, **body})
+            assert status == 200, answer
+            return answer
+
+        async def in_flight() -> int:
+            [load] = [load for load in await berth.loads() if "coding" in load["names"]]
+            return load["in_flight"]
+
+        def body(prompt: str, **settings: object) -> dict[str, object]:
+            messages = [{"role": "user", "content": prompt}]
+            return {"messages": messages, "max_tokens": 5, **settings}
+
+        # Every endpoint, from a cold start.
+        answer = await ask("coding", CHAT, **body("Say hello."))
+        assert answer["model"] == "coder"
+        assert (await ask("coding", "/v1/completions", prompt="One, two,", max_tokens=5))["choices"]
+        assert (await ask("coding", "/v1/responses", input="Hello.", max_output_tokens=5))["output"]
+        if EMBEDDING_MODEL:
+            vectors = await ask("search", "/v1/embeddings", input=["one", "two"])
+            assert len(vectors["data"]) == 2
+            ranked = await ask("sort", "/v1/rerank", query="one", documents=["two", "one"])
+            assert len(ranked["results"]) == 2
+
+        @asynccontextmanager
+        async def stream(prompt: str) -> AsyncIterator[aiohttp.ClientResponse]:
+            url = f"http://127.0.0.1:{berth.port}{CHAT}"
+            sent = {"model": "coding", **body(prompt, stream=True, max_tokens=400)}
+            async with berth.session.post(url, json=sent, headers=USER) as answer:
+                assert answer.status == 200
+                yield answer
+
+        # A client that leaves in the middle of a stream: its place is free at once.
+        async with stream("Count from one to fifty in words.") as answer:
+            await answer.content.readuntil(b"\n\n")
+            assert await in_flight() == 1
+        await asyncio.sleep(0.1)
+        assert await in_flight() == 0
+        await ask("coding", CHAT, **body("Say hello."))
+
+        # One that leaves while the engine reads the prompt: once the engine says it is free.
+        async with stream("PRIVATE " * 900):
+            assert await in_flight() == 1
+        await asyncio.sleep(0.1)
+        assert await in_flight() == 1
+        while await in_flight():
+            await asyncio.sleep(0.1)
+        await ask("coding", CHAT, **body("Say hello."))
+
+        # An engine that is gone in the middle of a stream, and the next request.
+        async with stream("Count from one to fifty in words.") as answer:
+            await answer.content.readuntil(b"\n\n")
+            engines = [started.running() for started in berth.engine.on_file()]
+            [engine] = [each for each in engines if each and "coder" in each.cmdline()]
+            engine.kill()
+            with pytest.raises(aiohttp.ClientError):
+                await answer.content.read()
+        while any("coding" in load["names"] for load in await berth.loads()):
+            await asyncio.sleep(0.05)  # until then a request gets 502
+        await ask("coding", CHAT, **body("Say hello."))
+
+        # A stop lets the answer end.
+        async with stream("Count from one to twenty in words.") as answer:
+            await answer.content.readuntil(b"\n\n")
+            berth.stop.ask()
+            assert (await answer.content.read()).rstrip().endswith(b"data: [DONE]")
+        await task
+    assert berth.engine.on_file() == []
+    assert "PRIVATE" not in caplog.text
