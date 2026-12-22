@@ -1,6 +1,6 @@
 # Berth repository guidelines
 
-Berth is a front door for the inference engines on one host: it receives a model request, picks the engine, loads the model, holds the request until it is ready, forwards it, and keeps loaded models inside a memory budget. Use the vocabulary in [CONTEXT.md](CONTEXT.md) exactly. In particular: an **engine** is a configured inference server and an **engine instance** is one running process; **resident** is about memory and has nothing to do with where files are stored; an **alias** names an artifact and a **workload** names what clients ask for; the **catalog** owns model files and Berth never touches them.
+Berth is a front door for the inference engines on one host: it receives a model request, picks the engine, loads the model, holds the request until it is ready, forwards it, and keeps loaded models inside a memory budget. Use the vocabulary in [CONTEXT.md](CONTEXT.md) exactly. In particular: an **engine** is a configured inference server and an **engine instance** is one running process; **resident** is about memory and has nothing to do with where files are stored; an **alias** names an artifact and a **workload** names what clients ask for and belongs to Berth; the **catalog** is optional, owns model files and knows nothing of engines or workloads.
 
 ## Start here
 
@@ -8,7 +8,7 @@ The project is at the design stage: a Python skeleton, no serving code. Read in 
 
 1. [docs/plan.md](docs/plan.md): build order, what is unverified, open questions. **The next task is build step 1.**
 2. [docs/design.md](docs/design.md): every decision and why, with the options not chosen.
-3. [docs/hook-contract.md](docs/hook-contract.md): the draft contract with the catalog. Field names are a proposal until step 2 is built.
+3. [docs/hook-contract.md](docs/hook-contract.md): the draft contract with the catalog. Field names are a proposal until step 4 is built.
 4. [config/berth.example.yml](config/berth.example.yml): a sketch of the host config. Nothing reads it yet.
 5. `CONTEXT.local.md`, when it exists: real paths and host facts.
 
@@ -33,15 +33,14 @@ Berth is one of three repositories that together run the inference host. Each ow
 
 Public: <https://github.com/cmacnichol/ModelHarbor>. A model browser, catalog and storage-tier manager. Python (FastAPI, SQLAlchemy) backend, React frontend, and a host agent (`modelharbor-agent`) on each machine that holds model files.
 
-- **Owns**: the registry and lock (which artifacts exist, at which commit, with which files and sha256), every copy of every model file on every storage tier, the transfers between tiers, the guards on removing files, workloads, and each artifact's default engine and engine profile.
+- **Owns**: the registry and lock (which artifacts exist, at which commit, with which files and sha256), every copy of every model file on every storage tier, the transfers between tiers, the guards on removing files, and which drafts match an artifact. It does **not** own workloads, engine choice or engine profiles: Berth does ([docs/design.md](docs/design.md), "Who owns what").
 - **How it works**: the policy engine only proposes; agents run approved transfer jobs where the bytes are. An agent only connects out to the service (job poll 10 s, engine poll 15 s, ping 30 s). The service never connects in to an agent.
-- **Its decision about Berth**: `docs/adr/0006-serving-moves-to-a-front-door.md`. Its glossary (`CONTEXT.md`) defines Front door, Engine, Engine instance, Engine profile, Resident, Workload and In use with the same meaning as here; keep the two glossaries in step. Both were written on 2026-12-19; if they are not on its main branch yet, they are in an open change there.
-- **What it must build for Berth** (none of it exists yet; these are changes in that repository, not this one):
-  - Inventory and prepare hooks in the host agent, over loopback, and a cache of workloads so inventory answers while the service is down.
+- **Its decision about Berth**: `docs/adr/0006-serving-moves-to-a-front-door.md`. `docs/adr/0007-the-front-door-owns-workloads.md` (2026-12-21) changes it: workloads, engine choice and engine profiles are Berth's, and the hooks work by alias. Its glossary (`CONTEXT.md`) defines Front door, Engine, Engine instance, Engine profile, Resident, Workload and In use; keep the two glossaries in step.
+- **What it must build for Berth** (changes in that repository, not this one). On 2026-12-21 a first version of the hooks and state adapter was in an open change there, written to the earlier contract in which the catalog owned workloads:
+  - Inventory and prepare hooks in the host agent, over loopback, by alias, with every matching draft listed.
   - Prepare as a move request from a new requester kind, the front door, starting automatic. A retired artifact is refused.
-  - A state adapter that reads Berth, feeding the in-use guard and the idle rule; a release request, sent only for an action the user started.
-  - Workload pages, default engine and engine profile per artifact, and later a gateway sync on the user's click.
-- **What it already has that the hooks reuse**: the make-ready flow behind `modelharbor-agent ready <alias> -- <command>` (`backend/src/modelharbor/agent/ready.py`), a loopback listener (`agent/listener.py`), read-only engine adapters for oMLX, LM Studio, llama-swap and `llama-server` (`agent/engines/adapters.py`), the in-use logic (`tiers/state.py`), and `workload` and `engine_profile` tables with no API or pages (`catalog/models.py`).
+  - A state adapter that reads Berth, feeding the in-use guard and the idle rule from Berth's workloads and loads, with a fresh read before files are removed; a release request, sent only for an action the user started.
+- **What it already has that the hooks reuse**: the make-ready flow behind `modelharbor-agent ready <alias> -- <command>` (`backend/src/modelharbor/agent/ready.py`), a loopback listener (`agent/listener.py`), read-only engine adapters for oMLX, LM Studio, llama-swap and `llama-server` (`agent/engines/adapters.py`), the in-use logic (`tiers/state.py`), and draft matching from dependency links. Its `workload` table has no API or pages and is no longer needed.
 - **Rules there that bind the hooks**: model files are moved only by agents running approved transfer jobs; no request handler copies or deletes weights; nothing a language model outputs approves an action. Berth's prepare call is a request, and the catalog decides.
 - Engines read models only from the serving tier's library folder, `<tier root>/models/hf/<owner>/<repo>`; the paths prepare returns point there.
 
@@ -52,15 +51,15 @@ Private. It provisions the inference host: accounts, service definitions, firewa
 - **Owns**: which engines are installed and how each is started, their ports, the service manager entries, key and secret locations, the firewall rule for clients, and acceptance tests for the host. Berth's host config (`berth.yml`) and service definition will be installed from there.
 - **Decisions there that bind Berth**:
   - One owner per process. This is why Berth attaches to a multi-model engine the service manager keeps running, and owns the instances of a one-model engine itself.
-  - The catalog owns desired workload assignments; the host applies them within declared limits.
+  - Its decision that the catalog owns workload assignments (ADR 0013) was reversed here on 2026-12-21 and has to be replaced there. The limits it sets still hold: the host config declares what is allowed.
   - Operators cannot supply executable commands. This is why an engine profile holds only named settings and the command template is in the host config.
-  - Engine choice order: workload override, then model preference, then host default. The catalog applies this order and names the result in the inventory; Berth does not choose.
+  - Engine choice order: workload override, then model preference, then host default. Berth applies this order.
   - Inference must survive a catalog outage.
 - **What changes there for Berth**: its current choice of llama-swap as the front door is replaced, Berth takes llama-swap's planned client port and firewall rule, engines move to loopback, and the fixed `llama-server` service is retired. That decision is drafted but **not applied** (a copy may be in `local/`). Do not edit that repository without the owner's go-ahead.
 
 ### How a request crosses the three
 
-Client → LLM gateway (another host; routing, client keys, cloud providers) → Berth (this repository; one per inference host) → engine. Berth asks ModelHarbor's agent on the same host for inventory and prepare; the agent reads Berth's state. The provisioning repo installs and configures all of it. Embeddings and rerank clients may call Berth directly.
+Client → LLM gateway (another host; routing, client keys, cloud providers) → Berth (this repository; one per inference host) → engine. With the catalog model source, Berth asks ModelHarbor's agent on the same host for inventory and prepare, and the agent reads Berth's state. The provisioning repo installs and configures all of it. Embeddings and rerank clients may call Berth directly.
 
 ## This repo is public
 
@@ -71,7 +70,9 @@ Client → LLM gateway (another host; routing, client keys, cloud providers) →
 
 ## Guardrails
 
-- **Berth never reads, writes, moves or deletes a model file.** It passes the paths the catalog gives it to an engine.
+- **Berth never opens, writes, moves or deletes a model file.** It passes paths to an engine: the catalog's, or those of models the user registered. With the local model source it may list names and read sizes inside the model folders in the host config, and nowhere else.
+- **Berth runs without a catalog.** Nothing outside the catalog model source may need one.
+- **The UI uses only the management API**, and engine commands, addresses and key files are never shown or edited in either.
 - **No free-text engine arguments.** An engine profile holds only named settings from the fixed list for its engine kind; the command template lives in the host config.
 - **A request for a loaded model calls no hook.** The catalog being down must not stop a loaded model from answering.
 - **Never evict a model with a request in flight, or a resident model.**

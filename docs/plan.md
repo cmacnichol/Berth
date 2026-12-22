@@ -8,10 +8,14 @@ Each step is usable alone.
 
 | Step | What | State |
 |---|---|---|
-| 1 | Front door with a static inventory file and `llama-server` only: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Not started |
-| 2 | Inventory and prepare against a catalog; inventory kept on disk for outages; release. The catalog side is built in ModelHarbor's host agent | Not started |
-| 3 | oMLX: attach, load and unload through its API, with its memory pool inside the shared budget | Not started |
-| 4 | In the catalog: workload pages, default engine and engine profile per artifact, then a sync of workload names to the LLM gateway on the user's click | Not started |
+| 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Not started |
+| 2 | Management API and a small web UI: register models, edit workloads and model defaults, export and import, state, manual unload. See [design.md](design.md), "Workloads, the management API and the UI" | Not started |
+| 3 | oMLX: attach, load and unload through its API, with its memory pool inside the shared budget. Select the draft at runtime for the requested engine profile and handle reloads when switching settings | Not started |
+| 4 | The catalog model source: inventory and prepare against ModelHarbor's host agent, inventory kept on disk for outages, state with workloads, release. See the [hook contract](hook-contract.md) | Not started |
+| 5 | Sync workload names from Berth to the LLM gateway on the user's click. Until then they are added there by hand | Not started |
+| 6 | Hosts view: one Berth's UI manages the Berths of other inference hosts. Not before there is a second host | Not started |
+
+Steps 3 and 4 do not depend on each other. oMLX comes first because one memory budget across `llama-server` and oMLX is what other projects lack, so it is what makes Berth worth running alone.
 
 ## Step 1 settles
 
@@ -20,13 +24,15 @@ The design leaves these to the first build step. Each has a proposal; record the
 | Question | Proposal |
 |---|---|
 | HTTP server and client library | One async library pair that streams without buffering; chosen by a short spike against `llama-server` |
-| Commands | `berth serve --config <path>`, `berth check --config <path>` (validate the host config and inventory, start nothing) |
+| Commands | `berth serve --config <path>`, `berth check --config <path>` (validate the host config, models and workloads, start nothing) |
 | Unknown model name | `404` with an OpenAI-style error |
-| Catalog refuses | `503` with the reason and no `Retry-After` |
+| Models and workloads file | One format that a person can write in step 1 and the management API can save in step 2: a JSON file replaced atomically, or SQLite with JSON export and import |
+| Engine types | How an engine in the host config says which type it is, so that the catalog's `engines` hints can be matched to it |
+| Catalog refuses (step 4) | `503` with the reason and no `Retry-After` |
 | A model that can never fit the budget or its pool | Listed under `rejected` in state; a request for it gets `503` with that reason |
 | Engine fails to start, or dies while loaded | The waiting requests get `502`; the load is forgotten and the next request tries again. No restart loop |
 | `Retry-After` value | The catalog's `retry_after_s` when a copy is running, else a fixed 10 s |
-| Engine profile settings | The list per engine kind, each with its range, and how each optional one (draft, GPU layers) becomes command arguments without free text |
+| Engine profile settings | The list per engine kind, each with its range, and how each optional setting becomes command arguments without free text. For drafting, the requested profile determines whether Berth passes a draft path |
 | `/v1/models` | The engine-neutral OpenAI list plus one extra object per model: kind, loaded or not, on the serving tier or not |
 | Readiness and running requests | Readiness from the engine's health endpoint; running requests counted by Berth itself, never asked of the engine |
 | Key files | Re-read when they change, without a restart |
@@ -42,9 +48,13 @@ Everything. In particular, taken from documentation and source reading only, not
 - The LLM gateway's timeouts against the hold limit, and what it does with a `503` and `Retry-After` (its source suggests any status of 400 or above triggers its fallback).
 - oMLX's own loading, eviction, idle and pinning behaviour, how to keep it from acting beside Berth, and the catalog agent's rescan unloading its models ([design.md](design.md), "Engines that manage themselves").
 - Process handling under the macOS service manager: children stopped when Berth stops, and no orphan instance after a crash.
+- Through Berth, verify that a profile with drafting off can serve without a draft, a profile with drafting enabled waits for or receives its matched draft, and switching profiles protects both the target and any draft actually loaded. A missing or incompatible draft for a drafting-enabled profile must produce a readiness error instead of switching to a plain load.
 
 ## Open questions
 
+- Whether the admin key and UI may cross the LAN over plain HTTP, or need TLS or a separate listener. Settle in step 2.
+- Where step 5 keeps the LLM gateway's admin key, and whether the sync belongs in Berth once several hosts offer the same workload name.
+- How ModelHarbor describes more than one serving tier, one per inference host (its issue 134). Needed before a second host uses it.
 - Measured memory in place of the declared estimate.
 - Whether a workload may name a second artifact to fall back to while the first is made ready.
 - LM Studio and other engines.
@@ -53,6 +63,9 @@ Everything. In particular, taken from documentation and source reading only, not
 
 | Date | Change |
 |---|---|
+| 2026-12-21 | Berth owns workloads, engine choice and engine profiles, with a management API and a small web UI, and runs without a catalog. ModelHarbor becomes an optional model source. The [hook contract](hook-contract.md) now works by alias: inventory lists models and matching drafts, prepare takes an alias and a draft, state reports workloads. New build order: the editor is step 2, the catalog moves to step 4, the hosts view is step 6. Reasons and rejected options are in [design.md](design.md). |
+| 2026-12-21 | The engine profile setting is named `drafting` in the design, glossary and example config, as in the hook contract, and is allowed for oMLX. State gained a `loading` list, and release is refused while a model is loading. |
+| 2026-12-19 | Defined draft ownership and profile-scoped readiness in the [hook contract](hook-contract.md). ModelHarbor matches and prepares the draft, and Berth selects it when loading a profile that enables drafting. |
 | 2026-12-19 | After an independent read of the repository: clarified which engine is chosen and by whom, shared loads, the memory pool, loading while the catalog is down (paths in the inventory), the separate hook listener and its token, and self-managing engines. Added "Step 1 settles". |
 | 2026-12-19 | Research from the design session and ModelHarbor's earlier serving design copied into [research/](research/). `AGENTS.md` now describes the two related repositories. |
 | 2026-12-19 | Repository created with the design, the draft hook contract and a Python skeleton. |
