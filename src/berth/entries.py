@@ -232,7 +232,12 @@ class Entries:
                 with_a_load = self._with_a_load()
                 before, after = await asyncio.to_thread(self._compare, change, with_a_load)
                 review(before, after)
-                await asyncio.to_thread(write_workloads_file, self._path, after.file)
+                try:
+                    await asyncio.to_thread(write_workloads_file, self._path, after.file)
+                except OSError as error:
+                    # Here, because nobody hears of it when the client has left.
+                    log.error("not %s: %s cannot be written: %s", what, FILE_NAME, error.strerror)
+                    raise
                 self._change_to(after)
                 await self._write_cache()
                 log.info("%s", what)

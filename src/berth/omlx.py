@@ -30,6 +30,7 @@ from berth.instance import (
     NeedsEmptyEngine,
 )
 from berth.keys import BadKey, key_in_file, one_key
+from berth.logs import where
 from berth.omlx_drafts import (
     OFF,
     DraftSettings,
@@ -178,7 +179,7 @@ class Omlx:
             try:
                 await self.look()
             except Exception as error:
-                log.error("engine %s cannot be watched: %s", self.name, type(error).__name__)
+                log.error("engine %s cannot be watched: %s", self.name, where(error))
                 self._report(EngineStatus(away=f"engine {self.name} cannot be watched"))
             away = self._status.away is not None
             await asyncio.sleep(LOOK_AWAY_EVERY_S if away else LOOK_EVERY_S)
@@ -203,7 +204,7 @@ class Omlx:
             except _Away:
                 pass  # `_list` has reported it, or the next look does
             except Exception as error:
-                log.error("engine %s: its list failed: %s", self.name, type(error).__name__)
+                log.error("engine %s: its list failed: %s", self.name, where(error))
 
     async def look(self) -> None:
         """Compare what oMLX has in memory with what Berth loaded, and report the difference.
@@ -517,7 +518,9 @@ class Omlx:
 
     async def load(self, name: str) -> int:
         """Gives the HTTP status, once the load has ended. oMLX goes on when Berth stops waiting."""
-        return (await self._call("POST", _of_model(name, "load"), None))[0]
+        status, _ = await self._call("POST", _of_model(name, "load"), None)
+        log.debug("engine %s: answered %d to loading %s", self.name, status, name)
+        return status
 
     async def rescan(self) -> bool:
         """Have oMLX look at its model folders again, which also makes it forget failed loads.

@@ -1,11 +1,10 @@
 """The `berth` command. What it does: docs/configuration.md, "Commands"."""
 
 import argparse
-import logging
 import sys
 from pathlib import Path
 
-from berth import __version__
+from berth import __version__, logs
 from berth.problems import ConfigError, Problem
 from berth.resolve import Checked, check
 from berth.serve import serve
@@ -48,9 +47,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _serve(checked: Checked, file: str) -> int:
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
+    logs.set_up(checked.config.log_level)
     try:
         serve(checked, file)
     except ConfigError as error:

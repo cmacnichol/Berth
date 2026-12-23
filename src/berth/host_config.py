@@ -268,6 +268,8 @@ class OmlxEngine(_EngineBase):
         return None
 
 
+LogLevel = Literal["info", "debug"]
+
 Engine = Annotated[LlamaServerEngine | OmlxEngine, Field(discriminator="type")]
 
 
@@ -284,6 +286,7 @@ class HostConfig(Strict):
     memory: Memory
     data_dir: AbsolutePath
     ui: bool = True
+    log_level: LogLevel = "info"
     models: Models
     catalog: Catalog | None = None
     engines: Annotated[dict[EngineName, Engine], Field(min_length=1)]

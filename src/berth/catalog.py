@@ -30,6 +30,7 @@ from berth.inventory import (
     read_inventory,
 )
 from berth.keys import BadKey, KeyRing, is_key, key_in_file
+from berth.logs import where
 from berth.problems import ConfigError, Problem, place
 from berth.resolve import Resolved
 from berth.workloads_file import parse
@@ -162,7 +163,7 @@ class Catalog:
             try:
                 await self.refresh()
             except Exception as error:
-                log.error("the catalog's inventory cannot be used: %s", type(error).__name__)
+                log.error("the catalog's inventory cannot be used: %s", where(error))
             with suppress(TimeoutError):
                 async with asyncio.timeout(self._config.inventory_poll_s):
                     await self._soon.wait()

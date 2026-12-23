@@ -190,9 +190,13 @@ def restored_logging() -> Iterator[None]:
     """`berth serve` sets up logging for its own process, which here is the test's."""
     root = logging.getLogger()
     before, level = list(root.handlers), root.level
+    own = [logging.getLogger(name) for name in ("berth", "berth.http")]
+    levels = [logger.level for logger in own]
     yield
     root.handlers[:] = before
     root.setLevel(level)
+    for logger, was in zip(own, levels, strict=True):
+        logger.setLevel(was)
 
 
 def reasons(checked: Checked) -> str:

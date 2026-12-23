@@ -909,8 +909,10 @@ async def test_no_model_is_unloaded_while_the_list_fails(
         await until_engine(berth, waits_for=None)
         assert (await berth.chat("other")).status == 200
         assert omlx.log == ["load small-mlx", "unload small-mlx", "load other-mlx"]
-    told = [one.getMessage() for one in caplog.records if LIST_FAILS in one.getMessage()]
-    assert len(told) == 1 and "a model folder with missing files" in told[0]
+    told = [one for one in caplog.records if LIST_FAILS in one.getMessage()]
+    [once] = [one.getMessage() for one in told if one.name == "berth.omlx"]
+    assert "a model folder with missing files" in once
+    assert [one.name for one in told if one.name != "berth.omlx"] == ["berth.front_door"] * 2
 
 
 @run_async

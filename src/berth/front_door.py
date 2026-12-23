@@ -8,7 +8,6 @@ only its `model` field is read.
 import asyncio
 import logging
 import math
-import traceback
 from collections.abc import Awaitable, Callable
 
 import aiohttp
@@ -17,7 +16,7 @@ from aiohttp import web
 from berth.answers import ENGINE, INVALID, SERVER, UNAVAILABLE, error, sentence
 from berth.catalog import Catalog
 from berth.entries import Entries
-from berth.forward import MAX_REQUEST_BYTES, forward, new_app
+from berth.forward import ALIAS_HEADER, MAX_REQUEST_BYTES, forward, new_app
 from berth.keys import Access, KeyRing
 from berth.load_runner import LoadRunner, ShuttingDown
 from berth.loads import (
@@ -29,6 +28,7 @@ from berth.loads import (
     RequestRefused,
     UnknownName,
 )
+from berth.logs import CODE, REQUEST, RequestNote, short, where
 from berth.management import ROOT, Management, cross_site
 from berth.model_field import BadRequestBody, find_model
 from berth.profile import Task
@@ -101,8 +101,28 @@ class FrontDoor:
 
     @web.middleware
     async def _answer(self, request: web.Request, handler: Handler) -> web.StreamResponse:
+        request[REQUEST] = note = RequestNote()
         self._active += 1
         self._idle.clear()
+        try:
+            response = await self._respond(request, handler)
+            self._log_answer(request, response)
+            return response
+        except (asyncio.CancelledError, ConnectionError):
+            # The client left, Berth is stopping, or `forward` has logged why it cut the answer off.
+            log.info(
+                "request %s ended before its whole answer was sent: %s, after %.1f s",
+                note.id,
+                _asked(request),
+                note.seconds,
+            )
+            raise
+        finally:
+            self._active -= 1
+            if not self._active:
+                self._idle.set()
+
+    async def _respond(self, request: web.Request, handler: Handler) -> web.StreamResponse:
         try:
             response: web.StreamResponse | None = self._refuse(request)
             if response is None:
@@ -117,16 +137,49 @@ class FrontDoor:
         except ConnectionError:
             raise  # The client left, or an answer that had begun was cut off.
         except Exception as problem:
-            # The error's own message is left out: it may quote the request.
-            where = "".join(traceback.format_tb(problem.__traceback__))
-            log.error("a request failed: %s\n%s", type(problem).__name__, where)
+            log.error("request %s: Berth itself failed: %s", request[REQUEST].id, where(problem))
             if request.writer.output_size > 0:
                 raise ConnectionResetError("failed in the middle of an answer") from None
             return error(500, "Berth failed to answer. Its log says where.", SERVER)
-        finally:
-            self._active -= 1
-            if not self._active:
-                self._idle.set()
+
+    def _log_answer(self, request: web.Request, response: web.StreamResponse) -> None:
+        """One line for each request that failed, and at debug level for the others that ask for
+        more than a look."""
+        note, status = request[REQUEST], response.status
+        if status < 400:
+            if request.method not in _READING:
+                log.debug(
+                    "request %s answered: %s, %d after %.1f s",
+                    note.id,
+                    _asked(request),
+                    status,
+                    note.seconds,
+                )
+            return
+        operator = request.match_info.handler in self._operator
+        reason = note.reason
+        level = logging.WARNING
+        if status == 401:
+            gave_key = (request.headers.get("Authorization") or "").lower().startswith("bearer")
+            said = "its key does not open this" if gave_key else "it has no key"
+            reason = f"{said}; it came from {request.remote}"
+            if not gave_key and (operator or request.match_info.http_exception is not None):
+                level = logging.DEBUG  # A browser asks like this before the user signs in.
+        elif operator and status < 500 and status != 403:
+            level = logging.INFO  # Such as an edit that has to be confirmed.
+        if reason is None and ALIAS_HEADER in response.headers:
+            reason = "the engine answered so; what it said is not logged"
+        code = response.get(CODE)
+        log.log(
+            level,
+            "request %s failed: %s, %d%s after %.1f s%s",
+            note.id,
+            _asked(request),
+            status,
+            f" {code}" if code else "",
+            note.seconds,
+            f": {reason}" if reason else "",
+        )
 
     def _refuse(self, request: web.Request) -> web.Response | None:
         """The answer to a request without the key or session its endpoint needs."""
@@ -162,12 +215,17 @@ class FrontDoor:
         return handle
 
     async def _infer(self, request: web.Request, task: Task) -> web.StreamResponse:
+        note = request[REQUEST]
         body = await request.read()
         try:
             model = find_model(body)
         except BadRequestBody as problem:
+            note.reason = str(problem)
             return error(400, sentence(str(problem)), INVALID)
-        resolved = self._entries.checked.names.get(model.name)
+        checked = self._entries.checked
+        resolved = checked.names.get(model.name)
+        if resolved is not None or model.name in checked.rejected:
+            note.name = model.name
         if resolved is not None and resolved.profile.task != task:
             return error(
                 400,
@@ -176,7 +234,16 @@ class FrontDoor:
                 "wrong_task",
             )
         try:
+            log.debug("request %s waits for a place: %s", note.id, _asked(request))
             async with self._loads.place(model.name) as place:
+                log.debug(
+                    "request %s has a place after %.1f s: load %s of %s on %s",
+                    note.id,
+                    note.seconds,
+                    short(place.load_id),
+                    place.alias,
+                    place.engine,
+                )
 
                 def streaming() -> None:
                     place.streaming = True
@@ -192,6 +259,8 @@ class FrontDoor:
                     place.headers,
                 )
         except RequestRefused as problem:
+            if not isinstance(problem, UnknownName):  # which quotes the name
+                note.reason = str(problem)
             return _refusal(problem)
 
     async def _list_models(self, request: web.Request) -> web.Response:
@@ -223,6 +292,15 @@ class FrontDoor:
             for name in dict.fromkeys([*workloads, *checked.models, *names])
         ]
         return web.json_response({"object": "list", "data": models})
+
+
+def _asked(request: web.Request) -> str:
+    """The endpoint, as Berth names it and not as it was sent, and the model Berth knows."""
+    resource = request.match_info.route.resource
+    if resource is None:
+        return "an unknown endpoint"
+    name = request[REQUEST].name
+    return f"{request.method} {resource.canonical}{f' for {name}' if name else ''}"
 
 
 def _refusal(refused: RequestRefused) -> web.Response:

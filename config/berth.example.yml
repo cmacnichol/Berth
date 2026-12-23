@@ -22,6 +22,8 @@ data_dir: /usr/local/var/berth   # holds workloads.json: models, defaults, workl
 
 ui: true                         # the web UI on the client address; needs the admin key
 
+log_level: info                  # debug also logs each request and what is decided; never prompts or answers
+
 models:
   source: local                  # local: models registered in Berth. catalog: those of the section below
   folders:                       # local only: Berth lists names and sizes here and nowhere else

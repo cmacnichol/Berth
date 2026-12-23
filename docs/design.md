@@ -317,7 +317,17 @@ Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and e
 | When a streamed answer has begun | With its first output. The status, pings, progress events (`return_progress`) and the opening events of `/v1/responses` do not count | `llama-server` sends all of these before it has read the prompt, and may still be busy with it when a client leaves then. oMLX's empty chunks and its first chat chunk, which has only the role, do not count either |
 | Stopping | Requests that wait get `503`, running answers get 30 s, then the engine instances are stopped. A second signal skips the 30 s | An answer in progress is not cut off by a restart |
 
-**What is never logged or answered**: request and response bodies, keys, engine commands, addresses and folders. aiohttp's own errors for a request it cannot parse quote the request, a key included, so only their type is logged. For an error in Berth itself, the log has the type and the place in the code, not the message.
+**What is never logged or answered**: request and response bodies, keys, engine commands, addresses and folders. aiohttp's own errors for a request it cannot parse quote the request, a key included, so only their type is logged. For an error in Berth itself, the log has the type and the place in the code, not the message. A model name that Berth does not know is not logged either: a client can put anything there. All of this holds for `log_level: debug` too.
+
+**What is logged** is in [configuration.md](configuration.md), "The log". Choices made on 2026-12-23, when the owner asked for enough to troubleshoot with and no prompts:
+
+| Question | Choice | Why |
+|---|---|---|
+| Failed requests | One warning each, with an id, the model, the status, the time and Berth's own reason | Before, most reached only the client: a load that failed on oMLX, an engine's `500`, an expired hold, a wrong key |
+| What an engine says in an error | Its status only | The text can quote the request |
+| Debug level | For Berth's own lines only, aiohttp and asyncio stay at `info` | Berth cannot vouch for what a library says at debug level |
+| Where it is set | `log_level` in the host config, and no option on the command line | A service is changed there, and one place is enough |
+| Failures the scheduler decides | It hands them out as actions, which `load_runner.py` logs | `loads.py` stays pure |
 
 For about 0.1 s after an engine instance has died, until Berth notices, a request can still be forwarded to it and gets `502`.
 

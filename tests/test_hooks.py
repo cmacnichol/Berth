@@ -465,6 +465,7 @@ async def test_only_the_token_opens_the_hooks_and_it_opens_nothing_else(
         assert (await ask(CATALOG, "GET", "/v1/release")).status == 405
         assert (await ask(CATALOG, "HEAD", "/v1/state")).status == 405
     assert TOKEN not in caplog.text
+    assert "refused, 401: it did not have the catalog's token" in caplog.text
 
 
 @run_async
