@@ -25,6 +25,7 @@ from berth.engines import Engines
 from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
 from berth.front_door import FrontDoor
+from berth.instance import EngineError
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
 from berth.problems import ConfigError
@@ -1021,6 +1022,37 @@ async def test_nothing_is_loaded_during_a_rescan_whose_asker_has_left(
             await engines.new_instance(checked.names["small"]).start()
             assert omlx.log == ["rescan", "load small-mlx"]
             assert omlx.in_memory() == ["small-mlx"]
+
+
+@run_async
+async def test_a_start_that_comes_just_before_the_rescan(
+    files: Files, omlx: FakeOmlx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither waits for the other: the start fails, and a later question has oMLX rescan."""
+    omlx.put(files.path("broken-mlx"))
+    omlx.lost_config.add("broken-mlx")
+    rescan_alone = omlx_module.Omlx._rescan_alone
+    starts: list[asyncio.Task[None]] = []
+
+    async def after_a_start(engine: omlx_module.Omlx) -> bool:
+        if not starts:
+            instance = engine.new_instance(checked.names["small"])
+            starts.append(asyncio.create_task(instance.start()))
+            await asyncio.sleep(0)
+        return await rescan_alone(engine)
+
+    monkeypatch.setattr(omlx_module.Omlx, "_rescan_alone", after_a_start)
+    async with omlx.running(), new_engine_session() as session:
+        files.host["engines"]["omlx"]["endpoint"] = omlx.url
+        checked = files.check()
+        async with Engines(checked.config, session, "berth.yml") as engines, asyncio.timeout(5):
+            await engines.look_for(checked.names["small"], False)
+            with pytest.raises(EngineError, match="cannot list its models"):
+                await starts[0]
+            assert omlx.log == []
+            await engines.look_for(checked.names["small"], False)
+            await engines.new_instance(checked.names["small"]).start()
+            assert omlx.log == ["rescan", "load small-mlx"]
 
 
 @run_async

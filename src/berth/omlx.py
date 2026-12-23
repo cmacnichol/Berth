@@ -11,7 +11,8 @@ import errno
 import json
 import logging
 import os
-from collections.abc import Hashable, Mapping, Sequence
+from collections.abc import AsyncIterator, Hashable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -105,8 +106,10 @@ class Omlx:
         self.name = name
         self.url = engine.endpoint
         self.start_timeout_s = engine.start_timeout_s
-        self.starting = asyncio.Lock()
-        """oMLX loads one model at a time, so a start waits here and its time does not run."""
+        self._one_at_a_time = asyncio.Lock()
+        """Held by a start, or by a rescan for a list that fails."""
+        self._starts = 0
+        """That hold the lock or wait for it."""
         self._wanted: set[Hashable] = set()
         """The files of loads that wait for a rescan. One rescan does for all of them."""
         self._not_found: set[Hashable] = set()
@@ -354,6 +357,16 @@ class Omlx:
 
     # What the models use.
 
+    @asynccontextmanager
+    async def starting(self) -> AsyncIterator[None]:
+        """oMLX loads one model at a time, so a start waits here and its time does not run."""
+        self._starts += 1
+        try:
+            async with self._one_at_a_time:
+                yield
+        finally:
+            self._starts -= 1
+
     def claim(self, name: str, model: "OmlxModel") -> None:
         if self._models.get(name, model) is not model:
             raise EngineError("another registered model has the same files and is in memory")
@@ -454,13 +467,16 @@ class Omlx:
         if self._mending is None or self._mending.done():
             if self._rescans != rescans:
                 return True
-            if self._rescanned_in_vain or self.starting.locked():
+            if self._rescanned_in_vain or self._starts:
                 return False
             self._mending = asyncio.create_task(self._rescan_alone())
         return await asyncio.shield(self._mending)
 
     async def _rescan_alone(self) -> bool:
-        async with self.starting:
+        """It never waits for a start: one whose own question for the list fails waits for this."""
+        if self._starts:
+            return False
+        async with self._one_at_a_time:
             return await self.rescan()
 
     async def _ask_list(self) -> list[Listed]:
@@ -663,7 +679,7 @@ class OmlxModel:
         if self._start_called:
             raise RuntimeError("an engine instance is started once")
         self._start_called = True
-        async with self._engine.starting:
+        async with self._engine.starting():
             try:
                 async with asyncio.timeout(self._engine.start_timeout_s):
                     await self._start()
