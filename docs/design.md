@@ -92,7 +92,7 @@ flowchart TD
 | Idle unload | Per engine profile, default 15 minutes; resident means never | Unloading from memory is Berth's decision; removing files from the serving tier is the catalog's, on a longer clock |
 | Hold limit | Default 120 s, set per deployment. Then `503` with `Retry-After` | Engine starts and loads fit; a large copy does not, and the client gets a clear error instead of a timeout |
 | Parallel requests | Berth counts and limits them itself, on every engine kind. Up to the engine profile's number are forwarded; the rest queue in arrival order inside the hold. No client priorities | Enough for one host with a handful of clients |
-| A dropped request | When a client leaves an answer that is not streamed, its place stays taken until the engine reports it has stopped working on it. Until then it counts as in flight, for the queue, for eviction and for unloading. This is the one case where Berth asks the engine what it is running; for `llama-server` that is `GET /slots`. For `mlx-serve` it cannot ask yet (see "What `mlx-serve` does") | `llama-server` generates the whole answer anyway. Freeing the place at once would make the next request wait inside the engine, where Berth cannot see it, and make a busy model look idle |
+| A dropped request | When a client leaves an answer that is not streamed, its place stays taken until the engine reports it has stopped working on it. Until then it counts as in flight, for the queue, for eviction and for unloading. This is the one case where Berth asks the engine what it is running; for `llama-server` that is `GET /slots`. for `mlx-serve` its count of running requests (see "What `mlx-serve` does") | `llama-server` generates the whole answer anyway. Freeing the place at once would make the next request wait inside the engine, where Berth cannot see it, and make a busy model look idle |
 | Catalog down | Berth keeps its last inventory on disk. The inventory carries the file paths of every model on the serving tier, so any of them can still be loaded and unloaded without a prepare call, and workloads can still be edited. A model that needs a copy gets `503` | Inference survives a catalog outage |
 | Models and workloads file | One JSON file in the data folder, replaced atomically. Written by hand in step 1. From step 2 only Berth writes it, and edits made elsewhere go in through import | A person can read and write it, a copy is a backup, and there are few enough entries that a database adds nothing |
 | State | Berth reports every workload with the artifact and draft it uses, models loaded and loading, instances, requests in flight and last request time per model. The catalog's agent reads it | The catalog's in-use guard and idle rule need it, and it has no other record of workloads |
@@ -444,33 +444,39 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 
 ## What `mlx-serve` does
 
-Built on 2026-12-23 (issue 54), for registered MLX models and chat: `src/berth/mlx_serve.py` has the command template and `src/berth/mlx_serve_program.py` the rest. **Berth has run with a fake only.** The facts below are from two places:
+Built on 2026-12-23 (issue 54), for registered MLX models and chat: `src/berth/mlx_serve.py` has the command template and `src/berth/mlx_serve_program.py` the rest. **The whole of Berth has run with a fake only.** Its questions to the engine have been tried with a real one, from another machine. The facts below are from two places:
 
 - **Read** on 2026-12-23 in the documentation and source of [mlx-serve](https://github.com/ddalcu/mlx-serve) 26.12.6 (commit a00efdb).
-- **Seen** by the owner on the same day, by hand on a Mac without Berth, with 26.12.6 and one small embedding model (issue 55). Chat and drafts have not been tried.
+- **Seen** on the same day on a Mac without Berth, with 26.12.6, one small embedding model, one small chat model (files of 3.6 GB) and a draft for it (issue 55). Times are examples from a few runs.
 
 | Question | Answer | |
 |---|---|---|
-| Health | No answer at first, `503` while it loads and warms up, then `200`. Ready after 2.3 s the first time and about 0.25 s later | Seen |
+| Health | No answer at first, `503` while it loads and warms up, then `200`. Ready after 2.3 s and 4.7 s the first time, and 0.25 s to 0.45 s later | Seen |
 | | The first load of a model by a new build also compiles its kernels before it is ready | Read |
 | Listen address | Every address, unless `--host` is given. It takes an IPv4 address or `localhost`, no IPv6 | Read |
 | Spelling of options | By exact name, with the value as the next argument. `--name=value` and unknown options end it with exit code 1. Of one given twice, the last counts | Read |
 | Log | A file in its `HOME`, unless `--log-file off`. The output has the model's full path | Read |
-| | Nothing was written to `HOME` with `--log-file off`, and no input text was in the output | Seen |
-| `HOME` | Below `~/.mlx-serve` it finds models, plugins, cloud providers, and `model-settings.json`, which can set the context, a draft or a control vector for a model. Without a `HOME` it uses `/tmp` | Read |
+| | Nothing was written to `HOME` with `--log-file off` | Seen |
+| | **Its output has the first 80 characters of each prompt**, and the text of very short answers. With `--log-level warn` it has neither, and still says why a start failed | Seen |
+| `HOME` | Below `~/.mlx-serve` it finds models, plugins, cloud providers, and `model-settings.json`. Without a `HOME` it uses `/tmp` | Read |
+| | **`model-settings.json` goes before the command line**: a context and a draft for the model in it were used in spite of `--ctx-size` | Seen |
 | Environment | More than 100 variables, not all with the prefix `MLX_SERVE_`: options, an API key, a file to write requests to | Read |
-| Drafts | A draft in the folder `drafter` inside the model's folder is loaded by itself, unless `--no-drafter` is given | Read |
-| Context | `--ctx-size` is for one request, prompt and answer. Above the model's own length it is cut with a warning | Read |
+| Drafts | With `--drafter`, a draft made for another model ended the start with exit code 1 | Seen |
+| | Some models bring a draft in the folder `drafter` inside their own, which is loaded by itself unless `--no-drafter` is given | Read |
+| | A Gemma assistant put there was not loaded | Seen |
+| Context | `--ctx-size` is for one request, prompt and answer: two at once each got it whole. A longer prompt gets `400` | Seen |
+| | Above the model's own length it is cut. `/props` has the length in force as `n_ctx` under `default_generation_settings`; its `ctx_size` stays what was asked for | Seen |
 | The `model` field | Any name is answered, and the answer has the name that was sent | Seen |
 | Prefix cache | Kept in memory: 2 GB, or one whole session where that is larger, on several kinds of model. `--prefix-cache-mem` limits it | Read |
-| Memory | An embedding model with files of 1.2 GB took 4.9 GB at its peak | Seen |
-| Requests running | `requests_running` in `GET /metrics.json`, with `--metrics` | Read |
+| Memory | An embedding model with files of 1.2 GB took 4.9 GB at its peak. The chat model took 3.1 GB when ready, and 7.3 GB at its peak with prompts of up to 53,000 tokens and a prefix cache of 2 GB | Seen |
+| Requests running | `requests_running` in `GET /metrics.json`, with `--metrics`. **It is counted about every 2 s**, and the last count is given until then: it was 0 for a busy engine and 1 for an idle one. `live_sampled_ms` beside it changes with each count. It has chat requests also while the prompt is read | Seen |
+| | `requests_waiting` has those in the engine's own queue. `live_sampled_ms` is written after both | Read |
 | | It stayed 0 while embeddings were computed | Seen |
-| Client leaves | A chat answer is cancelled, streamed or not | Read |
+| Client leaves | A chat answer is cancelled within about 20 ms, streamed or not. While the prompt was read it was noticed only about 5 s after the request had come | Seen |
 | | Embeddings were computed to the end | Seen |
-| A chat stream | The role comes at once, before the prompt is read, then comment lines while it waits. Berth does not take these for the beginning of the answer | Read |
-| `SIGTERM` | Ended after 1.7 s when idle and 24.8 s with embeddings in progress, which it finished first. Exit code 0 | Seen |
-| | Running chat answers are cancelled, and it waits up to 30 s for its connections | Read |
+| A chat stream | The role comes at once, before the prompt is read, then a comment line every 5 s. `/v1/responses` starts with `response.created` and `response.in_progress`, and `/v1/completions` with nothing. Berth does not take any of these for the beginning of the answer | Seen |
+| `SIGTERM` | Ended after 1.3 s to 2.5 s, idle or with a chat answer in progress, which it cut off. With embeddings in progress it finished them first: 24.8 s. Exit code 0 | Seen |
+| | It waits up to 30 s for its connections | Read |
 
 What Berth makes of it:
 
@@ -480,10 +486,12 @@ What Berth makes of it:
 - **The parallel requests are no load setting**: the engine is not told, and names that differ in it share a load.
 - **A `HOME` of its own**, one folder in Berth's data folder for all its instances. The account's own `~/.mlx-serve` could otherwise change the context, load a draft or a plugin, or send requests to a cloud provider. Berth makes the folder when it is missing and never empties it: with the options the template allows the engine keeps nothing there that it needs again, and Berth deletes no files that it did not write. Not chosen: a new folder for each start, which a crash would leave behind.
 - **A list of variables it gets**, where `llama-server` gets all but its own. Their names have no common prefix, and a program that lacks one fails where it is seen, while an option set by accident does not show.
-- **`--no-drafter` and `--no-plugins` are always passed.** A draft that nobody asked for would be a second model in memory. Berth's estimate counts every file in the model's folder, also those of such a draft.
+- **`--no-drafter` and `--no-plugins` are always passed** too. A draft that nobody asked for would be a second model in memory. Berth's estimate counts every file in the model's folder, also those of such a draft.
 - **Chat only, and no drafting**, until issues 57 and 58. Both are refused with the reason, also when a workload inherits them.
-- **A dropped request keeps its place.** Berth cannot ask yet what the engine is working on (issue 56), because nobody has seen what `requests_running` counts for chat, and it was wrong for embeddings. So the engine is never taken for idle. The cost: after a client has left before its answer began, or left one that is not streamed, the place stays taken for as long as the engine instance runs. With `parallel: 1` the model then answers nothing more. It is not evicted or unloaded, and an unload by hand waits. Only a restart of Berth, or the end of the engine's process, helps. Berth logs one warning. A streamed answer that has begun gives its place back at once.
-- **A context that the engine cuts is not reported** as `context_cut_to` yet (issue 56).
+- **A dropped request keeps its place until the engine is done with it** (issue 56). Berth asks for the engine's count and waits until it has made a new one, because the old one may miss a request that runs. Those in the engine's own queue count too. An engine that gives no count, or makes no new one within 10 s, is not taken for idle: the place stays taken and Berth asks again. With a real one the place was free 1 s after a client had left an answer, and 5 s after it had left while the prompt was read. Not chosen: to take the count at once and only wait longer before the first question, which depends on how often the engine counts.
+- **`--metrics` is always passed**, after the template, so that the template cannot leave it out.
+- **A context that the engine cuts** is one warning in the log and `context_cut_to` in state, as for `llama-server`.
+- **`--log-level warn` is in the example and not demanded.** Berth throws the output away once the engine is ready, and before that no client has sent anything.
 - **Stopping stays at 10 s** before Berth kills it. Berth lets the requests of an engine end first, except when it stops itself and they take too long. Nothing is lost then, because the engine writes nothing to disk.
 - **With `source: catalog` an engine of this type is refused** at the start (issue 59). The catalog does not know the type yet, so it could not say which drafts go with it, and nothing of prepare has been tried with it. Not chosen: refusing each name, which would let an engine that serves nothing stand in the host config.
 

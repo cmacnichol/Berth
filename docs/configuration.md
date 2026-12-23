@@ -194,13 +194,13 @@ An ordinary smaller model as a draft needs that second argument, and Berth learn
 | `--idle-evict-secs` | It unloads the model without Berth |
 | `--strict-model-ids` | It refuses the names Berth uses |
 
-After the template Berth adds `--no-drafter`, because `mlx-serve` otherwise loads a draft it finds inside the model's folder, and `--no-plugins`.
+After the template Berth adds `--no-drafter`, because `mlx-serve` otherwise loads some drafts it finds inside the model's folder, `--no-plugins`, and `--metrics`, which tells Berth what the engine is working on.
+
+Give it `--log-level warn`. Otherwise it writes the beginning of each prompt to its output. Berth reads that output and throws it away.
 
 The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which Berth makes for its own account only and never empties. Put nothing there: `mlx-serve` would read settings, plugins and cloud providers from it. Of Berth's environment it gets only `PATH`, `TMPDIR`, `USER`, `LOGNAME`, `LANG`, `LC_…`, `TZ` and what Windows needs, so an `MLX_SERVE_…` or `HF_…` variable has no effect.
 
 Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default this cache takes 2 GB, or more on some models with a long context, on top of the model.
-
-**A dropped request can block a model** on this engine for now: see `parallel` below.
 
 ## Models and workloads file
 
@@ -250,7 +250,7 @@ Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default thi
 |---|---|---|
 | `task` | `chat` | `chat`, `embeddings` or `rerank`. On `mlx-serve` only `chat` |
 | `context_length` | The engine's | Tokens one request gets, prompt and answer together. Up to the engine's maximum. One-model engines only |
-| `parallel` | `1` | Requests at once, 1 to 256. On `mlx-serve`, when a client leaves before its answer has begun, or leaves one that is not streamed, the place stays taken until Berth is restarted ([design.md](design.md), "What `mlx-serve` does") |
+| `parallel` | `1` | Requests at once, 1 to 256. |
 | `drafting` | `false` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX". Not on `mlx-serve` |
 | `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts it lists for the engine's type count for that, or for no type. Allowed where `drafting` is |
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |
