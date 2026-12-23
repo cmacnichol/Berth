@@ -138,6 +138,8 @@ For drafting, oMLX also has to be **0.8.8 or newer**, and the draft has to be in
 
 The problems are in the web UI's State page, in `GET state` and in the log. Berth looks at the settings once a minute.
 
+When ModelHarbor's agent also lists this oMLX, its entry there needs `front_door:` with the name of the Berth entry. Otherwise ModelHarbor has oMLX rescan too, which can unload a model Berth is using ([its host agent guide](https://github.com/cmacnichol/ModelHarbor/blob/main/docs/host-agent.md#omlx-behind-berth)).
+
 A model folder that is put there while oMLX runs is found only by a rescan, which unloads everything. Berth asks for one when a request needs it and oMLX has nothing in memory; otherwise the request fails with that reason, and unloading its models lets the next one through. For a model the catalog has put there, Berth unloads the others itself: idle ones at once, busy ones once their answers are done. It never does that to a `resident` one: then the request fails, and nothing else is unloaded, until that is unloaded by hand. When oMLX still does not find the model, its folder is most likely not one that oMLX looks in: check that oMLX's model folders are those of the catalog's serving tier. Berth does not unload the others again for the same files, so restart oMLX after changing its folders ([design.md](design.md), "Emptying oMLX for a new model").
 
 When Berth says that oMLX **cannot list its models**, look in oMLX's model folders for one whose files are missing, or are links to nothing, and in oMLX's own log. Berth loads nothing there meanwhile. It has oMLX scan the folders again once, when nothing is in memory; after repairing or removing the folder, restart oMLX if the list does not come back.
