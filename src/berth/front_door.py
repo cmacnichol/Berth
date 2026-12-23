@@ -21,6 +21,7 @@ from berth.forward import MAX_REQUEST_BYTES, forward, new_app
 from berth.keys import Access, KeyRing
 from berth.load_runner import LoadRunner, ShuttingDown
 from berth.loads import (
+    CannotLoadNow,
     HoldExpired,
     LoadFailed,
     Phase,
@@ -232,6 +233,9 @@ def _refusal(refused: RequestRefused) -> web.Response:
             message = f"The model is not ready yet: {reason}. Try again later."
             if refused.retry_after_s is not None:
                 retry = {"Retry-After": str(math.ceil(refused.retry_after_s))}
+            return error(503, message, UNAVAILABLE, "model_not_ready", retry)
+        case CannotLoadNow():
+            message = f"The model cannot be loaded now: {reason}. Try again later."
             return error(503, message, UNAVAILABLE, "model_not_ready", retry)
         case ShuttingDown():
             return error(503, "Berth is stopping.", UNAVAILABLE, "shutting_down", retry)

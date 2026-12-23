@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from berth.host_config import HostConfig
-from berth.instance import EngineChanged, EngineError, EngineStatus
+from berth.instance import EngineChanged, EngineError, EngineStatus, LoadsWait
 from berth.memory import load_size
 from berth.profile import EffectiveProfile
 from berth.resolve import DraftFile, Resolved, with_files, without_files
@@ -242,8 +242,8 @@ class FakeLauncher:
         if self.look_error is not None:
             raise self.look_error
 
-    def watch(self, changed: EngineChanged) -> dict[str, EngineStatus]:
-        self.changed = changed
+    def watch(self, changed: EngineChanged, waiting: LoadsWait) -> dict[str, EngineStatus]:
+        self.changed, self.waiting = changed, waiting
         return dict(self.engines)
 
     def measure(self) -> None:

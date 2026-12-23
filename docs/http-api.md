@@ -44,7 +44,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | `POST import` | Uses such a file **in place of** all entries. What it has that cannot be served is kept, with the reason |
 | `GET files?folder=<path>` | What one folder inside the model folders holds: name, path, `kind` (`folder`, `file` or `link`) and size. Without `folder`, the model folders. A `link` leads out of the model folders, or to nothing, and is not followed |
 
-For the three on a load: `404` when there is no such load, `409` when it cannot be done now, for example while the model is loading.
+For the three on a load: `404` when there is no such load, `409` when it cannot be done now, for example while the model is loading, or a reload while its engine can load nothing.
 
 In state, a load is `outdated` when its alias has moved to other files since it was loaded. It goes on answering, and a reload gives it the new files. Berth never reloads by itself. A file replaced under the same path is not noticed, and a changed link only at the next edit or start.
 
@@ -55,7 +55,7 @@ A load's `context_length` is what its profile asks for one request, or `null` wh
 | Field | Value |
 |---|---|
 | `answers` | Whether Berth can use it. When not, requests for its models wait up to the hold limit |
-| `waits_for` | What keeps Berth from loading anything there now, or `null`: the engine does not answer or does not accept the key, or it has a model in memory that Berth did not load |
+| `waits_for` | What keeps Berth from loading anything there now, or `null`: the engine does not answer or does not accept the key, it has a model in memory that Berth did not load, or it cannot list its models. In the last case requests for models that are not loaded are refused at once |
 | `problems` | Settings of the engine that act beside Berth ([configuration.md](configuration.md), "Setting up oMLX") |
 
 `catalog` in state is `null` with the local model source. With the catalog:
@@ -131,6 +131,7 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 | `502` | `load_failed` | The engine did not start, could not load the model, ended, or no longer has the model in memory. The next request tries again |
 | `502` | None | The engine did not answer a request that was forwarded to it |
 | `503` | `model_not_ready` | The hold limit passed. The message says what the request waited for, such as an engine that does not answer or a copy with its progress. With `Retry-After: 10`, or the catalog's number while it copies. A load goes on, and so does a copy |
+| `503` | `model_not_ready` | At once, without a hold: the model is not loaded and its engine, an oMLX that cannot list its models, can load nothing now. With `Retry-After: 10` |
 | `503` | `model_unavailable` | The name cannot be served, can never fit, or the catalog refuses to make its files ready, with its reason. No `Retry-After`: trying again is no use |
 | `503` | `shutting_down` | Berth is stopping. With `Retry-After: 10` |
 

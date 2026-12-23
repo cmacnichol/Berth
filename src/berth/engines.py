@@ -8,7 +8,7 @@ from typing import Self
 import aiohttp
 
 from berth.host_config import HostConfig, OmlxEngine
-from berth.instance import EngineChanged, EngineInstance, EngineStatus
+from berth.instance import EngineChanged, EngineInstance, EngineStatus, LoadsWait
 from berth.launcher import LlamaServerLauncher
 from berth.omlx import Omlx
 from berth.resolve import Resolved
@@ -50,5 +50,5 @@ class Engines:
         if (attached := self._attached.get(load.engine)) is not None:
             await attached.look_for(load, new_files)
 
-    def watch(self, changed: EngineChanged) -> Mapping[str, EngineStatus]:
-        return {name: engine.watch(changed) for name, engine in self._attached.items()}
+    def watch(self, changed: EngineChanged, waiting: LoadsWait) -> Mapping[str, EngineStatus]:
+        return {name: engine.watch(changed, waiting) for name, engine in self._attached.items()}

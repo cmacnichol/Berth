@@ -113,6 +113,13 @@ class FakeOmlx:
     known: dict[str, Model] = field(default_factory=dict)
     broken: set[str] = field(default_factory=set)
     """Models whose load fails, also as a draft."""
+    lost_config: set[str] = field(default_factory=set)
+    """Model folders whose `config.json` has gone since the last scan, such as a link that leads to
+    nothing. Its list then fails for every model, and a scan leaves these folders out."""
+    list_fails: bool = False
+    """Its list fails for a reason that a scan does not help with."""
+    list_s: float = 0
+    reload_s: float = 0
     tells_draft_failed: bool = True
     """Off for a version before 0.8.8."""
     before_load: Callable[[Model], None] | None = None
@@ -191,6 +198,9 @@ class FakeOmlx:
         return await handler(request)
 
     async def _list(self, request: web.Request) -> web.Response:
+        await asyncio.sleep(self.list_s)
+        if self.list_fails or self.lost_config & set(self.known):
+            return _detail(500, "Internal server error")
         models: list[dict[str, Any]] = []
         for model in self.known.values():
             takes = (model.engine_type, model.config_type) in DFLASH_MODELS
@@ -320,13 +330,16 @@ class FakeOmlx:
 
     async def _reload(self, request: web.Request) -> web.Response:
         self.log.append("rescan")
+        await asyncio.sleep(self.reload_s)
         for model in self.known.values():
             if model.loaded:
                 self._drop(model)
             model.failed = False
             model.type = model.found_as or model.type
             model.found_as = ""
-        self.known = dict(self.on_disk)
+        self.known = {
+            name: model for name, model in self.on_disk.items() if name not in self.lost_config
+        }
         return web.json_response({"status": "ok"})
 
     async def _load(self, request: web.Request) -> web.Response:

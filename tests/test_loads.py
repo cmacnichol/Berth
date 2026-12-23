@@ -7,11 +7,12 @@ from typing import Any
 
 import pytest
 from conftest import Files
-from scheduling import GB, at_paths, host, model, named
+from scheduling import GB, MODELS, at_paths, host, model, named
 
 from berth.host_config import HostConfig
 from berth.instance import EngineStatus
 from berth.loads import (
+    CannotLoadNow,
     Drop,
     Forward,
     HoldExpired,
@@ -391,6 +392,7 @@ def engine_is(berth: Host, status: EngineStatus, *lost: str) -> None:
 
 
 AWAY = EngineStatus(away="engine omlx does not answer")
+NO_LIST = EngineStatus(blocked="engine omlx cannot list its models")
 BLOCKED = EngineStatus(blocked="engine omlx has a model in memory that Berth did not load")
 
 
@@ -465,6 +467,108 @@ def test_replacing_a_model_that_needs_more_room_unloads_nothing_in_vain() -> Non
     assert sorted(berth.log[3:]) == ["stop a", "stop b"]
     berth.settle()
     assert berth.log[5:] == ["start a"]
+
+
+def test_the_engine_is_asked_before_anything_is_unloaded_for_a_load() -> None:
+    berth = attached(pooled("a", 6), pooled("b", 6))
+    berth.serve("a")
+    berth.answers_looks = False
+    waiting = berth.ask("b")
+    assert berth.log == ["start a"]
+    assert berth.loads.waits_in("omlx")
+    engine_is(berth, NO_LIST)
+    [asked] = berth.looks[-1:]
+    berth.loads.looked(asked, asked.given)
+    berth.decide()
+    berth.wait(60)
+    assert berth.log == ["start a"]
+    berth.answers_looks = True
+    engine_is(berth, EngineStatus())
+    assert len(berth.looks) == 3  # `a`, and `b` twice: it could not say the first time
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start b"]
+    assert waiting in berth.placed
+    assert not berth.loads.waits_in("omlx")
+
+
+def test_requests_are_refused_while_the_engine_can_load_nothing_for_long() -> None:
+    """Only those for what is not loaded. A resident load waits without a request."""
+    names = pooled("a", 4), pooled("b", 4)
+    berth = attached(*names)
+    berth.answers_looks = False
+    berth.rename(*names, pooled("r", 2, resident=True))
+    waiting = berth.ask("b")
+    engine_is(berth, replace(NO_LIST, refuses=True))
+    assert isinstance(berth.refused[waiting], CannotLoadNow)
+    assert "cannot list its models" in str(berth.refused[waiting])
+    assert berth.phases() == {"r": "waiting"}
+    later = berth.ask("a")
+    assert isinstance(berth.refused[later], CannotLoadNow)
+
+    berth.answers_looks = True
+    engine_is(berth, EngineStatus())
+    berth.settle()
+    assert berth.phases() == {"r": "loaded"}
+    berth.serve("a")
+    engine_is(berth, replace(NO_LIST, refuses=True))
+    assert berth.ask("a") in berth.placed
+    assert berth.log == ["start r", "start a"]
+
+
+def test_a_later_answer_about_a_resident_load_does_not_cost_it_its_turn() -> None:
+    berth = attached(pooled("b", 2))
+    berth.answers_looks = False
+    berth.rename(pooled("r", 6, resident=True), pooled("b", 2))
+    berth.ask("b")
+    resident, other = sorted(berth.looks, key=lambda load: load.given.alias, reverse=True)
+    berth.loads.looked(other, other.given)
+    berth.decide()
+    assert berth.log == []
+    berth.loads.looked(resident, resident.given)
+    berth.decide()
+    assert berth.log == ["start r", "start b"]
+
+
+def test_an_answer_about_files_that_were_edited_since_is_asked_for_again() -> None:
+    berth = attached(pooled("a"))
+    berth.answers_looks = False
+    berth.ask("a")
+    [load] = berth.looks
+    given = load.given
+    berth.rename(replace(pooled("a"), model=MODELS / "new", real_model=MODELS / "new"))
+    berth.loads.looked(load, given)
+    berth.decide()
+    assert berth.log == []
+    berth.loads.looked(load, load.given)
+    berth.decide()
+    assert berth.log == ["start a"]
+
+
+def test_a_drain_goes_on_when_another_load_becomes_ready() -> None:
+    berth = attached(pooled("a", 5), pooled("b", 5), pooled("c", 2))
+    running = berth.ask("a")
+    berth.settle()
+    berth.ask("b")
+    berth.wait(20)
+    berth.ask("c")
+    berth.wait(10)
+    held = berth.ask("a")
+    berth.settle()  # `c`
+    assert held not in berth.placed
+    berth.finish(running)
+    berth.settle()
+    assert berth.log == ["start a", "start c", "stop a", "start b"]
+
+
+def test_a_reload_is_refused_while_the_engine_can_load_nothing() -> None:
+    berth = attached(pooled("a"))
+    berth.serve("a")
+    engine_is(berth, NO_LIST)
+    with pytest.raises(NotPossible, match="cannot list its models"):
+        berth.loads.reload(berth.load("a").id)
+    berth.loads.unload(berth.load("a").id)
+    berth.decide()
+    assert berth.log == ["start a", "stop a"]
 
 
 def test_nothing_starts_or_is_forwarded_while_the_engine_is_away() -> None:
