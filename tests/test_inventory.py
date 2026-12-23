@@ -162,7 +162,9 @@ def test_the_check_command_with_the_catalog(
     assert main(["check", "--config", str(files.write())]) == 1
 
 
-@pytest.mark.parametrize("taken", ["admin.key", "hook.token", "data/workloads.json"])
+@pytest.mark.parametrize(
+    "taken", ["admin.key", "hook.token", "data/workloads.json", "data/catalog-doubts.json"]
+)
 def test_the_copy_may_not_replace_another_file(
     files: Files, catalog: FakeCatalog, taken: str
 ) -> None:

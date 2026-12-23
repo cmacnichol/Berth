@@ -66,7 +66,7 @@ A changed file is read only when the service is removed and installed again. oML
 | `hold_s` | `120` | How long a request waits before `503`. Above 0 |
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained. 0 or more; at `hold_s` or above, no model is ever drained for room |
 | `memory.budget_gb` | Required | What loaded models may use together, engine pools included. Above 0 |
-| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash; do not edit them. One Berth per folder |
+| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, and with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down; do not edit them. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
 | `models.source` | `local` | `local` or `catalog`, see "The catalog source" |
 | `models.folders` | None | The only folders Berth looks for model files in. Required with `source: local` |
@@ -138,7 +138,7 @@ For drafting, oMLX also has to be **0.8.8 or newer**, and the draft has to be in
 
 The problems are in the web UI's State page, in `GET state` and in the log. Berth looks at the settings once a minute.
 
-A model folder that is put there while oMLX runs is found only by a rescan, which unloads everything. Berth asks for one when a request needs it and oMLX has nothing in memory; otherwise the request fails with that reason, and unloading its models lets the next one through. For a model the catalog has put there, Berth unloads the others itself: idle ones at once, busy ones once their answers are done. It never does that to a `resident` one: then the request fails until that is unloaded by hand.
+A model folder that is put there while oMLX runs is found only by a rescan, which unloads everything. Berth asks for one when a request needs it and oMLX has nothing in memory; otherwise the request fails with that reason, and unloading its models lets the next one through. For a model the catalog has put there, Berth unloads the others itself: idle ones at once, busy ones once their answers are done. It never does that to a `resident` one: then the request fails, and nothing else is unloaded, until that is unloaded by hand. When oMLX still does not find the model, its folder is most likely not one that oMLX looks in: check that oMLX's model folders are those of the catalog's serving tier. Berth does not unload the others again for the same files, so restart oMLX after changing its folders ([design.md](design.md), "Emptying oMLX for a new model").
 
 ### The command template
 

@@ -444,6 +444,7 @@ def _load(load: LoadState) -> dict[str, Any]:
         }
         if load.preparation is not None
         else None,
+        "waits_for": load.waits_for,
         "draining": load.draining,
         "outdated": load.outdated,
         "resident": load.resident,

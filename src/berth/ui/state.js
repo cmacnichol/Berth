@@ -6,7 +6,7 @@ import { clock, count, size, sized, tokens } from "./words.js";
 
 const PHASES = {
   preparing: "Waiting for its files",
-  waiting: "Waiting for room in memory",
+  waiting: "Waiting to be loaded",
   loading: "Loading",
   loaded: "Loaded",
   unloading: "Unloading",
@@ -186,6 +186,7 @@ function loadRow(load, act) {
       fact("Last request", load.last_request_at ? clock(load.last_request_at) : "None yet"),
     ),
     load.preparing && h("p", { class: "attention" }, prepares(load.preparing)),
+    load.waits_for && h("p", null, `Not loaded yet: ${load.waits_for}.`),
     load.draining && h("p", { class: "attention" }, waitsFor(load)),
     load.context_cut_to &&
       h(
@@ -222,7 +223,7 @@ function waitsFor(load) {
   const what = {
     unload: "Unloads",
     reload: "Reloads",
-    room: "Unloads to make room for another model",
+    room: "Unloads for another model",
   }[load.draining];
   if (load.phase !== "loaded" || !load.in_flight) return `${what} now.`;
   return `${what} once ${count(load.in_flight, "running request")} ${

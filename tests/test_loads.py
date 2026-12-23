@@ -18,6 +18,7 @@ from berth.loads import (
     Load,
     LoadFailed,
     Loads,
+    Look,
     NotPossible,
     Phase,
     Prepare,
@@ -52,6 +53,12 @@ class Host:
         self.stopping: list[Load] = []
         self.placed: list[Request] = []
         self.refused: dict[Request, Exception] = {}
+        self.unknown: set[str] = set()
+        """Aliases that a multi-model engine finds only once it has nothing in memory."""
+        self.not_there: set[str] = set()
+        """Aliases that it has looked for in vain."""
+        self.answers_looks = True
+        self.looks: list[Load] = []
         self.rename(*models, rejected=rejected)
 
     def rename(self, *models: Resolved, rejected: dict[str, list[str]] | None = None) -> None:
@@ -59,8 +66,12 @@ class Host:
         self.decide()
 
     def decide(self) -> None:
+        looks: list[Load] = []
         for action in self.loads.decide(self.now):
             match action:
+                case Look(load, new_files):
+                    self.log += [f"new files of {load.given.alias}"] if new_files else []
+                    looks.append(load)
                 case Prepare(load):
                     self.log.append(f"prepare {load.given.alias}")
                     self.preparing[load.given.alias] = load
@@ -81,6 +92,12 @@ class Host:
                     self.refused[request] = error
         for room in self.loads.state().rooms:
             assert room.used <= room.capacity
+        self.looks += looks
+        for load in looks if self.answers_looks else []:
+            alias = load.given.alias
+            failure = "it is not there" if alias in self.not_there else None
+            self.loads.looked(load, load.given, needs_empty=alias in self.unknown, failure=failure)
+            self.decide()
 
     def wait(self, seconds: float) -> None:
         """Let time pass, deciding whenever something is due."""

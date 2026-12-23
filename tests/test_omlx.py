@@ -819,7 +819,7 @@ async def test_a_model_omlx_cannot_use_for_the_task_or_does_not_have(
         answer = await berth.chat("small")
         assert "serves this model for embeddings, not for chat" in answer.message
         answer = await berth.chat("nowhere")
-        assert "does not find it in its model folders" in answer.message
+        assert "does not find the model in its model folders" in answer.message
         assert omlx.in_memory() == []
 
 
@@ -1182,13 +1182,13 @@ async def test_a_model_omlx_does_not_find_has_the_others_unloaded_only_once(
         assert (await berth.chat("chat")).status == 200
         answer = await berth.chat("other")
         assert answer.error == (502, "load_failed")
-        assert "does not find it in its model folders" in answer.message
+        assert "does not find the model in its model folders" in answer.message
         assert omlx.log == ["load small-mlx", "unload small-mlx", "rescan"]
 
         assert (await berth.chat("chat")).status == 200
         for _ in range(3):
             answer = await berth.chat("other")
-            assert "does not find it in its model folders" in answer.message
+            assert "does not find the model in its model folders" in answer.message
         assert omlx.in_memory() == ["small-mlx"]
         assert omlx.log.count("rescan") == 1
 
@@ -1228,3 +1228,94 @@ async def test_a_new_revision_in_the_same_folder_is_loaded_afresh(
         [load] = (await berth.state())["loads"]
         assert load["revisions"] == {"model": "small@" + "b" * 40}
         assert omlx.log == ["load small-mlx", "unload small-mlx", "load small-mlx"]
+
+
+@run_async
+async def test_two_new_models_share_one_rescan(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    prepared.artifacts["other"].on_tier = True
+    prepared.put("third", "third-mlx", format="mlx", bytes=1_000, engines=["omlx"])
+    omlx.put(files.path("third-mlx"), found=False)
+    del omlx.known["other-mlx"]
+    omlx.hold = True
+    files.host["drain_after_s"] = 0.2
+    async with all_three(files, omlx, prepared) as berth:
+        running = asyncio.create_task(berth.chat("chat"))
+        await until(lambda: omlx.known["small-mlx"].active == 1)
+        new = [asyncio.create_task(berth.chat(name)) for name in ("other", "third")]
+        await asyncio.sleep(0.5)
+        state = await berth.state()
+        waiting = [load["waits_for"] for load in state["loads"] if load["phase"] == "waiting"]
+        assert len(waiting) == 2 and all("others are unloaded" in reason for reason in waiting)
+        omlx.hold = False
+        omlx.go_on.set()
+        assert [answer.status for answer in await asyncio.gather(running, *new)] == [200] * 3
+        assert omlx.log.count("rescan") == 1
+        assert [entry for entry in omlx.log if entry.startswith("unload")] == ["unload small-mlx"]
+
+
+@run_async
+async def test_no_model_is_unloaded_when_a_rescan_cannot_help(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    """Not to make room for it either."""
+    prepared.artifacts["other"].on_tier = True
+    del omlx.known["other-mlx"], omlx.on_disk["other-mlx"]
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 3  # room for one of them
+    async with all_three(files, omlx, prepared) as berth:
+        assert "does not find the model" in (await berth.chat("other")).message
+        assert omlx.log == ["rescan"]
+        assert (await berth.chat("chat")).status == 200
+        for _ in range(2):
+            assert (await berth.chat("other")).error == (502, "load_failed")
+        assert omlx.log == ["rescan", "load small-mlx"]
+
+
+@run_async
+async def test_it_looks_again_once_the_catalog_has_copied_the_files_again(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    prepared.artifacts["other"].on_tier = True
+    del omlx.known["other-mlx"], omlx.on_disk["other-mlx"]
+    async with all_three(files, omlx, prepared) as berth:
+        assert (await berth.chat("other")).status == 502
+        assert (await berth.chat("chat")).status == 200
+        prepared.artifacts["other"].on_tier, prepared.retry_after_s = False, 0
+        asked = len(prepared.prepared())
+        again = asyncio.create_task(berth.chat("other"))
+        await until(lambda: len(prepared.prepared()) > asked)
+        omlx.put(files.path("other-mlx"), found=False)
+        prepared.artifacts["other"].on_tier = True
+        assert (await again).status == 200
+        assert omlx.log.count("rescan") == 2
+
+
+@run_async
+async def test_a_draft_that_omlx_does_not_find_empties_it_only_once(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    prepared.artifacts["other"].on_tier = True
+    del omlx.known["small-draft"], omlx.on_disk["small-draft"]
+    async with all_three(files, omlx, prepared) as berth:
+        assert (await berth.chat("other")).status == 200
+        assert "does not find its draft" in (await berth.chat("fast")).message
+        assert (await berth.chat("other")).status == 200
+        assert "does not find its draft" in (await berth.chat("fast")).message
+        assert omlx.in_memory() == ["other-mlx"]
+        assert omlx.log.count("rescan") == 1
+
+
+@run_async
+async def test_a_model_found_by_somebody_elses_rescan_is_loaded(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    prepared.artifacts["other"].on_tier = True
+    del omlx.known["other-mlx"], omlx.on_disk["other-mlx"]
+    async with all_three(files, omlx, prepared) as berth:
+        assert (await berth.chat("other")).status == 502
+        assert (await berth.chat("chat")).status == 200
+        omlx.put(files.path("other-mlx"))
+        assert (await berth.chat("other")).status == 200
+        assert omlx.in_memory() == ["small-mlx", "other-mlx"]
+        assert omlx.log.count("rescan") == 1

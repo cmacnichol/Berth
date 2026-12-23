@@ -223,6 +223,8 @@ class FakeLauncher:
         self.start_s = start_s
         self.stop_s = stop_s
         self.start_error: Exception | None = None
+        self.look_error: Exception | None = None
+        self.looked_for: list[tuple[str, bool]] = []
         self.stop_errors: list[Exception] = []
         self.budget = budget_gb * GB
         self.most_used = 0
@@ -234,6 +236,11 @@ class FakeLauncher:
         instance = FakeInstance(self, load, len(self.instances))
         self.instances.append(instance)
         return instance
+
+    async def look_for(self, load: Resolved, new_files: bool) -> None:
+        self.looked_for.append((load.alias, new_files))
+        if self.look_error is not None:
+            raise self.look_error
 
     def watch(self, changed: EngineChanged) -> dict[str, EngineStatus]:
         self.changed = changed

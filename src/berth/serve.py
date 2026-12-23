@@ -18,6 +18,8 @@ import aiohttp
 from aiohttp import web
 
 from berth.catalog import Catalog
+from berth.doubts import FILE_NAME as DOUBTS
+from berth.doubts import Doubts
 from berth.engines import Engines
 from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
@@ -65,13 +67,14 @@ async def run(
 ) -> None:
     config = checked.config
     keys = KeyRing(config.keys, file)
+    doubts = Doubts.read(config.data_dir / DOUBTS) if checked.from_catalog else None
     # The address is taken first: when it is in use, no resident model is loaded in vain.
     with _take(config.listen, file) as address:
         async with (
             new_engine_session() as session,
             Engines(config, session, file) as engines,
             catalog_of(config, session, keys, file) as catalog,
-            LoadRunner(config, checked.names, checked.rejected, engines, catalog) as loads,
+            LoadRunner(config, checked.names, checked.rejected, engines, catalog, doubts) as loads,
         ):
             entries = Entries(checked, loads.set_names, loads.names_with_a_load)
             if catalog is not None:

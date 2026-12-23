@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any, Self
 
 from berth.catalog import RETRY_S, Copying, FileSource, NoAnswer, Ready, Refused
+from berth.doubts import Doubts
 from berth.host_config import HostConfig
 from berth.instance import (
     EngineError,
@@ -28,6 +29,7 @@ from berth.loads import (
     Forward,
     Load,
     Loads,
+    Look,
     Phase,
     Preparation,
     Prepare,
@@ -38,7 +40,7 @@ from berth.loads import (
     State,
     Stop,
 )
-from berth.resolve import Resolved, with_files
+from berth.resolve import Resolved, with_files, without_files
 
 log = logging.getLogger(__name__)
 
@@ -81,15 +83,19 @@ class LoadRunner:
         rejected: Mapping[str, Sequence[str]],
         launcher: Launcher,
         catalog: FileSource | None = None,
+        doubts: Doubts | None = None,
     ) -> None:
-        """`catalog` is needed with the catalog source, and not used with the local one."""
+        """`catalog` is needed with the catalog source, and not used with the local one. Without
+        `doubts` they are forgotten when this ends."""
         self._loads = Loads(config)
         self._first_names = names, rejected
         self._launcher = launcher
         self._catalog = catalog
+        self._doubts = doubts or Doubts()
         self._instances: dict[str, EngineInstance] = {}
         self._waiters: dict[Request, asyncio.Future[Place]] = {}
         self._preparing: dict[str, asyncio.Task[None]] = {}
+        self._looking: dict[str, asyncio.Task[None]] = {}
         self._running: dict[str, asyncio.Task[None]] = {}
         """By load: starts the instance, then watches it."""
         self._asking: dict[str, asyncio.Task[None]] = {}
@@ -110,7 +116,8 @@ class LoadRunner:
         self._closed = True
         if self._timer is not None:
             self._timer.cancel()
-        tasks = [*self._preparing.values(), *self._running.values(), *self._asking.values()]
+        kinds = (self._preparing, self._looking, self._running, self._asking)
+        tasks = [task for tasks in kinds for task in tasks.values()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -118,6 +125,7 @@ class LoadRunner:
             if load_id not in self._stopping:
                 self._stopping[load_id] = asyncio.create_task(self._stop_instance(instance))
         await asyncio.gather(*self._stopping.values(), return_exceptions=True)
+        await self._doubts.close()
 
     def refuse_waiting(self) -> None:
         """Berth is about to stop: refuse the requests that wait for a place, and any new one.
@@ -233,6 +241,11 @@ class LoadRunner:
             case Drop(load):
                 if (task := self._preparing.get(load.id)) is not None:
                     task.cancel()
+            case Look(load, new_files):
+                # An answer from before the engine looked at its folders is worth nothing now.
+                if (task := self._looking.get(load.id)) is not None:
+                    task.cancel()
+                self._spawn(self._looking, load.id, self._look(load, new_files))
             case Start(load):
                 self._spawn(self._running, load.id, self._run(load))
             case Stop(load):
@@ -274,7 +287,10 @@ class LoadRunner:
             retry_s = RETRY_S
             given = None
             try:
-                answer = await self._catalog.prepare(load.given, load.id)
+                in_doubt = self._doubts.about(load.given)
+                asked = without_files(load.given) if in_doubt else load.given
+                answer = await self._catalog.prepare(asked, load.id)
+                self._doubts.learn(load.given, answer)
                 if isinstance(answer, Copying):
                     copying = True
                     retry_s = min(max(answer.retry_after_s, 1), LONGEST_RETRY_S)
@@ -286,16 +302,16 @@ class LoadRunner:
                 self._loads.refused(load, str(refusal))
                 return self._step()
             except NoAnswer as problem:
-                # The inventory says where the files are, unless the catalog has just said that
-                # they are not ready.
-                if load.given.has_files and not copying:
+                # The inventory says where the files are, unless prepare has said something else
+                # since: for this load, an earlier one, or before a restart.
+                if load.given.has_files and not self._doubts.about(load.given):
                     given = load.given
                 now = Preparation(problem=str(problem))
             except Exception as error:
                 log.error("asking the catalog for files failed: %s", type(error).__name__)
                 now = Preparation(problem="Berth failed to ask the catalog")
             if given is not None:
-                self._loads.prepared(load, given)
+                self._loads.prepared(load, given, new_files=copying)
                 return self._step()
             self._loads.preparing(load, now)
             await asyncio.sleep(retry_s)
@@ -316,6 +332,21 @@ class LoadRunner:
         except ValueError as problem:
             log.warning("the catalog's files for %s cannot be used: %s", load.given.alias, problem)
             raise NoAnswer(f"the catalog's answer cannot be used: {problem}") from None
+
+    async def _look(self, load: Load, new_files: bool) -> None:
+        """Ask the engine whether it knows the model. A start that cannot work says so itself, so
+        a question that fails holds nothing up."""
+        given, needs_empty, failure = load.given, False, None
+        try:
+            await self._launcher.look_for(given, new_files)
+        except NeedsEmptyEngine:
+            needs_empty = True
+        except EngineError as error:
+            failure = str(error)
+        except Exception:
+            log.exception("could not ask the engine for %s", given.alias)
+        self._loads.looked(load, given, needs_empty=needs_empty, failure=failure)
+        self._step()
 
     async def _run(self, load: Load) -> None:
         """Start the instance, then wait for it to end."""

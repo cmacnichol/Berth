@@ -46,5 +46,9 @@ class Engines:
         attached = self._attached.get(load.engine)
         return (attached or self._llama_server).new_instance(load)
 
+    async def look_for(self, load: Resolved, new_files: bool) -> None:
+        if (attached := self._attached.get(load.engine)) is not None:
+            await attached.look_for(load, new_files)
+
     def watch(self, changed: EngineChanged) -> Mapping[str, EngineStatus]:
         return {name: engine.watch(changed) for name, engine in self._attached.items()}
