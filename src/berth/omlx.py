@@ -265,12 +265,13 @@ class Omlx:
     def has(self, model: "OmlxModel") -> bool:
         return model in self._models.values()
 
-    async def find(self, folder: Path) -> _Known | None:
-        """The model oMLX has under this folder. Its name for it is only the folder's own name, and
-        the same name in two of its model folders means the first, so the whole path is compared."""
-        wanted = await asyncio.to_thread(
-            lambda: {_plain(folder), os.path.normcase(os.path.realpath(folder))}
-        )
+    async def find(self, load: Resolved) -> _Known | None:
+        """The model oMLX has under the load's folder. Its name for it is only the folder's own
+        name, and the same name in two of its model folders means the first, so the whole path is
+        compared.
+
+        Links are not followed again here: they may lead to a folder that Berth has not checked.
+        """
         status, answer = await self._call("GET", "/v1/models/status")
         if status != 200:
             raise self._unclear()
@@ -288,7 +289,8 @@ class Omlx:
             ]
         except (KeyError, TypeError, AttributeError):
             raise self._unclear() from None
-        return next((one for one in known if _plain(one.path) in wanted), None)
+        paths = {_plain(one.path): one for one in reversed(known)}
+        return paths.get(_plain(load.real_model)) or paths.get(_plain(load.model))
 
     async def load(self, name: str) -> int:
         """Gives the HTTP status, once the load has ended. oMLX goes on when Berth stops waiting."""
@@ -454,7 +456,7 @@ class OmlxModel:
         while True:
             if self.stopping:
                 raise EngineError("it was unloaded before it was ready")
-            known = await self._engine.find(self._load.model)
+            known = await self._engine.find(self._load)
             if known is None:
                 if rescanned or not await self._engine.rescan():
                     raise EngineError(
@@ -471,7 +473,7 @@ class OmlxModel:
 
             status = await self._engine.load(known.id)
             if status in (200, 409):
-                known = await self._engine.find(self._load.model)
+                known = await self._engine.find(self._load)
                 if status == 200 and known is not None and known.loaded and not known.loading:
                     return
                 if status == 200 or (known is not None and (known.loaded or known.loading)):

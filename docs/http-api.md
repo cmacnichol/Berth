@@ -46,7 +46,7 @@ All of it is under `/api/v1/`. Paths of model files appear here and nowhere else
 
 For the three on a load: `404` when there is no such load, `409` when it cannot be done now, for example while the model is loading.
 
-In state, a load is `outdated` when its alias has moved to other files since it was loaded. It goes on answering, and a reload gives it the new files. Berth never reloads by itself. A file replaced under the same path is not noticed.
+In state, a load is `outdated` when its alias has moved to other files since it was loaded. It goes on answering, and a reload gives it the new files. Berth never reloads by itself. A file replaced under the same path is not noticed, and a changed link only at the next edit or start.
 
 `engines` in state lists the engines whose process is not Berth's (oMLX), each with its `name` and:
 

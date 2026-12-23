@@ -26,7 +26,7 @@ from berth.memory import (
     loads_that_never_fit,
     residents_that_do_not_fit,
 )
-from berth.model_files import FileMissing, FileProblem, ModelFolders
+from berth.model_files import FileMissing, FileProblem, Measured, ModelFolders
 from berth.problems import ConfigError, Problem, place
 from berth.profile import EffectiveProfile, EngineProfile, Layer, resolve_profile
 from berth.units import gb_to_bytes
@@ -55,8 +55,8 @@ class Resolved:
     profile: EffectiveProfile
     model: Path
     real_model: Path
-    """`model` with links followed. A multi-model engine takes two paths to one folder for the same
-    model, so this is what tells models apart there."""
+    """`model` with links followed and names as they are on disk, from when it was last checked.
+    This tells models apart: two paths to the same files are one model."""
     projector: Path | None
     draft: DraftFile | None
     size: Size
@@ -85,8 +85,8 @@ class Resolved:
 
 Section = Literal["models", "model_defaults", "workloads"]
 
-Measured = dict[tuple[Path, ModelFormat], dict[Path, int]]
-"""The files behind each registered path when they were last there, with their sizes."""
+Known = dict[tuple[Path, ModelFormat], Measured]
+"""What was behind each registered path when it was last there."""
 
 
 class ResidentsDoNotFit(ConfigError):
@@ -103,7 +103,7 @@ class Checked:
     config_name: str
     """The host config's file name, for messages."""
     file: WorkloadsFile
-    measured: Measured = field(default_factory=dict)
+    measured: Known = field(default_factory=dict)
     names: dict[str, Resolved] = field(default_factory=dict)
     """Workloads and aliases that can be served."""
     rejected: dict[str, list[str]] = field(default_factory=dict)
@@ -145,7 +145,7 @@ def check(config_path: Path) -> Checked:
 
 
 def resolve_file(
-    config: HostConfig, config_name: str, file: WorkloadsFile, measured: Measured
+    config: HostConfig, config_name: str, file: WorkloadsFile, measured: Known
 ) -> Checked:
     """Raises ResidentsDoNotFit. Files that are missing now and are in `measured` count with the
     size they had, so that a loaded model goes on answering; it is still reported."""
@@ -256,7 +256,7 @@ class _CannotServe(Exception):
 
 
 class _Resolver:
-    def __init__(self, config: HostConfig, file: WorkloadsFile, measured: Measured) -> None:
+    def __init__(self, config: HostConfig, file: WorkloadsFile, measured: Known) -> None:
         self._config = config
         self._file = file
         self._measured = measured
@@ -292,7 +292,7 @@ class _Resolver:
             engine=engine_name,
             profile=effective,
             model=model.files.model,
-            real_model=Path(os.path.realpath(model.files.model)),  # `_size` has let it through
+            real_model=self._measured[model.files.model, model.format].real,
             projector=model.files.projector,
             draft=draft,
             size=size,
@@ -342,7 +342,7 @@ class _Resolver:
                 (missing if before else reasons).append(f"{role}: {problem}")
                 if not before:
                     continue
-            files |= self._measured[known]
+            files |= self._measured[known].sizes
         if reasons:
             raise _CannotServe(*reasons, *missing)
         try:

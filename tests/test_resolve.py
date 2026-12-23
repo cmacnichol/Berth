@@ -393,6 +393,16 @@ def test_two_aliases_that_reach_the_same_files(files: Files) -> None:
     assert "its alias differs from that of" in " ".join(files.check().rejected["second"])
 
 
+def test_a_model_is_known_by_its_real_name(files: Files, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As on macOS, which takes `SMALL-mlx` for `small-mlx` and keeps the spelling it was given."""
+    if not (files.models / "SMALL-mlx").exists():
+        pytest.skip("this file system tells upper and lower case apart")
+    monkeypatch.setattr(os.path, "realpath", os.path.normpath)
+    files.store["models"]["small"]["files"]["model"] = files.path("SMALL-mlx")
+    small = files.check().names["small"]
+    assert (small.model.name, small.real_model.name) == ("SMALL-mlx", "small-mlx")
+
+
 def test_a_linked_folder(files: Files) -> None:
     outside = files.root / "outside"
     outside.mkdir()

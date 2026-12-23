@@ -247,6 +247,21 @@ async def test_a_client_that_leaves_while_the_prompt_is_read(files: Files, omlx:
 
 
 @pytest.fixture
+def linked(files: Files, omlx: FakeOmlx) -> FakeOmlx:
+    """`again` is the folder of `small` by way of a link, which oMLX lists as a model too. The pool
+    has room for two."""
+    link(files.models / "linked-mlx", files.models / "small-mlx")
+    omlx.put(files.path("linked-mlx"))
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 5
+    files.store["models"]["again"] = {
+        "format": "mlx",
+        "files": {"model": files.path("linked-mlx")},
+    }
+    files.store["model_defaults"]["again"] = {"profile": {"memory_gb": 2}}
+    return omlx
+
+
+@pytest.fixture
 def two_tasks(files: Files, omlx: FakeOmlx) -> FakeOmlx:
     """A type Berth does not know is let through, so that this fake serves both tasks."""
     omlx.known["small-mlx"].type = "something-new"
@@ -284,18 +299,43 @@ async def test_switching_drains_a_busy_load(files: Files, two_tasks: FakeOmlx) -
 
 
 @run_async
-async def test_two_aliases_of_one_folder_take_turns(files: Files, omlx: FakeOmlx) -> None:
-    link(files.root / "shelf", files.models)
-    files.host["models"]["folders"].append(str(files.root / "shelf"))
-    files.host["engines"]["omlx"]["memory_pool_gb"] = 5  # there is room for both
-    files.store["models"]["again"] = {
-        "format": "mlx",
-        "files": {"model": str(files.root / "shelf" / "small-mlx")},
-    }
-    async with both(files, omlx) as berth:
+async def test_two_aliases_of_one_folder_take_turns(files: Files, linked: FakeOmlx) -> None:
+    async with both(files, linked) as berth:
         for name in ("small", "again"):
             assert (await berth.chat(name)).status == 200
-    assert omlx.log == ["load small-mlx", "unload small-mlx"] * 2
+    assert linked.log == ["load small-mlx", "unload small-mlx"] * 2
+
+
+@run_async
+async def test_a_link_that_changes_while_its_model_is_loaded(
+    files: Files, linked: FakeOmlx
+) -> None:
+    async with both(files, linked) as berth:
+        await berth.chat("again")
+        (files.models / "linked-mlx").unlink()
+        link(files.models / "linked-mlx", files.models / "other-mlx")
+        [load] = (await berth.state())["loads"]
+        await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+        await berth.until_loads_are()
+        await berth.chat("again")  # the folder Berth has checked, until it looks again
+        assert linked.in_memory() == ["small-mlx"]
+
+        entries = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
+        saved = await berth.call(
+            "PUT",
+            f"/api/v1/workloads/new?version={entries['version']}",
+            b'{"alias":"other"}',
+            OPERATOR,
+        )
+        assert saved.status == 200
+        [load] = (await berth.state())["loads"]
+        assert load["outdated"]
+        await berth.chat("again")  # still answered by what is loaded
+        await berth.chat("other")  # which is another folder, so there is room for both
+        assert linked.in_memory() == ["small-mlx", "other-mlx"]
+        await berth.chat("small")  # and this is the one that is loaded
+        assert linked.log[-2:] == ["unload small-mlx", "load small-mlx"]
+        assert linked.aborted == 0
 
 
 # --- Failed loads and new folders ---

@@ -112,7 +112,7 @@ A multi-model engine such as oMLX has behaviour of its own that overlaps with Be
 | Question | Choice | Why |
 |---|---|---|
 | Who may use it | Berth is its only client, and loads a model before it forwards a request for it | The engine then never loads by itself, and Berth's memory count is right |
-| Which model it is | Found by the path of its folder, not by name. Requests then carry the engine's own name for it | The engine names a model after its folder only, and for two folders of one name takes the first |
+| Which model it is | Its real folder: links followed and each name as it is on disk, worked out when Berth checks the entries, at start and at each edit. The engine's list is searched for that path, then for the registered one. Requests carry the engine's own name for it | The engine names a model after its folder only, and for two folders of one name takes the first. Following a link again when loading could reach a folder Berth has not checked |
 | A model for another task | Refused with the reason, before loading. A model type Berth does not know is let through | An embedding model would load and then fail every chat request |
 | Seeing changes | Berth asks what is in memory every 2 s, every second while the engine is away, and once right after a failed load | The engine tells nobody when something changes |
 | A model Berth did not load, from before it started or loaded by something else | Unloaded once nobody uses it. Until it is gone Berth loads nothing new there; what it has loaded goes on answering | It takes memory of the pool that is not counted. Taking it over instead would mean trusting settings Berth did not choose |
@@ -239,7 +239,7 @@ Built on 2026-12-22 (issue 4). `src/berth/loads.py` makes every decision and is 
 On a multi-model engine (issue 10), which holds a model once:
 
 - **A load of a model that is in memory with other load settings** has that one unloaded first, whatever room there is, and starts when it is gone. An idle one goes at once, a busy one is drained after `drain_after_s`, and one that is resident or loading is waited for. When it also needs more room, nothing is unloaded before all of it can be had.
-- **Two aliases of the same files** are one model to the engine, also when one path goes through a link, so they take turns too.
+- **Two aliases of the same files** are one model to the engine, also when one path goes through a link or differs in upper and lower case on a file system that ignores that, so they take turns too.
 - **While the engine is away**, its loads keep their memory counted, and neither idle time nor an unload by hand has an effect before it is back.
 
 ## What `llama-server` does
@@ -327,7 +327,7 @@ Built on 2026-12-22 (issue 16). `src/berth/management.py` has the endpoints, `sr
 | A model file that goes missing while Berth runs | Shown with the reason, and the name is not withdrawn: Berth keeps the size it saw. At a start there is no such size, and the name is rejected | Opening the UI, or editing another workload, must not stop a loaded model from answering because a disk is away for a moment |
 | Looking at the files again | When the entries are read and at each edit | A file put on disk later must not need a restart, and nothing has to run in the background |
 | A client that leaves during an edit | The edit goes on | It must not stop between the file and what is served |
-| `outdated`, for Reload | Compares the files of the load with those its alias has now. With the local source that is a model registered again with another path; with the catalog, also another revision | One rule for both sources |
+| `outdated`, for Reload | Compares the files of the load with those its alias has now. With the local source that is a model registered again with other files, or whose path goes through a link that has changed, once an edit makes Berth look; with the catalog, also another revision | One rule for both sources |
 | Sessions | Random, kept in memory, tied to the admin key they began with | A key that is taken back ends them. After a restart the user signs in again |
 | The cross-site check | `Origin` must be Berth's own address for every request with a session that changes something. The cookie is also `HttpOnly` and `SameSite=Strict` | Other services under the same domain count as the same site, so `SameSite` alone does not stop them |
 
