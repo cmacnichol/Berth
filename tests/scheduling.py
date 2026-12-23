@@ -3,6 +3,7 @@
 import asyncio
 import selectors
 from collections.abc import Callable, Coroutine
+from dataclasses import replace
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ from berth.host_config import HostConfig
 from berth.instance import EngineChanged, EngineError, EngineStatus
 from berth.memory import load_size
 from berth.profile import EffectiveProfile
-from berth.resolve import DraftFile, Resolved
+from berth.resolve import DraftFile, Resolved, with_files, without_files
 
 GB = 1_000_000_000
 MODELS = Path.cwd() / "models"
@@ -95,6 +96,34 @@ def model(
         size=load_size(round(gb * GB), 1, profile.memory_gb),
         revisions=revisions,
     )
+
+
+def catalog_host(budget_gb: float = 10, pool_gb: float | None = None, **changes: Any) -> HostConfig:
+    """The same with the catalog source."""
+    source = {
+        "models": {"source": "catalog"},
+        "hooks_listen": "127.0.0.1:8767",
+        "catalog": {
+            "url": "http://127.0.0.1:8770",
+            "token_file": str(MODELS / "c"),
+            "inventory_cache": str(MODELS / "d"),
+        },
+    }
+    return host(budget_gb, pool_gb, **source | changes)
+
+
+def listed(name: str, gb: float = 6, *, cached: bool = False, **more: Any) -> Resolved:
+    """What `name` gets from the catalog's inventory: with paths only when `cached`."""
+    resolved = replace(model(name, gb, **{"revision": "r1"} | more), format="gguf")
+    return resolved if cached else without_files(resolved)
+
+
+def at_paths(load: Resolved) -> Resolved:
+    """`load` once its files are ready."""
+    files = {"model": MODELS / f"{load.alias}.gguf"}
+    if load.draft is not None:
+        files["draft"] = MODELS / f"{load.draft.alias}.gguf"
+    return with_files(load, files)
 
 
 def named(*models: Resolved) -> dict[str, Resolved]:

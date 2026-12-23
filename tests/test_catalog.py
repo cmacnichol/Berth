@@ -1,0 +1,324 @@
+"""The questions Berth asks the catalog, and which answers count. The catalog is a fake that answers
+as ModelHarbor's agent does, on a real socket."""
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import pytest
+from aiohttp import web
+from conftest import Files
+from fake_catalog import TOKEN, FakeCatalog
+from fake_engine import FakeEngine
+from serving import run_async
+
+from berth import catalog as catalog_module
+from berth.catalog import Catalog, Copying, NoAnswer, Ready, Refused
+from berth.forward import new_engine_session
+from berth.inventory import Inventory
+from berth.keys import KeyRing
+from berth.problems import ConfigError
+from berth.resolve import Resolved
+
+
+class Berth:
+    def __init__(self, asker: Catalog, load: Resolved) -> None:
+        self.catalog = asker
+        self.load = load
+        self.used: list[Inventory] = []
+
+    async def use(self, inventory: Inventory) -> None:
+        self.used.append(inventory)
+
+
+@asynccontextmanager
+async def asking(
+    files: Files, catalog: FakeCatalog, name: str = "coding", poll_s: float = 30
+) -> AsyncIterator[Berth]:
+    files.cache_inventory(catalog)
+    files.use_catalog(catalog)
+    files.host["catalog"]["inventory_poll_s"] = poll_s
+    (files.root / "inference.keys").write_text("inference-key\n")
+    (files.root / "admin.key").write_text("admin-key\n")
+    checked = files.check()
+    assert checked.config.catalog is not None
+    async with (
+        new_engine_session() as session,
+        Catalog(
+            checked.config.catalog, session, KeyRing(checked.config.keys, "berth.yml"), "berth.yml"
+        ) as asker,
+    ):
+        yield Berth(asker, checked.names[name])
+
+
+async def until(true: Any, seconds: float = 5) -> None:
+    async with asyncio.timeout(seconds):
+        while not true():
+            await asyncio.sleep(0.01)
+
+
+def answer(status: int, body: Any, **headers: str) -> web.Response:
+    data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    return web.Response(status=status, body=data, headers=headers)
+
+
+@run_async
+async def test_the_questions_are_what_the_catalog_takes(files: Files, catalog: FakeCatalog) -> None:
+    catalog.put("quick", "quick.gguf", listed=False)
+    catalog.artifacts["coder"].drafts.append("quick")
+    files.store["workloads"]["coding"]["profile"] = {"drafting": True}
+    async with catalog.running():
+        async with asking(files, catalog) as berth:
+            ready = await berth.catalog.prepare(berth.load, "id-1")
+            assert ready == Ready(
+                {"model": catalog.root / "coder.gguf", "draft": catalog.root / "quick.gguf"},
+                berth.load.revisions,
+            )
+        async with asking(files, catalog, "coder") as berth:
+            assert isinstance(await berth.catalog.prepare(berth.load, "id-2"), Ready)
+    assert catalog.bodies == [
+        {"alias": "coder", "draft": "quick", "request_id": "id-1"},
+        {"alias": "coder", "draft": None, "request_id": "id-2"},
+    ]
+    for headers in catalog.headers:
+        assert headers["Authorization"] == f"Bearer {TOKEN}"
+        assert headers["Content-Type"] == "application/json"
+        assert "User-Agent" not in headers
+
+
+@run_async
+async def test_a_copy_and_a_refusal(files: Files, catalog: FakeCatalog) -> None:
+    coder = catalog.put("coder", "coder.gguf", on_tier=False, copied=400_000)
+    async with catalog.running(), asking(files, catalog) as berth:
+        copying = await berth.catalog.prepare(berth.load, "1")
+        assert copying == Copying(400_000, 1_000_000, 5)
+        coder.refusal = "it waits for the user's approval."
+        with pytest.raises(Refused) as stop:
+            await berth.catalog.prepare(berth.load, "1")
+        assert str(stop.value) == "it waits for the user's approval"
+        assert berth.catalog.status.answers
+        catalog.artifacts.clear()
+        with pytest.raises(Refused, match="unknown alias 'coder'"):
+            await berth.catalog.prepare(berth.load, "1")
+
+
+@pytest.mark.parametrize(
+    ("reason", "shown"),
+    [
+        ("no room on /srv/store/hf/x for a.gguf", "no room on .../x for a.gguf"),
+        ("'C:\\ai\\models\\a.gguf' is in the way", "'...\\a.gguf' is in the way"),
+        ("example/coder-GGUF is retired", "example/coder-GGUF is retired"),
+        ("two\nlines\x1b[31m", "two lines [31m"),
+        ("  ", "the catalog gives no reason"),
+        ("x" * 400, "x" * 300 + "..."),
+    ],
+)
+@run_async
+async def test_a_reason_is_shown_without_folders_and_on_one_line(
+    files: Files, catalog: FakeCatalog, reason: str, shown: str
+) -> None:
+    catalog.artifacts["coder"].refusal = reason
+    async with catalog.running(), asking(files, catalog) as berth:
+        with pytest.raises(Refused) as stop:
+            await berth.catalog.prepare(berth.load, "1")
+    assert str(stop.value).replace(".../", "...\\") == shown.replace(".../", "...\\")
+
+
+READY = {"state": "ready", "files": {"model": "/x.gguf"}, "revisions": {"model": "r"}}
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (200, READY | {"state": "done"}, "cannot be used: prepare: state"),
+        (200, READY | {"files": {"model": "x.gguf"}}, "prepare: files.model: must be an absolute"),
+        (200, {"state": "ready", "revisions": {"model": "r"}}, "prepare: files: is required"),
+        (200, {"state": "ready", "files": {}, "revisions": {"model": "r"}}, "the same roles"),
+        (200, {"state": "preparing", "done_bytes": 1}, "cannot be used"),
+        (200, b"<html>", "prepare: is not valid JSON"),
+        (202, {"state": "preparing", "done_bytes": 1, "total_bytes": 2}, "retry_after_s: is req"),
+        (202, READY, "cannot be used"),
+        (409, {"error": "another request is running"}, "prepare: state: is required"),
+        (409, {"state": "refused"}, "reason: is required"),
+        (400, {"error": "x"}, "status 400: it does not take Berth's question"),
+        (401, {"error": "x"}, "status 401: it does not accept the token"),
+        (403, {"error": "x"}, "status 403: it does not accept the token"),
+        (404, {"error": "x"}, "status 404: it has no such hook"),
+        (415, {"error": "x"}, "status 415: it does not take Berth's question"),
+        (422, {"error": "x"}, "status 422: it does not take Berth's question"),
+        (502, {"error": "PRIVATE"}, "status 502"),
+        (201, READY, "status 201"),
+        (500, b"PRIVATE", "status 500"),
+    ],
+)
+@run_async
+async def test_anything_else_is_no_answer(
+    files: Files,
+    catalog: FakeCatalog,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+    body: Any,
+    expected: str,
+) -> None:
+    async with catalog.running(), asking(files, catalog) as berth:
+        catalog.answers["prepare"] = answer(status, body)
+        for _ in range(2):
+            with pytest.raises(NoAnswer) as stop:
+                await berth.catalog.prepare(berth.load, "1")
+            assert expected in str(stop.value)
+        assert berth.catalog.status.problem == str(stop.value)
+        assert not berth.catalog.status.answers
+        del catalog.answers["prepare"]
+        assert isinstance(await berth.catalog.prepare(berth.load, "1"), Ready)
+        assert berth.catalog.status.answers
+    assert caplog.text.count(expected) == 1  # once, and not for every request
+    for private in (TOKEN, "PRIVATE", str(files.root)):
+        assert private not in caplog.text + str(stop.value)
+
+
+@run_async
+async def test_a_redirect_is_not_followed_and_the_token_goes_nowhere_else(
+    files: Files, catalog: FakeCatalog
+) -> None:
+    async def nothing(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+
+    elsewhere = FakeEngine(nothing)
+    async with elsewhere.running(), catalog.running(), asking(files, catalog) as berth:
+        for hook in ("inventory", "prepare"):
+            catalog.answers[hook] = answer(307, b"", Location=f"{elsewhere.url}/v1/{hook}")
+        berth.catalog.watch(berth.use)
+        with pytest.raises(NoAnswer, match="status 307"):
+            await berth.catalog.prepare(berth.load, "1")
+        await until(lambda: "inventory" in catalog.asked)
+        await berth.catalog.refresh()
+    assert elsewhere.received == []
+    assert berth.used == []
+
+
+@run_async
+async def test_no_connection_a_slow_and_an_endless_answer(
+    files: Files, catalog: FakeCatalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(catalog_module, "PREPARE_S", 0.2)
+    monkeypatch.setattr(catalog_module, "LONGEST_ANSWER", 1000)
+    async with catalog.running():
+        catalog.artifacts["coder"].on_tier = False
+        async with asking(files, catalog) as berth:
+            catalog.answers["prepare"] = None
+            with pytest.raises(NoAnswer, match="does not answer in time"):
+                await berth.catalog.prepare(berth.load, "1")
+            catalog.answers["prepare"] = answer(200, b" " * 2000)
+            with pytest.raises(NoAnswer, match="too long"):
+                await berth.catalog.prepare(berth.load, "1")
+    monkeypatch.setattr(catalog_module, "PREPARE_S", 10)  # Windows takes 2 s to refuse
+    async with asking(files, catalog) as berth:
+        with pytest.raises(NoAnswer) as stop:
+            await berth.catalog.prepare(berth.load, "1")
+        assert str(stop.value) == "the catalog does not answer"
+
+
+@run_async
+async def test_the_inventory_is_asked_for_on_a_timer_and_after_a_prepare(
+    files: Files, catalog: FakeCatalog
+) -> None:
+    async with catalog.running(), asking(files, catalog) as berth:
+        berth.catalog.watch(berth.use)
+        await until(lambda: len(berth.used) == 1)
+        await berth.catalog.prepare(berth.load, "1")
+        await until(lambda: len(berth.used) == 2)
+        assert catalog.asked == ["inventory", "prepare coder None", "inventory"]
+        catalog.artifacts["coder"].refusal = "no"
+        with pytest.raises(Refused):
+            await berth.catalog.prepare(berth.load, "1")
+        await until(lambda: len(berth.used) == 3)
+
+    catalog.asked.clear()
+    async with catalog.running(), asking(files, catalog, poll_s=0.05) as berth:
+        berth.catalog.watch(berth.use)
+        await until(lambda: len(berth.used) == 3)
+
+
+@run_async
+async def test_a_bad_inventory_is_not_used_and_the_next_good_one_is(
+    files: Files, catalog: FakeCatalog, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    async with catalog.running(), asking(files, catalog) as berth:
+        whole = json.dumps(catalog.inventory()).encode()
+        berth.catalog.watch(berth.use)
+        await until(lambda: len(berth.used) == 1)
+        for bad in (
+            answer(200, whole[: len(whole) // 2]),
+            answer(200, {"generated_at": "now"}),
+            answer(202, whole),
+            answer(502, {"error": "catalog is not reachable"}),
+        ):
+            catalog.answers["inventory"] = bad
+            await berth.catalog.refresh()
+            assert not berth.catalog.status.answers
+        assert len(berth.used) == 1
+        del catalog.answers["inventory"]
+        await berth.catalog.refresh()
+        assert len(berth.used) == 2 and berth.catalog.status.answers
+    assert "the catalog answers inventory again" in caplog.text
+
+
+@run_async
+async def test_questions_for_the_inventory_at_the_same_time_share_one(
+    files: Files, catalog: FakeCatalog
+) -> None:
+    async with catalog.running(), asking(files, catalog) as berth:
+        berth.catalog.watch(berth.use)
+        await until(lambda: len(berth.used) == 1)
+        await asyncio.gather(*(berth.catalog.refresh() for _ in range(10)))
+        assert len(berth.used) == 3  # the first of them, and one for all that came after it
+
+
+# --- The token ---
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        ("", "catalog.token_file: it holds no key"),
+        ("two words", "catalog.token_file: it must hold one key"),
+        ("a\nb", "catalog.token_file: it must hold one key"),
+        ("admin-key", "catalog.token_file: this is also one of Berth's own keys"),
+        ("inference-key", "catalog.token_file: this is also one of Berth's own keys"),
+    ],
+)
+@run_async
+async def test_a_token_that_cannot_be_used_stops_the_start(
+    files: Files, catalog: FakeCatalog, monkeypatch: pytest.MonkeyPatch, token: str, expected: str
+) -> None:
+    write = files.write
+
+    def with_token() -> Any:
+        (files.root / "hook.token").write_text(token)
+        return write()
+
+    monkeypatch.setattr(files, "write", with_token)
+    with pytest.raises(ConfigError, match=expected) as stop:
+        async with asking(files, catalog):
+            pass
+    assert "words" not in str(stop.value)
+
+
+@run_async
+async def test_a_new_token_works_at_once_and_one_being_replaced_does_no_harm(
+    files: Files, catalog: FakeCatalog, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with catalog.running(), asking(files, catalog) as berth:
+        (files.root / "hook.token").write_text("wrong-token")
+        with pytest.raises(NoAnswer, match="does not accept the token"):
+            await berth.catalog.prepare(berth.load, "1")
+        (files.root / "hook.token").write_text(TOKEN)
+        assert isinstance(await berth.catalog.prepare(berth.load, "1"), Ready)
+        (files.root / "hook.token").unlink()
+        assert isinstance(await berth.catalog.prepare(berth.load, "1"), Ready)
+    assert "token_file: its key file cannot be read; Berth goes on" in caplog.text
+    assert "wrong-token" not in caplog.text

@@ -41,6 +41,8 @@ def main(argv: list[str] | None = None) -> int:
         _print_problems(checked.problems)
         return _serve(checked, arguments.config.name)
     _print_problems(checked.problems)
+    for note in checked.notes:
+        print(f"note: {note}")
     _print_names(checked)
     return 1 if checked.problems else 0
 

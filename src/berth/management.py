@@ -17,14 +17,17 @@ from pydantic import TypeAdapter, ValidationError
 
 from berth import __version__
 from berth.answers import SERVER, error, error_with, sentence
+from berth.catalog import Catalog
 from berth.entries import (
     CannotServe,
     Entries,
     Entry,
+    FromCatalog,
     NeedsConfirming,
     NoSuchEntry,
     Stale,
 )
+from berth.inventory import CatalogModel
 from berth.load_runner import LoadRunner
 from berth.loads import LoadState, NotPossible
 from berth.model_files import FileProblem, ModelFolders
@@ -61,11 +64,19 @@ _NAME = TypeAdapter(Name)
 
 
 class Management:
-    def __init__(self, entries: Entries, loads: LoadRunner, sessions: Sessions | None) -> None:
-        """`sessions` is None when the UI is turned off: only a browser needs them."""
+    def __init__(
+        self,
+        entries: Entries,
+        loads: LoadRunner,
+        sessions: Sessions | None,
+        catalog: Catalog | None = None,
+    ) -> None:
+        """`sessions` is None when the UI is turned off: only a browser needs them. `catalog` is
+        None with the local source."""
         self._entries = entries
         self._loads = loads
         self._sessions = sessions
+        self._catalog = catalog
 
     def routes(self) -> list[tuple[str, str, Handler]]:
         routes: list[tuple[str, str, Handler]] = [
@@ -180,8 +191,20 @@ class Management:
                     }
                     for name, engine in state.engines.items()
                 ],
+                "catalog": self._catalog_state(),
             }
         )
+
+    def _catalog_state(self) -> dict[str, Any] | None:
+        if self._catalog is None:
+            return None
+        inventory = self._entries.checked.inventory
+        status = self._catalog.status
+        return {
+            "answers": status.answers,
+            "problem": status.problem,
+            "inventory_at": inventory.generated_at if inventory is not None else None,
+        }
 
     def _by_hand(self, action: Callable[[str], None]) -> Handler:
         async def handle(request: web.Request) -> web.Response:
@@ -212,12 +235,12 @@ class Management:
         return {
             "version": self._entries.version,
             "models": {
-                alias: written(model)
+                alias: _model(model)
                 | {
                     "reasons": checked.reasons("models", alias),
                     "served": None if alias in hidden else _served(checked.names.get(alias)),
                 }
-                for alias, model in file.models.items()
+                for alias, model in checked.models.items()
             },
             "model_defaults": {
                 alias: written(default) | {"reasons": checked.reasons("model_defaults", alias)}
@@ -292,6 +315,8 @@ class Management:
             return error_with(409, message, "stale_version", entries=self._all_entries())
         except NoSuchEntry:
             return error(404, "There is no entry with this name.", code="entry_not_found")
+        except FromCatalog:
+            return _models_are_the_catalogs()
         except CannotServe as problem:
             message = f"Not saved: {problem}."
             return error_with(422, message, "cannot_be_served", reasons=problem.reasons)
@@ -311,6 +336,8 @@ class Management:
 
     async def _list_files(self, request: web.Request) -> web.Response:
         """One folder at a time, so that a large tree is never read as a whole."""
+        if self._entries.checked.from_catalog:
+            return _models_are_the_catalogs()
         folder = request.query.get("folder")
         if folder is not None and ("\0" in folder or not Path(folder).is_absolute()):
             return error(400, "The folder must be an absolute path.", code="invalid_folder")
@@ -342,9 +369,41 @@ def cross_site() -> web.Response:
     return error(403, message, code="cross_site")
 
 
+def _models_are_the_catalogs() -> web.Response:
+    message = "The models come from the catalog, so none is registered or removed here."
+    return error(409, message, code="models_from_catalog")
+
+
 def _invalid(problem: ConfigError) -> web.Response:
     reasons = [str(one) for one in problem.problems]
     return error_with(400, f"Not saved: {'; '.join(reasons)}.", "invalid_entry", reasons=reasons)
+
+
+def _model(model: RegisteredModel | CatalogModel) -> dict[str, Any]:
+    """A registered model as it is in the file, and one of the catalog's without its paths: they
+    are where the files were, and prepare says where they are."""
+    if isinstance(model, RegisteredModel):
+        return written(model)
+    return {
+        "format": model.format,
+        "revision": model.revision,
+        "size_bytes": model.bytes,
+        "on_serving_tier": model.on_serving_tier,
+        "engines": model.engines,
+        "dependencies": {
+            one.role: {"alias": one.alias, "revision": one.revision, "size_bytes": one.bytes}
+            for one in model.dependencies
+        },
+        "drafts": {
+            draft.alias: {
+                "revision": draft.revision,
+                "size_bytes": draft.bytes,
+                "on_serving_tier": draft.on_serving_tier,
+                "engines": draft.engines,
+            }
+            for draft in model.drafts
+        },
+    }
 
 
 def _served(resolved: Resolved | None) -> dict[str, Any] | None:
@@ -375,7 +434,16 @@ def _load(load: LoadState) -> dict[str, Any]:
         "alias": load.alias,
         "engine": load.engine,
         "draft": load.draft,
+        "dependencies": dict(load.dependencies),
+        "revisions": dict(load.revisions),
         "phase": load.phase,
+        "preparing": {
+            "done_bytes": load.preparation.done_bytes,
+            "total_bytes": load.preparation.total_bytes,
+            "problem": load.preparation.problem,
+        }
+        if load.preparation is not None
+        else None,
         "draining": load.draining,
         "outdated": load.outdated,
         "resident": load.resident,

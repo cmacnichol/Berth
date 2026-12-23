@@ -1,0 +1,593 @@
+"""Loads whose files the catalog has to make ready first: the decisions alone, then carried out
+against a catalog and an engine that are fakes, on a clock that jumps."""
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import replace
+
+import pytest
+from scheduling import (
+    GB,
+    FakeLauncher,
+    at_paths,
+    catalog_host,
+    listed,
+    named,
+    on_fake_clock,
+    without_files,
+)
+from test_load_runner import ask, leave, now
+from test_loads import Host
+
+from berth.catalog import Copying, NoAnswer, Ready, Refused
+from berth.instance import EngineStatus
+from berth.load_runner import LoadRunner
+from berth.loads import HoldExpired, Preparation, Rejected
+from berth.resolve import Resolved
+
+
+def berth_with(*models: Resolved, pool_gb: float | None = None, **changes: float) -> Host:
+    return Host(*models, config=catalog_host(pool_gb=pool_gb, **changes))
+
+
+# --- The decisions ---
+
+
+def test_prepare_comes_before_eviction_and_is_shared() -> None:
+    berth = berth_with(listed("a"), listed("b"), listed("work", alias="b"))
+    berth.ask("a")
+    berth.is_prepared("a")
+    berth.settle()
+    berth.finish(*berth.placed)
+
+    waiting = [berth.ask("b"), berth.ask("work")]
+    assert berth.log == ["prepare a", "start a", "prepare b"]
+    assert berth.phases() == {"a": "loaded", "b": "preparing"}
+    assert berth.loads.state().rooms[0].used == 6 * GB
+    berth.is_prepared("b")
+    assert berth.log[3:] == ["stop a"]  # only now there is something to make room for
+    berth.settle()
+    berth.finish(waiting[0])
+    assert berth.placed[1:] == waiting
+    assert berth.log[3:] == ["stop a", "start b"]
+
+
+def test_a_loaded_model_is_not_asked_about() -> None:
+    berth = berth_with(listed("a", parallel=2))
+    berth.ask("a")
+    berth.is_prepared("a")
+    berth.settle()
+    for _ in range(3):
+        berth.finish(berth.ask("a"))
+    assert berth.log == ["prepare a", "start a"]
+
+
+def test_waiting_for_files_does_not_drain_a_busy_model() -> None:
+    berth = berth_with(listed("a"), listed("b"))
+    running = berth.ask("a")
+    berth.is_prepared("a")
+    berth.settle()
+    berth.ask("b")
+    berth.wait(60)
+    assert berth.load("a").draining is None
+    berth.is_prepared("b")
+    berth.wait(29)
+    assert berth.load("a").draining is None
+    berth.wait(1)
+    assert berth.load("a").draining == "room"
+    berth.finish(running)
+    berth.settle()
+    assert berth.phases() == {"b": "loaded"}
+
+
+def test_the_hold_ends_with_what_the_catalog_said() -> None:
+    berth = berth_with(listed("a"))
+    first = berth.ask("a")
+    berth.wait(60)
+    later = berth.ask("a")
+    berth.loads.preparing(berth.preparing["a"], Preparation(3 * GB, 6 * GB, retry_after_s=5))
+    berth.wait(60)
+    error = berth.refused[first]
+    assert isinstance(error, HoldExpired)
+    assert str(error) == "the model's files are being copied, 3 GB of 6 GB so far"
+    assert error.retry_after_s == 5
+    berth.loads.preparing(berth.preparing["a"], Preparation(problem="the catalog is away"))
+    berth.wait(60)
+    error = berth.refused[later]
+    assert (str(error), error.retry_after_s) == ("the catalog is away", None)
+    # Nobody waits any more, so Berth stops asking. The catalog goes on copying.
+    assert berth.log == ["prepare a", "drop a"]
+    assert berth.phases() == {}
+
+
+def test_a_refusal_stands_until_the_next_request() -> None:
+    berth = berth_with(listed("a"))
+    waiting = [berth.ask("a"), berth.ask("a")]
+    berth.loads.refused(berth.preparing.pop("a"), "it is retired")
+    berth.decide()
+    for request in waiting:
+        assert isinstance(berth.refused[request], Rejected)
+        assert str(berth.refused[request]) == "it is retired"
+    assert berth.phases() == {}
+    assert berth.loads.state().failed == {"a": "it is retired"}
+    berth.wait(1000)
+    assert berth.log == ["prepare a"]
+    berth.ask("a")
+    berth.is_prepared("a")
+    berth.settle()
+    assert berth.loads.state().failed == {}
+
+
+def test_a_moved_alias_keeps_its_load_and_the_next_one_gets_the_new_files() -> None:
+    berth = berth_with(listed("a", 6))
+    berth.serve_prepared("a")
+    berth.rename(listed("a", 8, revision="r2"))
+    load = berth.load("a")
+    assert load.revisions == {"model": "a@r1"}
+    assert load.outdated and load.size == 6 * GB
+    berth.finish(berth.ask("a"))
+    assert berth.log == ["prepare a", "start a"]
+
+    berth.loads.unload(load.id)
+    berth.decide()
+    berth.settle()
+    berth.ask("a")
+    berth.is_prepared("a")
+    berth.settle()
+    load = berth.load("a")
+    assert load.revisions == {"model": "a@r2"}
+    assert not load.outdated and load.size == 8 * GB
+
+
+def test_the_same_revision_is_not_outdated_wherever_its_files_are() -> None:
+    berth = berth_with(listed("a"))
+    berth.serve_prepared("a")
+    berth.rename(listed("a", cached=True))
+    assert not berth.load("a").outdated
+
+
+def test_files_that_change_while_the_load_waits_for_room_are_prepared_again() -> None:
+    berth = berth_with(listed("a"), listed("b"))
+    running = berth.ask("a")
+    berth.is_prepared("a")
+    berth.settle()
+    berth.ask("b")
+    berth.is_prepared("b")
+    assert berth.phases()["b"] == "waiting"
+    berth.rename(listed("a"), listed("b", idle_unload_s=5))  # nothing about the files
+    assert berth.phases()["b"] == "waiting"
+    berth.rename(listed("a"), listed("b", 7, revision="r2"))
+    assert berth.phases()["b"] == "preparing"
+    berth.finish(running)
+    assert "stop a" not in berth.log
+    berth.is_prepared("b")
+    berth.settle()
+    assert berth.load("b").revisions == {"model": "b@r2"}
+    assert berth.load("b").size == 7 * GB
+
+
+def test_a_new_revision_that_can_never_fit_is_refused_before_room_is_made() -> None:
+    berth = berth_with(listed("a", 5, resident=True), listed("b", 5))
+    berth.is_prepared("a")
+    berth.settle()
+    request = berth.ask("b")
+    berth.rename(listed("a", 5, resident=True), listed("b", 6, revision="r2"))
+    assert isinstance(berth.refused[request], Rejected)
+    assert berth.log == ["prepare a", "start a", "prepare b", "drop b"]
+
+
+def test_a_resident_model_waits_for_its_files_without_a_request() -> None:
+    berth = berth_with(listed("a", resident=True), listed("b"))
+    berth.wait(10_000)
+    assert berth.log == ["prepare a"]
+    assert berth.phases() == {"a": "preparing"}
+
+
+def test_a_refused_resident_is_tried_again_when_the_catalog_changes() -> None:
+    berth = berth_with(listed("a", resident=True))
+    berth.loads.refused(berth.preparing.pop("a"), "it waits for approval")
+    berth.decide()
+    berth.rename(listed("a", resident=True))
+    assert berth.log == ["prepare a"]
+    berth.rename(listed("a", resident=True, cached=True))
+    assert berth.log == ["prepare a", "prepare a"]
+
+
+def test_a_reload_asks_for_the_files_once_the_old_load_is_gone() -> None:
+    """An update may need the old files gone."""
+    berth = berth_with(listed("a"))
+    running = berth.serve_prepared("a", finish=False)
+    berth.loads.reload(berth.load("a").id)
+    berth.decide()
+    berth.wait(5)
+    assert berth.log == ["prepare a", "start a"]
+    berth.finish(running)
+    assert berth.log[2:] == ["stop a", "prepare a"]
+
+
+def test_two_models_without_paths_are_two_models_to_an_engine() -> None:
+    berth = berth_with(listed("a", 1, engine="omlx"), listed("b", 1, engine="omlx"), pool_gb=4)
+    berth.loads.engine_is("omlx", EngineStatus(), (), 0)
+    berth.serve_prepared("a")
+    berth.serve_prepared("b")
+    assert berth.phases() == {"a": "loaded", "b": "loaded"}
+
+
+# A model that a multi-model engine does not know yet, and looks for only while it is empty.
+
+
+def pool_with(*models: Resolved) -> Host:
+    berth = berth_with(*models, pool_gb=9)
+    berth.loads.engine_is("omlx", EngineStatus(), (), 0)
+    return berth
+
+
+def on_omlx(name: str, gb: float = 1, **more: object) -> Resolved:
+    return listed(name, gb, engine="omlx", **more)
+
+
+def start_needs_empty(berth: Host, alias: str) -> None:
+    """The start of `alias` finds out, with others in memory."""
+    [load] = [load for load in berth.starting if load.given.alias == alias]
+    berth.starting.remove(load)
+    berth.loads.needs_empty_engine(load, "it needs the engine empty")
+    berth.decide()
+
+
+def test_idle_models_go_at_once_for_a_model_the_engine_has_to_look_for() -> None:
+    berth = pool_with(on_omlx("a"), on_omlx("b"), on_omlx("new"))
+    berth.serve_prepared("a")
+    berth.serve_prepared("b")
+    request = berth.ask("new")
+    berth.is_prepared("new")
+    start_needs_empty(berth, "new")
+    assert berth.log[-3:] == ["start new", "stop a", "stop b"]
+    berth.loads.stopped(berth.stopping.pop(0))
+    berth.decide()
+    assert berth.starting == []  # not before the last one is gone
+    berth.settle()
+    assert berth.log[-1] == "start new"
+    assert request in berth.placed
+    assert berth.log.count("prepare new") == 1
+    berth.serve_prepared("a")  # and beside it there is room for others again
+    assert berth.phases() == {"new": "loaded", "a": "loaded"}
+
+
+def test_a_busy_model_is_drained_for_it_after_the_usual_time() -> None:
+    berth = pool_with(on_omlx("a"), on_omlx("idle"), on_omlx("late"), on_omlx("new"))
+    berth.serve_prepared("idle")
+    running = berth.serve_prepared("a", finish=False)
+    berth.ask("new")
+    berth.is_prepared("new")
+    start_needs_empty(berth, "new")
+    berth.wait(29)
+    assert berth.load("a").draining is None
+    assert berth.phases()["idle"] == "loaded"  # nothing goes before all of it can
+    berth.wait(1)
+    assert berth.load("a").draining == "room"
+    berth.ask("late")
+    berth.is_prepared("late")
+    assert berth.phases()["late"] == "waiting"  # there is room, and it is not its turn
+    berth.finish(running)
+    berth.settle()
+    assert {"stop a", "stop idle"} < set(berth.log)
+    started = [entry for entry in berth.log if entry.startswith("start")]
+    assert started[-2:] == ["start new", "start late"]
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_a_resident_model_is_never_unloaded_for_it(busy: bool) -> None:
+    berth = pool_with(on_omlx("a"), on_omlx("r", resident=True), on_omlx("new"))
+    berth.is_prepared("r")
+    berth.settle()
+    berth.serve_prepared("a", finish=not busy)
+    request = berth.ask("new")
+    berth.is_prepared("new")
+    start_needs_empty(berth, "new")
+    assert "a resident model stays there" in str(berth.refused[request])
+    assert berth.phases() == {"r": "loaded", "a": "loaded"}
+    berth.wait(100)
+    assert berth.log.count("start new") == 1
+
+
+def test_a_start_that_needs_an_empty_engine_twice_has_failed() -> None:
+    berth = pool_with(on_omlx("a"), on_omlx("new"))
+    berth.serve_prepared("a")
+    request = berth.ask("new")
+    berth.is_prepared("new")
+    start_needs_empty(berth, "new")
+    berth.loads.stopped(berth.stopping.pop())
+    berth.decide()
+    start_needs_empty(berth, "new")
+    assert str(berth.refused[request]) == "it needs the engine empty"
+    berth.wait(100)
+    assert berth.log.count("start new") == 2
+
+
+def test_nothing_is_unloaded_for_it_when_nobody_waits_any_more() -> None:
+    berth = pool_with(on_omlx("a"), on_omlx("new"))
+    berth.serve_prepared("a")
+    request = berth.ask("new")
+    berth.is_prepared("new")
+    berth.finish(request)
+    start_needs_empty(berth, "new")
+    assert berth.phases() == {"a": "loaded"}
+
+
+def test_a_new_resident_model_waits_for_it_without_a_request() -> None:
+    berth = pool_with(on_omlx("a"))
+    berth.serve_prepared("a")
+    berth.rename(on_omlx("a"), on_omlx("new", resident=True))
+    berth.is_prepared("new")
+    start_needs_empty(berth, "new")
+    berth.settle()
+    assert berth.phases() == {"new": "loaded"}
+
+
+def test_the_hold_can_end_while_it_waits() -> None:
+    berth = berth_with(on_omlx("a"), on_omlx("new"), pool_gb=9, drain_after_s=500)
+    berth.loads.engine_is("omlx", EngineStatus(), (), 0)
+    berth.serve_prepared("a", finish=False)
+    request = berth.ask("new")
+    berth.is_prepared("new")
+    start_needs_empty(berth, "new")
+    berth.wait(120)
+    assert "only once its others are unloaded" in str(berth.refused[request])
+    assert berth.phases() == {"a": "loaded"}
+
+
+def test_state_names_what_a_load_uses() -> None:
+    berth = berth_with(
+        replace(listed("a", draft="d"), dependencies={"mmproj": "eyes"}, projector=None)
+    )
+    berth.ask("a")
+    state = berth.load("a")
+    assert state.phase == "preparing"
+    assert state.preparation == Preparation()
+    assert (state.draft, state.dependencies) == ("d", {"mmproj": "eyes"})
+    assert state.revisions == {"model": "a@r1", "draft": "d@r1"}
+
+
+# --- Carried out ---
+
+
+class FakeSource:
+    """A catalog that has an answer for each question, the last one for all that follow."""
+
+    def __init__(self, *answers: Ready | Copying | Exception) -> None:
+        self.answers = list(answers)
+        self.asked: list[tuple[float, str, str]] = []
+        self.refreshed = 0
+        self.takes_s = 1.0
+        self.on_refresh = lambda: None
+
+    async def prepare(self, load: Resolved, request_id: str) -> Ready | Copying:
+        self.asked.append((now(), load.alias, request_id))
+        await asyncio.sleep(self.takes_s)
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def refresh(self) -> None:
+        self.refreshed += 1
+        self.on_refresh()
+
+    @property
+    def times(self) -> list[float]:
+        return [at for at, _, _ in self.asked]
+
+
+def ready(load: Resolved) -> Ready:
+    files = {"model": at_paths(load).model}
+    return Ready(files, dict(load.revisions))  # type: ignore[arg-type]
+
+
+AWAY = NoAnswer("the catalog does not answer")
+
+
+@asynccontextmanager
+async def running(
+    launcher: FakeLauncher, source: FakeSource, *models: Resolved
+) -> AsyncIterator[LoadRunner]:
+    async with LoadRunner(catalog_host(), named(*models), {}, launcher, source) as runner:
+        yield runner
+    assert launcher.alive() == []
+
+
+@on_fake_clock
+async def test_cold_requests_at_the_same_time_share_one_prepare() -> None:
+    launcher, a = FakeLauncher(), listed("a", parallel=5)
+    source = FakeSource(ready(a))
+    async with running(launcher, source, a) as runner:
+        await asyncio.gather(*(ask(runner, "a") for _ in range(5)))
+        assert len(source.asked) == len(launcher.instances) == 1
+        assert launcher.instances[0].load.model == at_paths(a).model
+        assert now() == 1 + 5 + 1
+        await ask(runner, "a")
+        assert len(source.asked) == 1
+
+
+@on_fake_clock
+async def test_a_copy_is_asked_about_when_the_catalog_says_and_with_one_id() -> None:
+    launcher, a = FakeLauncher(), listed("a")
+    source = FakeSource(Copying(1, 4, 5), Copying(3, 4, 0), Copying(3, 4, 9999), ready(a))
+    async with running(launcher, source, a) as runner:
+        request = asyncio.create_task(ask(runner, "a"))
+        await asyncio.sleep(2)
+        [load] = runner.state().loads
+        assert load.preparation == Preparation(1, 4, retry_after_s=5)
+        await request
+        # At least a second and at most a minute after each answer, which takes a second itself.
+        assert source.times == [0, 6, 8, 69]
+        assert {asked[2] for asked in source.asked} == {load.id}
+
+
+@on_fake_clock
+async def test_a_copy_longer_than_the_hold_and_a_later_request() -> None:
+    launcher, a = FakeLauncher(), listed("a")
+    source = FakeSource(Copying(1, 4, 5))
+    async with running(launcher, source, a) as runner:
+        with pytest.raises(HoldExpired) as stop:
+            await ask(runner, "a")
+        assert now() == 120
+        assert stop.value.retry_after_s == 5
+        asked = len(source.asked)
+        await asyncio.sleep(500)
+        assert len(source.asked) == asked  # nobody waits, and the catalog goes on by itself
+        source.answers = [ready(a)]
+        await ask(runner, "a")
+        assert len(launcher.instances) == 1
+
+
+@on_fake_clock
+async def test_a_client_that_leaves_ends_the_question() -> None:
+    launcher, a = FakeLauncher(), listed("a")
+    source = FakeSource(Copying(1, 4, 5))
+    async with running(launcher, source, a) as runner:
+        client = asyncio.create_task(ask(runner, "a"))
+        await asyncio.sleep(0.5)
+        await leave(client)
+        await asyncio.sleep(100)
+        assert len(source.asked) == 1
+        assert runner.state().loads == []
+
+
+@on_fake_clock
+async def test_a_refusal_reaches_every_request_that_waits() -> None:
+    launcher, a = FakeLauncher(), listed("a", cached=True)
+    source = FakeSource(Refused("it is retired"))
+    async with running(launcher, source, a) as runner:
+        results = await asyncio.gather(
+            *(ask(runner, "a") for _ in range(3)), return_exceptions=True
+        )
+        assert [(type(one), str(one)) for one in results] == [(Rejected, "it is retired")] * 3
+        assert len(source.asked) == 1
+        assert launcher.instances == []  # not even from the paths the inventory has
+
+
+@on_fake_clock
+async def test_without_an_answer_the_paths_of_the_inventory_are_used() -> None:
+    launcher, a = FakeLauncher(), listed("a", cached=True)
+    async with running(launcher, FakeSource(AWAY), a) as runner:
+        await ask(runner, "a")
+        assert launcher.instances[0].load.model == a.model
+        assert runner.state().loads[0].revisions == {"model": "a@r1"}
+
+
+@on_fake_clock
+async def test_without_an_answer_and_a_path_it_asks_until_the_hold_ends() -> None:
+    launcher, a = FakeLauncher(), listed("a")
+    source = FakeSource(AWAY)
+    async with running(launcher, source, a) as runner:
+        with pytest.raises(HoldExpired, match="the catalog does not answer"):
+            await ask(runner, "a")
+        assert source.times == [6 * n for n in range(20)]
+        source.answers = [AWAY, AWAY, ready(a)]
+        await ask(runner, "a")
+        assert len(launcher.instances) == 1
+
+
+@on_fake_clock
+async def test_a_file_that_was_being_replaced_is_not_loaded_from_the_inventory() -> None:
+    """The catalog goes away in the middle of an update. The path in the inventory is right, and
+    what is there may be half a file."""
+    launcher, a = FakeLauncher(), listed("a", cached=True)
+    source = FakeSource(Copying(1, 4, 5), AWAY)
+    async with running(launcher, source, a) as runner:
+        with pytest.raises(HoldExpired):
+            await ask(runner, "a")
+        assert launcher.instances == []
+
+
+@on_fake_clock
+async def test_an_alias_that_has_just_moved_is_counted_with_its_new_size() -> None:
+    launcher, old = FakeLauncher(), listed("a", 4)
+    new = listed("a", 9, revision="r2")
+    source = FakeSource(ready(new))
+    async with running(launcher, source, old, listed("b", 5)) as runner:
+        source.on_refresh = lambda: runner.set_names(named(new, listed("b", 5)), {})
+        await ask(runner, "a")
+        [load] = runner.state().loads
+        assert (load.revisions, load.size) == ({"model": "a@r2"}, 9 * GB)
+        assert not load.outdated
+        assert source.refreshed == 1
+
+
+@on_fake_clock
+async def test_files_that_the_inventory_does_not_have_yet_wait_for_it() -> None:
+    launcher, old = FakeLauncher(), listed("a", cached=True)
+    new = listed("a", revision="r2")
+    source = FakeSource(ready(new))
+    async with running(launcher, source, old) as runner:
+        request = asyncio.create_task(ask(runner, "a"))
+        await asyncio.sleep(20)
+        assert launcher.instances == []
+        [load] = runner.state().loads
+        assert "its list of models does not have yet" in str(load.preparation)
+        source.on_refresh = lambda: runner.set_names(named(new), {})
+        await request
+        assert runner.state().loads[0].revisions == {"model": "a@r2"}
+
+
+@on_fake_clock
+async def test_a_path_that_cannot_be_the_model_never_reaches_an_engine() -> None:
+    launcher, a = FakeLauncher(), listed("a")
+    bad = ready(a)
+    bad = Ready({"model": bad.files["model"].with_suffix(".safetensors")}, bad.revisions)
+    async with running(launcher, FakeSource(bad), a) as runner:
+        with pytest.raises(HoldExpired, match="its path for the model is not one of a gguf model"):
+            await ask(runner, "a")
+        assert launcher.instances == []
+
+
+@on_fake_clock
+async def test_a_projector_that_comes_with_the_new_revision_is_not_left_out() -> None:
+    launcher, old = FakeLauncher(), listed("a")
+    new = replace(
+        listed("a"),
+        dependencies={"mmproj": "eyes"},
+        revisions={"model": "a@r2", "mmproj": "eyes@r2"},
+    )
+    path = at_paths(old).model
+    assert path is not None
+    source = FakeSource(Ready({"model": path, "mmproj": path}, new.revisions))
+    async with running(launcher, source, old) as runner:
+        source.on_refresh = lambda: runner.set_names(named(new), {})
+        await ask(runner, "a")
+        assert launcher.instances[0].load.projector == path
+
+
+@on_fake_clock
+async def test_a_loaded_model_answers_while_the_catalog_is_away() -> None:
+    launcher, a = FakeLauncher(), listed("a")
+    source = FakeSource(ready(a), AWAY)
+    async with running(launcher, source, a) as runner:
+        await ask(runner, "a")
+        for _ in range(3):
+            await ask(runner, "a")
+        assert len(source.asked) == 1
+        # Nor does it matter that the alias is only kept because it is loaded.
+        runner.set_names(named(without_files(a)), {})
+        await ask(runner, "a")
+        assert len(source.asked) == 1
+
+
+@on_fake_clock
+async def test_a_failure_in_berth_does_not_end_the_wait_for_good() -> None:
+    launcher, a = FakeLauncher(), listed("a", resident=True)
+    source = FakeSource(RuntimeError("PRIVATE"), ready(a))
+    async with running(launcher, source, a) as runner:
+        await ask(runner, "a")
+        assert len(source.asked) == 2
+
+
+@on_fake_clock
+async def test_stopping_ends_a_question_that_is_open() -> None:
+    launcher, a = FakeLauncher(), listed("a", resident=True)
+    source = FakeSource(Copying(1, 4, 5))
+    source.takes_s = 1000
+    async with running(launcher, source, a):
+        await asyncio.sleep(1)
+    assert now() < 10

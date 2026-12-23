@@ -1,6 +1,7 @@
 """Berth's own keys: one file for inference and one for the operator, read again when they change.
+Only a digest of each is kept. `one_key` is for the keys Berth sends: an engine's and the catalog's.
 
-Only a digest of each key is kept. No message holds a key or the path of a key file.
+No message holds a key or the path of a key file.
 """
 
 import hashlib
@@ -104,6 +105,32 @@ class KeyRing:
         return problems
 
 
+class BadKey(Exception):
+    """Why a key that Berth has to send cannot be used."""
+
+
+def one_key(text: str) -> str:
+    """The only key in a file or an environment variable. Raises BadKey."""
+    key = text.strip()
+    if not key:
+        raise BadKey("it holds no key")
+    if not _is_key(key):
+        raise BadKey("it must hold one key and nothing else, without spaces or special characters")
+    return key
+
+
+def key_in_file(path: Path) -> str:
+    """Raises BadKey."""
+    try:
+        return one_key(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError):
+        raise BadKey("its key file cannot be read") from None
+
+
+def _is_key(text: str) -> bool:
+    return text.isascii() and text.isprintable() and " " not in text
+
+
 def _parse(data: bytes) -> tuple[frozenset[bytes], list[str]]:
     """One key per line. Empty lines and lines that start with `#` are skipped."""
     try:
@@ -115,7 +142,7 @@ def _parse(data: bytes) -> tuple[frozenset[bytes], list[str]]:
         key = line.strip()
         if not key or key.startswith("#"):
             continue
-        if key.isascii() and key.isprintable() and " " not in key:
+        if _is_key(key):
             keys.add(_digest(key.encode()))
         else:
             problems.append(f"line {number} is not a key: it holds a space or a special character")

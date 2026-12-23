@@ -1,15 +1,17 @@
 """Turns the host config and the workloads file into what each name serves.
 
-`check` is what `berth check` and `berth serve` both run. It opens the two files, lists names and
-reads sizes in the model folders, and starts nothing.
+`check` is what `berth check` and `berth serve` both run. It opens the two files and starts nothing.
+With the local model source it lists names and reads sizes in the model folders. With the catalog it
+opens the last inventory instead, looks at no model file and asks the catalog nothing.
 """
 
 import os
 import shutil
 from collections.abc import Hashable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal
+from types import MappingProxyType
+from typing import Literal, get_args
 
 from berth.host_config import (
     Engine,
@@ -19,6 +21,17 @@ from berth.host_config import (
     OmlxEngine,
     read_host_config,
 )
+from berth.inventory import (
+    DRAFT,
+    MODEL,
+    PROJECTOR,
+    CatalogDraft,
+    CatalogModel,
+    Dependency,
+    Inventory,
+    InventoryProblem,
+    read_cache,
+)
 from berth.memory import (
     SharedLoad,
     Size,
@@ -26,7 +39,7 @@ from berth.memory import (
     loads_that_never_fit,
     residents_that_do_not_fit,
 )
-from berth.model_files import FileMissing, FileProblem, Measured, ModelFolders
+from berth.model_files import FileMissing, FileProblem, Measured, ModelFolders, can_be
 from berth.problems import ConfigError, Problem, place
 from berth.profile import EffectiveProfile, EngineProfile, Layer, resolve_profile
 from berth.units import gb_to_bytes
@@ -43,29 +56,51 @@ from berth.workloads_file import (
 @dataclass(frozen=True)
 class DraftFile:
     alias: str
-    path: Path
+    path: Path | None
 
 
 @dataclass(frozen=True)
 class Resolved:
-    """What a request for one name gets."""
+    """What a request for one name gets.
+
+    With the catalog source a path is None until the catalog has said where the file is. An engine
+    is only ever given one that `has_files`.
+    """
 
     name: str
     alias: str
     engine: str
     profile: EffectiveProfile
-    model: Path
-    real_model: Path
+    model: Path | None
+    real_model: Path | None
     """`model` with links followed and names as they are on disk, from when it was last checked.
-    This tells models apart: two paths to the same files are one model."""
+    This tells models apart: two paths to the same files are one model. A path of the catalog's is
+    taken as it is."""
     projector: Path | None
     draft: DraftFile | None
     size: Size
     revisions: Mapping[str, str] = field(default_factory=dict)
-    """The catalog's revision of each file by role, as prepare gives them. Registered models have
-    none."""
+    """The catalog's revision of each file by role: from the inventory at first, and once the load
+    has its files, of exactly those. Registered models have none."""
     real_draft: Path | None = None
     """The draft's path, as `real_model` is the model's."""
+    dependencies: Mapping[str, str] = field(default_factory=dict)
+    """The catalog's alias of each file the model always needs, by role. The draft is not one."""
+    format: ModelFormat | None = None
+
+    @property
+    def has_files(self) -> bool:
+        return (
+            self.model is not None
+            and (self.projector is not None or PROJECTOR not in self.dependencies)
+            and (self.draft is None or self.draft.path is not None)
+        )
+
+    def is_same_model(self, other: "Resolved") -> bool:
+        """Whether an engine sees one model in both."""
+        return self.alias == other.alias or (
+            self.real_model is not None and self.real_model == other.real_model
+        )
 
     def load_key(self, engine: Engine) -> Hashable:
         """Names with the same key share one load.
@@ -84,6 +119,48 @@ class Resolved:
             # On a multi-model engine Berth applies the parallel limit itself.
             profile.parallel if isinstance(engine, LlamaServerEngine) else None,
         )
+
+
+def with_files(load: Resolved, files: Mapping[str, Path]) -> Resolved:
+    """The load with the paths the catalog gives for it, by role.
+
+    Raises ValueError when one is missing or cannot be what the load needs. Only the text of a path
+    is looked at: the catalog has verified the file, and an engine opens it.
+    """
+    roles = [MODEL, *load.dependencies, *([DRAFT] if load.draft is not None else [])]
+    for role in roles:
+        if role not in files:
+            raise ValueError(f"it gives no path for the {role}")
+        kind = "gguf" if role == PROJECTOR else load.format
+        if kind is None or not can_be(files[role], kind):
+            raise ValueError(f"its path for the {role} is not one of a {kind} model")
+    draft = None if load.draft is None else DraftFile(load.draft.alias, files[DRAFT])
+    return replace(
+        load,
+        model=files[MODEL],
+        real_model=files[MODEL],
+        projector=files.get(PROJECTOR) if PROJECTOR in load.dependencies else None,
+        draft=draft,
+        real_draft=draft.path if draft is not None else None,
+    )
+
+
+def with_paths_of(load: Resolved, ready: Resolved) -> Resolved:
+    """`load` with the files of `ready`, which is the same load."""
+    return replace(
+        load,
+        model=ready.model,
+        real_model=ready.real_model,
+        projector=ready.projector,
+        draft=ready.draft,
+        real_draft=ready.real_draft,
+    )
+
+
+def without_files(load: Resolved) -> Resolved:
+    """The same load when its paths may no longer be right, so that the catalog is asked."""
+    draft = None if load.draft is None else DraftFile(load.draft.alias, None)
+    return replace(load, model=None, real_model=None, projector=None, draft=draft, real_draft=None)
 
 
 Section = Literal["models", "model_defaults", "workloads"]
@@ -113,6 +190,28 @@ class Checked:
     """Workloads and aliases that cannot be served, with the reasons. Also in `problems`."""
     problems: list[Problem] = field(default_factory=list)
     """What cannot be served, each with the reason. The other names still can."""
+    inventory: Inventory | None = None
+    """The catalog's models, with the catalog source, once there is one."""
+    notes: list[Problem] = field(default_factory=list)
+    """Models of the catalog that cannot be served by their alias, with the reasons. The catalog
+    lists every model it has, so that is no mistake in Berth's files."""
+    kept: frozenset[str] = frozenset()
+    """Names that have a load, and whose next one could not be served any more."""
+
+    @property
+    def from_catalog(self) -> bool:
+        return self.config.models.source == "catalog"
+
+    @property
+    def models(self) -> Mapping[str, RegisteredModel | CatalogModel]:
+        """The models of the source in use, by alias."""
+        if self.from_catalog:
+            return self.inventory.models if self.inventory is not None else {}
+        return self.file.models
+
+    def place(self, section: Section, name: str) -> str:
+        file = _CATALOG if self.from_catalog and section == "models" else FILE_NAME
+        return place(file, section, name)
 
     def reasons(self, section: Section, name: str) -> list[str]:
         """What is wrong with one entry of the file.
@@ -120,42 +219,60 @@ class Checked:
         A name can have reasons and still be in `names`: its files were there and are not now. It
         goes on answering while it is loaded.
         """
-        where = place(FILE_NAME, section, name)
-        return [problem.reason for problem in self.problems if problem.where == where]
+        where = self.place(section, name)
+        return [one.reason for one in (*self.problems, *self.notes) if one.where == where]
 
     def host_problems(self) -> list[Problem]:
         return [p for p in self.problems if not p.where.startswith(f"{FILE_NAME}: ")]
+
+
+_CATALOG = "catalog"
 
 
 def check(config_path: Path) -> Checked:
     """Raises ConfigError when Berth could not start with these files at all."""
     config = read_host_config(config_path)
     errors = _key_file_problems(config, config_path.name)
-    if config.models.source == "catalog":
-        errors.append(
-            Problem(
-                place(config_path.name, "models", "source"),
-                "the catalog model source is not built yet (docs/plan.md, step 4); use local",
-            )
-        )
     try:
         file = read_workloads_file(config.data_dir / FILE_NAME)
     except ConfigError as error:
         raise ConfigError([*errors, *error.problems]) from None
     if errors:
         raise ConfigError(errors)
-    return resolve_file(config, config_path.name, file, {})
+    if config.models.source == "local" or config.catalog is None:
+        return resolve_file(config, config_path.name, file, {})
+    where = place(config_path.name, "catalog", "inventory_cache")
+    inventory, problem = None, None
+    try:
+        inventory = read_cache(config.catalog.inventory_cache)
+        if inventory is None:
+            problem = "there is no inventory yet; berth serve asks the catalog for it"
+    except InventoryProblem as error:
+        problem = f"the last inventory cannot be used: {error}; berth serve asks for a new one"
+    checked = resolve_file(config, config_path.name, file, {}, inventory)
+    if problem is not None:
+        checked.problems.insert(0, Problem(where, problem))
+    return checked
 
 
 def resolve_file(
-    config: HostConfig, config_name: str, file: WorkloadsFile, measured: Known
+    config: HostConfig,
+    config_name: str,
+    file: WorkloadsFile,
+    measured: Known,
+    inventory: Inventory | None = None,
+    keep: Mapping[str, Resolved] = MappingProxyType({}),
 ) -> Checked:
     """Raises ResidentsDoNotFit. Files that are missing now and are in `measured` count with the
-    size they had, so that a loaded model goes on answering; it is still reported."""
-    checked = Checked(config, config_name, file, dict(measured))
+    size they had, so that a loaded model goes on answering; it is still reported.
+
+    `keep` does the same for the catalog source: what names that have a load were served with. One
+    that this inventory cannot serve any more stays as it was.
+    """
+    checked = Checked(config, config_name, file, dict(measured), inventory=inventory)
     checked.problems += _host_problems(config, config_name)
-    _resolve_names(checked)
-    _apply_memory(checked)
+    _resolve_names(checked, keep)
+    _apply_memory(checked, keep)
     return checked
 
 
@@ -193,7 +310,12 @@ def _key_file_problems(config: HostConfig, file: str) -> list[Problem]:
 
 def _host_problems(config: HostConfig, file: str) -> list[Problem]:
     problems = []
-    for index, folder in enumerate(config.models.folders):
+    cache = config.catalog.inventory_cache if config.catalog is not None else None
+    if config.models.source == "catalog" and cache is not None and not cache.parent.is_dir():
+        where = place(file, "catalog", "inventory_cache")
+        problems.append(Problem(where, "there is no folder for this file"))
+    folders = config.models.folders if config.models.source == "local" else []
+    for index, folder in enumerate(folders):
         if not folder.is_dir():
             problems.append(
                 Problem(place(file, "models", "folders", index), "there is no folder at this path")
@@ -206,50 +328,63 @@ def _host_problems(config: HostConfig, file: str) -> list[Problem]:
     return problems
 
 
-def _resolve_names(checked: Checked) -> None:
-    file = checked.file
-    resolver = _Resolver(checked.config, file, checked.measured)
+def _resolve_names(checked: Checked, keep: Mapping[str, Resolved]) -> None:
+    file, models = checked.file, checked.models
+    resolver = _Resolver(checked)
 
     for alias in file.model_defaults:
-        if alias not in file.models:
-            checked.problems.append(
-                Problem(
-                    place(FILE_NAME, "model_defaults", alias),
-                    "there is no registered model with this alias",
-                )
-            )
-    for alias in file.models:
+        if alias not in models:
+            _report(checked, "model_defaults", alias, resolver.unknown(alias))
+    for alias in models:
         if alias in file.workloads:
-            checked.problems.append(
-                Problem(
-                    place(FILE_NAME, "models", alias),
-                    "a workload has the same name, so this model cannot be requested by its "
-                    "alias; rename the workload",
-                )
+            _report(
+                checked,
+                "models",
+                alias,
+                "a workload has the same name, so this model cannot be requested by its "
+                "alias; rename the workload",
             )
             continue
-        _add(checked, resolver, "models", alias, alias, None, None)
+        _add(checked, resolver, keep, "models", alias, Workload(alias=alias))
     for name, workload in file.workloads.items():
-        _add(
-            checked, resolver, "workloads", name, workload.alias, workload.engine, workload.profile
-        )
+        _add(checked, resolver, keep, "workloads", name, workload)
+    for name, served in keep.items():
+        if name not in models and name not in file.workloads:
+            _keep(checked, served)
+            _report(checked, "models", name, resolver.unknown(name))
 
 
 def _add(
     checked: Checked,
     resolver: "_Resolver",
-    section: str,
+    keep: Mapping[str, Resolved],
+    section: Section,
     name: str,
-    alias: str,
-    engine: str | None,
-    profile: EngineProfile | None,
+    entry: Workload,
 ) -> None:
     try:
-        checked.names[name], reasons = resolver.resolve(name, alias, engine, profile)
+        checked.names[name], reasons = resolver.resolve(
+            name, entry.alias, entry.engine, entry.profile
+        )
     except _CannotServe as error:
-        checked.rejected[name] = reasons = list(error.reasons)
-    where = place(FILE_NAME, section, name)
-    checked.problems += [Problem(where, reason) for reason in reasons]
+        reasons = list(error.reasons)
+        if name in keep:
+            _keep(checked, keep[name])
+        else:
+            checked.rejected[name] = reasons
+    _report(checked, section, name, *reasons)
+
+
+def _keep(checked: Checked, served: Resolved) -> None:
+    checked.names[served.name] = without_files(served)
+    checked.kept |= {served.name}
+
+
+def _report(checked: Checked, section: Section, name: str, *reasons: str) -> None:
+    catalogs = checked.from_catalog and section == "models"
+    (checked.notes if catalogs else checked.problems).extend(
+        Problem(checked.place(section, name), reason) for reason in reasons
+    )
 
 
 class _CannotServe(Exception):
@@ -259,19 +394,31 @@ class _CannotServe(Exception):
 
 
 class _Resolver:
-    def __init__(self, config: HostConfig, file: WorkloadsFile, measured: Known) -> None:
-        self._config = config
-        self._file = file
-        self._measured = measured
-        self._folders = ModelFolders(config.models.folders)
+    def __init__(self, checked: Checked) -> None:
+        self._config = checked.config
+        self._file = checked.file
+        self._models = checked.models
+        self._from_catalog = checked.from_catalog
+        self._no_inventory = checked.from_catalog and checked.inventory is None
+        self._measured = checked.measured
+        self._folders = ModelFolders([] if self._from_catalog else checked.config.models.folders)
+
+    def unknown(self, alias: str) -> str:
+        if self._no_inventory:
+            return "the catalog has not given Berth its models yet"
+        if self._from_catalog:
+            return f"the catalog lists no model with the alias {alias}"
+        return f"there is no registered model with the alias {alias}"
 
     def resolve(
         self, name: str, alias: str, engine_name: str | None, profile: EngineProfile | None
     ) -> tuple[Resolved, list[str]]:
         """Also says which files are missing now, when their sizes are known from before."""
-        model = self._file.models.get(alias)
+        model = self._models.get(alias)
         if model is None:
-            raise _CannotServe(f"there is no registered model with the alias {alias}")
+            raise _CannotServe(self.unknown(alias))
+        if model.format not in get_args(ModelFormat):
+            raise _CannotServe(f"it is a {model.format} model, which Berth cannot serve")
         default = self._file.model_defaults.get(alias, ModelDefault())
 
         engine_name, engine = self._engine(model.format, engine_name, default.engine)
@@ -283,6 +430,8 @@ class _Resolver:
         )
         if effective is None:
             raise _CannotServe(*reasons)
+        if isinstance(model, CatalogModel):
+            return _of_the_catalog(name, model, engine_name, engine, effective), []
         draft = _choose_draft(model, effective)
         size, missing = self._size(model, draft, engine, effective)
         resolved = Resolved(
@@ -296,6 +445,7 @@ class _Resolver:
             draft=draft,
             size=size,
             real_draft=self._measured[draft.path, model.format].real if draft else None,
+            format=model.format,
         )
         return resolved, missing
 
@@ -352,40 +502,122 @@ class _Resolver:
             raise _CannotServe(str(error)) from None
 
 
+def _of_the_catalog(
+    name: str, model: CatalogModel, engine_name: str, engine: Engine, profile: EffectiveProfile
+) -> Resolved:
+    """What the inventory says about a load. Its paths are only used when the catalog does not
+    answer; otherwise prepare gives them."""
+    dependencies: dict[str, Dependency] = {}
+    for needed in model.dependencies:
+        if needed.role != PROJECTOR:
+            raise _CannotServe(
+                f"it needs {needed.alias} as its {needed.role}, which Berth cannot give an engine"
+            )
+        if model.format != "gguf":
+            raise _CannotServe("only a gguf model has a separate projector")
+        if needed.role in dependencies:
+            raise _CannotServe("the catalog lists several projectors for it")
+        dependencies[needed.role] = needed
+
+    chosen = _choose(profile, [draft.alias for draft in model.drafts], _usable(model, engine))
+    draft = model.draft(chosen) if chosen is not None else None
+    parts: list[CatalogModel | Dependency | CatalogDraft] = [model, *dependencies.values()]
+    revisions = {MODEL: model.revision} | {r: one.revision for r, one in dependencies.items()}
+    if draft is not None:
+        parts.append(draft)
+        revisions[DRAFT] = draft.revision
+    unknown = [part.alias for part in parts if part.bytes == 0]
+    if unknown and profile.memory_gb is None:
+        raise _CannotServe(
+            f"the catalog does not know the size of {unknown[0]}; state the model's with memory_gb"
+        )
+    try:
+        size = load_size(
+            sum(part.bytes for part in parts), engine.overhead_factor, profile.memory_gb
+        )
+    except ValueError as error:
+        raise _CannotServe(str(error)) from None
+
+    resolved = Resolved(
+        name=name,
+        alias=model.alias,
+        engine=engine_name,
+        profile=profile,
+        model=None,
+        real_model=None,
+        projector=None,
+        draft=DraftFile(draft.alias, None) if draft is not None else None,
+        size=size,
+        revisions=revisions,
+        dependencies={role: one.alias for role, one in dependencies.items()},
+        format="gguf" if model.format == "gguf" else "mlx",
+    )
+    files = dict(model.files) if model.on_serving_tier else {}
+    files.pop(DRAFT, None)
+    if draft is not None and draft.on_serving_tier and draft.file is not None:
+        files[DRAFT] = draft.file
+    try:
+        return with_files(resolved, files)
+    except ValueError:
+        return resolved
+
+
+def _usable(model: CatalogModel, engine: Engine) -> list[str]:
+    """The drafts that may work with the engine. A draft that names no engine type might."""
+    return [one.alias for one in model.drafts if not one.engines or engine.type in one.engines]
+
+
 def _choose_draft(model: RegisteredModel, profile: EffectiveProfile) -> DraftFile | None:
-    """The draft the profile names, else the only one. Never a plain load instead."""
+    aliases = list(model.drafts)
+    chosen = _choose(profile, aliases, aliases)
+    return DraftFile(chosen, model.drafts[chosen]) if chosen is not None else None
+
+
+def _choose(profile: EffectiveProfile, drafts: list[str], usable: list[str]) -> str | None:
+    """The draft the profile names, else the only usable one. Never a plain load instead."""
     if not profile.drafting:
         return None
     if profile.task != "chat":
         raise _CannotServe(f"drafting is for chat, not for {profile.task}; turn it off")
     if profile.draft is not None:
-        if profile.draft not in model.drafts:
+        if profile.draft not in drafts:
             raise _CannotServe(f"drafting is on and the model has no draft {profile.draft}")
-        return DraftFile(profile.draft, model.drafts[profile.draft])
-    if len(model.drafts) != 1:
+        return profile.draft
+    if len(usable) != 1:
         raise _CannotServe(
             "drafting is on and the model has several drafts; name one with draft"
-            if model.drafts
+            if usable
+            else "drafting is on and the model has no draft for this engine"
+            if drafts
             else "drafting is on and the model has no draft"
         )
-    [(alias, path)] = model.drafts.items()
-    return DraftFile(alias, path)
+    return usable[0]
 
 
-def with_recorded_draft[E: (ModelDefault, Workload)](
-    file: WorkloadsFile, alias: str, entry: E
-) -> E:
-    """An entry for this alias as it is saved: when it uses the model's only draft without naming
-    it, with the draft's name, so that a draft registered later changes nothing."""
-    profiles = [entry.profile]
-    if isinstance(entry, Workload) and alias in file.model_defaults:
-        profiles.append(file.model_defaults[alias].profile)
-    drafting = next((one.drafting for one in profiles if one.drafting is not None), False)
-    named = any(one.draft is not None for one in profiles)
-    model = file.models.get(alias)
-    if model is None or not drafting or named or len(model.drafts) != 1:
+def with_recorded_draft[E: (ModelDefault, Workload)](checked: Checked, alias: str, entry: E) -> E:
+    """An entry for this alias as it is saved in the file of `checked`: when it uses the model's
+    only draft without naming it, with the draft's name, so that a draft that comes later changes
+    nothing. Only the file, the config and the models of `checked` are looked at."""
+    default = checked.file.model_defaults.get(alias, ModelDefault())
+    layers = [entry, default] if isinstance(entry, Workload) else [entry]
+    drafting = next(
+        (one.profile.drafting for one in layers if one.profile.drafting is not None), False
+    )
+    model = checked.models.get(alias)
+    if model is None or not drafting or any(one.profile.draft is not None for one in layers):
         return entry
-    profile = entry.profile.model_copy(update={"draft": next(iter(model.drafts))})
+    if isinstance(model, CatalogModel):
+        named = next((one.engine for one in layers if one.engine is not None), None)
+        name = named or next(
+            (e for f, e in checked.config.models.default_engine.items() if f == model.format), None
+        )
+        engine = checked.config.engines.get(name) if name is not None else None
+        usable = _usable(model, engine) if engine is not None else []
+    else:
+        usable = list(model.drafts)
+    if len(usable) != 1:
+        return entry
+    profile = entry.profile.model_copy(update={"draft": usable[0]})
     return entry.model_copy(update={"profile": profile})
 
 
@@ -402,7 +634,7 @@ def memory_rooms(config: HostConfig) -> dict[str | None, int]:
     return {None: gb_to_bytes(config.memory.budget_gb) - sum(pools.values()), **pools}
 
 
-def _apply_memory(checked: Checked) -> None:
+def _apply_memory(checked: Checked, keep: Mapping[str, Resolved]) -> None:
     """Refuse resident marks that do not fit together, and names that can never be loaded."""
     config = checked.config
     rooms = memory_rooms(config)
@@ -427,6 +659,9 @@ def _apply_memory(checked: Checked) -> None:
         for key, reason in loads_that_never_fit(shared, rooms[room]).items():
             for name in shared[key].names:
                 _refuse(checked, name, reason)
+                if name in keep:
+                    del checked.rejected[name]
+                    _keep(checked, keep[name])
         if room is not None:
             _refuse_displaced(checked, shared)
 
@@ -436,17 +671,16 @@ def _refuse_displaced(checked: Checked, loads: dict[Hashable, SharedLoad]) -> No
 
     Two aliases of the same files are the same model to the engine.
     """
-    residents = {}
-    for load in loads.values():
-        if load.resident:
-            served = checked.names[load.names[0]]
-            residents.setdefault(served.real_model, (served.alias, load))
+    residents = [(checked.names[load.names[0]], load) for load in loads.values() if load.resident]
     for load in loads.values():
         for name in load.names:
             if name not in checked.names:
                 continue  # already refused
             served = checked.names[name]
-            alias, resident = residents.get(served.real_model, (None, load))
+            alias, resident = next(
+                ((one.alias, load) for one, load in residents if one.is_same_model(served)),
+                (None, load),
+            )
             if resident is load:
                 continue
             what = "load settings differ" if alias == served.alias else "alias differs"
@@ -463,22 +697,27 @@ def switching(checked: Checked) -> dict[str, list[str]]:
     """The workloads that would switch one model of a multi-model engine back and forth, each with
     the others: such an engine holds a model once, and they need it with other load settings or
     under another alias."""
-    by_model: dict[Hashable, list[Resolved]] = {}
-    for name in checked.file.workloads:
-        served = checked.names.get(name)
-        if served is not None and isinstance(checked.config.engines[served.engine], OmlxEngine):
-            by_model.setdefault((served.engine, served.real_model), []).append(served)
-    found = {}
-    for sharing in by_model.values():
-        keys = {one.name: one.load_key(checked.config.engines[one.engine]) for one in sharing}
-        for name, key in keys.items():
-            if others := [other for other in keys if keys[other] != key]:
-                found[name] = others
-    return found
+    engines = checked.config.engines
+    served = [
+        checked.names[name]
+        for name in checked.file.workloads
+        if name in checked.names and isinstance(engines[checked.names[name].engine], OmlxEngine)
+    ]
+    keys = {one.name: one.load_key(engines[one.engine]) for one in served}
+    found = {
+        one.name: [
+            other.name
+            for other in served
+            if other.engine == one.engine
+            and other.is_same_model(one)
+            and keys[other.name] != keys[one.name]
+        ]
+        for one in served
+    }
+    return {name: others for name, others in found.items() if others}
 
 
 def _refuse(checked: Checked, name: str, reason: str) -> None:
     del checked.names[name]
     checked.rejected[name] = [reason]
-    section = "workloads" if name in checked.file.workloads else "models"
-    checked.problems.append(Problem(place(FILE_NAME, section, name), reason))
+    _report(checked, "workloads" if name in checked.file.workloads else "models", name, reason)

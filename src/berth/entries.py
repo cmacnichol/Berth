@@ -2,16 +2,18 @@
 
 An edit is checked against the host config and the model files, written, and then used at once.
 Edits run one at a time. Each names the version it was based on, so of two made on the same one only
-the first succeeds. Which rules a save has to pass: docs/design.md, "Workloads, the management API
-and the UI".
+the first succeeds. With the catalog source, each new inventory goes the same way, and the last one
+that could be used is kept on disk. Which rules a save has to pass: docs/design.md, "Workloads, the
+management API and the UI".
 """
 
 import asyncio
 import logging
-from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
+from berth.inventory import Inventory, write_cache
 from berth.resolve import (
     Checked,
     ResidentsDoNotFit,
@@ -51,6 +53,10 @@ class NoSuchEntry(NotSaved):
     pass
 
 
+class FromCatalog(NotSaved):
+    """The models are the catalog's, so there is nothing to register or delete here."""
+
+
 class CannotServe(NotSaved):
     def __init__(self, reasons: Sequence[str]) -> None:
         super().__init__("; ".join(reasons))
@@ -74,13 +80,20 @@ class Entries:
         self,
         checked: Checked,
         use: Callable[[Mapping[str, Resolved], Mapping[str, Sequence[str]]], None],
+        with_a_load: Callable[[], Collection[str]] = lambda: (),
     ) -> None:
-        """`use` is given the names to serve after each change (`LoadRunner.set_names`)."""
+        """`use` is given the names to serve after each change (`LoadRunner.set_names`), and
+        `with_a_load` gives those that have one now (`LoadRunner.names_with_a_load`)."""
         self.checked = checked
         self.version = version_of(checked.file)
         self.trouble: list[str] = []
         """Why the entries could not be checked again. Berth goes on with what it had."""
         self._use = use
+        self._with_a_load = with_a_load
+        self._offered = checked.inventory
+        """The latest inventory. It is not in use while the resident models do not fit with it."""
+        self._cached = checked.inventory
+        """The one on disk."""
         self._path = checked.config.data_dir / FILE_NAME
         self._one_at_a_time = asyncio.Lock()
         self._running: set[asyncio.Task[None]] = set()
@@ -88,11 +101,11 @@ class Entries:
     async def save(
         self, section: Section, name: str, entry: Entry, version: str, confirmed: bool
     ) -> None:
-        def change(file: WorkloadsFile) -> WorkloadsFile:
-            if section == "workloads" and name in file.models:
+        def change(now: Checked) -> WorkloadsFile:
+            if section == "workloads" and name in now.models:
                 raise CannotServe([f"{name} is the alias of a model; give the workload another"])
-            saved = _with(file, section, getattr(file, section) | {name: entry})
-            return _with_recorded_drafts(saved, {section: [name]})
+            saved = _with(now.file, section, getattr(now.file, section) | {name: entry})
+            return _with_recorded_drafts(now, saved, {section: [name]})
 
         def review(before: Checked, after: Checked) -> None:
             own = after.reasons(section, name)
@@ -107,19 +120,21 @@ class Entries:
             if (unavailable or others) and not confirmed:
                 raise NeedsConfirming(unavailable, others, {})
 
+        self._check_source(section)
         await self._edit(version, change, review, f"saved {section}.{name}")
 
     async def delete(self, section: Section, name: str, version: str, confirmed: bool) -> None:
-        def change(file: WorkloadsFile) -> WorkloadsFile:
-            entries = dict(getattr(file, section))
+        def change(now: Checked) -> WorkloadsFile:
+            entries = dict(getattr(now.file, section))
             if entries.pop(name, None) is None:
                 raise NoSuchEntry
-            return _with(file, section, entries)
+            return _with(now.file, section, entries)
 
         def review(before: Checked, after: Checked) -> None:
             if (unavailable := _newly_unavailable(before, after)) and not confirmed:
                 raise NeedsConfirming(unavailable, [], {})
 
+        self._check_source(section)
         await self._edit(version, change, review, f"deleted {section}.{name}")
 
     async def replace(self, file: WorkloadsFile, version: str, confirmed: bool) -> None:
@@ -134,25 +149,73 @@ class Entries:
             if replaces and not confirmed:
                 raise NeedsConfirming({}, [], replaces)
 
-        def change(_: WorkloadsFile) -> WorkloadsFile:
-            return _with_recorded_drafts(file, {part: getattr(file, part) for part in SECTIONS})
+        def change(now: Checked) -> WorkloadsFile:
+            saved = {part: getattr(file, part) for part in SECTIONS}
+            return _with_recorded_drafts(now, file, saved)
 
         await self._edit(version, change, review, "imported all entries")
 
     async def refresh(self) -> None:
         """Look at the model files again: they may have come, changed or gone."""
         async with self._one_at_a_time:
-            try:
-                after = await asyncio.to_thread(self._resolve, self.checked.file)
-            except ResidentsDoNotFit as problem:
-                self.trouble = [str(refusal) for refusal in problem.refusals]
-                return
-            self._change_to(after)
+            await self._look_again()
+
+    async def use_inventory(self, inventory: Inventory) -> None:
+        """The catalog's latest. It changes no entry."""
+
+        async def change() -> None:
+            async with self._one_at_a_time:
+                self._offered = inventory
+                now = self.checked
+                same = now.inventory is not None and now.inventory.models == inventory.models
+                if same and not now.kept - set(self._with_a_load()) and not self.trouble:
+                    now.inventory = inventory  # only its time is new
+                    return
+                await self._look_again()
+
+        await _to_the_end(change(), self._running)
+
+    async def _look_again(self) -> None:
+        with_a_load = self._with_a_load()
+        try:
+            after = await asyncio.to_thread(
+                self._resolve, self.checked.file, self._offered, with_a_load
+            )
+        except ResidentsDoNotFit as problem:
+            why = [str(refusal) for refusal in problem.refusals]
+            if self._offered is not self.checked.inventory:
+                why = [f"the catalog's latest models are not used: {one}" for one in why]
+            if why != self.trouble:
+                log.warning("%s", "; ".join(why))
+            self.trouble = why
+            return
+        self._change_to(after)
+        await self._write_cache()
+
+    async def _write_cache(self) -> None:
+        """Only what is in use goes to disk, so that Berth can start with it."""
+        now, config = self.checked.inventory, self.checked.config.catalog
+        if now is None or config is None or not self.checked.from_catalog:
+            return
+        if self._cached is not None and self._cached.models == now.models:
+            return
+        try:
+            await asyncio.to_thread(write_cache, config.inventory_cache, now)
+        except OSError as error:
+            problem = f"the catalog's models cannot be kept on disk: {error.strerror}"
+            log.error("%s", problem)
+            self.trouble = [problem]
+            return
+        self._cached = now
+
+    def _check_source(self, section: Section) -> None:
+        if section == "models" and self.checked.from_catalog:
+            raise FromCatalog
 
     async def _edit(
         self,
         version: str,
-        change: Callable[[WorkloadsFile], WorkloadsFile],
+        change: Callable[[Checked], WorkloadsFile],
         review: Callable[[Checked, Checked], None],
         what: str,
     ) -> None:
@@ -160,31 +223,55 @@ class Entries:
             async with self._one_at_a_time:
                 if version != self.version:
                     raise Stale
-                file = change(self.checked.file)
-                before, after = await asyncio.to_thread(self._compare, file)
+                with_a_load = self._with_a_load()
+                before, after = await asyncio.to_thread(self._compare, change, with_a_load)
                 review(before, after)
-                await asyncio.to_thread(write_workloads_file, self._path, file)
+                await asyncio.to_thread(write_workloads_file, self._path, after.file)
                 self._change_to(after)
+                await self._write_cache()
                 log.info("%s", what)
 
         # A client that leaves must not stop an edit between the file and what is served.
         await _to_the_end(edit(), self._running)
 
-    def _compare(self, file: WorkloadsFile) -> tuple[Checked, Checked]:
+    def _compare(
+        self, change: Callable[[Checked], WorkloadsFile], with_a_load: Collection[str]
+    ) -> tuple[Checked, Checked]:
         """What is served now, looked at again so that the edit is not blamed for a file that has
         gone meanwhile, and what would be."""
-        try:
-            before = self._resolve(self.checked.file)
-        except ResidentsDoNotFit:
-            before = self.checked
-        try:
-            return before, self._resolve(file)
-        except ResidentsDoNotFit as problem:
-            raise CannotServe([refusal.reason for refusal in problem.refusals]) from None
-
-    def _resolve(self, file: WorkloadsFile) -> Checked:
         now = self.checked
-        return resolve_file(now.config, now.config_name, file, now.measured)
+        # An edit may be what makes the latest inventory usable. Any other goes on with the last.
+        inventories = [self._offered]
+        if self._offered is not now.inventory:
+            inventories.append(now.inventory)
+        refused: ResidentsDoNotFit | None = None
+        for inventory in inventories:
+            file = change(replace(now, inventory=inventory))
+            try:
+                after = self._resolve(file, inventory, with_a_load)
+            except ResidentsDoNotFit as problem:
+                refused = problem
+                continue
+            try:
+                return self._resolve(now.file, inventory, with_a_load), after
+            except ResidentsDoNotFit:
+                return now, after
+        assert refused is not None
+        raise CannotServe([refusal.reason for refusal in refused.refusals])
+
+    def _resolve(
+        self, file: WorkloadsFile, inventory: Inventory | None, with_a_load: Collection[str]
+    ) -> Checked:
+        now = self.checked
+        keep = {
+            name: served
+            for name in with_a_load
+            if now.from_catalog
+            and (served := now.names.get(name)) is not None
+            and file.workloads.get(name) == now.file.workloads.get(name)
+            and file.model_defaults.get(served.alias) == now.file.model_defaults.get(served.alias)
+        }
+        return resolve_file(now.config, now.config_name, file, now.measured, inventory, keep)
 
     def _change_to(self, checked: Checked) -> None:
         now = self.checked
@@ -192,7 +279,8 @@ class Entries:
             self._use(checked.names, checked.rejected)
         self.checked = checked
         self.version = version_of(checked.file)
-        self.trouble = []
+        if checked.inventory is self._offered:
+            self.trouble = []
 
 
 def _with(file: WorkloadsFile, section: Section, entries: Mapping[str, Entry]) -> WorkloadsFile:
@@ -200,17 +288,19 @@ def _with(file: WorkloadsFile, section: Section, entries: Mapping[str, Entry]) -
 
 
 def _with_recorded_drafts(
-    file: WorkloadsFile, saved: Mapping[Section, Iterable[str]]
+    now: Checked, file: WorkloadsFile, saved: Mapping[Section, Iterable[str]]
 ) -> WorkloadsFile:
     """The file with the choice of a draft written into the entries that are being saved."""
+    after = replace(now, file=file)
     defaults = {
-        alias: with_recorded_draft(file, alias, file.model_defaults[alias])
+        alias: with_recorded_draft(after, alias, file.model_defaults[alias])
         for alias in saved.get("model_defaults", ())
     }
     # A workload may take the name from its model's default, so those come first.
     file = _with(file, "model_defaults", file.model_defaults | defaults)
+    after = replace(now, file=file)
     workloads = {
-        name: with_recorded_draft(file, file.workloads[name].alias, file.workloads[name])
+        name: with_recorded_draft(after, file.workloads[name].alias, file.workloads[name])
         for name in saved.get("workloads", ())
     }
     return _with(file, "workloads", file.workloads | workloads)

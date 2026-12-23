@@ -14,12 +14,14 @@ from typing import Any
 
 import pytest
 from conftest import Files
+from fake_catalog import FakeCatalog
 from serving import run_async
 from test_launcher import Host, free_ports
 
 from berth import serve as serve_module
 from berth.cli import main
 from berth.forward import new_engine_session
+from berth.problems import ConfigError
 from berth.serve import Stop, run
 
 CHAT = "/v1/chat/completions"
@@ -69,7 +71,7 @@ class Berth:
         """Inside this process."""
         listening = asyncio.Event()
         checked = self.files.check()
-        assert not checked.problems
+        assert not checked.problems or checked.from_catalog
         task = asyncio.create_task(run(checked, "berth.yml", self.stop, listening.set))
         async with new_engine_session() as self.session:
             waiting = asyncio.create_task(listening.wait())
@@ -258,3 +260,43 @@ def test_a_key_file_without_a_key(berth: Berth, capsys: pytest.CaptureFixture[st
     (berth.files.root / "admin.key").write_text("")
     assert main(["serve", "--config", str(berth.files.write())]) == 1
     assert "keys.admin_file: the file holds no key" in capsys.readouterr().err
+
+
+@run_async
+async def test_a_first_start_with_the_catalog_and_one_without_it(
+    files: Files, berth: Berth
+) -> None:
+    """The whole program with the hooks: nothing on disk, then a restart from what was kept."""
+    catalog = FakeCatalog(files.models)
+    catalog.put("coder", "coder.gguf", on_tier=False, copied=1)
+    catalog.retry_after_s = 0
+    async with catalog.running():
+        files.use_catalog(catalog)
+        async with berth.running():
+            async with asyncio.timeout(10):
+                while not (await berth.call("GET", "/v1/models"))[1]["data"][0]["berth"]["ready"]:
+                    await asyncio.sleep(0.02)
+                asked = asyncio.create_task(berth.chat())
+                while not catalog.prepared():
+                    await asyncio.sleep(0.02)
+            catalog.artifacts["coder"].on_tier = True
+            assert (await asked)[0] == 200
+            [load] = await berth.loads()
+            assert load["revisions"] == {"model": "coder@" + "a" * 40}
+            async with asyncio.timeout(5):  # the list with its path, asked for after the prepare
+                while b"coder.gguf" not in files.cache.read_bytes():
+                    await asyncio.sleep(0.02)
+    berth.stop = Stop()
+    async with berth.running():
+        assert (await berth.chat())[0] == 200
+        assert (await berth.loads())[0]["revisions"] == {"model": "coder@" + "a" * 40}
+
+
+@run_async
+async def test_a_token_that_cannot_be_used_stops_the_start(files: Files, berth: Berth) -> None:
+    files.use_catalog(FakeCatalog(files.models))
+    (files.root / "hook.token").write_text("two words")
+    async with berth.running() as task:
+        pass
+    with pytest.raises(ConfigError, match="catalog.token_file: it must hold one key"):
+        task.result()

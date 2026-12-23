@@ -1,5 +1,6 @@
-"""Carries out what `berth.loads` decides: starts and stops engine instances, wakes the requests
-that wait, and asks an engine about dropped requests. It decides nothing itself.
+"""Carries out what `berth.loads` decides: has the catalog make files ready, starts and stops engine
+instances, wakes the requests that wait, and asks an engine about dropped requests. It decides
+nothing itself.
 
 A client that leaves cancels its handler, so loads and unloads run in tasks of their own here.
 """
@@ -12,14 +13,24 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Self
 
+from berth.catalog import RETRY_S, Copying, FileSource, NoAnswer, Ready, Refused
 from berth.host_config import HostConfig
-from berth.instance import EngineError, EngineInstance, EngineStatus, Launcher
+from berth.instance import (
+    EngineError,
+    EngineInstance,
+    EngineStatus,
+    Launcher,
+    NeedsEmptyEngine,
+)
 from berth.loads import (
     Action,
+    Drop,
     Forward,
     Load,
     Loads,
     Phase,
+    Preparation,
+    Prepare,
     Refuse,
     Request,
     RequestRefused,
@@ -27,13 +38,17 @@ from berth.loads import (
     State,
     Stop,
 )
-from berth.resolve import Resolved
+from berth.resolve import Resolved, with_files
 
 log = logging.getLogger(__name__)
 
 ASK_EVERY_S = 1.0
 """How often an engine is asked whether it has finished a dropped request."""
 STOP_RETRY_S = 5.0
+LONGEST_RETRY_S = 60.0
+"""The catalog says when to ask again about a copy. At least this often, Berth asks."""
+
+_NOT_LISTED = "the catalog has made files ready that its list of models does not have yet"
 
 
 class ShuttingDown(RequestRefused):
@@ -65,12 +80,16 @@ class LoadRunner:
         names: Mapping[str, Resolved],
         rejected: Mapping[str, Sequence[str]],
         launcher: Launcher,
+        catalog: FileSource | None = None,
     ) -> None:
+        """`catalog` is needed with the catalog source, and not used with the local one."""
         self._loads = Loads(config)
         self._first_names = names, rejected
         self._launcher = launcher
+        self._catalog = catalog
         self._instances: dict[str, EngineInstance] = {}
         self._waiters: dict[Request, asyncio.Future[Place]] = {}
+        self._preparing: dict[str, asyncio.Task[None]] = {}
         self._running: dict[str, asyncio.Task[None]] = {}
         """By load: starts the instance, then watches it."""
         self._asking: dict[str, asyncio.Task[None]] = {}
@@ -91,7 +110,7 @@ class LoadRunner:
         self._closed = True
         if self._timer is not None:
             self._timer.cancel()
-        tasks = [*self._running.values(), *self._asking.values()]
+        tasks = [*self._preparing.values(), *self._running.values(), *self._asking.values()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -160,6 +179,9 @@ class LoadRunner:
     def state(self) -> State:
         return self._loads.state()
 
+    def names_with_a_load(self) -> set[str]:
+        return {name for load in self._loads.state().loads for name in load.names}
+
     def _engine_changed(
         self, engine: str, status: EngineStatus, gone: Sequence[EngineInstance]
     ) -> None:
@@ -206,6 +228,11 @@ class LoadRunner:
 
     def _carry_out(self, action: Action) -> None:
         match action:
+            case Prepare(load):
+                self._spawn(self._preparing, load.id, self._prepare(load))
+            case Drop(load):
+                if (task := self._preparing.get(load.id)) is not None:
+                    task.cancel()
             case Start(load):
                 self._spawn(self._running, load.id, self._run(load))
             case Stop(load):
@@ -238,6 +265,58 @@ class LoadRunner:
 
         task.add_done_callback(done)
 
+    async def _prepare(self, load: Load) -> None:
+        """Ask the catalog until the files are ready or it refuses. Cancelled when nobody needs
+        them any more; the catalog goes on by itself."""
+        assert self._catalog is not None
+        copying = False
+        while True:
+            retry_s = RETRY_S
+            given = None
+            try:
+                answer = await self._catalog.prepare(load.given, load.id)
+                if isinstance(answer, Copying):
+                    copying = True
+                    retry_s = min(max(answer.retry_after_s, 1), LONGEST_RETRY_S)
+                    now = Preparation(answer.done_bytes, answer.total_bytes, retry_after_s=retry_s)
+                else:
+                    given = await self._with_files(load, answer)
+                    now = Preparation(problem=_NOT_LISTED)
+            except Refused as refusal:
+                self._loads.refused(load, str(refusal))
+                return self._step()
+            except NoAnswer as problem:
+                # The inventory says where the files are, unless the catalog has just said that
+                # they are not ready.
+                if load.given.has_files and not copying:
+                    given = load.given
+                now = Preparation(problem=str(problem))
+            except Exception as error:
+                log.error("asking the catalog for files failed: %s", type(error).__name__)
+                now = Preparation(problem="Berth failed to ask the catalog")
+            if given is not None:
+                self._loads.prepared(load, given)
+                return self._step()
+            self._loads.preparing(load, now)
+            await asyncio.sleep(retry_s)
+
+    async def _with_files(self, load: Load, ready: Ready) -> Resolved | None:
+        """The load with these files, or None when the inventory does not have their revisions.
+
+        Only the inventory has the sizes. So when an alias has moved since the last one, Berth
+        asks for it again before it makes room.
+        """
+        assert self._catalog is not None
+        if ready.revisions != load.given.revisions:
+            await self._catalog.refresh()
+        if ready.revisions != load.given.revisions:
+            return None
+        try:
+            return with_files(load.given, ready.files)
+        except ValueError as problem:
+            log.warning("the catalog's files for %s cannot be used: %s", load.given.alias, problem)
+            raise NoAnswer(f"the catalog's answer cannot be used: {problem}") from None
+
     async def _run(self, load: Load) -> None:
         """Start the instance, then wait for it to end."""
         instance = None
@@ -254,7 +333,10 @@ class LoadRunner:
                 if instance is not None:
                     await self._stop_instance(instance)
             self._instances.pop(load.id, None)
-            self._loads.failed(load, reason)
+            if isinstance(error, NeedsEmptyEngine):
+                self._loads.needs_empty_engine(load, reason)
+            else:
+                self._loads.failed(load, reason)
             self._step()
             return
         self._loads.ready(load, self._now())

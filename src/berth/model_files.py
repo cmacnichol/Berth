@@ -161,6 +161,18 @@ class ModelFolders:
         return sizes
 
 
+def can_be(path: Path, model_format: ModelFormat) -> bool:
+    """Whether a path has the right form for a model or draft of this format. Looks at the text
+    only."""
+    if model_format == "mlx":
+        return path.suffix.lower() not in (".gguf", ".safetensors")
+    try:
+        _gguf_files(path)
+    except FileProblem:
+        return False
+    return True
+
+
 def _gguf_files(path: Path) -> list[Path]:
     if path.suffix.lower() != ".gguf":
         raise FileProblem(f"{path.name} is not a .gguf file")

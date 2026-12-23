@@ -5,6 +5,7 @@ import { h, list } from "./dom.js";
 import { clock, count, size, sized } from "./words.js";
 
 const PHASES = {
+  preparing: "Waiting for its files",
   waiting: "Waiting for room in memory",
   loading: "Loading",
   loaded: "Loaded",
@@ -14,8 +15,10 @@ const PHASES = {
 const title = (load) =>
   load.names.length ? load.names.join(", ") : `${load.alias} (no name uses this load now)`;
 
-export function statePage({ state, entries }, act) {
-  const unavailable = ["workloads", "models"].flatMap((kind) =>
+export function statePage({ host, state, entries }, act) {
+  // The catalog lists every model it has. Those that no workload uses are on the Models page only.
+  const kinds = host.model_source === "catalog" ? ["workloads"] : ["workloads", "models"];
+  const unavailable = kinds.flatMap((kind) =>
     Object.entries(entries[kind])
       .filter(([, entry]) => entry.reasons.length)
       .map(([name, entry]) => ({ kind, name, ...entry })),
@@ -25,6 +28,7 @@ export function statePage({ state, entries }, act) {
     h("h1", { tabindex: "-1" }, "State"),
     entries.problems.length > 0 &&
       h("section", { class: "notice bad" }, h("h2", null, "This host"), list(entries.problems)),
+    state.catalog && !state.catalog.answers && catalogNotice(state.catalog),
     state.engines.map(engineNotice),
     state.memory.map((room) => quay(room, state)),
     h("h2", null, "Loads"),
@@ -33,7 +37,9 @@ export function statePage({ state, entries }, act) {
       : h(
           "p",
           { class: "empty" },
-          nothing
+          nothing && host.model_source === "catalog"
+            ? "The catalog lists no models."
+            : nothing
             ? ["Berth has no models yet. ", h("a", { href: "#/models/new" }, "Register a model")]
             : "Nothing is loaded. A model loads when a request asks for it.",
         ),
@@ -73,6 +79,22 @@ export function statePage({ state, entries }, act) {
   ];
 }
 
+function catalogNotice(catalog) {
+  return h(
+    "section",
+    { class: "notice attention" },
+    h("h2", null, "Catalog"),
+    h("p", { class: "reason" }, catalog.problem),
+    h(
+      "p",
+      { class: "hint" },
+      catalog.inventory_at
+        ? "Loaded models go on answering. Others load if their files were on the serving tier in the last list of models."
+        : "Berth has no list of its models yet, so nothing can be loaded.",
+    ),
+  );
+}
+
 // Only for an engine whose process is not Berth's, and only when something is wrong with it.
 function engineNotice(engine) {
   if (!engine.waits_for && !engine.problems.length) return null;
@@ -98,7 +120,7 @@ function quay(room, state) {
   const pools = state.memory.filter((one) => one.engine !== null).map((one) => one.engine);
   const here = state.loads.filter(
     (load) =>
-      load.phase !== "waiting" &&
+      !["preparing", "waiting"].includes(load.phase) &&
       (room.engine === null ? !pools.includes(load.engine) : load.engine === room.engine),
   );
   const free = Math.max(0, room.capacity_bytes - room.used_bytes);
@@ -163,6 +185,7 @@ function loadRow(load, act) {
       fact("Queued", String(load.queued)),
       fact("Last request", load.last_request_at ? clock(load.last_request_at) : "None yet"),
     ),
+    load.preparing && h("p", { class: "attention" }, prepares(load.preparing)),
     load.draining && h("p", { class: "attention" }, waitsFor(load)),
     load.outdated &&
       h(
@@ -182,6 +205,12 @@ function loadRow(load, act) {
 }
 
 const fact = (name, value) => h("div", null, h("dt", null, name), h("dd", null, value));
+
+function prepares({ done_bytes: done, total_bytes: total, problem }) {
+  if (problem) return `Its files are not ready: ${problem}.`;
+  if (total === null) return "Berth has asked the catalog for its files.";
+  return `The catalog copies its files: ${size(done)} of ${size(total)}.`;
+}
 
 function waitsFor(load) {
   const what = {

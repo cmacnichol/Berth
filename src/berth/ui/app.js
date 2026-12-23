@@ -13,6 +13,7 @@ const at = (id) => document.getElementById(id);
 const store = { host: null, state: null, entries: null };
 let shown = ""; // what the page was last drawn from
 let entriesAt = 0;
+let entriesFrom; // the time of the catalog's list they were read with
 let timer;
 let running = 0;
 
@@ -111,10 +112,13 @@ async function refresh() {
     store.host ??= await call("GET", "host");
     const state = await call("GET", "state");
     let entries = store.entries;
-    if (state.version !== entries?.version || Date.now() - entriesAt > FILES_EVERY_MS) {
+    const listed = state.catalog?.inventory_at; // the catalog's models are among the entries
+    const old = Date.now() - entriesAt > FILES_EVERY_MS || listed !== entriesFrom;
+    if (state.version !== entries?.version || old) {
       const asked = Date.now();
       entries = await call("GET", "entries");
       entriesAt = asked;
+      entriesFrom = listed;
     }
     if (mine !== running) return; // a later one is under way
     store.state = state;

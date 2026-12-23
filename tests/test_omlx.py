@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from aiohttp import ClientSession, web
 from conftest import Files, reasons
+from fake_catalog import FakeCatalog
 from fake_omlx import ROLE, FakeOmlx
 from serving import run_async
 from test_front_door import CHAT, OPERATOR, USER, Answer, Door
@@ -27,7 +28,7 @@ from berth.front_door import FrontDoor
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
 from berth.problems import ConfigError
-from berth.serve import Stop, run
+from berth.serve import Stop, catalog_of, run
 
 EMBED = "/v1/embeddings"
 
@@ -74,13 +75,17 @@ async def berth_with(files: Files, omlx: FakeOmlx) -> AsyncIterator[Door]:
     files.host["engines"]["omlx"]["endpoint"] = omlx.url
     checked = files.check()
     assert not checked.problems
+    keys = KeyRing(checked.config.keys, "berth.yml")
     async with (
         new_engine_session() as session,
+        catalog_of(checked.config, session, keys, "berth.yml") as catalog,
         Engines(checked.config, session, "berth.yml") as engines,
-        LoadRunner(checked.config, checked.names, checked.rejected, engines) as loads,
+        LoadRunner(checked.config, checked.names, checked.rejected, engines, catalog) as loads,
     ):
-        keys = KeyRing(checked.config.keys, "berth.yml")
-        app = FrontDoor(Entries(checked, loads.set_names), loads, keys, session).app()
+        entries = Entries(checked, loads.set_names, loads.names_with_a_load)
+        if catalog is not None:
+            catalog.watch(entries.use_inventory)
+        app = FrontDoor(entries, loads, keys, session, catalog).app()
         runner = new_runner(app, shutdown_timeout=1)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", 0).start()
@@ -1056,3 +1061,144 @@ def no_self_load(omlx: FakeOmlx) -> Iterator[None]:
     """oMLX loads a model by itself when a request names one it does not have in memory."""
     yield
     assert not [line for line in omlx.log if line.startswith(("self-load", "abort"))]
+
+
+# --- With the catalog source ---
+
+
+@pytest.fixture
+def prepared(files: Files, omlx: FakeOmlx) -> FakeCatalog:
+    """The catalog has `small` on the serving tier, with an MLX draft, and `other` not yet."""
+    fake = FakeCatalog(files.models)
+    more = {"format": "mlx", "bytes": 1_000, "engines": ["omlx"]}
+    fake.put("small", "small-mlx", drafts=["small-draft"], **more)
+    fake.put("small-draft", "small-draft", listed=False, **more)
+    fake.put("other", "other-mlx", on_tier=False, **more)
+    files.use_catalog(fake)
+    files.cache_inventory(fake)
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 5
+    files.host["engines"]["omlx"]["settings"].append("drafting")
+    files.store["workloads"] = {
+        "chat": {"alias": "small"},
+        "fast": {"alias": "small", "profile": {"drafting": True}},
+    }
+    files.add_file("small-draft/config.json", 1_000)
+    omlx.put(files.path("small-draft"), dflash_draft=True)
+    return fake
+
+
+@asynccontextmanager
+async def all_three(files: Files, omlx: FakeOmlx, catalog: FakeCatalog) -> AsyncIterator[Door]:
+    async with catalog.running(), omlx.running():
+        files.host["catalog"]["url"] = catalog.url
+        async with berth_with(files, omlx) as berth:
+            yield berth
+
+
+@run_async
+async def test_a_draft_of_the_catalog_is_used_and_turned_off_again(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    async with all_three(files, omlx, prepared) as berth:
+        assert (await berth.chat("fast")).status == 200
+        assert omlx.known["small-mlx"].drafts_with == "small-draft"
+        [load] = (await berth.state())["loads"]
+        assert set(load["revisions"]) == {"model", "draft"}
+        assert (await berth.chat("chat")).status == 200
+        assert omlx.known["small-mlx"].drafts_with is None
+        assert prepared.prepared() == ["prepare small small-draft", "prepare small None"]
+
+
+@run_async
+async def test_a_model_that_prepare_has_just_put_there(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    """oMLX finds it with a rescan, which it is asked for only while it has nothing in memory."""
+    prepared.artifacts["other"].on_tier = True
+    del omlx.known["other-mlx"]
+    async with all_three(files, omlx, prepared) as berth:
+        assert (await berth.chat("other")).status == 200
+        assert omlx.log == ["rescan", "load other-mlx"]
+
+
+@run_async
+async def test_a_new_model_has_the_others_unloaded_so_that_omlx_can_look(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    prepared.artifacts["other"].on_tier = True
+    del omlx.known["other-mlx"]
+    omlx.hold = True
+    files.host["drain_after_s"] = 0.2
+    async with all_three(files, omlx, prepared) as berth:
+        running = asyncio.create_task(berth.chat("chat"))
+        await until(lambda: omlx.known["small-mlx"].active == 1)
+        new = asyncio.create_task(berth.chat("other"))
+        await asyncio.sleep(0.5)
+        assert not running.done() and "rescan" not in omlx.log
+        omlx.hold = False
+        omlx.go_on.set()
+        assert (await running).status == 200  # it was not cut off
+        assert (await new).status == 200
+        assert omlx.log == ["load small-mlx", "unload small-mlx", "rescan", "load other-mlx"]
+        assert omlx.aborted == 0
+        assert (await berth.chat("chat")).status == 200
+        assert omlx.in_memory() == ["small-mlx", "other-mlx"]
+
+
+@run_async
+async def test_a_model_omlx_does_not_find_has_the_others_unloaded_only_once(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    """Such as one in a folder oMLX does not look in. Asking for it again must not empty oMLX."""
+    prepared.artifacts["other"].on_tier = True
+    del omlx.known["other-mlx"], omlx.on_disk["other-mlx"]
+    async with all_three(files, omlx, prepared) as berth:
+        assert (await berth.chat("chat")).status == 200
+        answer = await berth.chat("other")
+        assert answer.error == (502, "load_failed")
+        assert "does not find it in its model folders" in answer.message
+        assert omlx.log == ["load small-mlx", "unload small-mlx", "rescan"]
+
+        assert (await berth.chat("chat")).status == 200
+        for _ in range(3):
+            answer = await berth.chat("other")
+            assert "does not find it in its model folders" in answer.message
+        assert omlx.in_memory() == ["small-mlx"]
+        assert omlx.log.count("rescan") == 1
+
+        # Once the catalog has another revision, it is worth another look.
+        prepared.artifacts["other"].commit = "b" * 40
+        omlx.put(files.path("other-mlx"), found=False)
+        assert (await berth.chat("other")).status == 200
+
+
+@run_async
+async def test_a_new_model_beside_a_resident_one(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    prepared.artifacts["other"].on_tier = True
+    del omlx.known["other-mlx"]
+    files.store["workloads"] = {"chat": {"alias": "small", "profile": {"resident": True}}}
+    async with all_three(files, omlx, prepared) as berth:
+        await berth.until_loads_are("loaded")
+        answer = await berth.chat("other")
+        assert answer.error == (502, "load_failed")
+        assert "a resident model stays there" in answer.message
+        assert omlx.log == ["load small-mlx"]
+
+
+@run_async
+async def test_a_new_revision_in_the_same_folder_is_loaded_afresh(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    async with all_three(files, omlx, prepared) as berth:
+        assert (await berth.chat("chat")).status == 200
+        prepared.artifacts["small"].commit = "b" * 40
+        assert (await berth.chat("chat")).status == 200
+        [load] = (await berth.state())["loads"]
+        assert load["revisions"] == {"model": "small@" + "a" * 40}
+        await berth.call("POST", f"/api/v1/loads/{load['id']}/reload", headers=OPERATOR)
+        await berth.until_loads_are("loaded")
+        [load] = (await berth.state())["loads"]
+        assert load["revisions"] == {"model": "small@" + "b" * 40}
+        assert omlx.log == ["load small-mlx", "unload small-mlx", "load small-mlx"]

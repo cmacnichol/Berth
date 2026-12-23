@@ -6,14 +6,14 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Berth serves GGUF models with `llama-server`, and MLX models with oMLX.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows only; macOS, which it is made for, comes later. oMLX has only been tested with a stand-in. There is no catalog yet. The repository also holds the design, a draft contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
+**Berth serves GGUF models with `llama-server`, and MLX models with oMLX.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows only; macOS, which it is made for, comes later. oMLX has only been tested with a stand-in. Berth can take its models from a catalog, but the catalog cannot see yet which files Berth uses, so that is not for real use. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|
 | 1 | Front door with `llama-server` only, models and workloads from a hand-written file | Built, not yet run on macOS |
 | 2 | Management API and a small web UI to register models and edit workloads | Built, not yet run on macOS |
 | 3 | oMLX: load and unload through its API, inside the shared memory budget | Built, not yet run with a real oMLX |
-| 4 | An optional catalog (ModelHarbor) as the source of models | Not started |
+| 4 | An optional catalog (ModelHarbor) as the source of models | In part: Berth asks the catalog; the catalog cannot ask Berth yet |
 | 5 | Sync workload names to the LLM gateway | Not started |
 | 6 | One UI for the Berths of several inference hosts | Not started |
 
@@ -54,9 +54,9 @@ A request for a loaded model calls no hook, so a loaded model keeps answering wh
 
 **Alone**: you put model files on disk, register them in Berth and create workloads, in its web UI or through the management API.
 
-**With a catalog**: the catalog supplies the models, and Berth still owns the workloads. Berth asks it two things over a small HTTP contract: which models exist (**inventory**), and to make one model's files ready (**prepare**). The catalog reads Berth's **state** and may ask it to **release** a model. The draft is in [docs/hook-contract.md](docs/hook-contract.md); its field names may change until step 4 is built.
+**With a catalog**: the catalog supplies the models, and Berth still owns the workloads. Berth asks it two things over a small HTTP contract: which models exist (**inventory**), and to make one model's files ready (**prepare**). The catalog reads Berth's **state** and may ask it to **release** a model. The contract is in [docs/hook-contract.md](docs/hook-contract.md). State and release are not built yet, and their field names may change.
 
-[ModelHarbor](https://github.com/cmacnichol/ModelHarbor) is the catalog Berth is built against. Its side has to follow the current contract before the two can be connected.
+[ModelHarbor](https://github.com/cmacnichol/ModelHarbor) is the catalog Berth is built against. Its inventory and prepare work with Berth; its reading of state still has to follow the current contract.
 
 ## Configuration
 
@@ -111,7 +111,7 @@ Conventions and guardrails for contributors and coding agents are in [AGENTS.md]
 | [docs/smoke-test.md](docs/smoke-test.md) | Checking a real model by hand |
 | [docs/omlx-check.md](docs/omlx-check.md) | Checking a real oMLX by hand |
 | [docs/design.md](docs/design.md) | Every decision and why |
-| [docs/hook-contract.md](docs/hook-contract.md) | The draft contract with the catalog |
+| [docs/hook-contract.md](docs/hook-contract.md) | The contract with the catalog |
 | [docs/research/](docs/research/) | Research behind the design: llama-swap, the LLM gateway, existing projects, ModelHarbor's earlier design. Read from documentation and source, not from runs |
 | [CONTEXT.md](CONTEXT.md) | Glossary |
 

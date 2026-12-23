@@ -16,7 +16,8 @@ from typing import Literal
 from berth.host_config import HostConfig
 from berth.instance import EngineStatus
 from berth.memory import SharedLoad, loads_that_never_fit, residents_that_do_not_fit
-from berth.resolve import Resolved, memory_rooms
+from berth.resolve import Resolved, memory_rooms, with_paths_of
+from berth.units import show_gb
 
 SETTLE_S = 1.0
 """How long after its place was given a request is sure to have reached the engine."""
@@ -33,11 +34,17 @@ class UnknownName(RequestRefused):
 
 
 class Rejected(RequestRefused):
-    """The name exists and cannot be served, or its load can never fit. Trying again is no use."""
+    """The name exists and cannot be served, its load can never fit, or the catalog refuses to make
+    its files ready. Trying again is no use until somebody changes something."""
 
 
 class HoldExpired(RequestRefused):
     """The hold limit passed. What the request waited for goes on, so a later one may succeed."""
+
+    def __init__(self, reason: str, retry_after_s: float | None = None) -> None:
+        super().__init__(reason)
+        self.retry_after_s = retry_after_s
+        """When it is worth asking again, as far as the catalog has said."""
 
 
 class LoadFailed(RequestRefused):
@@ -52,6 +59,9 @@ class NotPossible(Exception):
 
 
 class Phase(StrEnum):
+    PREPARING = "preparing"
+    """Only with the catalog source: until the catalog says where the files are. Nothing is evicted
+    or drained for it yet, and it takes no memory."""
     WAITING = "waiting"
     """For room in memory. Nothing is reserved or started."""
     LOADING = "loading"
@@ -60,7 +70,25 @@ class Phase(StrEnum):
     """Its memory and files stay in use until the engine instance is gone."""
 
 
+NOT_IN_MEMORY = (Phase.PREPARING, Phase.WAITING)
+
 ByHand = Literal["unload", "reload"]
+
+_RESIDENT_STAYS = (
+    "the engine can look for this new model only while it has none in memory, and a resident model "
+    "stays there"
+)
+
+
+@dataclass(frozen=True)
+class Preparation:
+    """What the catalog last said about files it makes ready."""
+
+    done_bytes: int | None = None
+    total_bytes: int | None = None
+    problem: str | None = None
+    """Why there is no answer yet."""
+    retry_after_s: float | None = None
 
 
 @dataclass(eq=False)
@@ -84,6 +112,7 @@ class Load:
     """The files and settings the engine is given, whatever its alias points to later."""
     size: int
     phase: Phase = Phase.WAITING
+    preparation: Preparation = Preparation()
     in_flight: list[Request] = field(default_factory=list)
     first: set[Request] = field(default_factory=set)
     """Requests that were queued when it became ready and still are. It is not drained for room
@@ -93,6 +122,10 @@ class Load:
     answer and what was forwarded since. An answer that ends does not lower it, because the engine
     may have been done with that one before."""
     last_used: float = 0
+    needs_empty: bool = False
+    """It can start only while its multi-model engine has nothing else in memory."""
+    wanted_since: float | None = None
+    """Its group's when it was started, for when it has to wait again."""
     by_hand: ByHand | None = None
     """The user drains it."""
     for_room: bool = False
@@ -131,6 +164,8 @@ class Group:
     overdue: bool = False
     """It has waited long enough to have a busy load drained."""
     failure: str | None = None
+    refused: bool = False
+    """`failure` is the catalog's reason not to make the files ready."""
     last_request_at: datetime | None = None
 
     @property
@@ -143,6 +178,20 @@ class Group:
 
 
 # --- What `decide` asks for ---
+
+
+@dataclass(frozen=True)
+class Prepare:
+    """Have the catalog make the files ready. Tell `Loads` with `prepared` or `refused`."""
+
+    load: Load
+
+
+@dataclass(frozen=True)
+class Drop:
+    """Nobody needs this load's files any more."""
+
+    load: Load
 
 
 @dataclass(frozen=True)
@@ -169,7 +218,7 @@ class Refuse:
     error: RequestRefused
 
 
-Action = Start | Stop | Forward | Refuse
+Action = Prepare | Drop | Start | Stop | Forward | Refuse
 
 
 # --- What state reports ---
@@ -182,8 +231,12 @@ class LoadState:
     alias: str
     engine: str
     draft: str | None
+    dependencies: Mapping[str, str]
+    """By role, the alias of each file the model always needs."""
     revisions: Mapping[str, str]
+    """By role, of the files the engine was given. They stay when the alias moves."""
     phase: Phase
+    preparation: Preparation | None
     size: int
     size_stated: bool
     in_flight: int
@@ -232,6 +285,7 @@ class Loads:
         self._hold_s = config.hold_s
         # A request never waits longer than the hold, so at or above it nothing is ever drained.
         self._drain_after_s = config.drain_after_s if config.drain_after_s < config.hold_s else None
+        self._first_phase = Phase.PREPARING if config.models.source == "catalog" else Phase.WAITING
         self._new_id = new_id
         self._names: dict[str, Group] = {}
         self._rejected: dict[str, list[str]] = {}
@@ -280,6 +334,7 @@ class Loads:
     ) -> None:
         group = self._groups.setdefault(key, Group(members[0], SharedLoad()))
         was_resident = group.share.resident
+        may_be_ready_now = group.refused and group.spec != members[0]
         group.spec, group.share, group.names = members[0], share, share.names
         group.parallel = max(member.profile.parallel for member in members)
         group.idle_unload_s = max(member.profile.idle_unload_s for member in members)
@@ -287,13 +342,18 @@ class Loads:
 
         load = group.load
         if load is not None:
-            if load.phase is Phase.WAITING:
+            if load.phase is Phase.WAITING and self._first_phase is Phase.PREPARING:
+                if load.given.revisions == group.spec.revisions:
+                    load.given = with_paths_of(group.spec, load.given)
+                else:  # the files have changed since the catalog made them ready
+                    self._prepare(load)
+            elif load.phase in NOT_IN_MEMORY:
                 load.given = group.spec
             # An estimate made from other files says nothing about this load.
             if share.stated or _files(load.given) == _files(group.spec):
                 load.size = share.size
-        if share.resident and not was_resident:
-            if load is None or load.phase is Phase.WAITING:
+        if share.resident and (not was_resident or may_be_ready_now):
+            if load is None or load.phase in NOT_IN_MEMORY:
                 group.wanted_since = now
         elif was_resident and not share.resident:
             group.wanted_since = None
@@ -343,10 +403,34 @@ class Loads:
         else:
             load.engine_at_most = None
 
+    def preparing(self, load: Load, preparation: Preparation) -> None:
+        load.preparation = preparation
+
+    def prepared(self, load: Load, given: Resolved) -> None:
+        """Its files are ready. `given` is the load as it was, with their paths."""
+        if self._is_preparing(load):
+            load.given = given
+            load.phase = Phase.WAITING
+            load.group.refused = False
+
+    def refused(self, load: Load, reason: str) -> None:
+        """The catalog cannot make its files ready. That stands: nothing else is loaded instead,
+        and the next request asks again."""
+        if self._is_preparing(load):
+            del self._loads[load.id]
+            load.group.load = load.group.wanted_since = None
+            load.group.refused = True
+            load.group.failure = reason
+            self._refuse_queue(load.group, Rejected(reason))
+
+    def _is_preparing(self, load: Load) -> bool:
+        return load.id in self._loads and load.phase is Phase.PREPARING
+
     def ready(self, load: Load, now: float) -> None:
         load.phase = Phase.LOADED
         load.last_used = now
         load.first = set(load.group.queue)
+        load.needs_empty = False
         load.group.failure = None
 
     def failed(self, load: Load, reason: str) -> None:
@@ -354,6 +438,16 @@ class Loads:
         del self._loads[load.id]
         load.group.load = None
         self._fail(load.group, reason)
+
+    def needs_empty_engine(self, load: Load, reason: str) -> None:
+        """The instance could not start beside the other models of its engine, and nothing of it is
+        left. The load waits until they are unloaded. When it was alone already, it has failed."""
+        if load.needs_empty:
+            return self.failed(load, reason)
+        load.phase = Phase.WAITING
+        load.needs_empty = True
+        load.group.wanted_since = load.wanted_since
+        return None
 
     def exited(self, load: Load, reason: str, now: float) -> None:
         """The instance of a loaded load ended by itself."""
@@ -486,19 +580,28 @@ class Loads:
     def _expire_holds(self, group: Group, now: float) -> None:
         for request in [request for request in group.queue if now >= request.deadline]:
             self.leave(request, now)
-            self._actions.append(Refuse(request, HoldExpired(self._waiting_for(group))))
+            retry_after_s = None
+            if group.load is not None and group.load.phase is Phase.PREPARING:
+                retry_after_s = group.load.preparation.retry_after_s
+            error = HoldExpired(self._waiting_for(group), retry_after_s)
+            self._actions.append(Refuse(request, error))
 
     def _renew(self, group: Group, now: float) -> None:
-        """Have a load waiting for room exactly while something needs one, and time the wait."""
+        """Have a load preparing or waiting for room exactly while something needs one, and time
+        the wait for room."""
         load = group.load
-        if group.never_fits is not None and (load is None or load.phase is Phase.WAITING):
+        if group.never_fits is not None and (load is None or load.phase in NOT_IN_MEMORY):
             self._refuse_queue(group, Rejected(group.never_fits))
             group.wanted_since = None
         needed = bool(group.queue) or group.wanted_since is not None
         if load is None and needed:
             load = group.load = Load(self._new_id(), group, group.spec, group.share.size)
             self._loads[load.id] = load
-        elif load is not None and load.phase is Phase.WAITING and not needed:
+            if self._first_phase is Phase.PREPARING:
+                self._prepare(load)
+        elif load is not None and load.phase in NOT_IN_MEMORY and not needed:
+            if load.phase is Phase.PREPARING:
+                self._actions.append(Drop(load))
             del self._loads[load.id]
             load = group.load = None
 
@@ -507,6 +610,13 @@ class Loads:
             group.short_since, group.overdue = None, False
         elif group.short_since is None:
             group.short_since = now
+
+    def _prepare(self, load: Load) -> None:
+        load.given = load.group.spec
+        load.phase = Phase.PREPARING
+        load.preparation = Preparation()
+        load.needs_empty = False
+        self._actions.append(Prepare(load))
 
     def _forward(self, group: Group, now: float) -> None:
         load = group.load
@@ -532,7 +642,9 @@ class Loads:
         a claim: a later one gets only what is left. Nothing is unloaded unless it is enough.
 
         A multi-model engine holds a model once. A load that needs it with other load settings has
-        to have the one in memory unloaded, whatever room there is, and starts when it is gone.
+        to have the one in memory unloaded, whatever room there is, and starts when it is gone. The
+        same goes for one that needs the engine empty and all that is in it. Its turn is not given
+        to a later load once anything is unloaded for it.
         """
         loads = self._in_memory(room)
         if room is not None and _trouble(self._status[room]) is not None:
@@ -563,6 +675,13 @@ class Loads:
         # A resident load goes first: the others were only promised what it leaves.
         for load in sorted(waiting, key=lambda load: (not load.resident, load.group.waited_from)):
             group = load.group
+            if load.needs_empty and any(
+                other.resident and other.by_hand is None and other.phase is not Phase.UNLOADING
+                for other in loads
+            ):
+                self.failed(load, _RESIDENT_STAYS)
+                group.wanted_since = None
+                continue
             if self._drain_after_s is not None and now >= group.waited_from + self._drain_after_s:
                 group.overdue = True
             same_model = [other for other in loads if self._excludes(other, load)]
@@ -607,20 +726,21 @@ class Loads:
                 free -= load.size
                 load.phase = Phase.LOADING
                 loads.append(load)  # for the next one, which may need the same model
+                load.wanted_since = group.wanted_since
                 group.wanted_since = group.short_since = None
                 group.overdue = False
                 self._actions.append(Start(load))
+            elif load.needs_empty:
+                break
         for load in others:
             load.for_room = load in drained
 
     def _excludes(self, one: Load, other: Load) -> bool:
         """Whether both cannot be in memory together, whatever room there is."""
         a, b = one.given, other.given
-        return (
-            a.engine == b.engine
-            and a.engine in self._status
-            and (a.alias == b.alias or a.real_model == b.real_model)
-        )
+        if a.engine != b.engine or a.engine not in self._status:
+            return False
+        return one.needs_empty or other.needs_empty or a.is_same_model(b)
 
     def _status_of(self, load: Load) -> EngineStatus:
         return self._status.get(load.given.engine, EngineStatus())
@@ -632,6 +752,8 @@ class Loads:
         load = group.load
         if load is None:
             return "the model is waiting for room in memory"
+        if load.phase is Phase.PREPARING:
+            return _being_prepared(load.preparation)
         status = self._status_of(load)
         if status.away is not None:
             return status.away
@@ -644,10 +766,12 @@ class Loads:
                 return "the model is still loading"
         if status.blocked is not None:
             return status.blocked
+        if load.needs_empty:
+            return "the engine can look for this new model only once its others are unloaded"
         if any(
             self._excludes(other, load)
             for other in self._loads.values()
-            if other.phase is not Phase.WAITING
+            if other.phase not in NOT_IN_MEMORY
         ):
             return "the model is in use with other load settings"
         return "the model is waiting for room in memory"
@@ -680,7 +804,7 @@ class Loads:
         return [
             load
             for load in self._loads.values()
-            if load.phase is not Phase.WAITING and self._room(load.given) == room
+            if load.phase not in NOT_IN_MEMORY and self._room(load.given) == room
         ]
 
 
@@ -718,14 +842,20 @@ def _to_drain(busy: Sequence[Load], room: int) -> list[Load]:
 
 
 def _files(resolved: Resolved) -> tuple[Hashable, ...]:
-    revisions = tuple(sorted(resolved.revisions.items()))
-    return (
-        resolved.real_model,
-        resolved.projector,
-        resolved.draft,
-        resolved.real_draft,
-        revisions,
-    )
+    """What tells two versions of a load's files apart. The catalog's revisions say it alone: an
+    update replaces files in place, and the path of a file may not be known."""
+    if resolved.revisions:
+        return tuple(sorted(resolved.revisions.items()))
+    return (resolved.real_model, resolved.projector, resolved.draft, resolved.real_draft)
+
+
+def _being_prepared(preparation: Preparation) -> str:
+    if preparation.problem is not None:
+        return preparation.problem
+    if preparation.total_bytes is None or preparation.done_bytes is None:
+        return "the catalog has not said yet where the model's files are"
+    done, total = show_gb(preparation.done_bytes), show_gb(preparation.total_bytes)
+    return f"the model's files are being copied, {done} of {total} so far"
 
 
 def _trouble(status: EngineStatus) -> str | None:
@@ -741,8 +871,10 @@ def _load_state(load: Load) -> LoadState:
         alias=load.given.alias,
         engine=load.given.engine,
         draft=load.given.draft.alias if load.given.draft is not None else None,
+        dependencies=dict(load.given.dependencies),
         revisions=dict(load.given.revisions),
         phase=load.phase,
+        preparation=load.preparation if load.phase is Phase.PREPARING else None,
         size=load.size,
         size_stated=group.share.stated,
         in_flight=len(load.in_flight),

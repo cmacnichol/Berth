@@ -20,6 +20,10 @@ class EngineError(Exception):
     """
 
 
+class NeedsEmptyEngine(EngineError):
+    """The start can work only once the engine has no other model in memory. Nothing was started."""
+
+
 @dataclass(frozen=True)
 class EngineStatus:
     """What Berth sees of a multi-model engine, whose process is not Berth's.
@@ -46,7 +50,8 @@ class EngineInstance(Protocol):
     async def start(self) -> None:
         """Start the process and return when it can answer.
 
-        Raises EngineError when it cannot, or takes longer than the engine's start timeout. The
+        Raises EngineError when it cannot, or takes longer than the engine's start timeout, and
+        NeedsEmptyEngine when another try can work once nothing else is in the engine's memory. The
         process is gone by then, and when this is cancelled. For another try, ask for a new one.
         """
         ...

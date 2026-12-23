@@ -1,0 +1,322 @@
+"""Asks the catalog which models there are (inventory) and to make one's files ready (prepare).
+
+What the two hooks take and answer is in docs/hook-contract.md. Anything but the answers listed
+there means that the catalog does not answer. The token goes only to the loopback address in the
+host config, and neither it nor a body is logged or shown.
+"""
+
+import asyncio
+import logging
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated, Any, Literal, Protocol, Self
+
+import aiohttp
+from pydantic import Field
+
+from berth.host_config import Catalog as CatalogConfig
+from berth.inventory import (
+    Answer,
+    Bytes,
+    Inventory,
+    InventoryProblem,
+    Revision,
+    ServingPath,
+    Word,
+    read_inventory,
+)
+from berth.keys import BadKey, KeyRing, key_in_file
+from berth.problems import ConfigError, Problem, place
+from berth.resolve import Resolved
+from berth.workloads_file import parse
+
+log = logging.getLogger(__name__)
+
+INVENTORY_S = 60.0
+"""ModelHarbor's agent asks its service, one question at a time, and gives each 30 s."""
+PREPARE_S = 60.0
+PREPARE_WITH_CACHE_S = 10.0
+"""The same when the inventory already has every path: there is no use in waiting longer then."""
+LONGEST_INVENTORY = 64 * 1024 * 1024
+LONGEST_ANSWER = 1024 * 1024
+RETRY_S = 5.0
+"""How long until a question that got no answer is asked again."""
+LONGEST_REASON = 300
+
+NO_ANSWER = "the catalog does not answer"
+
+
+class NoAnswer(Exception):
+    """The catalog does not answer. The message says why and may be shown to a client."""
+
+
+class Refused(Exception):
+    """The catalog cannot make a file ready. The message is its reason."""
+
+
+@dataclass(frozen=True)
+class Ready:
+    """Where the files are and which revisions they are, both by role."""
+
+    files: Mapping[str, Path]
+    revisions: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class Copying:
+    """The files are not ready yet. The catalog goes on copying, whether Berth asks or not."""
+
+    done_bytes: int
+    total_bytes: int
+    retry_after_s: float
+
+
+@dataclass(frozen=True)
+class CatalogStatus:
+    answers: bool
+    problem: str | None
+
+
+class FileSource(Protocol):
+    """What the scheduler's runner needs from the catalog."""
+
+    async def prepare(self, load: Resolved, request_id: str) -> Ready | Copying:
+        """Ask for all files of a load. Raises Refused, or NoAnswer."""
+        ...
+
+    async def refresh(self) -> None:
+        """Ask for the inventory, and return once it is in use."""
+        ...
+
+
+class _ReadyForm(Answer):
+    state: Literal["ready"]
+    files: dict[Word, ServingPath]
+    revisions: dict[Word, Revision]
+
+
+class _CopyingForm(Answer):
+    state: Literal["preparing"]
+    done_bytes: Bytes
+    total_bytes: Bytes
+    retry_after_s: Annotated[float, Field(ge=0)]
+
+
+class _RefusedForm(Answer):
+    state: Literal["refused"]
+    reason: str
+
+
+class Catalog:
+    """Use it with `async with`. `watch` starts to ask for the inventory.
+
+    Raises ConfigError when its token cannot be used. `file` is the host config's name.
+    """
+
+    def __init__(
+        self, config: CatalogConfig, session: aiohttp.ClientSession, keys: KeyRing, file: str
+    ) -> None:
+        self._config = config
+        self._session = session
+        self._use: Callable[[Inventory], Awaitable[None]] | None = None
+        self._watching: asyncio.Task[None] | None = None
+        self._asking = asyncio.Lock()
+        self._questions = 0
+        """For the inventory, so far."""
+        self._soon = asyncio.Event()
+        self._problem: str | None = "it has not answered yet"
+        self._logged: dict[str, str] = {}
+        """By hook: the problem that is in the log already."""
+        self._token = ""
+        problem = self._read_token()
+        if problem is None and any(
+            keys.allows(access, f"Bearer {self._token}") for access in ("inference", "admin")
+        ):
+            problem = "this is also one of Berth's own keys; the catalog's token is another"
+        if problem is not None:
+            raise ConfigError([Problem(place(file, "catalog", "token_file"), problem)])
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        if self._watching is not None:
+            self._watching.cancel()
+            await asyncio.gather(self._watching, return_exceptions=True)
+
+    @property
+    def status(self) -> CatalogStatus:
+        """As of the last question, whichever it was."""
+        return CatalogStatus(self._problem is None, self._problem)
+
+    # Inventory.
+
+    def watch(self, use: Callable[[Inventory], Awaitable[None]]) -> None:
+        """Ask for the inventory now, on a timer and after each prepare. `use` gets each one."""
+        self._use = use
+        self._watching = asyncio.create_task(self._watch())
+
+    async def _watch(self) -> None:
+        while True:
+            self._soon.clear()
+            try:
+                await self.refresh()
+            except Exception as error:
+                log.error("the catalog's inventory cannot be used: %s", type(error).__name__)
+            with suppress(TimeoutError):
+                async with asyncio.timeout(self._config.inventory_poll_s):
+                    await self._soon.wait()
+
+    async def refresh(self) -> None:
+        """One question at a time. One that was asked after this call will do for it."""
+        before = self._questions
+        async with self._asking:
+            if self._use is None or self._questions > before:
+                return
+            self._questions += 1
+            try:
+                status, data = await self._call(
+                    "GET", "/v1/inventory", INVENTORY_S, LONGEST_INVENTORY
+                )
+                if status != 200:
+                    raise _unlisted(status)
+                try:
+                    inventory = await asyncio.to_thread(read_inventory, data)
+                except InventoryProblem as problem:
+                    raise NoAnswer(f"the catalog's inventory cannot be used: {problem}") from None
+            except NoAnswer as problem:
+                self._note("inventory", str(problem))
+                return
+            self._note("inventory", None)
+            await self._use(inventory)
+
+    # Prepare.
+
+    async def prepare(self, load: Resolved, request_id: str) -> Ready | Copying:
+        body = {
+            "alias": load.alias,
+            "draft": load.draft.alias if load.draft is not None else None,
+            "request_id": request_id,
+        }
+        limit_s = PREPARE_WITH_CACHE_S if load.has_files else PREPARE_S
+        try:
+            status, data = await self._call("POST", "/v1/prepare", limit_s, LONGEST_ANSWER, body)
+            answer = _read_prepare(status, data)
+        except NoAnswer as problem:
+            self._note("prepare", str(problem))
+            raise
+        except Refused:
+            self._note("prepare", None)
+            self._soon.set()
+            raise
+        self._note("prepare", None)
+        if isinstance(answer, Ready) or load.has_files:
+            self._soon.set()  # it has changed, or the last one was wrong about this model
+        return answer
+
+    # Calls.
+
+    async def _call(
+        self,
+        method: str,
+        path: str,
+        limit_s: float,
+        longest: int,
+        body: Mapping[str, Any] | None = None,
+    ) -> tuple[int, bytes]:
+        problem = self._read_token()
+        if problem is None:
+            self._logged.pop("token", None)
+        elif self._logged.get("token") != problem:
+            self._logged["token"] = problem
+            log.warning("catalog.token_file: %s; Berth goes on with the token it had", problem)
+        try:
+            async with (
+                asyncio.timeout(limit_s),
+                self._session.request(
+                    method,
+                    self._config.url + path,
+                    json=body,
+                    headers={"Authorization": f"Bearer {self._token}"},
+                    allow_redirects=False,
+                ) as answer,
+            ):
+                if answer.status not in (200, 202, 409):
+                    return answer.status, b""
+                data = bytearray()
+                async for part in answer.content.iter_any():
+                    data += part
+                    if len(data) > longest:
+                        raise NoAnswer("the catalog's answer is too long")
+                return answer.status, bytes(data)
+        except TimeoutError:
+            raise NoAnswer(f"{NO_ANSWER} in time") from None
+        except (aiohttp.ClientError, ValueError):
+            raise NoAnswer(NO_ANSWER) from None
+
+    def _read_token(self) -> str | None:
+        """Gives what is wrong, and then leaves the token as it was: the file may be being
+        replaced."""
+        try:
+            self._token = key_in_file(self._config.token_file)
+        except BadKey as problem:
+            return str(problem)
+        return None
+
+    def _note(self, hook: str, problem: str | None) -> None:
+        if problem is None:
+            if self._logged.pop(hook, None) is not None:
+                log.info("the catalog answers %s again", hook)
+        elif self._logged.get(hook) != problem:
+            self._logged[hook] = problem
+            log.warning("%s: %s", hook, problem)
+        self._problem = problem
+
+
+def _read_prepare(status: int, data: bytes) -> Ready | Copying:
+    """Raises Refused, or NoAnswer."""
+    try:
+        match status:
+            case 200:
+                ready = parse(data, _ReadyForm, "prepare")
+                if ready.revisions.keys() != ready.files.keys():
+                    raise ValueError("files and revisions do not have the same roles")
+                return Ready(ready.files, ready.revisions)
+            case 202:
+                copying = parse(data, _CopyingForm, "prepare")
+                return Copying(copying.done_bytes, copying.total_bytes, copying.retry_after_s)
+            case 409:
+                raise Refused(_shown(parse(data, _RefusedForm, "prepare").reason))
+    except ConfigError as error:
+        raise NoAnswer(f"the catalog's answer cannot be used: {error.problems[0]}") from None
+    except ValueError as error:
+        raise NoAnswer(f"the catalog's answer cannot be used: {error}") from None
+    raise _unlisted(status)
+
+
+def _unlisted(status: int) -> NoAnswer:
+    match status:
+        case 401 | 403:
+            what = ": it does not accept the token Berth has for it"
+        case 404:
+            what = ": it has no such hook, so its version or setup is another than Berth expects"
+        case 400 | 415 | 422:
+            what = ": it does not take Berth's question, so its version is another than expected"
+        case _:
+            what = ""
+    return NoAnswer(f"the catalog gives no answer but status {status}{what}")
+
+
+_FOLDER = re.compile(r"""(?<![^\s'"(=:,])(?:[A-Za-z]:)?[\\/](?:[^\s'"\\/]+[\\/])+""")
+
+
+def _shown(reason: str) -> str:
+    """The catalog's reason as a client may see it: one line, no folders and not too long."""
+    text = " ".join("".join(c if c.isprintable() else " " for c in reason).split())
+    text = _FOLDER.sub(".../", text).rstrip(".")
+    if len(text) > LONGEST_REASON:
+        text = text[:LONGEST_REASON].rstrip() + "..."
+    return text or "the catalog gives no reason"

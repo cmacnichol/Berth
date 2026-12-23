@@ -7,11 +7,12 @@ from typing import Any
 
 import pytest
 from conftest import Files
-from scheduling import GB, host, model, named
+from scheduling import GB, at_paths, host, model, named
 
 from berth.host_config import HostConfig
 from berth.instance import EngineStatus
 from berth.loads import (
+    Drop,
     Forward,
     HoldExpired,
     Load,
@@ -19,6 +20,7 @@ from berth.loads import (
     Loads,
     NotPossible,
     Phase,
+    Prepare,
     Refuse,
     Rejected,
     Request,
@@ -45,6 +47,7 @@ class Host:
         self.now = 0.0
         self.log: list[str] = []
         """What was decided: `start a`, `stop a`, by the alias of the load."""
+        self.preparing: dict[str, Load] = {}
         self.starting: list[Load] = []
         self.stopping: list[Load] = []
         self.placed: list[Request] = []
@@ -58,7 +61,14 @@ class Host:
     def decide(self) -> None:
         for action in self.loads.decide(self.now):
             match action:
+                case Prepare(load):
+                    self.log.append(f"prepare {load.given.alias}")
+                    self.preparing[load.given.alias] = load
+                case Drop(load):
+                    self.log.append(f"drop {load.given.alias}")
+                    del self.preparing[load.given.alias]
                 case Start(load):
+                    assert load.given.has_files
                     self.log.append(f"start {load.given.alias}")
                     self.starting.append(load)
                 case Stop(load):
@@ -86,6 +96,12 @@ class Host:
         self.decide()
         return request
 
+    def is_prepared(self, alias: str) -> None:
+        """The catalog has the files of this alias ready."""
+        load = self.preparing.pop(alias)
+        self.loads.prepared(load, at_paths(load.given))
+        self.decide()
+
     def finish(self, *requests: Request, dropped: bool = False) -> None:
         for request in requests:
             self.loads.leave(request, self.now, engine_may_work_on=dropped)
@@ -107,6 +123,17 @@ class Host:
         assert request in self.placed
         self.now += 1
         self.finish(request)
+
+    def serve_prepared(self, name: str, *, finish: bool = True) -> Request:
+        """The same with the catalog source. The name has to be the alias."""
+        request = self.ask(name)
+        self.is_prepared(name)
+        self.settle()
+        assert request in self.placed
+        self.now += 1
+        if finish:
+            self.finish(request)
+        return request
 
     def phases(self) -> dict[str, str]:
         return {load.alias: load.phase for load in self.loads.state().loads}
