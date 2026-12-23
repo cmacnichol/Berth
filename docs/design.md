@@ -203,7 +203,24 @@ Not chosen:
 | Stop | Berth's stop let the running answer end and left oMLX running, with no model |
 | Its own files | Options given on its command line are saved in `settings.json` under `--base-path` and apply to later starts. It also finds models in the Hugging Face cache of its `HOME`, and writes `~/.omlx/bin` there whatever `--base-path` says |
 
-Not run: rerank, a load that the memory guard stops, a model that needs the compatibility tokenizer, a load that fails, and a model folder that is a link.
+Drafting, on the same day: refusals with the same two chat models, neither of which is a draft for the other, and drafting itself with an 8-bit MLX model of 60 GB and a DFlash draft of 0.5 GB:
+
+| Question | Seen |
+|---|---|
+| What oMLX lists | Every model has `drafter_error`, `null` here. `mtp_enabled` is on from the start for the 4-bit model, which has heads of its own, and off for the other. An MLX DFlash draft on the host has `is_dflash_draft` true |
+| A plain load | Both switches off, and `draft` is `null` in state |
+| A draft that is an ordinary model | `502` with the reason and no path, each time, in under 0.6 s. The plain load of the same model had been unloaded for it, so the next plain request loaded the model again, in 3.5 s |
+| The same during a running answer | It waited. The answer was complete, and only then was its model unloaded |
+| Lightning MTP on | With a draft: refused with that reason. Without one: loaded, and shown as a problem in state. One answer of 600 tokens, counting in words, ran at 100 tokens/s with it on and 22.5 with it off |
+| SpecPrefill turned on under a loaded model | A problem in state after 58 s, `502` at the next load, and an answer once it was off |
+| A load with its draft | Berth set `dflash_enabled` and `dflash_draft_model` and nothing else. oMLX's log says that the drafter was attached, and how many of its tokens were accepted. `drafter_error` stayed `null`, and state shows the draft |
+| Speed, plain and drafted | 600 tokens of counting in words: 116 and 161 tokens/s. 600 tokens of an essay: 116 and 133. A count of 1568 tokens: 115 and 296, both of the same length |
+| Size with the draft | `actual_size` 60.8 GB, 0.4 more than without it, against an estimate of 69.5 |
+| Back to plain | Loaded anew with `dflash_enabled` off. The draft's name stays in oMLX's settings, unused |
+| Switching during a running answer | In both directions the answer was complete, and the settings changed only after it had ended |
+| The time a switch takes | From plain to drafted about 5 s, **from drafted to plain about 13 s**. oMLX expects the draft's estimate to come free as well, waits 6 s for it in vain ("Settle barrier timed out", 56.28 of 56.54 GB) and then cleans up by force. That is 9 s, just under the 10 s after which Berth logs a slow unload |
+
+Not run: a draft that cannot be loaded, and a VLM MTP draft. Also rerank, a load that the memory guard stops, a model that needs the compatibility tokenizer, a load that fails, and a model folder that is a link.
 
 ## What the LLM gateway does with Berth's answers
 
