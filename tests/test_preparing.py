@@ -772,7 +772,7 @@ def test_doubts_that_cannot_be_read_are_about_everything(
 ) -> None:
     kept = tmp_path / "catalog-doubts.json"
     assert not Doubts.read(kept).about(OLD)
-    for text in ("{", "[]", '{"a": 1}'):
+    for text in ("{", "[]", '{"a": 1}', '{"a": [1]}'):
         kept.write_text(text)
         assert Doubts.read(kept).about(OLD)
     assert "catalog-doubts.json" in caplog.text and str(tmp_path) not in caplog.text
@@ -804,6 +804,13 @@ async def test_doubts_that_cannot_be_written_still_count(
     await doubts.close()
     assert doubts.about(OLD)
     assert "cannot be written" in caplog.text
+
+
+def test_doubts_from_when_an_alias_had_only_one_are_read(tmp_path: Path) -> None:
+    kept = tmp_path / "catalog-doubts.json"
+    kept.write_text('{"a": "a@r1"}')
+    doubts = Doubts.read(kept)
+    assert doubts.about(OLD) and not doubts.about(NEW)
 
 
 @on_fake_clock
