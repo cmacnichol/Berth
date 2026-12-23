@@ -14,10 +14,15 @@ class Size:
     """From `memory_gb`, rather than estimated from the files."""
 
 
-def load_size(file_bytes: int, overhead_factor: float, memory_gb: float | None) -> Size:
-    """Raises ValueError when `memory_gb` is below the size of the files."""
+def load_size(
+    file_bytes: int, overhead_factor: float, overhead_gb: float, memory_gb: float | None
+) -> Size:
+    """`file_bytes` are those of all files of the load, so `overhead_gb` counts once.
+
+    Raises ValueError when `memory_gb` is below the size of the files."""
     if memory_gb is None:
-        return Size(math.ceil(file_bytes * overhead_factor), stated=False)
+        estimate = math.ceil(file_bytes * overhead_factor) + gb_to_bytes(overhead_gb)
+        return Size(estimate, stated=False)
     stated = gb_to_bytes(memory_gb)
     if stated < file_bytes:
         raise ValueError(

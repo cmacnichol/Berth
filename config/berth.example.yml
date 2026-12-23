@@ -44,6 +44,7 @@ engines:
     formats: [mlx]
     memory_pool_gb: 60           # part of the budget, reserved for this engine
     overhead_factor: 1.15
+    overhead_gb: 1.2             # added once for each load. Rests on four models on one oMLX 0.8.8 (docs/design.md)
     settings: [task, parallel, drafting, idle_unload_s, resident, memory_gb]   # Berth applies parallel itself
     start_timeout_s: 300         # for one load
     # What oMLX itself has to be set to: docs/configuration.md, "Setting up oMLX".

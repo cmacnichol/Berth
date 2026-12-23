@@ -232,11 +232,15 @@ def test_the_size_is_that_of_every_part_the_load_uses(files: Files, catalog: Fak
     assert (drafted.draft.alias, drafted.draft.path) == ("quick", catalog.root / "quick.gguf")
     assert set(drafted.revisions) == {"model", "mmproj", "draft"}
 
+    files.host["engines"]["llama"]["overhead_gb"] = 0.001  # once, not for each part
+    assert cached(files, catalog).names["coding"].size.size == 1_500_000 * 1.5 + 1_000_000
+
 
 def test_a_model_of_unknown_size_needs_a_stated_one(files: Files, catalog: FakeCatalog) -> None:
     catalog.artifacts["coder"].bytes = 0
     assert "coding: the catalog does not know the size of coder" in reasons(cached(files, catalog))
     files.store["workloads"]["coding"]["profile"] = {"memory_gb": 0.003}
+    files.host["engines"]["llama"]["overhead_gb"] = 0.001  # nothing is added to memory_gb
     checked = cached(files, catalog)
     assert checked.names["coding"].size.size == 3_000_000
 

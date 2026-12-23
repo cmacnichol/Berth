@@ -105,6 +105,7 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 | `type` | Both | Required | `llama-server` (a one-model engine) or `omlx` (a multi-model engine) |
 | `formats` | Both | Required | List: `gguf`, `mlx` |
 | `overhead_factor` | Both | Required | Memory used for each byte of model file. 1 or more |
+| `overhead_gb` | Both | `0` | Memory a load takes whatever its size, in GB. 0 or more. See "Memory" |
 | `settings` | Both | Required | The engine profile settings a workload or model default may use here |
 | `command` | `llama-server` | Required | The command template, below |
 | `ports` | `llama-server` | Required | Range for its engine instances, such as `9100-9119` |
@@ -233,7 +234,7 @@ An ordinary smaller model as a draft needs that second argument, and Berth learn
 
 ### Memory
 
-A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
+A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
 
 - Resident loads must fit together: in their pool on `omlx`, otherwise in the budget less all pools.
 - Any other load must fit in what the resident ones leave.

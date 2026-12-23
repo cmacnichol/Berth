@@ -84,7 +84,7 @@ flowchart TD
 | Keys | Inference keys and a separate admin key, read from files and checked from step 1. The admin key guards the management API and UI on the client address. The catalog uses neither: it has its own token on the hook listener | Direct clients exist from the first release |
 | Hooks | A generic HTTP contract ([hook-contract.md](hook-contract.md)), used only with the catalog model source. ModelHarbor's host agent is the only implementation built | Berth is usable alone and testable without a catalog |
 | Who answers the hooks | The catalog's agent on the same host, over loopback | No network dependency for a local decision; nothing new connects in to the catalog service |
-| Memory | A declared budget. A load's size = the file bytes of the artifact and its dependencies, from the inventory, × the engine's overhead factor. The factor stands in for context memory until it is measured. An engine profile may state `memory_gb` instead, which replaces the estimate for the whole load, draft included, with no overhead factor. A value below the size of the files is refused. The management API and UI show whether a size is stated or estimated. `llama-server` is started with `--fit off`: by default it changes unset options to fit the memory it finds, which would hide a wrong budget. A multi-model engine gets a fixed pool: it is part of the budget, reserved whether or not it is full, and that engine's models are evicted only against each other. Measured memory may replace the estimate later | Simple, predictable, and the catalog already knows the sizes |
+| Memory | A declared budget. A load's size = the file bytes of the artifact and its dependencies, from the inventory, × the engine's overhead factor, + a fixed amount for the load that the engine may have (see "The fixed part of a load's size"). The factor stands in for context memory until it is measured. An engine profile may state `memory_gb` instead, which replaces the estimate for the whole load, draft included, with no overhead added. A value below the size of the files is refused. The management API and UI show whether a size is stated or estimated. `llama-server` is started with `--fit off`: by default it changes unset options to fit the memory it finds, which would hide a wrong budget. A multi-model engine gets a fixed pool: it is part of the budget, reserved whether or not it is full, and that engine's models are evicted only against each other. Measured memory may replace the estimate later | Simple, predictable, and the catalog already knows the sizes |
 | Eviction | Least recently used idle model first. Never a resident model. Never a model with a request in flight: the new request waits inside the hold | An answer in progress is never cut off |
 | Waiting for a busy model | When a request has waited 30 s for room that only busy models can give, Berth **drains** one that would make room, least recently used first: new requests for it queue, the running ones finish, it is unloaded and the waiting model loads. A model that has just loaded first answers every request that was queued when it became ready: it cannot be drained before the last of them is forwarded. A resident model is never drained for room. The 30 s is set in the host config | Otherwise steady traffic to one model would keep another out for good, or two busy models would swap without answering much |
 | Resident | Loaded when Berth starts and when the mark is set, without waiting for a request. The mark is refused when the resident models together would not fit the budget or their pool. If the load at start fails, the reason is shown and the next request tries again; while the catalog is still copying the files, Berth waits for them. What the resident models take is not available to others, so the UI lists the workloads a new mark would make unavailable and asks before saving it. Unloading by hand is allowed and lasts until the next request or a restart. When the alias has moved to a newer revision, the UI says so and offers **Reload**; Berth never reloads by itself | The point of the mark is that the first request does not wait |
@@ -104,6 +104,26 @@ flowchart TD
 | Language | Python 3.12, `uv`, `ruff`, `pytest` | Same toolchain as the catalog; one host with a few streams does not need more |
 | Bodies | Request and response bodies are never stored or logged | Prompts are private |
 | HTTP library | `aiohttp`, as server and client | See "Transport" |
+
+### The fixed part of a load's size
+
+Decided by the owner on 2026-12-23 (issue 37): each engine may have an `overhead_gb`, which is added once to the estimate of each load. The formula is in [configuration.md](configuration.md), "Memory".
+
+**Why.** On oMLX a small model took far more than its files times the factor. These are the four models measured there ("What oMLX does"), with the example's factor of 1.15 and 1.2 GB. The sizes of the files are worked out from Berth's estimates at the time, so they are rounded:
+
+| Model | Files | Measured | Above the files | Factor alone | With 1.2 GB |
+|---|---|---|---|---|---|
+| Embeddings, 0.6B | 1.21 GB | 2.38 GB | 1.17 GB | 1.39 GB | 2.59 GB |
+| Chat, 4-bit | 20.5 GB | 21.3 GB | 0.8 GB | 23.6 GB | 24.8 GB |
+| Chat, 8-bit | 28.0 GB | 28.7 GB | 0.7 GB | 32.2 GB | 33.4 GB |
+| Chat, 8-bit, with a DFlash draft | 60.4 GB | 60.8 GB | 0.4 GB | 69.5 GB | 70.7 GB |
+
+What a load takes above its files does not grow with them here, so an amount fits better than a factor.
+
+- **The factor stays, so large oMLX models are now estimated even higher than before.** How much context was in use is not recorded, and the factor stands in for context memory. It is looked at again once sizes with a long context are measured (issue 28).
+- **The value rests on four models, one version of oMLX and one host.** It is 0 unless the host config sets it. Nothing was measured for `llama-server`, so the example leaves it out there.
+
+Not chosen: **a factor per task**. The one embedding model measured is also the only small one, so nothing shows that the task makes the difference, and a factor that covers it, about 2, would be far too high for a large one. **Measured memory** in place of the estimate stays open (issue 11).
 
 ## Engines that manage themselves
 
@@ -212,7 +232,7 @@ Not chosen:
 | Question | Seen |
 |---|---|
 | A body not marked as JSON | `422`, "Input should be a valid dictionary", and **oMLX logs the whole body, prompt included**, as a warning. `curl -d` sends `application/x-www-form-urlencoded`, for example. Berth therefore always sends `application/json`, whatever the client sent. **A wrong message in a proper JSON body still ends up in oMLX's log**: it writes down the part it cannot use of any request it refuses with `422`, and Berth does not check requests (issue 33). `llama-server` does not look at the type |
-| Sizes | `actual_size` against Berth's estimate with an overhead factor of 1.15: 28.7 GB against 32.2 and 21.3 against 23.6 for the chat models, but **2.38 GB against 1.39** for the 0.6B embedding model |
+| Sizes | `actual_size` against Berth's estimate with an overhead factor of 1.15: 28.7 GB against 32.2 and 21.3 against 23.6 for the chat models, but **2.38 GB against 1.39** for the 0.6B embedding model. Since then an estimate can have a fixed part: "The fixed part of a load's size" |
 | Parallel requests | With 2 in Berth's profile: 2 active in oMLX and 1 queued in Berth, never more than 2 active |
 | Client leaves | Streamed: free in 0.3 s. Not streamed: oMLX stopped at once, and Berth freed the place about 1 s later. While a prompt of about 30,000 tokens was read, which took 10 s: active in oMLX all that time, stopped 0.2 s after the client left, and only then unloaded |
 | Unload after a very long prompt | After a client left a prompt of about 160,000 tokens, the unload took about 16 s. Berth waits 10 s for it, logs one warning and tries again; the memory counts as used until the model is gone, and the next load went ahead then |
@@ -351,7 +371,7 @@ Built on 2026-12-22 (issues 7 and 8). `src/berth/catalog.py` asks the catalog, `
 | When Berth asks for files | For every load, when the load begins and before it waits for room. Until the answer it has the phase `preparing`, takes no memory, and nothing is evicted or drained for it | A copy can take an hour, or be refused. A model that answers must not go for that |
 | Who shares one question | All requests for one load, and nobody else. Berth stops asking when nobody waits any more; the catalog copies on | Which files are needed depends on the load settings, through the draft |
 | A load that is waiting for room when its alias moves | Prepared again | The path may now lead to files of another size |
-| How large a load is | The inventory's bytes of the model, what it always needs and the draft in use, times the overhead factor. Prepare gives no sizes, so when it names other revisions than the inventory, Berth gets the inventory first | Berth looks at none of the catalog's files |
+| How large a load is | The inventory's bytes of the model, what it always needs and the draft in use, with the engine's overhead as in the row "Memory" under "Decisions". Prepare gives no sizes, so when it names other revisions than the inventory, Berth gets the inventory first | Berth looks at none of the catalog's files |
 | How the paths are checked | As text: absolute, on this host, without `..`, and a kind of path the format can have. They go to the engine as an argument of their own, never through a shell | The catalog has verified the file, and a look at it would tell Berth nothing it could do better |
 | When the catalog does not answer | The load uses the inventory's paths, when it has one for every role and none is in doubt. A file is in doubt once prepare has said something else than the inventory: that it copies files for a load that uses it, or that it is another revision now. That holds for every load that uses the file, also after a restart (`src/berth/doubts.py`, kept in the data folder), until prepare says "ready" with the inventory's revision or the inventory has another one. Berth waits for the catalog meanwhile, until the hold ends | An update replaces files in place, so the path in the inventory could lead to half a file, or to another revision whose size and name Berth would report wrongly |
 | Which inventory is used | The latest that can be used whole. One with which the resident models do not fit together is not used and not kept, and the reason is shown; an edit that solves it takes it into use | Berth could not start again with it |
@@ -512,4 +532,4 @@ A later **hosts view** lets one Berth's UI manage the others: it calls their man
 
 ## Host config
 
-See [configuration.md](configuration.md) and [config/berth.example.yml](../config/berth.example.yml). The host config is installed with the host, and edited neither in Berth's UI nor through the catalog: it holds the listen address, key files, the memory budget, the model source, the default engine per format, and each engine's type, endpoint, command template, allowed settings and overhead factor.
+See [configuration.md](configuration.md) and [config/berth.example.yml](../config/berth.example.yml). The host config is installed with the host, and edited neither in Berth's UI nor through the catalog: it holds the listen address, key files, the memory budget, the model source, the default engine per format, and each engine's type, endpoint, command template, allowed settings and memory overhead.
