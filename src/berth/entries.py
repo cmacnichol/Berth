@@ -17,7 +17,6 @@ from berth.resolve import (
     ResidentsDoNotFit,
     Resolved,
     Section,
-    reject_engines_not_built,
     resolve_file,
     switching,
 )
@@ -180,9 +179,7 @@ class Entries:
 
     def _resolve(self, file: WorkloadsFile) -> Checked:
         now = self.checked
-        checked = resolve_file(now.config, now.config_name, file, now.measured)
-        reject_engines_not_built(checked)
-        return checked
+        return resolve_file(now.config, now.config_name, file, now.measured)
 
     def _change_to(self, checked: Checked) -> None:
         now = self.checked

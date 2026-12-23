@@ -1,6 +1,6 @@
 # Design
 
-Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Built so far is the front door with the local model source and `llama-server`, the management API and the web UI: see "Transport", "How Berth answers", "How loads are scheduled", "Engine instances", "How the management API works" and "How the web UI works". [plan.md](plan.md) holds the build order.
+Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Built so far is the front door with the local model source, `llama-server` and oMLX, the management API and the web UI: see "Transport", "How Berth answers", "How loads are scheduled", "Engine instances", "Engines that manage themselves", "How the management API works" and "How the web UI works". [plan.md](plan.md) holds the build order.
 
 ## Why Berth exists
 
@@ -72,7 +72,7 @@ flowchart TD
 | Inherited settings | A setting a model default gives is refused, not dropped or lowered, when the workload's engine does not allow it or has a lower maximum | A model would otherwise run with other settings than the ones shown |
 | Problems at start | A file Berth cannot read or understand, a missing key file, or resident models that do not fit together stop it. A name that cannot be served is rejected with the reason and the others are served | One bad workload, or one deleted model file, must not take the whole host down at the next restart |
 | Shared loads | A load is one artifact on one engine with one set of **load settings**: the settings the engine is given when it loads the model (task, context length, draft, GPU layers, and parallel requests on `llama-server`). Names that agree on all three share one load. Idle unload time and the resident mark are not load settings: a shared load is resident if any of its names is, else it keeps the longest idle time. Where Berth itself applies the parallel limit, and for `memory_gb`, the highest value among the names counts. Names that differ in a load setting are separate loads and both count against memory | A workload and its alias should not load the model twice, and neither should two workloads that differ only in idle time |
-| Same model twice on a multi-model engine | Two loads of one model that differ in a load setting cannot be in memory together there. Berth switches between them when the loaded one is idle, or drains it under the rule below. The UI warns when such a workload is saved, and the save is refused when the other load is resident | oMLX keeps settings per model (from its documentation; confirm in step 3) |
+| Same model twice on a multi-model engine | Two loads of one model that differ in a load setting cannot be in memory together there. Berth switches between them when the loaded one is idle, or drains it under the rule below. The UI warns when such a workload is saved, and the save is refused when the other load is resident | oMLX has one entry, with one set of settings, for each model folder (see "What oMLX does") |
 | Engine processes | A multi-model engine's process stays with the service manager; Berth attaches and only loads and unloads. Berth starts and stops the instances of a one-model engine as its own children | One owner per process |
 | What clients see | The LLM gateway lists workloads only. Berth's own endpoint lists workloads and aliases, with loaded state | Clients keep stable names; an operator can try any artifact |
 | Request by alias | Uses the model's default engine and engine profile, set in Berth. A workload starts from them and overrides what it needs | An operator can try a model before a workload points to it |
@@ -107,11 +107,51 @@ flowchart TD
 
 ## Engines that manage themselves
 
-A multi-model engine such as oMLX has behaviour of its own that overlaps with Berth: it loads a model when a request names it, and may have its own least-recently-used eviction, memory guard, idle timeout and pinning (from its documentation; see [research](research/modelharbor-earlier-serving-design.md)). The catalog's agent also asks oMLX to rescan its model folder, which was seen to unload its models. Berth's ownership rule needs all of this settled in step 3 and none of it is yet:
+A multi-model engine such as oMLX has behaviour of its own that overlaps with Berth: it loads a model when a request names it, and has its own eviction, memory guard, idle timeout and pinning. Built on 2026-12-22 (issue 10): `src/berth/omlx.py` talks to oMLX, `src/berth/engines.py` puts all engines behind the interface in `src/berth/instance.py`. **It has been tested with a fake oMLX only**; [omlx-check.md](omlx-check.md) is the check with a real one.
 
-- Berth is the engine's only client, and loads explicitly before forwarding, so the engine never loads on its own.
-- The engine's own eviction and idle settings are turned off, or set so they cannot fire inside the pool Berth gives it.
-- The catalog's rescan goes through Berth, or waits until Berth reports nothing loaded in that engine.
+| Question | Choice | Why |
+|---|---|---|
+| Who may use it | Berth is its only client, and loads a model before it forwards a request for it | The engine then never loads by itself, and Berth's memory count is right |
+| Which model it is | Found by the path of its folder, not by name. Requests then carry the engine's own name for it | The engine names a model after its folder only, and for two folders of one name takes the first |
+| A model for another task | Refused with the reason, before loading. A model type Berth does not know is let through | An embedding model would load and then fail every chat request |
+| Seeing changes | Berth asks what is in memory every 2 s, every second while the engine is away, and once right after a failed load | The engine tells nobody when something changes |
+| A model Berth did not load, from before it started or loaded by something else | Unloaded once nobody uses it. Until it is gone Berth loads nothing new there; what it has loaded goes on answering | It takes memory of the pool that is not counted. Taking it over instead would mean trusting settings Berth did not choose |
+| A model of Berth's that something else unloaded | The load is forgotten and those who wait get `502`. The next request loads it again | As when an engine instance ends. Loading at once could go on for ever against, say, the engine's own memory guard |
+| The engine is away: no answer, or it refuses Berth's key | Requests are held up to the hold limit, and nothing is loaded, unloaded or evicted there. When it is back with its models gone, they are loaded again for the requests that wait and for resident marks | It was most likely started again by the service manager, which takes seconds |
+| A load that fails because the engine goes away meanwhile | `502`, and no other try before the next request | A model that crashes the engine must not do so again and again |
+| Its own settings | Read, and shown as a problem in state, in the UI and once in the log. **Berth never changes them** | They belong to whoever installs the engine. What they have to be is in [configuration.md](configuration.md), "Setting up oMLX" |
+| Rescans | Only when the engine does not list a model, or remembers that its load failed, and only while nothing is in memory there. Otherwise the request fails and says so | A rescan unloads every model. The catalog's own rescan has to follow the same rule in step 4: through Berth, or while state shows nothing loaded in that engine |
+| What the engine says about an error | Not shown and not logged. Berth gives a reason of its own | It can hold paths |
+| Its key | From a file or an environment variable, read again at every look. Added to each request that is forwarded | The engine wants a key for inference too |
+| Stopping Berth | Its models are unloaded, for up to 10 s. The engine's process is left alone. What is left after a crash, or was still loading, is unloaded at the next start | The pool is Berth's to fill |
+| Drafting | Refused with the reason until it is built (issue 1) | Never a plain load instead |
+
+Because drafting is not built, `task` is the only load setting that can differ between two loads of one model there, and a real oMLX uses a model for one task. Switching back and forth has therefore only been seen with the fake.
+
+### What oMLX does
+
+**Read in its source and documentation on 2026-12-22, not run**, at 0.8.8, the newest release, and compared with 0.8.5, which is what the provisioning record names, and 0.8.6rc2. They agree on the endpoints Berth uses, except where it says so.
+
+| Question | Read |
+|---|---|
+| Keys | One main key, as `Authorization: Bearer`. The endpoints under `/admin/api/` take it too, but not its sub-keys, except for the load. Inference needs a key unless that is turned off. A wrong one gets `401` |
+| Which models there are | `GET /v1/models/status`: `id`, `model_path`, `model_type`, `loaded`, `is_loading`. The `id` is the folder's name. A folder added later is not seen before a rescan |
+| Load | `POST /admin/api/models/<id>/load` answers when the model is loaded. `404` unknown, `409` already loading or **failed before**, `507` too little memory, `500` another failure. Loads run one at a time. A caller that leaves does not stop one |
+| Unload | `POST /admin/api/models/<id>/unload`: `200` when it was idle. `202` when it is busy, and then **its requests are aborted**. `400` when it is not loaded, which is also the answer while it is still loading |
+| What is in memory | `GET /admin/api/activity`: each model loaded or loading with `active_requests`, `waiting_requests` and `idle_seconds`, which is exactly 0 while it is in use. Its source calls this cheap enough to poll |
+| Ready | The load's answer, checked against `loaded`. `/health` speaks for the process, not for a model |
+| Rescan | `POST /admin/api/reload` unloads every model, forgets failed loads, reads its settings and folders again, and loads pinned models |
+| A request for a model that is not loaded | Loads it |
+| Idle timeout | One for all (off by default) and one per model |
+| Memory guard | On by default. Unloads idle models, least recently used first, from a soft limit below its ceiling, and aborts requests at the hard one. With a tier the ceiling follows the free memory; with a number of GB it stays. When it is off, its status still says `enabled`, with limits of 0 |
+| Pinned models | Loaded at start and at a rescan, and spared by the guard and the idle timeout |
+| Single model mode | From 0.8.6rc2. Every load unloads all others |
+| Parallel requests | One limit for the engine, 8 by default, applied for each model. More wait inside it |
+| Settings per model | Changing one that is used at load time unloads the model once its requests are done, and does not load it again unless it is pinned |
+| A streamed answer | `200` at once. Before the prompt is read come an empty chunk, unless keepalives are set to comments or off, and on chat a chunk with only the role. On `/v1/responses` they are `response.created`, which repeats the client's tools and can be long, and `response.in_progress`. The keepalive comes again every 10 s. Berth counts none of these as the first output |
+| An answer that is not streamed | After 2 s, `200` and spaces. An error after that is only in the body |
+| Client leaves | Streamed: stopped. Not streamed: noticed within 1 to 2 s and stopped, except rerank, which goes on. From 0.8.8 a client that reads nothing for 60 s counts as gone |
+| A draft that cannot be used | The model loads without it, and reports `drafter_error` (0.8.8). Issue 1 has to check for that |
 
 ## What the LLM gateway does with Berth's answers
 
@@ -174,7 +214,7 @@ Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and e
 | Key files | Read again at most once a second, when a request comes. A file that cannot be read leaves the last keys valid, an empty one lets nobody in | No restart to change a key. Replacing a file must not lock clients out for a moment |
 | Keys in memory | Only a SHA-256 digest of each. Every digest is compared, in constant time | |
 | Ready, and requests running | Ready is the engine's health endpoint; requests are counted by Berth. The engine is asked only after a dropped request | See "A dropped request" under "Decisions" |
-| When a streamed answer has begun | With its first output. The status, pings, progress events (`return_progress`) and the opening events of `/v1/responses` do not count | `llama-server` sends all of these before it has read the prompt, and may still be busy with it when a client leaves then |
+| When a streamed answer has begun | With its first output. The status, pings, progress events (`return_progress`) and the opening events of `/v1/responses` do not count | `llama-server` sends all of these before it has read the prompt, and may still be busy with it when a client leaves then. oMLX's empty chunks and its first chat chunk, which has only the role, do not count either |
 | Stopping | Requests that wait get `503`, running answers get 30 s, then the engine instances are stopped. A second signal skips the 30 s | An answer in progress is not cut off by a restart |
 
 **What is never logged or answered**: request and response bodies, keys, engine commands, addresses and folders. aiohttp's own errors for a request it cannot parse quote the request, a key included, so only their type is logged. For an error in Berth itself, the log has the type and the place in the code, not the message.
@@ -196,7 +236,11 @@ Built on 2026-12-22 (issue 4). `src/berth/loads.py` makes every decision and is 
 - **Unload and reload** are refused while the model is waiting or loading. A reload loads the model again also when no request waits.
 - **A dropped request**: the engine gives a number, not which requests. Berth asks every second, and counts only requests forwarded at least a second earlier as having arrived. A dropped request is over when the number is too low for every dropped one to be running. An answer Berth is still passing on is no proof that the engine still works on it, because its client may read slowly. Until then the dropped request counts as in flight, and queued requests are forwarded only when the number shows that the engine has a place free. When the engine does not answer, the place stays taken. Until a streamed answer has begun, a request counts as not streamed.
 
-A multi-model engine that cannot hold one model twice is not handled yet; that belongs to step 3.
+On a multi-model engine (issue 10), which holds a model once:
+
+- **A load of a model that is in memory with other load settings** has that one unloaded first, whatever room there is, and starts when it is gone. An idle one goes at once, a busy one is drained after `drain_after_s`, and one that is resident or loading is waited for. When it also needs more room, nothing is unloaded before all of it can be had.
+- **Two aliases of the same files** are one model to the engine, so they take turns too.
+- **While the engine is away**, its loads keep their memory counted, and neither idle time nor an unload by hand has an effect before it is back.
 
 ## What `llama-server` does
 
@@ -287,7 +331,7 @@ Built on 2026-12-22 (issue 16). `src/berth/management.py` has the endpoints, `sr
 | Sessions | Random, kept in memory, tied to the admin key they began with | A key that is taken back ends them. After a restart the user signs in again |
 | The cross-site check | `Origin` must be Berth's own address for every request with a session that changes something. The cookie is also `HttpOnly` and `SameSite=Strict` | Other services under the same domain count as the same site, so `SameSite` alone does not stop them |
 
-**Not tried for real.** The warning about two workloads that switch one oMLX model, and the refusal when the other load is resident, are built and tested on the entries only: Berth refuses every name on an oMLX engine until step 3, so nobody can see them yet. How the UI shows them was tried with a made-up answer. Reload for a newer catalog revision has only been tested with a changed path; step 4 has to supply the revisions.
+**Not tried for real.** The warning about two workloads that switch one oMLX model, and the refusal when the other load is resident, were seen in the UI and with requests, with a fake oMLX. Reload for a newer catalog revision has only been tested with a changed path; step 4 has to supply the revisions.
 
 ### How the web UI works
 

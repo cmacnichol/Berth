@@ -4,6 +4,7 @@
 reads sizes in the model folders, and starts nothing.
 """
 
+import os
 import shutil
 from collections.abc import Hashable, Mapping
 from dataclasses import dataclass, field
@@ -153,7 +154,7 @@ def resolve_file(
 
 
 def _key_file_problems(config: HostConfig, file: str) -> list[Problem]:
-    """Only whether each file is there. The path is left out: it may be a pasted key."""
+    """Only whether each key is there. The path or name is left out: it may be a pasted key."""
     paths = {
         ("keys", "inference_file"): config.keys.inference_file,
         ("keys", "admin_file"): config.keys.admin_file,
@@ -164,7 +165,16 @@ def _key_file_problems(config: HostConfig, file: str) -> list[Problem]:
     if config.models.source == "catalog" and config.catalog is not None:
         paths["catalog", "token_file"] = config.catalog.token_file
 
-    problems = []
+    problems = [
+        Problem(
+            place(file, "engines", name, "admin_key_env"),
+            "there is no environment variable with this name",
+        )
+        for name, engine in config.engines.items()
+        if isinstance(engine, OmlxEngine)
+        and engine.admin_key_env is not None
+        and engine.admin_key_env not in os.environ
+    ]
     for where, path in paths.items():
         try:
             found = path.is_file()
@@ -267,6 +277,9 @@ class _Resolver:
         )
         if effective is None:
             raise _CannotServe(*reasons)
+        if effective.drafting and isinstance(engine, OmlxEngine):
+            # Never a plain load instead (docs/plan.md, step 3).
+            raise _CannotServe(f"drafting is not built yet for engine {engine_name}, which is omlx")
 
         draft = _choose_draft(model, effective)
         size, missing = self._size(model, draft, engine, effective)
@@ -396,34 +409,42 @@ def _apply_memory(checked: Checked) -> None:
 
 
 def _refuse_displaced(checked: Checked, loads: dict[Hashable, SharedLoad]) -> None:
-    """A multi-model engine holds a model once, so a resident load keeps out its other loads."""
+    """A multi-model engine holds a model once, so a resident load keeps out its other loads.
+
+    Two aliases of the same files are the same model to the engine.
+    """
     residents = {}
     for load in loads.values():
         if load.resident:
-            alias = checked.names[load.names[0]].alias
-            residents.setdefault(alias, load)
+            served = checked.names[load.names[0]]
+            residents.setdefault(served.model, (served.alias, load))
     for load in loads.values():
         for name in load.names:
             if name not in checked.names:
                 continue  # already refused
-            resident = residents.get(checked.names[name].alias)
-            if resident is not None and resident is not load:
-                _refuse(
-                    checked,
-                    name,
-                    f"its load settings differ from those of {'/'.join(resident.names)}, which "
-                    "is resident, and this engine cannot hold one model twice",
-                )
+            served = checked.names[name]
+            alias, resident = residents.get(served.model, (None, load))
+            if resident is load:
+                continue
+            what = "load settings differ" if alias == served.alias else "alias differs"
+            than = "those" if alias == served.alias else "that"
+            _refuse(
+                checked,
+                name,
+                f"its {what} from {than} of {'/'.join(resident.names)}, which is resident, and "
+                "this engine cannot hold one model twice",
+            )
 
 
 def switching(checked: Checked) -> dict[str, list[str]]:
     """The workloads that would switch one model of a multi-model engine back and forth, each with
-    the others: such an engine holds a model once, and they need it with other load settings."""
+    the others: such an engine holds a model once, and they need it with other load settings or
+    under another alias."""
     by_model: dict[Hashable, list[Resolved]] = {}
     for name in checked.file.workloads:
         served = checked.names.get(name)
         if served is not None and isinstance(checked.config.engines[served.engine], OmlxEngine):
-            by_model.setdefault((served.engine, served.alias), []).append(served)
+            by_model.setdefault((served.engine, served.model), []).append(served)
     found = {}
     for sharing in by_model.values():
         keys = {one.name: one.load_key(checked.config.engines[one.engine]) for one in sharing}
@@ -431,13 +452,6 @@ def switching(checked: Checked) -> dict[str, list[str]]:
             if others := [other for other in keys if keys[other] != key]:
                 found[name] = others
     return found
-
-
-def reject_engines_not_built(checked: Checked) -> None:
-    """Refuse names on an engine Berth cannot run yet. Goes with build step 3 (docs/plan.md)."""
-    for name, resolved in list(checked.names.items()):
-        if isinstance(checked.config.engines[resolved.engine], OmlxEngine):
-            _refuse(checked, name, f"Berth cannot run engine {resolved.engine} yet: it is omlx")
 
 
 def _refuse(checked: Checked, name: str, reason: str) -> None:

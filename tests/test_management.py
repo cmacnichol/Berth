@@ -155,8 +155,8 @@ async def test_what_the_entries_show(files: Files) -> None:
         broken = entries["workloads"]["broken"]
         assert broken["served"] is None
         assert broken["reasons"] == ["there is no registered model with the alias gone"]
-        # Not built yet, which is what a request is told too.
-        assert "cannot run engine omlx yet" in entries["workloads"]["chat"]["reasons"][0]
+        assert entries["workloads"]["chat"]["reasons"] == []
+        assert entries["workloads"]["chat"]["served"]["context_length"] is None  # oMLX's own
 
 
 @run_async
@@ -266,7 +266,12 @@ async def test_the_version_outlives_a_restart(files: Files) -> None:
         ("workloads/new", {"alias": "gone"}, 422, "no registered model with the alias gone"),
         ("workloads/new", {"alias": "coder", "engine": "gone"}, 422, "there is no engine gone"),
         ("workloads/new", {"alias": "coder", "engine": "omlx"}, 422, "does not serve gguf"),
-        ("workloads/new", {"alias": "small"}, 422, "cannot run engine omlx yet"),
+        (
+            "workloads/new",
+            {"alias": "small", "profile": {"drafting": True}},
+            422,
+            "drafting is not built yet for engine omlx",
+        ),
         (
             "workloads/new",
             {"alias": "coder", "profile": {"context_length": 32769}},
@@ -307,6 +312,7 @@ async def test_an_edit_that_cannot_run(
     files: Files, path: str, body: Any, status: int, expected: str
 ) -> None:
     files.host["engines"]["llama"]["settings"].remove("gpu_layers")
+    files.host["engines"]["omlx"]["settings"].append("drafting")
     (files.root / "outside.gguf").write_bytes(b"\0")
     async with door(files, FakeEngine(echo)) as berth:
         manager = Manager(berth)
@@ -447,12 +453,7 @@ async def test_a_workload_whose_model_is_deleted_is_kept(files: Files) -> None:
 
 
 @run_async
-async def test_workloads_that_would_switch_one_model_back_and_forth(
-    files: Files, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Berth cannot run oMLX before build step 3, so here it is only told that it can."""
-    monkeypatch.setattr(entries_module, "reject_engines_not_built", lambda checked: None)
-    monkeypatch.setattr("test_front_door.reject_engines_not_built", lambda checked: None)
+async def test_workloads_that_would_switch_one_model_back_and_forth(files: Files) -> None:
     embed = {"alias": "small", "profile": {"task": "embeddings"}}
     async with door(files, FakeEngine(echo)) as berth:
         manager = Manager(berth)

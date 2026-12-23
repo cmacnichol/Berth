@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import Literal
 
 from berth.host_config import HostConfig
+from berth.instance import EngineStatus
 from berth.memory import SharedLoad, loads_that_never_fit, residents_that_do_not_fit
 from berth.resolve import Resolved, memory_rooms
 
@@ -213,6 +214,8 @@ class State:
     """Names that cannot be served, with the reasons."""
     failed: dict[str, str]
     """Names whose last load failed. The next request tries again."""
+    engines: dict[str, EngineStatus]
+    """The multi-model engines."""
 
 
 # --- The scheduler ---
@@ -224,6 +227,8 @@ class Loads:
     ) -> None:
         self._engines = config.engines
         self._rooms = memory_rooms(config)
+        self._status = {room: EngineStatus() for room in self._rooms if room is not None}
+        """By multi-model engine, which are the ones with a pool."""
         self._hold_s = config.hold_s
         # A request never waits longer than the hold, so at or above it nothing is ever drained.
         self._drain_after_s = config.drain_after_s if config.drain_after_s < config.hold_s else None
@@ -360,6 +365,32 @@ class Loads:
         """The instance is gone and its memory is free."""
         del self._loads[load.id]
 
+    def engine_is(
+        self, engine: str, status: EngineStatus, lost: Iterable[Load], now: float
+    ) -> None:
+        """What Berth sees of a multi-model engine now. The model of each load in `lost` has left
+        its memory without Berth.
+
+        When the engine was away, it has most likely been started again: the requests that wait
+        stay, and the model is loaded for them, or because it is resident. Otherwise something
+        else unloaded it, and loading it again at once could go on for ever.
+        """
+        was_away = self._status[engine].away is not None
+        self._status[engine] = status
+        for load in lost:
+            if load.phase is not Phase.LOADED:
+                continue
+            if not was_away:
+                self.exited(load, "its engine no longer has it in memory", now)
+                continue
+            wanted = load.resident and load.by_hand is None
+            self._unload(load, now)
+            if wanted:
+                load.group.wanted_since = now
+
+    def find(self, load_id: str) -> Load | None:
+        return self._loads.get(load_id)
+
     # What the user asks for.
 
     def unload(self, load_id: str) -> None:
@@ -400,6 +431,8 @@ class Loads:
         for load in list(self._loads.values()):
             if load.phase is Phase.LOADED and not load.in_flight:
                 expired = not load.resident and now >= load.last_used + load.group.idle_unload_s
+                if self._away(load):
+                    continue  # nobody can be asked to unload it
                 if load.draining or (expired and not load.group.queue):
                     self._unload(load, now)
         for key, group in list(self._groups.items()):
@@ -417,8 +450,11 @@ class Loads:
             load = group.load
             if load is None:
                 continue
+            if self._status_of(load).away is not None:
+                continue  # `engine_is` tells when it is back
             if load.phase is Phase.WAITING:
-                if self._drain_after_s is not None and not group.overdue:
+                stuck = group.overdue or self._status_of(load).blocked is not None
+                if self._drain_after_s is not None and not stuck:
                     times.append(group.waited_from + self._drain_after_s)
             elif load.phase is Phase.LOADED and not load.resident and not load.in_flight:
                 times.append(load.last_used + group.idle_unload_s)
@@ -442,6 +478,7 @@ class Loads:
                 for name, group in self._names.items()
                 if group.failure is not None
             },
+            engines=dict(self._status),
         )
 
     # The rules.
@@ -449,7 +486,7 @@ class Loads:
     def _expire_holds(self, group: Group, now: float) -> None:
         for request in [request for request in group.queue if now >= request.deadline]:
             self.leave(request, now)
-            self._actions.append(Refuse(request, HoldExpired(_waiting_for(group))))
+            self._actions.append(Refuse(request, HoldExpired(self._waiting_for(group))))
 
     def _renew(self, group: Group, now: float) -> None:
         """Have a load waiting for room exactly while something needs one, and time the wait."""
@@ -473,7 +510,7 @@ class Loads:
 
     def _forward(self, group: Group, now: float) -> None:
         load = group.load
-        if load is None or load.phase is not Phase.LOADED or load.draining:
+        if load is None or load.phase is not Phase.LOADED or load.draining or self._away(load):
             return
         while group.queue and (
             len(load.in_flight) < group.parallel
@@ -493,8 +530,15 @@ class Loads:
 
         A load that has had something evicted or drained for it, or has waited long enough to, has
         a claim: a later one gets only what is left. Nothing is unloaded unless it is enough.
+
+        A multi-model engine holds a model once. A load that needs it with other load settings has
+        to have the one in memory unloaded, whatever room there is, and starts when it is gone.
         """
         loads = self._in_memory(room)
+        if room is not None and _trouble(self._status[room]) is not None:
+            for load in loads:
+                load.for_room = False
+            return
         free = self._rooms[room] - sum(load.size for load in loads)
         going = [
             load
@@ -521,35 +565,92 @@ class Loads:
             group = load.group
             if self._drain_after_s is not None and now >= group.waited_from + self._drain_after_s:
                 group.overdue = True
+            same_model = [other for other in loads if self._excludes(other, load)]
+            replaced = [
+                other
+                for other in same_model
+                if other not in going
+                and other.phase is not Phase.UNLOADING
+                and other not in drained
+            ]
+            in_use = [other for other in replaced if other not in idle]
+            if any(other not in busy for other in in_use) or (in_use and not group.overdue):
+                continue
             missing = load.size - available
-            if missing > 0:
-                evicted = _least_recent(idle, missing)
-                if evicted:
+            if missing > 0 or replaced:
+                others_idle = [victim for victim in idle if victim not in replaced]
+                more = missing - _total(replaced)
+                evicted = _least_recent(others_idle, more)
+                if not in_use and (evicted or more <= 0):
+                    evicted += replaced
                     for victim in evicted:
                         idle.remove(victim)
                         self._unload(victim, now)
                     available += _total(evicted)
                 elif group.overdue:
                     # The idle ones are evicted once this is done, if it still takes them.
+                    more -= _total(others_idle)
                     chosen = _to_drain(
-                        [victim for victim in busy if victim not in drained], missing - _total(idle)
+                        [one for one in busy if one not in drained and one not in replaced], more
                     )
+                    if chosen or more <= 0:
+                        chosen += in_use
                     drained += chosen
                     available += _total(chosen)
                 else:
                     continue
             available -= load.size
-            replaces_one = any(
+            replaces_one = bool(same_model) or any(
                 other.phase is Phase.UNLOADING and other.group is group for other in loads
             )
             if missing <= 0 and load.size <= free and not replaces_one:
                 free -= load.size
                 load.phase = Phase.LOADING
+                loads.append(load)  # for the next one, which may need the same model
                 group.wanted_since = group.short_since = None
                 group.overdue = False
                 self._actions.append(Start(load))
         for load in others:
             load.for_room = load in drained
+
+    def _excludes(self, one: Load, other: Load) -> bool:
+        """Whether both cannot be in memory together, whatever room there is."""
+        a, b = one.given, other.given
+        return (
+            a.engine == b.engine
+            and a.engine in self._status
+            and (a.alias == b.alias or a.model == b.model)
+        )
+
+    def _status_of(self, load: Load) -> EngineStatus:
+        return self._status.get(load.given.engine, EngineStatus())
+
+    def _away(self, load: Load) -> bool:
+        return self._status_of(load).away is not None
+
+    def _waiting_for(self, group: Group) -> str:
+        load = group.load
+        if load is None:
+            return "the model is waiting for room in memory"
+        status = self._status_of(load)
+        if status.away is not None:
+            return status.away
+        if load.draining:
+            return "the model is about to be unloaded or loaded again"
+        match load.phase:
+            case Phase.LOADED:
+                return "the model is loaded, and the requests before this one took too long"
+            case Phase.LOADING:
+                return "the model is still loading"
+        if status.blocked is not None:
+            return status.blocked
+        if any(
+            self._excludes(other, load)
+            for other in self._loads.values()
+            if other.phase is not Phase.WAITING
+        ):
+            return "the model is in use with other load settings"
+        return "the model is waiting for room in memory"
 
     def _unload(self, load: Load, now: float) -> None:
         load.phase = Phase.UNLOADING
@@ -621,15 +722,8 @@ def _files(resolved: Resolved) -> tuple[Hashable, ...]:
     return resolved.model, resolved.projector, resolved.draft, revisions
 
 
-def _waiting_for(group: Group) -> str:
-    phase = group.load.phase if group.load is not None else None
-    if group.load is not None and group.load.draining:
-        return "the model is about to be unloaded or loaded again"
-    if phase is Phase.LOADED:
-        return "the model is loaded, and the requests before this one took too long"
-    if phase is Phase.LOADING:
-        return "the model is still loading"
-    return "the model is waiting for room in memory"
+def _trouble(status: EngineStatus) -> str | None:
+    return status.away or status.blocked
 
 
 def _load_state(load: Load) -> LoadState:

@@ -33,7 +33,7 @@ All of it is under `/api/v1/`. Paths of model files appear here and nowhere else
 | Endpoint | What it does |
 |---|---|
 | `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
-| `GET state` | Memory used in each part of the budget, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. Also the host name, `api_version` and the entries' `version` |
+| `GET state` | Memory used in each part of the budget, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. `engines`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
 | `POST loads/<id>/cancel` | Takes back an unload or reload that is still waiting |
@@ -48,13 +48,21 @@ For the three on a load: `404` when there is no such load, `409` when it cannot 
 
 In state, a load is `outdated` when its alias has moved to other files since it was loaded. It goes on answering, and a reload gives it the new files. Berth never reloads by itself. A file replaced under the same path is not noticed.
 
+`engines` in state lists the engines whose process is not Berth's (oMLX), each with its `name` and:
+
+| Field | Value |
+|---|---|
+| `answers` | Whether Berth can use it. When not, requests for its models wait up to the hold limit |
+| `waits_for` | What keeps Berth from loading anything there now, or `null`: the engine does not answer or does not accept the key, or it has a model in memory that Berth did not load |
+| `problems` | Settings of the engine that act beside Berth ([configuration.md](configuration.md), "Setting up oMLX") |
+
 ### Entries
 
 | Field | Of | Value |
 |---|---|---|
 | `reasons` | All three | Why the entry cannot be served, empty when it can. The entry is kept |
 | `served` | Models, workloads | What a request gets, with every default filled in, and the memory it counts for. `size_stated` says whether that is `memory_gb` or an estimate. `null` when the name cannot be served |
-| `switches_with` | Workloads | Workloads that need the same model with other load settings on a multi-model engine, so that each request would switch it. Always empty until oMLX can be run (build step 3) |
+| `switches_with` | Workloads | Workloads that need the same model with other load settings, or under another alias, on a multi-model engine, so that each request would switch it |
 
 A name can have both `reasons` and `served`: its files were there and are missing now. It answers while it is loaded.
 
@@ -93,7 +101,7 @@ For the web UI. They do not exist when `ui` is off.
 
 ## Errors
 
-Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", "type", "param", "code"}}`. An error from the engine is passed on unchanged.
+Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", "type", "param", "code"}}`. An error from the engine is passed on unchanged. oMLX gives an answer that is not streamed and takes over 2 s the status `200` early, so an error after that is only in its body.
 
 | Status | `code` | When |
 |---|---|---|
@@ -103,9 +111,9 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 | `404` | `model_not_found` | No workload or alias has this name |
 | `404`, `405` | None | No such endpoint, or not with this method |
 | `413` | None | The request is above 128 MB, after decompression |
-| `502` | `load_failed` | The engine did not start, or ended. The next request tries again |
+| `502` | `load_failed` | The engine did not start, could not load the model, ended, or no longer has the model in memory. The next request tries again |
 | `502` | None | The engine did not answer a request that was forwarded to it |
-| `503` | `model_not_ready` | The hold limit passed. With `Retry-After: 10`. The load goes on |
+| `503` | `model_not_ready` | The hold limit passed. The message says what the request waited for, such as an engine that does not answer. With `Retry-After: 10`. The load goes on |
 | `503` | `model_unavailable` | The name cannot be served, or can never fit. No `Retry-After`: trying again is no use |
 | `503` | `shutting_down` | Berth is stopping. With `Retry-After: 10` |
 

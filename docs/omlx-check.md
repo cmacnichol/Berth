@@ -1,0 +1,106 @@
+# oMLX check
+
+A check by hand that Berth works with a real oMLX. **It has not been run.** Until it has, everything Berth knows about oMLX comes from its source ([design.md](design.md), "What oMLX does") and its tests from a fake.
+
+**The owner approved it on 2026-12-22**, to be run directly on the Mac when the macOS testing is done ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). The approval covers the check as this page describes it: a second, separate oMLX, not the installed one. Any change to the inference host itself, such as its services, firewall, installed engines or LLM gateway, still needs an approval of its own.
+
+The check starts a second oMLX of its own, on another port and with its own data folder, and does not touch the installed service. That matters: Berth unloads every model it did not load itself, so it must never be pointed at an oMLX that others still use.
+
+Agree on these before starting:
+
+- A time when about twice the size of the largest test model is free in memory beside what the host runs.
+- Two MLX chat models that are already on the host and that nobody updates meanwhile. One of them should be a build that needs the compatibility tokenizer. An MLX embedding model may be a third.
+- That the version of the test oMLX is the one that will be used, `omlx --version`. The behaviour was read in 0.8.5, 0.8.6rc2 and 0.8.8.
+
+## 1. Set up
+
+The commands are for zsh on macOS, in the repository's folder. `local/` is ignored by Git. `<models>` is a folder with one folder for each test model, `<first>` and `<second>` are the names of two of them, and `<pool>` is a number of GB that holds the larger model with its overhead but not both.
+
+```zsh
+export T="$PWD/local/omlx-check" M="<models>"; mkdir -p "$T/data" "$T/omlx"; umask 077
+```
+
+```zsh
+openssl rand -hex 24 > "$T/omlx.key"; echo check-inference-key > "$T/inference.keys"; echo check-admin-key > "$T/admin.key"
+```
+
+```zsh
+cat > "$T/berth.yml" <<YML
+listen: 127.0.0.1:18080
+keys: { inference_file: $T/inference.keys, admin_file: $T/admin.key }
+memory: { budget_gb: <pool> }
+data_dir: $T/data
+drain_after_s: 10
+models: { folders: [$M], default_engine: { mlx: omlx } }
+engines:
+  omlx:
+    type: omlx
+    endpoint: http://127.0.0.1:18001
+    admin_key_file: $T/omlx.key
+    formats: [mlx]
+    memory_pool_gb: <pool>
+    overhead_factor: 1.15
+    settings: [task, parallel, idle_unload_s, resident, memory_gb]
+YML
+cat > "$T/data/workloads.json" <<JSON
+{ "version": 1,
+  "models": {
+    "first": { "format": "mlx", "files": { "model": "$M/<first>" } },
+    "second": { "format": "mlx", "files": { "model": "$M/<second>" } } },
+  "workloads": { "check": { "alias": "first", "profile": { "parallel": 2 } } } }
+JSON
+uv run berth check --config "$T/berth.yml"
+```
+
+Expected: `3 names can be served`.
+
+Start the test oMLX in a second terminal, with `T` and `M` set there too. The key goes in through the environment, not the command line. `<guard>` is a number of GB clearly above the pool.
+
+```zsh
+OMLX_API_KEY="$(cat "$T/omlx.key")" omlx serve --host 127.0.0.1 --port 18001 --base-path "$T/omlx" --model-dir "$M" --memory-guard-gb <guard>
+```
+
+Then Berth in a third, and leave both running:
+
+```zsh
+uv run berth serve --config "$T/berth.yml"
+```
+
+In the first terminal:
+
+```zsh
+B=http://127.0.0.1:18080 O=http://127.0.0.1:18001 U="Authorization: Bearer check-inference-key" A="Authorization: Bearer check-admin-key" K="Authorization: Bearer $(cat "$T/omlx.key")"
+ask() { curl -sN -w '\nfirst byte %{time_starttransfer} s, total %{time_total} s\n' $B/v1/chat/completions -H "$U" -d "{\"model\":\"$1\",\"stream\":${2:-true},\"max_tokens\":${3:-200},\"messages\":[{\"role\":\"user\",\"content\":\"Count from one to fifty in words.\"}]}"; }
+state() { curl -s $B/api/v1/state -H "$A" | python3 -m json.tool; }
+inside() { curl -s $O/admin/api/activity -H "$K" | python3 -c 'import json,sys; [print({k: m[k] for k in ("id", "is_loading", "active_requests", "waiting_requests", "idle_seconds", "pinned", "ttl_remaining_seconds", "actual_size")}) for m in json.load(sys.stdin)["active_models"]["models"]]'; }
+```
+
+## 2. Check
+
+Write down each result with the oMLX and macOS versions; they are wanted for the release pilot (issue 13) too.
+
+| Step | Do | Expected |
+|---|---|---|
+| Names and folders | `curl -s $O/v1/models/status -H "$K"` | `id` is the folder's name and `model_path` the path registered in Berth. With a model folder that is a link, note which of the two paths is shown |
+| Set up well | `state` | Under `engines`: `answers` true, `waits_for` null, no `problems`. Any problem listed is a finding |
+| Cold load | `ask check` | A pause, then `data:` lines with text, ending in `[DONE]`. Note the time to the first byte, and that an empty chunk and one with only the role come before the text |
+| Warm reuse | `ask check` | No pause. `inside` shows one model |
+| Its size | `inside`, against `size_bytes` in `state` | `actual_size` is not above it. If it is, the overhead factor is too low |
+| Queue | `ask check true 800 & ask check true 800 & ask check true 800 & sleep 3; state; inside; wait` | 2 in flight and 1 queued in Berth, never more than 2 active in oMLX |
+| Eviction | `ask second` | `first` is unloaded, then `second` loads. `inside` never shows both |
+| Guarded unload | `ask second true 800 &`, then at once `ask first; wait` | The answer from `second` is complete. Only then is it unloaded, and `first` loads |
+| Client leaves, streamed | `ask first true 2000`, stopped with Ctrl-C after a few lines, then `inside` | No active request within 2 seconds |
+| Client leaves, not streamed | The same with `ask first false 2000` | Note how long the request stays active. Berth keeps its place until then: `in_flight` in `state` |
+| Unload from outside | `curl -s -X POST $O/admin/api/models/<first>/unload -H "$K"`, then `state`, then `ask first` | The load is gone from `state` within about 2 seconds, and the request loads it again |
+| Load from outside | With `first` loaded: `curl -s -X POST $O/admin/api/models/<second>/load -H "$K"` | Berth logs that it did not load it, and unloads it within a few seconds. `first` still answers. If both do not fit, oMLX may itself refuse or evict; note which |
+| Away | Stop the test oMLX with Ctrl-C, run `ask first &`, start oMLX again within a minute | Berth logs that the engine does not answer. The request waits, and is answered after the restart. Note how long oMLX takes to start |
+| Failed load | Only if the owner agrees to a new folder in `$M`: make `$M/broken` with a `config.json` of `{}` and an empty `model.safetensors`, restart the test oMLX, register the folder as `broken` in Berth's UI, and `ask broken` twice | `502` with a reason and no path in it, both times. Note whether oMLX lists such a folder at all |
+| Tokenizer | Cold load and a streamed answer with the build that needs the compatibility tokenizer | Readable text. A failed load gives `502`, and the reason is in oMLX's log |
+| Embeddings | Only with an embedding model: register it with `task: embeddings` and call `/v1/embeddings` | A vector, and `model_type` `embedding` in the status |
+| Stop | Ctrl-C in Berth's terminal while `ask first` runs | The answer is complete, Berth prints `stopped`, `inside` shows no model, and oMLX still runs |
+
+## 3. Clean up
+
+Stop the test oMLX with Ctrl-C. The test wrote only to `local/omlx-check` (and `$M/broken`, if made), which can be deleted. The installed oMLX was not touched.
+
+What was seen goes into [design.md](design.md), "What oMLX does", and what it settles leaves [plan.md](plan.md), "Unverified".

@@ -14,16 +14,16 @@ What Berth reads: the **host config**, a YAML file installed with the host, and 
 
 There are two kinds of problem:
 
-- **Berth cannot start**: a file that cannot be read or does not follow this page, a missing key file, or resident models that do not fit together. For `berth serve` also a key file without a usable key, a `listen` address in use, or another Berth on the same `data_dir`.
+- **Berth cannot start**: a file that cannot be read or does not follow this page, a missing key file or key variable, or resident models that do not fit together. For `berth serve` also a key file without a usable key, a `listen` address in use, or another Berth on the same `data_dir`.
 - **A name cannot be served**: the reason is shown and every other name still works. Examples are an unknown alias, a missing model file, a setting the engine does not allow, or a model that can never fit. A model folder or engine program that is not there is reported the same way.
 
-`berth check` fails on both. `berth serve` stops only on the first kind. It also refuses names on an `omlx` engine, which Berth cannot run until build step 3; `berth check` does not say so.
+`berth check` fails on both. `berth serve` stops only on the first kind. An oMLX that does not answer is no problem of either kind: Berth starts, and requests for its models wait for it.
 
 `berth serve` reads the host config and `workloads.json` once, at the start. While it runs, models and workloads are edited through the [management API](http-api.md). Its log goes to standard error.
 
 ### Stopping
 
-Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connections, refuses requests that wait with `503`, and gives running answers 30 s to end. Then it stops the engine instances, which may take 10 s more, so **a service manager has to allow more than 40 s** before it kills Berth. Asked a second time, Berth cuts the running answers off. Ending the process in another way, on Windows also by closing its console, can leave engine instances running; the next start stops them.
+Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connections, refuses requests that wait with `503`, and gives running answers 30 s to end. Then it stops the engine instances it started and unloads its models from oMLX, which may take 10 s more, so **a service manager has to allow more than 40 s** before it kills Berth. Asked a second time, Berth cuts the running answers off. Ending the process in another way, on Windows also by closing its console, can leave engine instances running; the next start stops them.
 
 ## Units and values
 
@@ -77,10 +77,29 @@ UTF-8 text with one key per line. Empty lines and lines that start with `#` are 
 | `command` | `llama-server` | Required | The command template, below |
 | `ports` | `llama-server` | Required | Range for its engine instances, such as `9100-9119` |
 | `context_length.default`, `context_length.max` | `llama-server` | Required | Tokens for one request |
-| `start_timeout_s` | `llama-server` | `300` | Above 0. May be longer than `hold_s` |
+| `start_timeout_s` | Both | `300` | How long a load may take. Above 0. May be longer than `hold_s` |
 | `endpoint` | `omlx` | Required | Loopback URL |
-| `admin_key_file` | `omlx` | None | Path |
+| `admin_key_file` | `omlx` | None | A file with oMLX's main key and nothing else. Used for its admin endpoints and for every request forwarded to it. Read again while Berth runs |
+| `admin_key_env` | `omlx` | None | In place of the file: the **name** of an environment variable that holds the key. With neither, Berth sends no key |
 | `memory_pool_gb` | `omlx` | Required | The part of the budget reserved for it. The pools together may not be above the budget |
+
+### Setting up oMLX
+
+Berth attaches to an oMLX that the service manager keeps running, and never changes its settings. Berth has to be its only client: **a model that Berth did not load is unloaded as soon as nobody uses it.** What oMLX has to be set to:
+
+| In oMLX | Set to | Otherwise |
+|---|---|---|
+| Listen address | Loopback | Clients can reach it without Berth, and each request can load a model |
+| Model folder | One of `models.folders`, or a folder inside one | A model is found by its path, so Berth would not find it |
+| Idle timeout, for all and per model | Off | oMLX unloads models that Berth keeps. Shown as a problem |
+| Pinned models | None. Use `resident` in Berth | oMLX loads them without Berth. Shown as a problem |
+| Single model mode | Off | Each load unloads the others. Shown as a problem |
+| Memory guard | A fixed number of GB (`--memory-guard-gb`), clearly above `memory_pool_gb`: it unloads from a limit below that number, and its caches count too | It unloads models inside the pool. Shown as a problem when its limit is below the pool. A tier such as `balanced` moves with the free memory, so that may come and go |
+| Parallel requests for each model | At least the highest `parallel` of any profile on this engine | Requests wait inside oMLX. Berth does not check this |
+
+The problems are in the web UI's State page, in `GET state` and in the log. Berth looks at the settings once a minute.
+
+A model folder that is put there while oMLX runs is found only by a rescan, which unloads everything. Berth asks for one when a request needs it and oMLX has nothing in memory; otherwise the request fails with that reason, and unloading its models lets the next one through.
 
 ### The command template
 
@@ -153,7 +172,7 @@ For embeddings and rerank, `llama-server` has to read one input in a single batc
 | `task` | `chat` | `chat`, `embeddings` or `rerank` |
 | `context_length` | The engine's | Tokens one request gets, prompt and answer together. Up to the engine's maximum. `llama-server` only |
 | `parallel` | `1` | Requests at once, 1 to 256 |
-| `drafting` | `false` | Whether to use a draft |
+| `drafting` | `false` | Whether to use a draft. On `omlx` it is not built yet: a name that turns it on cannot be served |
 | `draft` | The model's only draft | A draft's alias. Used only with `drafting` on. Allowed where `drafting` is |
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |
 | `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
@@ -172,4 +191,4 @@ A load counts as `memory_gb`, or as the bytes of its files (model, projector, an
 
 - Resident loads must fit together: in their pool on `omlx`, otherwise in the budget less all pools.
 - Any other load must fit in what the resident ones leave.
-- On `omlx`, a resident load keeps out the same model with other load settings.
+- On `omlx`, a resident load keeps out the same model with other load settings or under another alias. `task` is the only load setting there until drafting is built.

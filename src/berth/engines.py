@@ -1,0 +1,50 @@
+"""All engines of the host config behind the one interface the scheduler uses."""
+
+import asyncio
+from collections.abc import Mapping
+from types import TracebackType
+from typing import Self
+
+import aiohttp
+
+from berth.host_config import HostConfig, OmlxEngine
+from berth.instance import EngineChanged, EngineInstance, EngineStatus
+from berth.launcher import LlamaServerLauncher
+from berth.omlx import Omlx
+from berth.resolve import Resolved
+
+
+class Engines:
+    """See `berth.instance.Launcher`. Use it with `async with`.
+
+    Raises ConfigError when the key of an engine cannot be used. `file` is the host config's name,
+    for that message.
+    """
+
+    def __init__(self, config: HostConfig, session: aiohttp.ClientSession, file: str) -> None:
+        self._llama_server = LlamaServerLauncher(config, session)
+        self._attached = {
+            name: Omlx(name, engine, session, file)
+            for name, engine in config.engines.items()
+            if isinstance(engine, OmlxEngine)
+        }
+
+    async def __aenter__(self) -> Self:
+        await self._llama_server.__aenter__()
+        return self
+
+    async def __aexit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
+        await asyncio.gather(*(engine.close() for engine in self._attached.values()))
+        await self._llama_server.__aexit__(kind, error, trace)
+
+    def new_instance(self, load: Resolved) -> EngineInstance:
+        attached = self._attached.get(load.engine)
+        return (attached or self._llama_server).new_instance(load)
+
+    def watch(self, changed: EngineChanged) -> Mapping[str, EngineStatus]:
+        return {name: engine.watch(changed) for name, engine in self._attached.items()}

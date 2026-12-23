@@ -11,6 +11,7 @@ import logging
 import os
 import socket
 import sys
+from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
 from types import TracebackType
@@ -21,7 +22,7 @@ import psutil
 
 from berth.forward import is_ready
 from berth.host_config import HostConfig, LlamaServerEngine
-from berth.instance import EngineError
+from berth.instance import EngineChanged, EngineError, EngineStatus
 from berth.llama_server import build_command, listen_host
 from berth.processes import (
     STOP_TIMEOUT_S,
@@ -80,6 +81,9 @@ class LlamaServerLauncher:
             raise ValueError(f"engine {load.engine} is not a llama-server engine")
         return LlamaServerInstance(self, engine, load)
 
+    def watch(self, changed: EngineChanged) -> Mapping[str, EngineStatus]:
+        return {}  # a one-model engine has no process of its own to watch
+
     def take_port(self, engine: LlamaServerEngine) -> int:
         host = listen_host(engine.command)
         for port in range(engine.ports.first, engine.ports.last + 1):
@@ -120,6 +124,14 @@ class LlamaServerInstance:
     def url(self) -> str:
         host = listen_host(self._engine.command)
         return f"http://{f'[{host}]' if ':' in host else host}:{self._port}"
+
+    @property
+    def model(self) -> str:
+        return self._load.alias
+
+    @property
+    def headers(self) -> Mapping[str, str]:
+        return {}
 
     async def start(self) -> None:
         if self._start_called:

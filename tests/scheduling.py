@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from berth.host_config import HostConfig
-from berth.instance import EngineError
+from berth.instance import EngineChanged, EngineError, EngineStatus
 from berth.memory import load_size
 from berth.profile import EffectiveProfile
 from berth.resolve import DraftFile, Resolved
@@ -139,6 +139,8 @@ class FakeInstance:
         self._launcher = launcher
         self.load = load
         self.url = f"http://127.0.0.1:{9100 + number}"
+        self.model = load.alias
+        self.headers: dict[str, str] = {}
         self.state = "new"
         self.working_on = 0
         self.asked = 0
@@ -194,11 +196,17 @@ class FakeLauncher:
         self.budget = budget_gb * GB
         self.most_used = 0
         self.instances: list[FakeInstance] = []
+        self.engines: dict[str, EngineStatus] = {}
+        """What is known of the multi-model engines at the start."""
 
     def new_instance(self, load: Resolved) -> FakeInstance:
         instance = FakeInstance(self, load, len(self.instances))
         self.instances.append(instance)
         return instance
+
+    def watch(self, changed: EngineChanged) -> dict[str, EngineStatus]:
+        self.changed = changed
+        return dict(self.engines)
 
     def measure(self) -> None:
         """What the processes that exist take, whatever Berth believes."""

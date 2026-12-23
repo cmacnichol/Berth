@@ -1,0 +1,550 @@
+"""Attaches to a running oMLX: loads and unloads models inside it through its API, and watches what
+it has in memory. Its process belongs to the service manager and is never started or stopped here.
+
+The interface is in `berth.instance`; what the engine does, and in which version that was read, is
+in docs/design.md, "What oMLX does". Its settings are only read, and its error texts are neither
+shown nor logged: they can hold paths.
+"""
+
+import asyncio
+import errno
+import json
+import logging
+import os
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import aiohttp
+
+from berth.host_config import OmlxEngine
+from berth.instance import EngineChanged, EngineError, EngineInstance, EngineStatus
+from berth.problems import ConfigError, Problem, place
+from berth.profile import Task
+from berth.resolve import Resolved
+from berth.units import gb_to_bytes
+
+log = logging.getLogger(__name__)
+
+LOOK_EVERY_S = 2.0
+"""How often oMLX is asked what it has in memory. It calls that endpoint cheap enough to poll."""
+LOOK_AWAY_EVERY_S = 1.0
+SETTINGS_EVERY_S = 60.0
+ANSWER_S = 10.0
+"""How long it may take to answer anything but a load."""
+STOP_S = 10.0
+"""How long an unload may take before it counts as failed. The runner then tries again."""
+RETRY_S = 0.5
+
+_TASKS: dict[str, Task] = {
+    "llm": "chat",
+    "vlm": "chat",
+    "embedding": "embeddings",
+    "reranker": "rerank",
+}
+"""What oMLX uses its model types for. It has others, for audio, that Berth does not serve."""
+
+_REFUSED = {errno.ECONNREFUSED, 1225, 10061}  # the last two are Windows's own numbers
+
+
+class _Away(Exception):
+    """oMLX cannot be used now. The message is the reason."""
+
+
+class _NotRunning(_Away):
+    """Nothing listens at its address, so none of its models is in memory."""
+
+
+@dataclass(frozen=True)
+class _Known:
+    """A model oMLX has found in its model folder."""
+
+    id: str
+    path: str
+    type: str | None
+    loaded: bool
+    loading: bool
+
+
+@dataclass(frozen=True)
+class _InMemory:
+    id: str
+    loading: bool
+    working_on: int
+    pinned: bool
+    times_out: bool
+    """oMLX unloads it by itself after a time without requests."""
+
+
+class Omlx:
+    """One attached oMLX. `watch` starts to look at it, and `close` stops that.
+
+    Raises ConfigError when its key cannot be used.
+    """
+
+    def __init__(
+        self, name: str, engine: OmlxEngine, session: aiohttp.ClientSession, file: str
+    ) -> None:
+        self.name = name
+        self.url = engine.endpoint
+        self.start_timeout_s = engine.start_timeout_s
+        self.starting = asyncio.Lock()
+        """oMLX loads one model at a time, so a start waits here and its time does not run."""
+        self._engine = engine
+        self._session = session
+        self._models: dict[str, OmlxModel] = {}
+        """By oMLX's name: the models Berth loads, has loaded or unloads."""
+        self._status = EngineStatus(away=f"engine {name} has not answered yet")
+        self._changed: EngineChanged = lambda *_: None
+        self._looking = asyncio.Lock()
+        self._watching: asyncio.Task[None] | None = None
+        self._settings_read: float | None = None
+        self._settings_problems: list[str] = []
+        self._logged: set[str] = set()
+        self._key: str | None = None
+        self._key_problem = self._read_key()
+        if self._key_problem is not None:
+            setting = "admin_key_env" if engine.admin_key_env is not None else "admin_key_file"
+            raise ConfigError([Problem(place(file, "engines", name, setting), self._key_problem)])
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self._key}"} if self._key is not None else {}
+
+    def new_instance(self, load: Resolved) -> "OmlxModel":
+        return OmlxModel(self, load)
+
+    # Watching.
+
+    def watch(self, changed: EngineChanged) -> EngineStatus:
+        self._changed = changed
+        self._watching = asyncio.create_task(self._watch())
+        return self._status
+
+    async def close(self) -> None:
+        if self._watching is not None:
+            self._watching.cancel()
+            await asyncio.gather(self._watching, return_exceptions=True)
+
+    async def _watch(self) -> None:
+        while True:
+            try:
+                await self.look()
+            except Exception as error:
+                log.error("engine %s cannot be watched: %s", self.name, type(error).__name__)
+                self._report(EngineStatus(away=f"engine {self.name} cannot be watched"))
+            away = self._status.away is not None
+            await asyncio.sleep(LOOK_AWAY_EVERY_S if away else LOOK_EVERY_S)
+
+    async def look(self) -> None:
+        """Compare what oMLX has in memory with what Berth loaded, and report the difference.
+
+        A model that Berth did not load takes memory it does not count, so it is unloaded once
+        nobody uses it. Until it is gone, nothing new is loaded.
+        """
+        async with self._looking:
+            for _ in range(3):
+                if not await self._look_once():
+                    return
+
+    async def _look_once(self) -> bool:
+        """Whether something was unloaded, so that another look is worth it."""
+        before = set(self._models)
+        asked = _now()
+        self._key_problem = self._read_key()
+        try:
+            here, guard_from = await self._in_memory()
+            if self._settings_read is None or asked >= self._settings_read + SETTINGS_EVERY_S:
+                self._settings_problems = await self._check_settings()
+                self._settings_read = asked
+        except _Away as away:
+            self._settings_read = None
+            self._report(EngineStatus(away=str(away), problems=self._problems([], None)))
+            return False
+
+        names = {model.id for model in here}
+        # One that became ready after the question was sent is not in the answer yet.
+        lost = [
+            model
+            for name, model in self._models.items()
+            if name not in names
+            and model.ready_at is not None
+            and model.ready_at < asked
+            and not model.stopping
+        ]
+        for model in lost:
+            self.release(model)
+        strangers = [one for one in here if one.id not in before and one.id not in self._models]
+        blocked = None
+        if strangers:
+            blocked = f"engine {self.name} has a model in memory that Berth did not load"
+        problems = self._problems(here, guard_from)
+        self._report(EngineStatus(blocked=blocked, problems=problems), lost)
+
+        unloaded = False
+        for one in strangers:
+            if one.loading or one.working_on or one.id in self._models:
+                continue
+            try:
+                status, _ = await self._call("POST", _of_model(one.id, "unload"))
+            except _Away:
+                return False  # the next look says so
+            if status == 200:
+                log.info("engine %s: unloaded %s, which Berth had not loaded", self.name, one.id)
+                unloaded = True
+        return unloaded
+
+    def _report(self, status: EngineStatus, lost: Sequence[EngineInstance] = ()) -> None:
+        before, self._status = self._status, status
+        if status == before and not lost:
+            return
+        if status.away is not None and status.away != before.away:
+            log.warning("%s; requests for its models wait", status.away)
+        elif status.away is None and before.away is not None:
+            log.info("engine %s answers", self.name)
+        if status.blocked is not None and before.blocked is None:
+            log.warning("%s; it loads nothing new until that is gone", status.blocked)
+        for problem in status.problems:
+            if problem not in self._logged:
+                self._logged.add(problem)
+                log.warning("engine %s: %s", self.name, problem)
+        self._changed(self.name, status, lost)
+
+    def _problems(self, here: Sequence[_InMemory], guard_from: int | None) -> tuple[str, ...]:
+        """What the operator should change in oMLX. No numbers that move: each is logged once."""
+        problems = [self._key_problem] if self._key_problem is not None else []
+        problems += self._settings_problems
+        problems += [
+            f"{model.id} is pinned in oMLX, which loads it without Berth; unpin it there and use "
+            "resident in Berth"
+            for model in here
+            if model.pinned
+        ]
+        problems += [
+            f"oMLX unloads {model.id} by itself after a time without requests; turn off its idle "
+            "timeout there"
+            for model in here
+            if model.times_out and not self._settings_problems
+        ]
+        if guard_from is not None and guard_from < gb_to_bytes(self._engine.memory_pool_gb):
+            problems.append(
+                "oMLX's memory guard acts before memory_pool_gb is full, so it can unload models "
+                "Berth has loaded; raise its limit or lower the pool"
+            )
+        return tuple(problems)
+
+    async def _check_settings(self) -> list[str]:
+        """The answer also holds keys of oMLX's: only these two values are looked at."""
+        status, settings = await self._call("GET", "/admin/api/global-settings")
+        if status != 200 or not isinstance(settings, dict):
+            return ["oMLX does not show its settings, so Berth cannot check them"]
+        problems = []
+        if _value(settings, "idle_timeout", "idle_timeout_seconds") is not None:
+            problems.append(
+                "oMLX's own idle timeout is on, so it unloads models Berth has loaded; turn it off"
+            )
+        if _value(settings, "model", "single_model_mode"):
+            problems.append(
+                "oMLX's single model mode is on, so each load unloads the other models; turn it off"
+            )
+        return problems
+
+    # What the models use.
+
+    def claim(self, name: str, model: "OmlxModel") -> None:
+        if self._models.get(name, model) is not model:
+            raise EngineError("another registered model has the same files and is in memory")
+        self._models[name] = model
+
+    def release(self, model: "OmlxModel") -> None:
+        for name in [name for name, one in self._models.items() if one is model]:
+            del self._models[name]
+
+    def has(self, model: "OmlxModel") -> bool:
+        return model in self._models.values()
+
+    async def find(self, folder: Path) -> _Known | None:
+        """The model oMLX has under this folder. Its name for it is only the folder's own name, and
+        the same name in two of its model folders means the first, so the whole path is compared."""
+        wanted = await asyncio.to_thread(
+            lambda: {_plain(folder), os.path.normcase(os.path.realpath(folder))}
+        )
+        status, answer = await self._call("GET", "/v1/models/status")
+        if status != 200:
+            raise self._unclear()
+        try:
+            known = [
+                _Known(
+                    id=str(one["id"]),
+                    path=str(one["model_path"]),
+                    type=one.get("model_type"),
+                    loaded=bool(one["loaded"]),
+                    loading=bool(one["is_loading"]),
+                )
+                for one in answer["models"]
+                if one.get("model_path")
+            ]
+        except (KeyError, TypeError, AttributeError):
+            raise self._unclear() from None
+        return next((one for one in known if _plain(one.path) in wanted), None)
+
+    async def load(self, name: str) -> int:
+        """Gives the HTTP status, once the load has ended. oMLX goes on when Berth stops waiting."""
+        return (await self._call("POST", _of_model(name, "load"), None))[0]
+
+    async def rescan(self) -> bool:
+        """Have oMLX look at its model folders again, which also makes it forget failed loads.
+
+        That unloads every model it has, so it is done only while there is none.
+        """
+        here, _ = await self._in_memory()
+        if here:
+            return False
+        log.info("engine %s: asked to look at its model folders again", self.name)
+        return (await self._call("POST", "/admin/api/reload", None))[0] == 200
+
+    async def unload(self, name: str) -> None:
+        """Returns when the model is out of memory, and raises EngineError when it may not be.
+
+        oMLX aborts what the model is working on. Berth calls this for an idle one, or when it
+        stops.
+        """
+        try:
+            async with asyncio.timeout(STOP_S):
+                while True:
+                    status, _ = await self._call("POST", _of_model(name, "unload"))
+                    if status in (200, 404):
+                        return
+                    # It answers 400, "not loaded", also while the model is still loading.
+                    if status == 400:
+                        here, _ = await self._in_memory()
+                        if all(one.id != name for one in here):
+                            return
+                    await asyncio.sleep(RETRY_S)
+        except _NotRunning:
+            return
+        except _Away as away:
+            raise EngineError(str(away)) from None
+        except TimeoutError:
+            raise EngineError(f"engine {self.name} has not unloaded a model yet") from None
+
+    async def working_on(self, name: str) -> int:
+        try:
+            here, _ = await self._in_memory()
+        except _Away as away:
+            raise EngineError(str(away)) from None
+        return sum(one.working_on for one in here if one.id == name)
+
+    async def _in_memory(self) -> tuple[list[_InMemory], int | None]:
+        """The models loaded or loading, and from how many bytes its memory guard unloads some.
+
+        With the guard off it says "enabled" all the same, and gives 0, which means no limit.
+        """
+        status, answer = await self._call("GET", "/admin/api/activity")
+        if status != 200:
+            raise self._unclear()
+        try:
+            active = answer["active_models"]
+            here = [_in_memory(one) for one in active["models"]]
+            guard = active.get("memory_pressure") or {}
+            return here, (int(guard["soft_bytes"]) or None) if guard.get("enabled") else None
+        except (KeyError, TypeError, AttributeError, ValueError):
+            raise self._unclear() from None
+
+    # Calls.
+
+    async def _call(
+        self, method: str, path: str, limit_s: float | None = ANSWER_S
+    ) -> tuple[int, Any]:
+        """The status, and the body of a `200`. Of any other answer the body is not looked at."""
+        try:
+            async with (
+                asyncio.timeout(limit_s),
+                self._session.request(
+                    method, self.url + path, headers=self.headers, allow_redirects=False
+                ) as answer,
+            ):
+                status, body = answer.status, await answer.read()
+        except aiohttp.ClientConnectorError as error:
+            kind = _NotRunning if error.os_error.errno in _REFUSED else _Away
+            raise kind(f"engine {self.name} does not answer") from None
+        except (aiohttp.ClientError, TimeoutError):
+            raise _Away(f"engine {self.name} does not answer") from None
+        if status in (401, 403):
+            raise _Away(f"engine {self.name} does not accept the key Berth has for it")
+        if status != 200:
+            return status, None
+        try:
+            return status, json.loads(body)
+        except ValueError:
+            raise self._unclear() from None
+
+    def _unclear(self) -> _Away:
+        return _Away(f"engine {self.name} gives an answer that Berth does not understand")
+
+    def _read_key(self) -> str | None:
+        """Gives what is wrong, and then leaves the key as it was: a file may be being replaced."""
+        if self._engine.admin_key_env is not None:
+            text = os.environ.get(self._engine.admin_key_env, "")
+        elif self._engine.admin_key_file is not None:
+            try:
+                text = self._engine.admin_key_file.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeDecodeError):
+                return "its key file cannot be read"
+        else:
+            return None
+        key = text.strip()
+        if not key:
+            return "it holds no key"
+        if not (key.isascii() and key.isprintable() and " " not in key):
+            return "it must hold one key and nothing else, without spaces or special characters"
+        self._key = key
+        return None
+
+
+class OmlxModel:
+    """One model inside oMLX. See `berth.instance.EngineInstance`."""
+
+    def __init__(self, engine: Omlx, load: Resolved) -> None:
+        self.ready_at: float | None = None
+        self.stopping = False
+        self._engine = engine
+        self._load = load
+        self._name: str | None = None
+        self._start_called = False
+        self._ended: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
+
+    @property
+    def url(self) -> str:
+        return self._engine.url
+
+    @property
+    def model(self) -> str:
+        assert self._name is not None
+        return self._name
+
+    @property
+    def headers(self) -> Mapping[str, str]:
+        return self._engine.headers
+
+    async def start(self) -> None:
+        if self._start_called:
+            raise RuntimeError("an engine instance is started once")
+        self._start_called = True
+        async with self._engine.starting:
+            try:
+                async with asyncio.timeout(self._engine.start_timeout_s):
+                    await self._start()
+            except (EngineError, _Away, TimeoutError) as error:
+                # oMLX may have the model all the same, or still be loading it. This look reports
+                # that before the memory counts as free.
+                self._engine.release(self)
+                await self._engine.look()
+                if isinstance(error, TimeoutError):
+                    reason = f"it was not ready after {self._engine.start_timeout_s:g} s"
+                else:
+                    reason = str(error)
+                raise EngineError(reason) from None
+            self.ready_at = _now()
+
+    async def _start(self) -> None:
+        rescanned = False
+        while True:
+            if self.stopping:
+                raise EngineError("it was unloaded before it was ready")
+            known = await self._engine.find(self._load.model)
+            if known is None:
+                if rescanned or not await self._engine.rescan():
+                    raise EngineError(
+                        "the engine does not find it in its model folders"
+                        if rescanned
+                        else "the engine does not know this model yet, and can look for new ones "
+                        "only while it has none in memory"
+                    )
+                rescanned = True
+                continue
+            self._check_task(known)
+            self._name = known.id
+            self._engine.claim(known.id, self)
+
+            status = await self._engine.load(known.id)
+            if status in (200, 409):
+                known = await self._engine.find(self._load.model)
+                if status == 200 and known is not None and known.loaded and not known.loading:
+                    return
+                if status == 200 or (known is not None and (known.loaded or known.loading)):
+                    # Something else is loading or unloading it.
+                    await asyncio.sleep(RETRY_S)
+                    continue
+            if status == 404:
+                await asyncio.sleep(RETRY_S)  # it went between the two questions
+                continue
+            if status == 409:
+                # It remembers that a load failed, and refuses until its next rescan.
+                if rescanned or not await self._engine.rescan():
+                    raise EngineError(
+                        "the engine could not load it"
+                        if rescanned
+                        else "the engine could not load it before, and can try again only while it "
+                        "has no other model in memory"
+                    )
+                rescanned = True
+                continue
+            if status == 507:
+                raise EngineError("the engine has too little memory for it")
+            raise EngineError("the engine could not load it; its own log says why")
+
+    def _check_task(self, known: _Known) -> None:
+        """A type Berth does not know is let through: a newer oMLX may have more of them."""
+        wanted = self._load.profile.task
+        task = _TASKS.get(known.type or "")
+        if task is not None and task != wanted:
+            raise EngineError(f"the engine serves this model for {task}, not for {wanted}")
+
+    async def stop(self) -> None:
+        self.stopping = True
+        if self._name is not None and self._engine.has(self):
+            await self._engine.unload(self._name)
+            self._engine.release(self)
+        if not self._ended.done():
+            self._ended.set_result(None)
+
+    async def wait_exited(self) -> str | None:
+        """Only `stop` ends this. A model that leaves without Berth is reported by `Omlx.look`."""
+        return await asyncio.shield(self._ended)
+
+    async def running_requests(self) -> int:
+        return await self._engine.working_on(self.model)
+
+
+def _in_memory(one: dict[str, Any]) -> _InMemory:
+    working_on = int(one["active_requests"]) + int(one["waiting_requests"])
+    # It can be in use without a request in its counts: idle time is then exactly 0.
+    if not working_on and one["idle_seconds"] == 0:
+        working_on = 1
+    return _InMemory(
+        id=str(one["id"]),
+        loading=bool(one["is_loading"]),
+        working_on=working_on,
+        pinned=bool(one["pinned"]),
+        times_out=one["ttl_remaining_seconds"] is not None,
+    )
+
+
+def _of_model(name: str, action: str) -> str:
+    return f"/admin/api/models/{quote(name, safe='')}/{action}"
+
+
+def _value(settings: dict[str, Any], section: str, setting: str) -> Any:
+    part = settings.get(section)
+    return part.get(setting) if isinstance(part, dict) else None
+
+
+def _plain(path: str | Path) -> str:
+    return os.path.normcase(os.path.normpath(path))
+
+
+def _now() -> float:
+    return asyncio.get_running_loop().time()
