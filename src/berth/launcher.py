@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
 from types import TracebackType
-from typing import Self
+from typing import Any, Self
 
 import aiohttp
 import psutil
@@ -56,6 +56,8 @@ class LlamaServerLauncher:
         self._engines = config.engines
         self._ports: set[int] = set()
         self._instances: set[LlamaServerInstance] = set()
+        self.simple_drafts: set[Path] = set()
+        """Drafts that are an ordinary model, as seen when they were first used."""
         self._open = False
 
     async def __aenter__(self) -> Self:
@@ -97,6 +99,9 @@ class LlamaServerLauncher:
             raise EngineError("Berth is stopping")
         self._instances.add(instance)
 
+    def give_back(self, port: int | None) -> None:
+        self._ports.discard(port)
+
     def end(self, instance: "LlamaServerInstance", port: int | None) -> None:
         self._instances.discard(instance)
         self._ports.discard(port)
@@ -119,6 +124,8 @@ class LlamaServerInstance:
         self._watcher: asyncio.Task[None] | None = None
         self._reader: asyncio.Task[None] | None = None
         self._output: bytes | None = b""
+        self._changing_process = False
+        """While the first process is stopped to start another, which `start` does itself."""
 
     @property
     def url(self) -> str:
@@ -141,13 +148,15 @@ class LlamaServerInstance:
             if self._stop_asked:
                 raise EngineError("the engine was stopped before it was started")
             self._launcher.begin(self)
-            async with asyncio.timeout(self._engine.start_timeout_s):
-                await self._start_process()
-                await self._until_ready()
+            if self._load.draft is None:
+                await self._start_once()
+            else:
+                await self._start_with_draft(self._load.draft.path)
         except BaseException as error:
             failed = isinstance(error, EngineError | TimeoutError) and not self._stop_asked
             self._stop_asked = True
-            if self._process is None:
+            self._changing_process = False
+            if self._watcher is None or self._watcher.done():
                 self._end(None)
             else:
                 await self._stop_process()
@@ -163,7 +172,7 @@ class LlamaServerInstance:
 
     async def stop(self) -> None:
         self._stop_asked = True
-        if self._process is not None:
+        if self._process is not None and not self._changing_process:
             await self._stop_process()
         elif self._start_called:
             await self.wait_exited()  # `start` is creating the process, and stops it itself.
@@ -171,13 +180,13 @@ class LlamaServerInstance:
             self._end(None)
 
     async def _stop_process(self) -> None:
-        assert self._process is not None
+        assert self._process is not None and self._watcher is not None
         for force in (False, True):
             # The process ID is this process's only until its end has been noticed.
             if self._process.returncode is None:
                 with suppress(psutil.Error):
                     stop_tree(psutil.Process(self._process.pid), force=force)
-            done, _ = await asyncio.wait({self._ended}, timeout=None if force else STOP_TIMEOUT_S)
+            done, _ = await asyncio.wait({self._watcher}, timeout=None if force else STOP_TIMEOUT_S)
             if done:
                 return
             log.warning("the engine of %s did not stop and is killed", self._load.alias)
@@ -186,20 +195,60 @@ class LlamaServerInstance:
         return await asyncio.shield(self._ended)
 
     async def running_requests(self) -> int:
+        slots = await self._slots()
+        if slots is None or not all("is_processing" in slot for slot in slots):
+            raise EngineError("the engine did not say which requests are running")
+        return sum(slot["is_processing"] is True for slot in slots)
+
+    async def _slots(self) -> list[dict[str, Any]] | None:
+        """What the engine says about its slots, or None. Never to be logged: a slot may hold
+        request text."""
         try:
             async with (
                 asyncio.timeout(_SLOTS_TIMEOUT_S),
                 self._launcher.session.get(self.url + "/slots") as answer,
             ):
-                if answer.status == 200:
-                    # Only this one field: a slot may also hold request text.
-                    slots = json.loads(await answer.read())
-                    return sum(slot["is_processing"] is True for slot in slots)
-        except (aiohttp.ClientError, TimeoutError, ValueError, TypeError, KeyError):
-            pass
-        raise EngineError("the engine did not say which requests are running")
+                slots = json.loads(await answer.read()) if answer.status == 200 else None
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            return None
+        whole = isinstance(slots, list) and all(isinstance(slot, dict) for slot in slots)
+        return slots if whole else None
 
-    async def _start_process(self) -> None:
+    async def _start_once(self, *, simple_draft: bool = False) -> None:
+        async with asyncio.timeout(self._engine.start_timeout_s):
+            await self._start_process(simple_draft)
+            await self._until_ready()
+
+    async def _start_with_draft(self, draft: Path) -> None:
+        """The engine has to be told when the draft is an ordinary model, and Berth does not look
+        into the file. So the engine tries first, and is started once more when it did not use the
+        draft. What a draft needed is remembered until Berth ends."""
+        simple = self._launcher.simple_drafts
+        if draft not in simple:
+            await self._start_once()
+            if await self._uses_draft():
+                return
+            log.info("engine %s is started again, for an ordinary draft", self._load.engine)
+            self._changing_process = True
+            await self._stop_process()
+            self._launcher.give_back(self._port)
+            self._port = None
+            self._output = b""
+            if self._stop_asked or self._ended.done():
+                raise EngineError("the engine was stopped while it was starting")
+        await self._start_once(simple_draft=True)
+        if not await self._uses_draft():
+            raise EngineError("the engine cannot use the draft with this model")
+        simple.add(draft)
+
+    async def _uses_draft(self) -> bool:
+        """An engine that cannot use its draft says so in its output, and serves without it."""
+        slots = await self._slots()
+        if not slots or not all(isinstance(slot.get("speculative"), bool) for slot in slots):
+            raise EngineError("the engine does not say whether it uses the draft")
+        return all(slot["speculative"] for slot in slots)
+
+    async def _start_process(self, simple_draft: bool) -> None:
         self._port = self._launcher.take_port(self._engine)
         load = self._load
         arguments = build_command(
@@ -210,6 +259,7 @@ class LlamaServerInstance:
             projector=load.projector,
             draft=load.draft.path if load.draft else None,
             profile=load.profile,
+            simple_draft=simple_draft,
         )
         try:
             process = await asyncio.create_subprocess_exec(
@@ -225,6 +275,7 @@ class LlamaServerInstance:
             raise EngineError("the engine program could not be started") from None
         # Nothing is awaited before the process is on file, so that a crash can hardly come between.
         self._process = process
+        self._changing_process = False
         started = None
         try:
             with suppress(psutil.Error):  # It may have ended already.
@@ -265,10 +316,12 @@ class LlamaServerInstance:
                 self._launcher.file.remove(started)
             except OSError as error:
                 log.error("the file of engine instances cannot be written: %s", error.strerror)
-        reason = None if self._stop_asked else f"the engine ended with exit code {code}"
+        expected = self._stop_asked or self._changing_process
+        reason = None if expected else f"the engine ended with exit code {code}"
         if reason:
             log.warning("engine instance of %s: %s", self._load.alias, reason)
-        self._end(reason)
+        if not self._changing_process:
+            self._end(reason)
 
     def _end(self, reason: str | None) -> None:
         if not self._ended.done():

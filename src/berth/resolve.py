@@ -34,6 +34,7 @@ from berth.workloads_file import (
     FILE_NAME,
     ModelDefault,
     RegisteredModel,
+    Workload,
     WorkloadsFile,
     read_workloads_file,
 )
@@ -63,6 +64,8 @@ class Resolved:
     revisions: Mapping[str, str] = field(default_factory=dict)
     """The catalog's revision of each file by role, as prepare gives them. Registered models have
     none."""
+    real_draft: Path | None = None
+    """The draft's path, as `real_model` is the model's."""
 
     def load_key(self, engine: Engine) -> Hashable:
         """Names with the same key share one load.
@@ -280,10 +283,6 @@ class _Resolver:
         )
         if effective is None:
             raise _CannotServe(*reasons)
-        if effective.drafting and isinstance(engine, OmlxEngine):
-            # Never a plain load instead (docs/plan.md, step 3).
-            raise _CannotServe(f"drafting is not built yet for engine {engine_name}, which is omlx")
-
         draft = _choose_draft(model, effective)
         size, missing = self._size(model, draft, engine, effective)
         resolved = Resolved(
@@ -296,6 +295,7 @@ class _Resolver:
             projector=model.files.projector,
             draft=draft,
             size=size,
+            real_draft=self._measured[draft.path, model.format].real if draft else None,
         )
         return resolved, missing
 
@@ -356,6 +356,8 @@ def _choose_draft(model: RegisteredModel, profile: EffectiveProfile) -> DraftFil
     """The draft the profile names, else the only one. Never a plain load instead."""
     if not profile.drafting:
         return None
+    if profile.task != "chat":
+        raise _CannotServe(f"drafting is for chat, not for {profile.task}; turn it off")
     if profile.draft is not None:
         if profile.draft not in model.drafts:
             raise _CannotServe(f"drafting is on and the model has no draft {profile.draft}")
@@ -368,6 +370,23 @@ def _choose_draft(model: RegisteredModel, profile: EffectiveProfile) -> DraftFil
         )
     [(alias, path)] = model.drafts.items()
     return DraftFile(alias, path)
+
+
+def with_recorded_draft[E: (ModelDefault, Workload)](
+    file: WorkloadsFile, alias: str, entry: E
+) -> E:
+    """An entry for this alias as it is saved: when it uses the model's only draft without naming
+    it, with the draft's name, so that a draft registered later changes nothing."""
+    profiles = [entry.profile]
+    if isinstance(entry, Workload) and alias in file.model_defaults:
+        profiles.append(file.model_defaults[alias].profile)
+    drafting = next((one.drafting for one in profiles if one.drafting is not None), False)
+    named = any(one.draft is not None for one in profiles)
+    model = file.models.get(alias)
+    if model is None or not drafting or named or len(model.drafts) != 1:
+        return entry
+    profile = entry.profile.model_copy(update={"draft": next(iter(model.drafts))})
+    return entry.model_copy(update={"profile": profile})
 
 
 def memory_rooms(config: HostConfig) -> dict[str | None, int]:

@@ -36,7 +36,7 @@ export const SETTINGS = {
   context_length: { label: "Context length", hint: "Tokens for one request, prompt and answer." },
   parallel: { label: "Requests at once", hint: "More than this wait in the queue." },
   drafting: { label: "Drafting", hint: "Use a draft model to answer faster." },
-  draft: { label: "Draft", hint: "Needed when the model has several." },
+  draft: { label: "Draft", hint: "Needed when the model has several. A single one is filled in when you save." },
   gpu_layers: { label: "GPU layers", hint: "A whole number, or all." },
   idle_unload_s: { label: "Idle unload time", hint: "Seconds without a request, then unloaded." },
   resident: { label: "Resident", hint: "Loaded when Berth starts, and kept." },

@@ -8,7 +8,7 @@ and the UI".
 
 import asyncio
 import logging
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,6 +19,7 @@ from berth.resolve import (
     Section,
     resolve_file,
     switching,
+    with_recorded_draft,
 )
 from berth.workloads_file import (
     FILE_NAME,
@@ -90,7 +91,8 @@ class Entries:
         def change(file: WorkloadsFile) -> WorkloadsFile:
             if section == "workloads" and name in file.models:
                 raise CannotServe([f"{name} is the alias of a model; give the workload another"])
-            return _with(file, section, getattr(file, section) | {name: entry})
+            saved = _with(file, section, getattr(file, section) | {name: entry})
+            return _with_recorded_drafts(saved, {section: [name]})
 
         def review(before: Checked, after: Checked) -> None:
             own = after.reasons(section, name)
@@ -132,7 +134,10 @@ class Entries:
             if replaces and not confirmed:
                 raise NeedsConfirming({}, [], replaces)
 
-        await self._edit(version, lambda _: file, review, "imported all entries")
+        def change(_: WorkloadsFile) -> WorkloadsFile:
+            return _with_recorded_drafts(file, {part: getattr(file, part) for part in SECTIONS})
+
+        await self._edit(version, change, review, "imported all entries")
 
     async def refresh(self) -> None:
         """Look at the model files again: they may have come, changed or gone."""
@@ -192,6 +197,23 @@ class Entries:
 
 def _with(file: WorkloadsFile, section: Section, entries: Mapping[str, Entry]) -> WorkloadsFile:
     return file.model_copy(update={section: dict(entries)})
+
+
+def _with_recorded_drafts(
+    file: WorkloadsFile, saved: Mapping[Section, Iterable[str]]
+) -> WorkloadsFile:
+    """The file with the choice of a draft written into the entries that are being saved."""
+    defaults = {
+        alias: with_recorded_draft(file, alias, file.model_defaults[alias])
+        for alias in saved.get("model_defaults", ())
+    }
+    # A workload may take the name from its model's default, so those come first.
+    file = _with(file, "model_defaults", file.model_defaults | defaults)
+    workloads = {
+        name: with_recorded_draft(file, file.workloads[name].alias, file.workloads[name])
+        for name in saved.get("workloads", ())
+    }
+    return _with(file, "workloads", file.workloads | workloads)
 
 
 def _newly_unavailable(before: Checked, after: Checked) -> dict[str, list[str]]:

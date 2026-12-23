@@ -85,7 +85,7 @@ UTF-8 text with one key per line. Empty lines and lines that start with `#` are 
 
 ### Setting up oMLX
 
-Berth attaches to an oMLX that the service manager keeps running, and never changes its settings. Berth has to be its only client: **a model that Berth did not load is unloaded as soon as nobody uses it.** What oMLX has to be set to:
+Berth attaches to an oMLX that the service manager keeps running. Of its settings it changes only a model's draft settings, as described below. Berth has to be its only client: **a model that Berth did not load is unloaded as soon as nobody uses it.** What oMLX has to be set to:
 
 | In oMLX | Set to | Otherwise |
 |---|---|---|
@@ -96,6 +96,13 @@ Berth attaches to an oMLX that the service manager keeps running, and never chan
 | Single model mode | Off | Each load unloads the others. Shown as a problem |
 | Memory guard | A fixed number of GB (`--memory-guard-gb`), clearly above `memory_pool_gb`: it unloads from a limit below that number, and its caches count too | It unloads models inside the pool. Shown as a problem when its limit is below the pool. A tier such as `balanced` moves with the free memory, so that may come and go |
 | Parallel requests for each model | At least the highest `parallel` of any profile on this engine | Requests wait inside oMLX. Berth does not check this |
+
+| SpecPrefill, per model | Off | It loads a second model that Berth does not count. The load fails with that reason |
+| Lightning MTP, per model | Off, unless you want it. oMLX turns it on by itself for models that can | The model drafts with parts of itself where drafting is off in Berth, shown as a problem. It cannot be used together with a draft |
+
+For drafting, oMLX also has to be **0.8.8 or newer**, and the draft has to be in one of its model folders. It has two kinds, and Berth sees which one a draft is: DFlash, for some model types, and VLM MTP, for models oMLX runs as vision models. Another model cannot be a draft there. When oMLX could not start a vision model as one, it runs it as text only and may then take no draft: drafting fails with that reason until the model starts and oMLX has reloaded its models.
+
+**Before each load Berth sets the model's DFlash and VLM MTP switches and draft in oMLX**, when they differ from what the load needs. oMLX saves that, so what was set there by hand is replaced, and an oMLX profile applied to the model may be detached or updated. Set drafting in Berth, not there.
 
 The problems are in the web UI's State page, in `GET state` and in the log. Berth looks at the settings once a minute.
 
@@ -108,7 +115,7 @@ Berth splits `command` into arguments itself, without a shell. Quotes group word
 - It must contain `{port}`, `{model}`, `{alias}`, `{total_context}` and `{parallel}`.
 - It must contain `--fit off`.
 - `--host`, when given, must be a loopback address.
-- These are refused, in every spelling `llama-server` accepts: `--api-key` and `--api-key-file` (the engine would refuse Berth's requests), `--kv-unified` (the context would not be split per request), `--no-slots` (Berth asks which requests are running), and `--log-file` and `--log-prompts-dir` (they would write parts of requests to disk).
+- These are refused, in every spelling `llama-server` accepts: `--api-key` and `--api-key-file` (the engine would refuse Berth's requests), `--kv-unified` (the context would not be split per request), `--no-slots` (Berth asks which requests are running), `--log-file` and `--log-prompts-dir` (they would write parts of requests to disk), and every option that names a draft or a kind of drafting, such as `--model-draft`, `--hf-repo-draft` and `--spec-type` (the profile's `drafting` decides).
 
 `llama-server` is started without any environment variable whose name starts with `LLAMA_`, because it reads options from them.
 
@@ -120,9 +127,11 @@ Berth splits `command` into arguments itself, without a shell. Quotes group word
 | `task: rerank` | `--rerank --batch-size <context_length> --ubatch-size <context_length>` |
 | `gpu_layers` | `--n-gpu-layers <value>` |
 | Projector | `--mmproj <path>` |
-| Draft, with `drafting` on | `--model-draft <path>` |
+| Draft, with `drafting` on | `--model-draft <path>`, and `--spec-type draft-simple` when the engine does not use the draft without it |
 
 For embeddings and rerank, `llama-server` has to read one input in a single batch, so both batch sizes are what one request gets. A large batch takes more memory: give such a model the context length its inputs need, not the engine's default.
+
+An ordinary smaller model as a draft needs that second argument, and Berth learns it by starting the engine without it first. The first load with such a draft after each start of Berth therefore takes about twice as long.
 
 ## Models and workloads file
 
@@ -172,8 +181,8 @@ For embeddings and rerank, `llama-server` has to read one input in a single batc
 | `task` | `chat` | `chat`, `embeddings` or `rerank` |
 | `context_length` | The engine's | Tokens one request gets, prompt and answer together. Up to the engine's maximum. `llama-server` only |
 | `parallel` | `1` | Requests at once, 1 to 256 |
-| `drafting` | `false` | Whether to use a draft. On `omlx` it is not built yet: a name that turns it on cannot be served |
-| `draft` | The model's only draft | A draft's alias. Used only with `drafting` on. Allowed where `drafting` is |
+| `drafting` | `false` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX" |
+| `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. Allowed where `drafting` is |
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |
 | `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
 | `resident` | `false` | Loaded at start and kept |
@@ -191,4 +200,4 @@ A load counts as `memory_gb`, or as the bytes of its files (model, projector, an
 
 - Resident loads must fit together: in their pool on `omlx`, otherwise in the budget less all pools.
 - Any other load must fit in what the resident ones leave.
-- On `omlx`, a resident load keeps out the same model with other load settings or under another alias. `task` is the only load setting there until drafting is built.
+- On `omlx`, a resident load keeps out the same model with other load settings or under another alias. The load settings there are `task` and the draft.

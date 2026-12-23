@@ -2,7 +2,7 @@
 
 A check by hand that Berth works with a real oMLX. **It has not been run.** Until it has, everything Berth knows about oMLX comes from its source ([design.md](design.md), "What oMLX does") and its tests from a fake.
 
-**The owner approved it on 2026-12-22**, to be run directly on the Mac when the macOS testing is done ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). The approval covers the check as this page describes it: a second, separate oMLX, not the installed one. The step "Client leaves while the prompt is read" was added afterwards, and the owner approved it too, on the same day. Any change to the inference host itself, such as its services, firewall, installed engines or LLM gateway, still needs an approval of its own.
+**The owner approved it on 2026-12-22**, to be run directly on the Mac when the macOS testing is done ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). The approval covers the check as this page describes it: a second, separate oMLX, not the installed one. The step "Client leaves while the prompt is read" was added afterwards, and the owner approved it too, on the same day. Any change to the inference host itself, such as its services, firewall, installed engines or LLM gateway, still needs an approval of its own. **Section 3, "Drafting", is newer and not approved yet**: leave it out until the owner has said yes to it.
 
 The check starts a second oMLX of its own, on another port and with its own data folder, and does not touch the installed service. That matters: Berth unloads every model it did not load itself, so it must never be pointed at an oMLX that others still use.
 
@@ -102,8 +102,32 @@ Write down each result with the oMLX and macOS versions; they are wanted for the
 | Embeddings | Only with an embedding model: register it with `task: embeddings` and call `/v1/embeddings` | A vector, and `model_type` `embedding` in the status |
 | Stop | Ctrl-C in Berth's terminal while `ask first` runs | The answer is complete, Berth prints `stopped`, `inside` shows no model, and oMLX still runs |
 
-## 3. Clean up
+## 3. Drafting (not approved yet)
 
-Stop the test oMLX with Ctrl-C. The test wrote only to `local/omlx-check` (and `$M/broken`, if made), which can be deleted. The installed oMLX was not touched.
+**Ask the owner before running this section.** Berth changes settings here, but only in the test oMLX, which keeps them in `local/omlx-check`. It needs oMLX 0.8.8 or newer, a chat model in `$M` that takes a draft, and its draft in `$M` too: a DFlash draft, or an `_assistant` or `_mtp` draft for a model with the engine type `vlm`. `<target>`, `<draft>` and `<small>` are the names of the model, its draft, and an ordinary small chat model that is no draft. The pool has to hold the model and its draft together.
+
+`omlx-models` shows what oMLX says of each model, without its other settings:
+
+```zsh
+omlx-models() { curl -s $O/admin/api/models -H "$K" | python3 -c 'import json,sys; [print({k: m.get(k) for k in ("id", "model_path", "loaded", "engine_type", "config_model_type", "is_dflash_draft", "dflash_compatible", "drafter_error")}, {k: v for k, v in (m.get("settings") or {}).items() if k in ("dflash_enabled", "dflash_draft_model", "vlm_mtp_enabled", "vlm_mtp_draft_model", "mtp_enabled", "specprefill_enabled")}) for m in json.load(sys.stdin)["models"]]'; }
+```
+
+Stop Berth, add `drafting` to `settings` in `$T/berth.yml`, start Berth again, and in its UI register `<target>` as `target` with two drafts: `<draft>` as `draft` and `<small>` as `wrong`. Then add three workloads for `target`: `plain`, `fast` with drafting on and the draft `draft`, and `bad` with drafting on and the draft `wrong`.
+
+| Step | Do | Expected |
+|---|---|---|
+| What oMLX lists | `omlx-models` | The draft is listed, with `is_dflash_draft` true or a `config_model_type` that ends in `_assistant` or `_mtp`. Every model has `drafter_error`. Note whether `mtp_enabled` is on for `<target>`. If it is, turn it off on the test oMLX's own page before going on, after noting what `ask fast` says with it on |
+| Plain | `ask plain`, then `omlx-models` and `state` | An answer. Both switches are off or missing, and `draft` is null in `state` |
+| Drafting | `ask fast`, then `omlx-models`, `state` and oMLX's own log | An answer. Only the switch and draft of the one kind have changed, `drafter_error` is null, the log says that the draft was loaded, and `state` shows `draft`. Note the time of a long answer against `plain` |
+| Its size | `inside`, against `size_bytes` in `state` | `actual_size` is not above it. Note whether `actual_size` grows with the draft at all |
+| Back to plain | `ask plain`, then `omlx-models` | The model is loaded again, the switch is off, and the log shows no draft for that load |
+| Switching under a running answer | `ask fast true 2000 &`, then at once `ask plain; wait`. Then the same the other way round | Both answers are complete. The settings change only after the first one has ended |
+| A draft that does not fit | `ask bad` twice | `502` with a reason and no path in it, both times, and never an answer. `inside` shows no model |
+| A draft that cannot be loaded | Only if the owner agrees to a new folder in `$M`: make `$M/broken-draft` with a copy of the draft's `config.json` and an empty `model.safetensors`, restart the test oMLX, register it as another draft and ask for it | `502`, saying that the engine loaded the model without its draft. `inside` shows no model. Note `drafter_error` in `omlx-models` if it can be caught |
+| Changed by hand | With `plain` loaded, turn SpecPrefill on for `<target>` on the test oMLX's own page, with `<small>` as its draft. Wait a minute, look at `state`, unload `plain` and `ask plain`. Turn it off again | A problem under `engines`, then `502` with the reason, and an answer after it is off |
+
+## 4. Clean up
+
+Stop the test oMLX with Ctrl-C. The test wrote only to `local/omlx-check` (and `$M/broken` and `$M/broken-draft`, if made), which can be deleted. The installed oMLX was not touched.
 
 What was seen goes into [design.md](design.md), "What oMLX does", and what it settles leaves [plan.md](plan.md), "Unverified".

@@ -19,12 +19,17 @@ _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
 _KEYS = "secrets do not belong in arguments, and the engine would refuse Berth's requests"
 _REQUEST_TEXT = "it would write parts of requests to disk"
+_DRAFTS = "the drafting setting of a profile decides about drafts"
 # The spellings of each option, and why the template may not contain it.
 _REFUSED = {
     ("--api-key",): _KEYS,
     ("--api-key-file",): _KEYS,
     ("--kv-unified", "-kvu"): "the context would not be split between the parallel requests",
     ("--no-slots",): "Berth asks the engine which requests are running",
+    ("--model-draft", "-md", "--spec-draft-model"): _DRAFTS,
+    ("--hf-repo-draft", "-hfd", "-hfrd", "--spec-draft-hf"): _DRAFTS,
+    ("--spec-type",): _DRAFTS,
+    ("--spec-default",): _DRAFTS,
     ("--log-file",): _REQUEST_TEXT,
     ("--log-prompts-dir",): _REQUEST_TEXT,
 }
@@ -87,8 +92,12 @@ def build_command(
     projector: Path | None,
     draft: Path | None,
     profile: EffectiveProfile,
+    simple_draft: bool = False,
 ) -> list[str]:
     """The arguments that start one engine instance.
+
+    `simple_draft` is for a draft that is an ordinary smaller model. The engine finds out by itself
+    only about the kinds made for one model (MTP and DFlash), and else does not use the draft.
 
     Values are put into arguments that are already split, so no value can add an argument.
     """
@@ -115,6 +124,8 @@ def build_command(
         arguments += ["--mmproj", str(projector)]
     if draft is not None:
         arguments += ["--model-draft", str(draft)]
+        if simple_draft:
+            arguments += ["--spec-type", "draft-simple"]
     return arguments
 
 

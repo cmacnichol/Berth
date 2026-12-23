@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from aiohttp import web
+from aiohttp import ClientSession, web
 from conftest import Files, reasons
 from fake_omlx import ROLE, FakeOmlx
 from serving import run_async
@@ -338,6 +338,401 @@ async def test_a_link_that_changes_while_its_model_is_loaded(
         assert linked.aborted == 0
 
 
+# --- Drafting ---
+
+
+@pytest.fixture
+def drafts(files: Files, omlx: FakeOmlx) -> FakeOmlx:
+    """`fast` is `small` with its DFlash draft, and `chat` is `small` without. The pool has room
+    for two."""
+    add_draft(files, "small-draft")
+    omlx.put(files.path("small-draft"), dflash_draft=True)
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 5
+    files.host["engines"]["omlx"]["settings"].append("drafting")
+    files.store["workloads"]["fast"] = {"alias": "small", "profile": {"drafting": True}}
+    return omlx
+
+
+def add_draft(files: Files, name: str) -> None:
+    files.add_file(f"{name}/config.json", 1_000)
+    files.add_file(f"{name}/model.safetensors", 100_000)
+    files.store["models"]["small"].setdefault("drafts", {})[name] = files.path(name)
+
+
+def vision(omlx: FakeOmlx) -> None:
+    """`small` becomes a model that oMLX uses an MTP draft with."""
+    omlx.known["small-mlx"].type = "vlm"
+    omlx.known["small-mlx"].config_type = "gemma4"
+    omlx.known["small-draft"].dflash_draft = False
+    omlx.known["small-draft"].config_type = "gemma4_assistant"
+
+
+@pytest.mark.parametrize("kind", ["dflash", "vlm_mtp"])
+@run_async
+async def test_drafting_and_plain_take_turns(files: Files, drafts: FakeOmlx, kind: str) -> None:
+    if kind == "vlm_mtp":
+        vision(drafts)
+    async with both(files, drafts) as berth:
+        entries = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
+        assert entries["workloads"]["fast"]["switches_with"] == ["chat"]
+        for _ in range(2):
+            for name, draft in (("chat", None), ("fast", "small-draft")):
+                answer = await berth.chat(name)
+                assert (answer.status, answer.data["model"]) == (200, "small-mlx")
+                assert drafts.known["small-mlx"].drafts_with == draft
+                [load] = (await berth.state())["loads"]
+                assert load["draft"] == draft
+    assert (
+        drafts.log
+        == [
+            "load small-mlx",
+            "unload small-mlx",
+            "load small-mlx with small-draft",
+            "unload small-mlx",
+        ]
+        * 2
+    )
+    on = {f"{kind}_enabled": True, f"{kind}_draft_model": files.path("small-draft")}
+    off = {f"{kind}_enabled": False}
+    assert drafts.written == [  # only what differs, and never under a model in memory
+        ("small-mlx", on, False),
+        ("small-mlx", off, False),
+        ("small-mlx", {f"{kind}_enabled": True}, False),
+    ]
+
+
+@run_async
+async def test_a_plain_load_changes_nothing_in_omlx(files: Files, drafts: FakeOmlx) -> None:
+    drafts.known["small-mlx"].set(dflash_draft_model="/private/parked", is_pinned=False)
+    async with both(files, drafts) as berth:
+        assert (await berth.chat("chat")).status == 200
+        assert (await berth.chat("other")).status == 200
+    assert drafts.written == []
+
+
+@run_async
+async def test_a_draft_set_by_hand_is_turned_off_for_a_plain_load(
+    files: Files, drafts: FakeOmlx
+) -> None:
+    drafts.known["small-mlx"].set(
+        dflash_enabled=True,
+        dflash_draft_model=files.path("small-draft"),
+        turboquant_kv_enabled=True,
+    )
+    async with both(files, drafts) as berth:
+        assert (await berth.chat("chat")).status == 200
+    assert drafts.log[0] == "load small-mlx"
+    assert drafts.written == [("small-mlx", {"dflash_enabled": False}, False)]
+    settings = drafts.known["small-mlx"].settings
+    assert settings is not None and settings["turboquant_kv_enabled"]
+
+
+@run_async
+async def test_the_other_kind_of_draft_is_turned_off_at_once(
+    files: Files, drafts: FakeOmlx
+) -> None:
+    drafts.known["small-mlx"].set(vlm_mtp_enabled=True, vlm_mtp_draft_model="/private/other")
+    async with both(files, drafts) as berth:
+        assert (await berth.chat("fast")).status == 200
+    [(_, sent, _)] = drafts.written
+    assert sent == {
+        "vlm_mtp_enabled": False,
+        "dflash_enabled": True,
+        "dflash_draft_model": files.path("small-draft"),
+    }
+
+
+@run_async
+async def test_the_draft_counts_in_memory(files: Files, drafts: FakeOmlx) -> None:
+    del files.store["model_defaults"]["small"]
+    async with both(files, drafts) as berth:
+        sizes = {}
+        for name in ("chat", "fast"):
+            await berth.chat(name)
+            [load] = (await berth.state())["loads"]
+            sizes[name] = load["size_bytes"]
+    assert sizes["fast"] - sizes["chat"] == round(101_000 * 1.2)
+
+
+@pytest.mark.parametrize(("first", "then"), [("chat", "fast"), ("fast", "chat")])
+@run_async
+async def test_a_running_answer_is_not_cut_off_by_the_switch(
+    files: Files, drafts: FakeOmlx, first: str, then: str
+) -> None:
+    files.host["drain_after_s"] = 0.2
+    drafts.hold = True
+    async with both(files, drafts) as berth:
+        running = asyncio.create_task(berth.chat(first))
+        await until(lambda: drafts.known["small-mlx"].active == 1)
+        written = list(drafts.written)
+        waiting = asyncio.create_task(berth.chat(then))
+        async with asyncio.timeout(5):
+            while [load["draining"] for load in (await berth.state())["loads"]] != ["room", None]:
+                await asyncio.sleep(0.01)
+        assert drafts.written == written
+        drafts.go_on.set()
+        assert (await running).status == (await waiting).status == 200
+    assert drafts.aborted == 0
+
+
+def test_a_resident_plain_model_is_not_unloaded_for_drafting(
+    files: Files, drafts: FakeOmlx
+) -> None:
+    files.store["workloads"]["chat"]["profile"] = {"resident": True}
+    files.host["engines"]["omlx"]["endpoint"] = "http://127.0.0.1:1"
+    checked = files.check()
+    assert "fast" not in checked.names
+    assert "workloads.fast: its load settings differ from those of small/chat, which is" in reasons(
+        checked
+    )
+
+
+@run_async
+async def test_the_only_draft_is_written_into_a_saved_workload(
+    files: Files, drafts: FakeOmlx
+) -> None:
+    async with both(files, drafts) as berth:
+        version = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data["version"]
+        body = b'{"alias":"small","profile":{"drafting":true}}'
+        saved = await berth.call(
+            "PUT", f"/api/v1/workloads/faster?version={version}&confirm=true", body, OPERATOR
+        )
+        assert saved.status == 200
+        entries = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
+        assert entries["workloads"]["faster"]["profile"]["draft"] == "small-draft"
+        assert (await berth.chat("faster")).status == 200
+        assert drafts.known["small-mlx"].drafts_with == "small-draft"
+
+
+def broken_draft(files: Files, omlx: FakeOmlx) -> None:
+    omlx.broken.add("small-draft")
+
+
+def older_omlx(files: Files, omlx: FakeOmlx) -> None:
+    omlx.tells_draft_failed = False
+
+
+def ordinary_model(files: Files, omlx: FakeOmlx) -> None:
+    omlx.known["small-draft"].dflash_draft = False
+
+
+def model_without_dflash(files: Files, omlx: FakeOmlx) -> None:
+    omlx.known["small-mlx"].config_type = "gemma4"
+
+
+def mtp_draft_without_vision(files: Files, omlx: FakeOmlx) -> None:
+    vision(omlx)
+    omlx.known["small-mlx"].type = "llm"
+
+
+def not_in_its_folders(files: Files, omlx: FakeOmlx) -> None:
+    del omlx.known["small-draft"], omlx.on_disk["small-draft"]
+
+
+def setting_in_the_way(files: Files, omlx: FakeOmlx) -> None:
+    vision(omlx)
+    omlx.known["small-mlx"].set(turboquant_kv_enabled=True)
+
+
+def lightning_mtp(files: Files, omlx: FakeOmlx) -> None:
+    omlx.known["small-mlx"].set(mtp_enabled=True)
+
+
+def specprefill(files: Files, omlx: FakeOmlx) -> None:
+    omlx.known["small-mlx"].set(specprefill_enabled=True, specprefill_draft_model="/private/x")
+
+
+def another_program(files: Files, omlx: FakeOmlx) -> None:
+    omlx.known["small-mlx"].set(external_engine="splash")
+
+
+def diffusion_model(files: Files, omlx: FakeOmlx) -> None:
+    vision(omlx)
+    omlx.known["small-mlx"].config_type = "diffusion"
+
+
+def changed_meanwhile(files: Files, omlx: FakeOmlx) -> None:
+    omlx.before_load = lambda model: model.set(dflash_enabled=False)
+
+
+def specprefill_meanwhile(files: Files, omlx: FakeOmlx) -> None:
+    omlx.before_load = lambda model: model.set(
+        specprefill_enabled=True, specprefill_draft_model="/private/x"
+    )
+
+
+@pytest.mark.parametrize(
+    ("wrong", "reason", "plain_answers"),
+    [
+        (broken_draft, "cannot use its draft and loaded it without", True),
+        (older_omlx, "drafting needs oMLX 0.8.8 or newer", True),
+        (ordinary_model, "neither a DFlash draft nor an MTP draft", True),
+        (model_without_dflash, "cannot use a DFlash draft with this model", True),
+        (mtp_draft_without_vision, "only for a model it runs as a vision model", True),
+        (not_in_its_folders, "does not find its draft in its model folders", True),
+        (setting_in_the_way, "another setting the model has there does not go with it", True),
+        (lightning_mtp, "Lightning MTP is on for it in oMLX", True),
+        (specprefill, "loads a second model that Berth does not count", False),
+        (another_program, "outside its own process", True),
+        (diffusion_model, "does not use a draft with this kind of model", True),
+        (changed_meanwhile, "were changed while it was being loaded", True),
+        (specprefill_meanwhile, "loads a second model that Berth does not count", False),
+    ],
+)
+@run_async
+async def test_a_draft_that_is_not_used_is_a_failed_load(
+    files: Files,
+    drafts: FakeOmlx,
+    caplog: pytest.LogCaptureFixture,
+    wrong: Callable[[Files, FakeOmlx], None],
+    reason: str,
+    plain_answers: bool,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    async with drafts.running():
+        wrong(files, drafts)
+        async with berth_with(files, drafts) as berth:
+            answer = await berth.chat("fast")
+            assert answer.status == 502
+            assert reason in answer.data["error"]["message"]
+            assert drafts.received == []  # no plain answer instead
+            assert drafts.in_memory() == []
+            assert (await berth.chat("chat")).status == (200 if plain_answers else 502)
+            assert drafts.known["small-mlx"].drafts_with is None
+    shown = json.dumps(answer.data) + caplog.text
+    assert str(files.models) not in shown and "/private" not in shown
+
+
+@pytest.mark.parametrize("kind", ["dflash", "vlm_mtp"])
+@run_async
+async def test_a_vision_model_that_omlx_runs_as_text_without_its_draft(
+    files: Files, drafts: FakeOmlx, kind: str
+) -> None:
+    """The load answers 200, and `drafter_error` stays empty."""
+    vision(drafts)
+    drafts.known["small-draft"].dflash_draft = kind == "dflash"
+    small = drafts.known["small-mlx"]
+    small.vision_fails = True
+    async with both(files, drafts) as berth:
+        for _ in range(2):
+            answer = await berth.chat("fast")
+            assert answer.status == 502
+            assert "text only" in answer.data["error"]["message"]
+            state = await berth.state()
+            assert state["loads"] == [] and drafts.in_memory() == []
+        assert drafts.received == []
+        # oMLX remembers that it is text, so the second request loads nothing.
+        assert drafts.log == ["load small-mlx", "unload small-mlx"]
+
+        assert (await berth.chat("chat")).status == 200  # without a draft it goes on
+        [load] = (await berth.state())["loads"]
+        assert load["draft"] is None
+        await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+        await berth.until_loads_are()
+
+        small.vision_fails = False
+        async with ClientSession(headers={"Authorization": "Bearer omlx-key"}) as page:
+            assert (await page.post(f"{drafts.url}/admin/api/reload")).status == 200
+        assert (await berth.chat("fast")).status == 200
+        assert small.drafts_with == "small-draft"
+
+
+@run_async
+async def test_a_vision_model_that_drafts_as_text_too(files: Files, drafts: FakeOmlx) -> None:
+    small = drafts.known["small-mlx"]
+    small.type, small.config_type, small.vision_fails = "vlm", "qwen3_5", True
+    async with both(files, drafts) as berth:
+        assert (await berth.chat("fast")).status == 200
+        assert (small.type, small.drafts_with) == ("llm", "small-draft")
+
+
+@run_async
+async def test_a_plain_vision_model_that_omlx_runs_as_text(files: Files, drafts: FakeOmlx) -> None:
+    vision(drafts)
+    drafts.known["small-mlx"].vision_fails = True
+    async with both(files, drafts) as berth:
+        assert (await berth.chat("chat")).status == 200
+        assert (await berth.chat("fast")).status == 502
+    assert drafts.log.count("load small-mlx") == 1  # not loaded in vain for the draft
+
+
+@run_async
+async def test_a_draft_put_there_after_the_last_scan(files: Files, drafts: FakeOmlx) -> None:
+    del drafts.known["small-draft"]
+    async with both(files, drafts) as berth:
+        assert (await berth.chat("fast")).status == 200
+        assert drafts.log == ["rescan", "load small-mlx with small-draft"]
+
+
+@run_async
+async def test_the_settings_of_a_model_in_memory_are_not_changed(
+    files: Files, drafts: FakeOmlx
+) -> None:
+    """Something else loads it between Berth's look at the engine and its load."""
+    small = drafts.known["small-mlx"]
+    async with both(files, drafts) as berth:
+        drafts.activity_s = 0.3  # what Berth knows is that old
+        await asyncio.sleep(0.4)
+        await drafts.load_from_outside("small-mlx")
+        assert (await berth.chat("fast")).status == 200
+        assert small.drafts_with == "small-draft"
+    assert [in_memory for _, _, in_memory in drafts.written] == [False]
+    assert drafts.log[:3] == [
+        "load small-mlx",
+        "unload small-mlx",
+        "load small-mlx with small-draft",
+    ]
+
+
+@run_async
+async def test_what_drafts_without_berth_is_shown(files: Files, drafts: FakeOmlx) -> None:
+    small = drafts.known["small-mlx"]
+    small.set(mtp_enabled=True)
+    async with both(files, drafts) as berth:
+        assert (await berth.chat("chat")).status == 200
+        await until_problem(berth, "Lightning MTP is on for small-mlx in oMLX")
+        [load] = (await berth.state())["loads"]
+        await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+        await until_engine(berth, problems=[])
+
+
+@pytest.mark.parametrize(
+    ("changed", "problem"),
+    [
+        (
+            {"specprefill_enabled": True, "specprefill_draft_model": "/private/x"},
+            "SpecPrefill is on for small-mlx",
+        ),
+        (
+            {"vlm_mtp_enabled": True, "vlm_mtp_draft_model": "/private/x"},
+            "the draft settings of small-mlx in oMLX were changed",
+        ),
+    ],
+)
+@run_async
+async def test_a_draft_turned_on_by_hand_under_a_loaded_model_is_shown(
+    files: Files,
+    drafts: FakeOmlx,
+    monkeypatch: pytest.MonkeyPatch,
+    changed: dict[str, Any],
+    problem: str,
+) -> None:
+    monkeypatch.setattr(omlx_module, "SETTINGS_EVERY_S", 0.1)
+    async with both(files, drafts) as berth:
+        assert (await berth.chat("chat")).status == 200
+        drafts.known["small-mlx"].set(**changed)
+        shown = await until_problem(berth, problem)
+        assert "/private" not in shown
+        assert drafts.written == []
+
+
+async def until_problem(berth: Door, text: str) -> str:
+    async with asyncio.timeout(5):
+        while text not in (shown := "\n".join((await engine_of(berth))["problems"])):
+            await asyncio.sleep(0.02)
+    return shown
+
+
 # --- Failed loads and new folders ---
 
 
@@ -648,14 +1043,6 @@ async def test_a_key_file_without_a_usable_key(files: Files, omlx: FakeOmlx, tex
         with pytest.raises(ConfigError, match="engines.omlx.admin_key_file: ") as caught:
             Engines(checked.config, session, "berth.yml")
     assert not text or text not in str(caught.value)
-
-
-def test_drafting_is_refused_until_it_is_built(files: Files) -> None:
-    files.host["engines"]["omlx"]["settings"].append("drafting")
-    files.store["workloads"]["chat"]["profile"] = {"drafting": True}
-    checked = files.check()
-    assert "workloads.chat: drafting is not built yet for engine omlx" in reasons(checked)
-    assert "small" in checked.names
 
 
 def free_port() -> int:

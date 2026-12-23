@@ -26,7 +26,13 @@ def profile(**changes: object) -> EffectiveProfile:
     return EffectiveProfile(**(settings | changes))
 
 
-def build(model: str = "/m/a.gguf", projector=None, draft=None, **changes: object) -> list[str]:  # noqa: ANN001
+def build(
+    model: str = "/m/a.gguf",
+    projector: Path | None = None,
+    draft: Path | None = None,
+    simple_draft: bool = False,
+    **changes: object,
+) -> list[str]:
     return build_command(
         TEMPLATE,
         port=9100,
@@ -35,6 +41,7 @@ def build(model: str = "/m/a.gguf", projector=None, draft=None, **changes: objec
         projector=projector,
         draft=draft,
         profile=profile(**changes),
+        simple_draft=simple_draft,
     )
 
 
@@ -58,6 +65,14 @@ def test_a_plain_profile() -> None:
 )
 def test_optional_settings_follow_the_template(changes: dict, added: list[str]) -> None:
     assert build(**changes) == build() + added
+
+
+def test_the_kind_of_draft_is_named_only_for_an_ordinary_one() -> None:
+    draft = Path("d.gguf")
+    named = build(draft=draft, simple_draft=True)
+    assert named == [*build(draft=draft), "--spec-type", "draft-simple"]
+    # A real engine crashed with a kind and no draft.
+    assert build(simple_draft=True) == build()
 
 
 @pytest.mark.parametrize("parallel", [1, 4])
@@ -108,6 +123,12 @@ def test_splitting_keeps_quoted_words_and_backslashes() -> None:
         ("--no_slots", "--no-slots"),
         ("--log-file /l", "--log-file"),
         ("--log-prompts-dir /l", "--log-prompts-dir"),
+        ("--model-draft /d", "--model-draft"),
+        ("-md /d", "--model-draft"),
+        ("--spec_draft_model=/d", "--model-draft"),
+        ("-hfd a/b", "--hf-repo-draft"),
+        ("--spec-type draft-simple", "--spec-type"),
+        ("--spec-default", "--spec-default"),
     ],
 )
 def test_options_the_template_may_not_contain(extra: str, named: str) -> None:
