@@ -4,6 +4,7 @@ import logging
 
 import pytest
 from fake_engine import LAST_CHUNK, STREAM_HEAD, FakeEngine, chunk, post, read_head
+from fake_omlx import KEEPALIVE, ROLE, TOKEN
 from serving import run_async, serving
 
 from berth.forward import is_ready, new_engine_session
@@ -188,6 +189,11 @@ async def test_a_client_that_leaves_closes_the_engine_request(answering: bool) -
         await asyncio.wait_for(engine.caller_left.wait(), 5)
 
 
+COMPLETION = (
+    b'data: {"id":"c-1","object":"text_completion","created":1,"model":"m",'
+    b'"choices":[{"index":0,"text":"%s","logprobs":null,"finish_reason":null}]}\n\n'
+)
+LONG = b'data: {"type":"response.created","response":{"tools":["' + b"x" * 5_000
 PROGRESS = b'"prompt_progress":{"total":530,"processed":14}'
 
 
@@ -208,8 +214,28 @@ PROGRESS = b'"prompt_progress":{"total":530,"processed":14}'
             ],
             b'event: response.output_item.added\ndata: {"type":"response.output_item.added"}\n\n',
         ),
+        # It repeats the client's tools, so it can be long and come in many pieces.
+        ([LONG, b"y" * 5_000, b'"]}}\n\n'], b'data: {"type":"response.output_item.added"}\n\n'),
+        ([KEEPALIVE[:90], KEEPALIVE[90:], ROLE[:-6], ROLE[-6:], KEEPALIVE], TOKEN),
+        ([b": keep-alive\n\n", ROLE], ROLE.replace(b"}}]", b',"reasoning_content":"Hm"}}]')),
+        ([ROLE], ROLE.replace(b"}}]", b',"tool_calls":[{"index":0}]}}]')),
+        ([ROLE], ROLE.replace(b"}}]", b',"content":"Hi"}}]')),
+        (
+            [COMPLETION % b""] * 2,
+            COMPLETION % b'\\"text\\":\\"\\"',
+        ),
     ],
-    ids=["pings", "progress", "responses"],
+    ids=[
+        "pings",
+        "progress",
+        "responses",
+        "long responses",
+        "oMLX chat",
+        "oMLX chat with comments",
+        "oMLX chat without keepalives",
+        "role with content",
+        "oMLX completions",
+    ],
 )
 @run_async
 async def test_a_streamed_answer_begins_with_its_first_output(

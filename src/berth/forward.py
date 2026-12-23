@@ -7,7 +7,8 @@ aiohttp is both the server and the client. Why, and what was measured: docs/desi
 import asyncio
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from types import MappingProxyType
 
 import aiohttp
 from aiohttp import web
@@ -43,11 +44,16 @@ _NOT_TO_ENGINE = {
 }
 
 
-# Events `llama-server` sends while it still reads the prompt: its progress, when the request asks
-# for that, and the first two of `/v1/responses`. Text in an answer cannot look like these, because
-# JSON escapes its quotes.
+# Events an engine sends while it still reads the prompt. `llama-server`: its progress, when the
+# request asks for that, and the first two of `/v1/responses`. oMLX: those too, chunks with empty
+# text, at once and every 10 s, and a chat chunk with a role and nothing else. Text in an answer
+# cannot look like these, because JSON escapes its quotes.
 _STILL_READING = re.compile(
     rb'"prompt_progress"\s*:|"type"\s*:\s*"response\.(?:created|in_progress)"'
+    rb'|"delta"\s*:\s*\{\s*"role"\s*:\s*"assistant"\s*,\s*"content"\s*:\s*""\s*\}'
+    rb'\s*,\s*"finish_reason"\s*:\s*null'
+    rb'|"delta"\s*:\s*\{\s*"role"\s*:\s*"assistant"\s*\}'
+    rb'|"text"\s*:\s*""\s*,\s*"logprobs"\s*:\s*null\s*,\s*"finish_reason"\s*:\s*null'
 )
 _LONGEST_STATUS_EVENT = 4096
 
@@ -111,6 +117,7 @@ async def forward(
     engine_url: str,
     session: aiohttp.ClientSession,
     streaming: Callable[[], None] = lambda: None,
+    engine_headers: Mapping[str, str] = MappingProxyType({}),
 ) -> web.StreamResponse:
     """Forward `request` with `body` to the same path on the engine.
 
@@ -119,12 +126,16 @@ async def forward(
 
     `streaming` is called when the first output of a streamed answer has come. `llama-server` sends
     the status long before that, and pings and progress while it reads the prompt.
+
+    `engine_headers` are added to the client's: the engine's own key.
     """
+    headers = _passed_on(request.headers, _NOT_TO_ENGINE)
+    headers.update(engine_headers)
     try:
         answer = await session.post(
             engine_url + request.path_qs,
             data=body,
-            headers=_passed_on(request.headers, _NOT_TO_ENGINE),
+            headers=headers,
             allow_redirects=False,
         )
     except (aiohttp.ClientError, TimeoutError) as error:
@@ -169,9 +180,16 @@ class _Start:
 
     def is_in(self, data: bytes) -> bool:
         *lines, self._unfinished = re.split(rb"[\r\n]", self._unfinished + data)
-        return len(self._unfinished) > _LONGEST_STATUS_EVENT or any(
-            line.startswith(b"data:") and not _STILL_READING.search(line) for line in lines
-        )
+        if any(line.startswith(b"data:") and not _STILL_READING.search(line) for line in lines):
+            return True
+        if len(self._unfinished) <= _LONGEST_STATUS_EVENT:
+            return False
+        # The first events of `/v1/responses` can be long: they may repeat the client's tools.
+        reading = _STILL_READING.search(self._unfinished)
+        if reading is None:
+            return True
+        self._unfinished = b"data:" + reading[0]  # enough to know it by when its end comes
+        return False
 
 
 async def is_ready(engine_url: str, session: aiohttp.ClientSession) -> bool:

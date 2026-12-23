@@ -4,13 +4,13 @@ Berth is a front door for the inference engines on one host: it receives a model
 
 ## Start here
 
-`berth check` validates the configuration and `berth serve` serves models with `llama-server` and the local model source. Models and workloads are edited while it runs through the management API: `src/berth/management.py` (endpoints), `src/berth/entries.py` (checks, versions, writing the file) and `src/berth/sessions.py` (browser sessions). The web UI is plain files in `src/berth/ui/`, served by `src/berth/web_ui.py`, with no build step. A request goes through `src/berth/front_door.py` (endpoints, keys, errors), `src/berth/load_runner.py` (schedules loads; the rules are in `loads.py`), `src/berth/launcher.py` (runs `llama-server`) and `src/berth/forward.py` (passes the answer on). oMLX and the catalog are not built. Read in this order:
+`berth check` validates the configuration and `berth serve` serves models with `llama-server` and oMLX and the local model source. Models and workloads are edited while it runs through the management API: `src/berth/management.py` (endpoints), `src/berth/entries.py` (checks, versions, writing the file) and `src/berth/sessions.py` (browser sessions). The web UI is plain files in `src/berth/ui/`, served by `src/berth/web_ui.py`, with no build step. A request goes through `src/berth/front_door.py` (endpoints, keys, errors), `src/berth/load_runner.py` (schedules loads; the rules are in `loads.py`), `src/berth/engines.py` (picks the engine: `launcher.py` runs `llama-server`, `omlx.py` attaches to oMLX) and `src/berth/forward.py` (passes the answer on). Drafting on oMLX and the catalog are not built. Read in this order:
 
-1. [docs/plan.md](docs/plan.md): build order, what is unverified, open questions. **Build steps 1 and 2 are built and have not run on macOS yet.**
+1. [docs/plan.md](docs/plan.md): build order, what is unverified, open questions. **Build steps 1 to 3 are built, except drafting on oMLX, and have not run on macOS or with a real oMLX yet.**
 2. [docs/design.md](docs/design.md): every decision and why, with the options not chosen.
 3. [docs/hook-contract.md](docs/hook-contract.md): the draft contract with the catalog. Field names are a proposal until step 4 is built.
 4. [docs/configuration.md](docs/configuration.md): both files Berth reads and every setting. [config/berth.example.yml](config/berth.example.yml) is a host config to copy.
-5. [docs/http-api.md](docs/http-api.md): the endpoints, the model list, the management API and every error. [docs/smoke-test.md](docs/smoke-test.md) checks a real model by hand.
+5. [docs/http-api.md](docs/http-api.md): the endpoints, the model list, the management API and every error. [docs/smoke-test.md](docs/smoke-test.md) checks a real model by hand, [docs/omlx-check.md](docs/omlx-check.md) a real oMLX.
 6. `CONTEXT.local.md`, when it exists: real paths and host facts.
 
 Background, in [docs/research/](docs/research/):

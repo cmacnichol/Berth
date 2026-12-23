@@ -6,10 +6,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
 import pytest
-from scheduling import FakeLauncher, host, model, named, on_fake_clock
+from scheduling import GB, FakeInstance, FakeLauncher, host, model, named, on_fake_clock
 
 from berth.host_config import HostConfig
-from berth.instance import EngineError
+from berth.instance import EngineError, EngineStatus
 from berth.load_runner import LoadRunner, ShuttingDown
 from berth.loads import HoldExpired, LoadFailed, NotPossible, RequestRefused
 from berth.resolve import Resolved
@@ -53,7 +53,7 @@ async def test_requests_share_one_start_and_the_place_says_where_to_go() -> None
         assert len(launcher.instances) == 1
         assert now() == 5 + 2
         async with runner.place("work") as place:
-            assert place.alias == "a"
+            assert place.model == "a"
             assert place.load_id == runner.state().loads[0].id
 
 
@@ -333,5 +333,73 @@ def test_random_traffic_never_overspends_and_leaves_nothing_behind(seed: int) ->
             state = runner.state()
             assert all(load.names == ["r"] and load.in_flight == 0 for load in state.loads)
             assert all(count > 5 for count in served.values()), served
+
+    run()
+
+
+class OneModelOnce(FakeLauncher):
+    """All its instances are models inside one multi-model engine."""
+
+    def measure(self) -> None:
+        super().measure()
+        aliases = [i.load.alias for i in self.instances if i.state not in ("new", "gone")]
+        assert len(aliases) == len(set(aliases)), "one model twice"
+
+    def restart(self) -> list[FakeInstance]:
+        """What was loaded is gone. What is loading then is left out, to keep the fake simple."""
+        lost = [i for i in self.instances if i.state == "ready"]
+        for instance in lost:
+            instance.state = "gone"
+        return lost
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_random_traffic_to_a_multi_model_engine_that_comes_and_goes(seed: int) -> None:
+    @on_fake_clock
+    async def run() -> None:
+        chance = random.Random(seed)
+        launcher = OneModelOnce(budget_gb=8)
+        launcher.engines = {"omlx": EngineStatus(away="not seen yet")}
+        names = [
+            model("r", 1, engine="omlx", resident=True),
+            model("a", 3, engine="omlx", parallel=2),
+            model("embed", 3, engine="omlx", alias="a", task="embeddings"),
+            model("b", 5, engine="omlx", idle_unload_s=30),
+        ]
+        served = dict.fromkeys(["r", "a", "embed", "b"], 0)
+
+        async def client(name: str) -> None:
+            try:
+                async with asyncio.timeout(chance.choice([None, 40])), runner.place(name) as place:
+                    [engine] = [i for i in launcher.instances if i.url == place.url]
+                    assert engine.load.name == name
+                    await asyncio.sleep(chance.uniform(0.1, 20))
+            except (TimeoutError, RequestRefused):
+                return
+            served[name] += 1
+
+        def engine_is(lost: list[FakeInstance], **status: str) -> None:
+            launcher.changed("omlx", EngineStatus(**status), lost)
+
+        config = host(budget_gb=10, pool_gb=8)
+        async with running(launcher, *names, config=config) as runner:
+            async with asyncio.TaskGroup() as group:
+                engine_is([])
+                for _ in range(300):
+                    group.create_task(client(chance.choice(list(served))))
+                    await asyncio.sleep(chance.expovariate(0.2))
+                    if chance.random() < 0.05:
+                        engine_is([], away="away")
+                        await asyncio.sleep(chance.uniform(1, 200))
+                        engine_is(launcher.restart() if chance.random() < 0.7 else [])
+                    elif chance.random() < 0.05:
+                        engine_is([], blocked="a stranger")
+                        await asyncio.sleep(chance.uniform(1, 50))
+                        engine_is([])
+            await asyncio.sleep(2000)
+            [load] = runner.state().loads
+            assert (load.names, load.in_flight) == (["r"], 0)
+            assert all(count > 5 for count in served.values()), served
+            assert launcher.most_used <= 8 * GB
 
     run()

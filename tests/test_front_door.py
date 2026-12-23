@@ -26,7 +26,7 @@ from berth.front_door import INFERENCE_PATHS, FrontDoor
 from berth.instance import EngineError
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
-from berth.resolve import Resolved, reject_engines_not_built
+from berth.resolve import Resolved
 
 CHAT = "/v1/chat/completions"
 STATE = "/api/v1/state"
@@ -104,7 +104,6 @@ async def door(files: Files, engine: FakeEngine) -> AsyncIterator[Door]:
     (files.root / "inference.keys").write_text("inference-key\n")
     (files.root / "admin.key").write_text("admin-key\n")
     checked = files.check()
-    reject_engines_not_built(checked)
     launcher = Launcher(engine)
     async with (
         engine.running(),
@@ -210,9 +209,6 @@ async def test_what_berth_refuses(files: Files) -> None:
         assert answer.error == (503, "model_unavailable")
         assert "no registered model with the alias gone" in answer.message
         assert "Retry-After" not in answer.headers
-
-        # An engine that is not built yet, of build step 3.
-        assert (await berth.chat("chat")).error == (503, "model_unavailable")
 
         for body in (b"", b"[]", b'{"model":7}', b'{"messages":[]}', b'{"model":"a","model":"b"}'):
             assert (await berth.call("POST", CHAT, body)).status == 400
@@ -399,7 +395,7 @@ async def test_the_model_list(files: Files) -> None:
         models = await berth.models()
         assert models == {
             "coding": {"kind": "workload", "task": "chat", "ready": True, "load": "unloaded"},
-            "chat": {"kind": "workload", "task": None, "ready": False, "load": "unloaded"},
+            "chat": {"kind": "workload", "task": "chat", "ready": True, "load": "unloaded"},
             "broken": {"kind": "workload", "task": None, "ready": False, "load": "unloaded"},
             "search": {
                 "kind": "workload",
@@ -408,7 +404,7 @@ async def test_the_model_list(files: Files) -> None:
                 "load": "unloaded",
             },
             "coder": {"kind": "alias", "task": "chat", "ready": True, "load": "unloaded"},
-            "small": {"kind": "alias", "task": None, "ready": False, "load": "unloaded"},
+            "small": {"kind": "alias", "task": "chat", "ready": True, "load": "unloaded"},
         }
         berth.launcher.start_s = 0.3
         asking = asyncio.create_task(berth.chat())
@@ -431,6 +427,9 @@ async def test_state_and_unload(files: Files) -> None:
         assert state["memory"] == [
             {"engine": None, "capacity_bytes": 6_000_000, "used_bytes": 0},
             {"engine": "omlx", "capacity_bytes": 4_000_000, "used_bytes": 0},
+        ]
+        assert state["engines"] == [
+            {"name": "omlx", "answers": True, "waits_for": None, "problems": []}
         ]
         assert state["workloads"][0] == {
             "name": "coding",

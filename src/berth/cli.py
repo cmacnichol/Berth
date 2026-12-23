@@ -7,7 +7,7 @@ from pathlib import Path
 
 from berth import __version__
 from berth.problems import ConfigError, Problem
-from berth.resolve import Checked, check, reject_engines_not_built
+from berth.resolve import Checked, check
 from berth.serve import serve
 from berth.units import show_gb
 
@@ -38,7 +38,6 @@ def main(argv: list[str] | None = None) -> int:
         _print_problems(error.problems)
         return 1
     if arguments.command == "serve":
-        reject_engines_not_built(checked)
         _print_problems(checked.problems)
         return _serve(checked, arguments.config.name)
     _print_problems(checked.problems)

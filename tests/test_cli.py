@@ -79,8 +79,8 @@ def test_serve_goes_on_without_the_names_that_cannot_be_served(
     files.store["workloads"]["broken"] = {"alias": "gone"}
     assert main(["serve", "--config", str(files.write())]) == 0
     [checked] = served
-    assert sorted(checked.names) == ["coder", "coding"]
-    assert sorted(checked.rejected) == ["broken", "chat", "small"]
+    assert sorted(checked.names) == ["chat", "coder", "coding", "small"]
+    assert sorted(checked.rejected) == ["broken"]
     errors = capsys.readouterr().err
     assert "workloads.broken: there is no registered model" in errors
-    assert "workloads.chat: Berth cannot run engine omlx yet" in errors
+    assert "omlx" not in errors

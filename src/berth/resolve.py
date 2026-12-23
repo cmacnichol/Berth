@@ -4,6 +4,7 @@
 reads sizes in the model folders, and starts nothing.
 """
 
+import os
 import shutil
 from collections.abc import Hashable, Mapping
 from dataclasses import dataclass, field
@@ -25,7 +26,7 @@ from berth.memory import (
     loads_that_never_fit,
     residents_that_do_not_fit,
 )
-from berth.model_files import FileMissing, FileProblem, ModelFolders
+from berth.model_files import FileMissing, FileProblem, Measured, ModelFolders
 from berth.problems import ConfigError, Problem, place
 from berth.profile import EffectiveProfile, EngineProfile, Layer, resolve_profile
 from berth.units import gb_to_bytes
@@ -53,6 +54,9 @@ class Resolved:
     engine: str
     profile: EffectiveProfile
     model: Path
+    real_model: Path
+    """`model` with links followed and names as they are on disk, from when it was last checked.
+    This tells models apart: two paths to the same files are one model."""
     projector: Path | None
     draft: DraftFile | None
     size: Size
@@ -81,8 +85,8 @@ class Resolved:
 
 Section = Literal["models", "model_defaults", "workloads"]
 
-Measured = dict[tuple[Path, ModelFormat], dict[Path, int]]
-"""The files behind each registered path when they were last there, with their sizes."""
+Known = dict[tuple[Path, ModelFormat], Measured]
+"""What was behind each registered path when it was last there."""
 
 
 class ResidentsDoNotFit(ConfigError):
@@ -99,7 +103,7 @@ class Checked:
     config_name: str
     """The host config's file name, for messages."""
     file: WorkloadsFile
-    measured: Measured = field(default_factory=dict)
+    measured: Known = field(default_factory=dict)
     names: dict[str, Resolved] = field(default_factory=dict)
     """Workloads and aliases that can be served."""
     rejected: dict[str, list[str]] = field(default_factory=dict)
@@ -141,7 +145,7 @@ def check(config_path: Path) -> Checked:
 
 
 def resolve_file(
-    config: HostConfig, config_name: str, file: WorkloadsFile, measured: Measured
+    config: HostConfig, config_name: str, file: WorkloadsFile, measured: Known
 ) -> Checked:
     """Raises ResidentsDoNotFit. Files that are missing now and are in `measured` count with the
     size they had, so that a loaded model goes on answering; it is still reported."""
@@ -153,7 +157,7 @@ def resolve_file(
 
 
 def _key_file_problems(config: HostConfig, file: str) -> list[Problem]:
-    """Only whether each file is there. The path is left out: it may be a pasted key."""
+    """Only whether each key is there. The path or name is left out: it may be a pasted key."""
     paths = {
         ("keys", "inference_file"): config.keys.inference_file,
         ("keys", "admin_file"): config.keys.admin_file,
@@ -164,7 +168,16 @@ def _key_file_problems(config: HostConfig, file: str) -> list[Problem]:
     if config.models.source == "catalog" and config.catalog is not None:
         paths["catalog", "token_file"] = config.catalog.token_file
 
-    problems = []
+    problems = [
+        Problem(
+            place(file, "engines", name, "admin_key_env"),
+            "there is no environment variable with this name",
+        )
+        for name, engine in config.engines.items()
+        if isinstance(engine, OmlxEngine)
+        and engine.admin_key_env is not None
+        and engine.admin_key_env not in os.environ
+    ]
     for where, path in paths.items():
         try:
             found = path.is_file()
@@ -243,7 +256,7 @@ class _CannotServe(Exception):
 
 
 class _Resolver:
-    def __init__(self, config: HostConfig, file: WorkloadsFile, measured: Measured) -> None:
+    def __init__(self, config: HostConfig, file: WorkloadsFile, measured: Known) -> None:
         self._config = config
         self._file = file
         self._measured = measured
@@ -267,6 +280,9 @@ class _Resolver:
         )
         if effective is None:
             raise _CannotServe(*reasons)
+        if effective.drafting and isinstance(engine, OmlxEngine):
+            # Never a plain load instead (docs/plan.md, step 3).
+            raise _CannotServe(f"drafting is not built yet for engine {engine_name}, which is omlx")
 
         draft = _choose_draft(model, effective)
         size, missing = self._size(model, draft, engine, effective)
@@ -276,6 +292,7 @@ class _Resolver:
             engine=engine_name,
             profile=effective,
             model=model.files.model,
+            real_model=self._measured[model.files.model, model.format].real,
             projector=model.files.projector,
             draft=draft,
             size=size,
@@ -325,7 +342,7 @@ class _Resolver:
                 (missing if before else reasons).append(f"{role}: {problem}")
                 if not before:
                     continue
-            files |= self._measured[known]
+            files |= self._measured[known].sizes
         if reasons:
             raise _CannotServe(*reasons, *missing)
         try:
@@ -396,34 +413,42 @@ def _apply_memory(checked: Checked) -> None:
 
 
 def _refuse_displaced(checked: Checked, loads: dict[Hashable, SharedLoad]) -> None:
-    """A multi-model engine holds a model once, so a resident load keeps out its other loads."""
+    """A multi-model engine holds a model once, so a resident load keeps out its other loads.
+
+    Two aliases of the same files are the same model to the engine.
+    """
     residents = {}
     for load in loads.values():
         if load.resident:
-            alias = checked.names[load.names[0]].alias
-            residents.setdefault(alias, load)
+            served = checked.names[load.names[0]]
+            residents.setdefault(served.real_model, (served.alias, load))
     for load in loads.values():
         for name in load.names:
             if name not in checked.names:
                 continue  # already refused
-            resident = residents.get(checked.names[name].alias)
-            if resident is not None and resident is not load:
-                _refuse(
-                    checked,
-                    name,
-                    f"its load settings differ from those of {'/'.join(resident.names)}, which "
-                    "is resident, and this engine cannot hold one model twice",
-                )
+            served = checked.names[name]
+            alias, resident = residents.get(served.real_model, (None, load))
+            if resident is load:
+                continue
+            what = "load settings differ" if alias == served.alias else "alias differs"
+            than = "those" if alias == served.alias else "that"
+            _refuse(
+                checked,
+                name,
+                f"its {what} from {than} of {'/'.join(resident.names)}, which is resident, and "
+                "this engine cannot hold one model twice",
+            )
 
 
 def switching(checked: Checked) -> dict[str, list[str]]:
     """The workloads that would switch one model of a multi-model engine back and forth, each with
-    the others: such an engine holds a model once, and they need it with other load settings."""
+    the others: such an engine holds a model once, and they need it with other load settings or
+    under another alias."""
     by_model: dict[Hashable, list[Resolved]] = {}
     for name in checked.file.workloads:
         served = checked.names.get(name)
         if served is not None and isinstance(checked.config.engines[served.engine], OmlxEngine):
-            by_model.setdefault((served.engine, served.alias), []).append(served)
+            by_model.setdefault((served.engine, served.real_model), []).append(served)
     found = {}
     for sharing in by_model.values():
         keys = {one.name: one.load_key(checked.config.engines[one.engine]) for one in sharing}
@@ -431,13 +456,6 @@ def switching(checked: Checked) -> dict[str, list[str]]:
             if others := [other for other in keys if keys[other] != key]:
                 found[name] = others
     return found
-
-
-def reject_engines_not_built(checked: Checked) -> None:
-    """Refuse names on an engine Berth cannot run yet. Goes with build step 3 (docs/plan.md)."""
-    for name, resolved in list(checked.names.items()):
-        if isinstance(checked.config.engines[resolved.engine], OmlxEngine):
-            _refuse(checked, name, f"Berth cannot run engine {resolved.engine} yet: it is omlx")
 
 
 def _refuse(checked: Checked, name: str, reason: str) -> None:

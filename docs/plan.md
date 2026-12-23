@@ -8,12 +8,14 @@ Each step is usable alone.
 
 | Step | What | State |
 |---|---|---|
-| 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Built and tested on Windows: `berth serve` answers as [http-api.md](http-api.md) says, and [smoke-test.md](smoke-test.md) checks it by hand. **Not done until it has run on macOS** (issue 9) |
-| 2 | Management API and a small web UI: register models, edit workloads and model defaults, export and import, state, manual unload. See [design.md](design.md), "Workloads, the management API and the UI" | Built and tested on Windows with a fake engine; the UI in one Chromium browser. **Not done until it has run on macOS** |
-| 3 | oMLX: attach, load and unload through its API, with its memory pool inside the shared budget. Select the draft at runtime for the requested engine profile and handle reloads when switching settings | Not started |
+| 1 | Front door with the local model source and `llama-server` only, its models and workloads read from a hand-written file: listen, check the key, read `model`, start an instance, hold, forward and stream, queue, idle unload, evict inside the memory budget, `/v1/models`, state. Embeddings and rerank pass through | Built and tested on Windows: `berth serve` answers as [http-api.md](http-api.md) says, and [smoke-test.md](smoke-test.md) checks it by hand. **Not done until it has run on macOS** (issue 28) |
+| 2 | Management API and a small web UI: register models, edit workloads and model defaults, export and import, state, manual unload. See [design.md](design.md), "Workloads, the management API and the UI" | Built and tested on Windows with a fake engine; the UI in one Chromium browser. **Not done until it has run on macOS** (issue 28) |
+| 3 | oMLX: attach, load and unload through its API, with its memory pool inside the shared budget. Select the draft at runtime for the requested engine profile and handle reloads when switching settings | Built except the draft (issue 1), and tested on Windows with a fake oMLX only. **Not done until [omlx-check.md](omlx-check.md) has passed on the Mac.** The owner approved that check on 2026-12-22, and it is run with the macOS testing (issue 28) |
 | 4 | The catalog model source: inventory and prepare against ModelHarbor's host agent, inventory kept on disk for outages, state with workloads, release. See the [hook contract](hook-contract.md) | Not started |
 | 5 | Sync workload names from Berth to the LLM gateway on the user's click. Until then they are added there by hand | Not started |
 | 6 | Hosts view: one Berth's UI manages the Berths of other inference hosts. Not before there is a second host | Not started |
+
+Before oMLX is used through Berth on the inference host, the provisioning repo has to change, with the owner's go-ahead: oMLX moves to loopback with the settings in [configuration.md](configuration.md), "Setting up oMLX", and its model folder becomes one of Berth's; its main key is put where Berth's account can read it; the LLM gateway stops calling oMLX directly, because Berth unloads what others load; and the service manager gives Berth more than 40 s to stop.
 
 Steps 3 and 4 do not depend on each other. oMLX comes first because one memory budget across `llama-server` and oMLX is what other projects lack, so it is what makes Berth worth running alone.
 
@@ -23,19 +25,18 @@ Steps 3 and 4 do not depend on each other. oMLX comes first because one memory b
 
 Everything that touches an engine, a catalog or the inference host, except what [design.md](design.md) lists under "Transport" and "What `llama-server` does", and `berth serve` with the local model source on Windows. In particular, taken from documentation and source reading only, not from a run:
 
-- oMLX's load, unload and reload endpoints and what it reports while a model loads.
-- All of Berth on macOS, with issue 9, the stop by `SIGTERM` among it. All was tested on Windows; on Linux only the configuration checks, the transport and the launcher, with the fake engines, and not `berth serve`.
+- All of oMLX. What its source says is in [design.md](design.md), "What oMLX does", with the versions; the fake in the tests is made after that, so it would share a mistake. [omlx-check.md](omlx-check.md) has the steps. Not covered there: rerank, and a load that oMLX's memory guard stops.
+- All of Berth on macOS (issue 28), the stop by `SIGTERM` among it. All was tested on Windows, except what issue 30 lists; on Linux (issue 29) only the configuration checks, the transport and the launcher, with the fake engines, and not `berth serve`.
 - The `llama-server` findings on the build and platform the inference host uses: they were seen on one Windows build. Rerank with a real rerank model.
-- The management API and web UI on macOS and Linux, the UI in Safari and Firefox and with a screen reader, and signing in through a real reverse proxy with HTTPS. Forwarded headers were tested with made-up ones on Windows.
-- For step 3: the warning about two workloads that switch one oMLX model back and forth. For step 4: `outdated` when a catalog revision changes. Both are built and have only run in tests ([design.md](design.md), "How the management API works").
+- The management API and web UI on macOS (issue 28) and Linux (issue 29), the UI in Safari and Firefox and with a screen reader, and signing in through a real reverse proxy with HTTPS. Forwarded headers were tested with made-up ones on Windows.
+- For step 3: two loads of one oMLX model that take turns, which need issue 1 or a model that oMLX uses for two tasks. For step 4: `outdated` when a catalog revision changes. Both are built and have only run in tests ([design.md](design.md), "How the management API works").
 - Embeddings and rerank inputs over 2048 tokens. Berth raises `--batch-size` and `--ubatch-size` to the context length for them.
 - Whether the LLM gateway's 15-second limit counts the empty comment lines of `--sse-ping-interval`. If it does not, a long prompt on `llama-server` can exceed it.
 - That `--model-draft` alone turns drafting on. Its source works out the kind of draft from the draft's own metadata.
-- Whether oMLX keeps generating after a client leaves, and how it reports that. Check in step 3.
 - The overhead factor per engine: how much memory a model uses beyond its file size, with its context.
 - The LLM gateway's timeouts against the hold limit, and what it does with a `503` and `Retry-After` ([design.md](design.md), "What the LLM gateway does with Berth's answers").
-- oMLX's own loading, eviction, idle and pinning behaviour, how to keep it from acting beside Berth, and the catalog agent's rescan unloading its models ([design.md](design.md), "Engines that manage themselves").
-- Process handling on macOS, with issue 9. With the inference host's `llama-server`: that `SIGTERM` ends it within 10 s, also during an answer (a real one was only stopped on Windows, where it is ended at once). Under launchd: children stopped when Berth stops, whether launchd itself ends them when Berth crashes, and if not, that the next start does; that launchd gives Berth more than 40 s to stop, and that a running answer ends within them.
+- That the settings Berth asks for do keep oMLX from acting beside it. In step 4, that the catalog agent's rescan waits until oMLX is empty ([design.md](design.md), "Engines that manage themselves").
+- Process handling on macOS (issue 28). With the inference host's `llama-server`: that `SIGTERM` ends it within 10 s, also during an answer (a real one was only stopped on Windows, where it is ended at once). Under launchd: children stopped when Berth stops, whether launchd itself ends them when Berth crashes, and if not, that the next start does; that launchd gives Berth more than 40 s to stop, and that a running answer ends within them.
 - Through Berth, verify that a profile with drafting off can serve without a draft, a profile with drafting enabled waits for or receives its matched draft, and switching profiles protects both the target and any draft actually loaded. A missing or incompatible draft for a drafting-enabled profile must produce a readiness error instead of switching to a plain load.
 
 ## Open questions
@@ -50,6 +51,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2026-12-22 | oMLX built (issue 10), without drafting: attach, load, unload, its pool, one model at a time in one set of load settings, models that others load or unload, and an engine that is away. The choices, and what its source says, are in [design.md](design.md), "Engines that manage themselves". New in the host config: `admin_key_env`, and `start_timeout_s` for `omlx`. State has `engines`. Berth unloads models from oMLX that it did not load. |
 | 2026-12-22 | Web UI built (second part of issue 16), in plain files without a build step. The choices made are in [design.md](design.md), "How the web UI works". `GET host` also gives the default of each setting, for the forms. |
 | 2026-12-22 | Management API built (first part of issue 16): entries with versions, export and import, reload and cancel, listing model files, and browser sessions. The choices made are in [design.md](design.md), "How the management API works". `workloads.json` is now written by Berth while it runs. |
 | 2026-12-22 | `berth serve` built (issue 6): the inference endpoints, `/v1/models`, operator state and unload, keys and an orderly stop. What the design had left to step 1 is settled in [design.md](design.md), "How Berth answers". Fixed on the way: a request dropped after its engine had died left an error in the log, and a failed start logged the model's folder. |

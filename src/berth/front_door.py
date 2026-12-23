@@ -174,7 +174,12 @@ class FrontDoor:
                     place.streaming = True
 
                 return await forward(
-                    request, model.replace(body, place.alias), place.url, self._session, streaming
+                    request,
+                    model.replace(body, place.model),
+                    place.url,
+                    self._session,
+                    streaming,
+                    place.headers,
                 )
         except RequestRefused as problem:
             return _refusal(problem)

@@ -101,6 +101,8 @@ def test_all_client_facing_settings(files: Files) -> None:
         ("engines.omlx.endpoint", "http://192.0.2.9:8001", "endpoint: must be on a loopback"),
         ("engines.omlx.command", "omlx serve", "engines.omlx.command: is not a known setting"),
         ("engines.omlx.settings", ["gpu_layers"], "this engine type has no gpu_layers"),
+        ("engines.omlx.admin_key_env", "OMLX_KEY", "admin_key_file or admin_key_env, not both"),
+        ("engines.omlx.start_timeout_s", 0, "start_timeout_s: input should be greater than 0"),
     ],
 )
 def test_refused(files: Files, where: str, value: object, expected: str) -> None:
@@ -162,6 +164,7 @@ def test_command_template(files: Files, old: str, new: str, expected: str) -> No
         "keys.inference_file",
         "keys.admin_file",
         "engines.omlx.admin_key_file",
+        "engines.omlx.admin_key_env",
         "engines.omlx.endpoint",
         "public_url",
     ],

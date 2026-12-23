@@ -25,6 +25,7 @@ export function statePage({ state, entries }, act) {
     h("h1", { tabindex: "-1" }, "State"),
     entries.problems.length > 0 &&
       h("section", { class: "notice bad" }, h("h2", null, "This host"), list(entries.problems)),
+    state.engines.map(engineNotice),
     state.memory.map((room) => quay(room, state)),
     h("h2", null, "Loads"),
     state.loads.length
@@ -70,6 +71,27 @@ export function statePage({ state, entries }, act) {
       ),
     ],
   ];
+}
+
+// Only for an engine whose process is not Berth's, and only when something is wrong with it.
+function engineNotice(engine) {
+  if (!engine.waits_for && !engine.problems.length) return null;
+  return h(
+    "section",
+    { class: engine.waits_for ? "notice bad" : "notice attention" },
+    h("h2", null, `Engine ${engine.name}`),
+    engine.waits_for && [
+      h("p", { class: "reason" }, engine.waits_for),
+      h(
+        "p",
+        { class: "hint" },
+        engine.answers
+          ? "Berth unloads that model once nobody uses it. Until then, only loaded models answer."
+          : "Requests for its models wait up to the hold limit.",
+      ),
+    ],
+    engine.problems.length > 0 && list(engine.problems),
+  );
 }
 
 function quay(room, state) {

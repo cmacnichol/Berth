@@ -171,6 +171,15 @@ class Management:
                 "loads": [_load(load) for load in state.loads],
                 "rejected": state.rejected,
                 "failed": state.failed,
+                "engines": [
+                    {
+                        "name": name,
+                        "answers": engine.away is None,
+                        "waits_for": engine.away or engine.blocked,
+                        "problems": engine.problems,
+                    }
+                    for name, engine in state.engines.items()
+                ],
             }
         )
 

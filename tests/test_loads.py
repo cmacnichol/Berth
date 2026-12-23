@@ -1,5 +1,6 @@
 """The decisions alone: no tasks, no engine, and the time is a number."""
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from itertools import count
 from typing import Any
@@ -9,6 +10,7 @@ from conftest import Files
 from scheduling import GB, host, model, named
 
 from berth.host_config import HostConfig
+from berth.instance import EngineStatus
 from berth.loads import (
     Forward,
     HoldExpired,
@@ -325,6 +327,184 @@ def test_an_engine_pool_is_reserved_and_its_models_compete_only_with_each_other(
         None: 6 * GB,
         "omlx": 4 * GB,
     }
+
+
+# --- A multi-model engine ---
+
+
+def pooled(name: str, gb: float = 3, **settings: Any) -> Resolved:
+    return model(name, gb, engine="omlx", context_length=None, **settings)
+
+
+def attached(*models: Resolved, pool_gb: float = 8) -> Host:
+    return Host(*models, config=host(budget_gb=10, pool_gb=pool_gb))
+
+
+def engine_is(berth: Host, status: EngineStatus, *lost: str) -> None:
+    gone = [berth.loads.find(berth.load(alias).id) for alias in lost]
+    berth.loads.engine_is("omlx", status, [load for load in gone if load], berth.now)
+    berth.decide()
+
+
+AWAY = EngineStatus(away="engine omlx does not answer")
+BLOCKED = EngineStatus(blocked="engine omlx has a model in memory that Berth did not load")
+
+
+def test_one_model_with_other_load_settings_replaces_the_idle_load_though_both_would_fit() -> None:
+    berth = attached(pooled("a"), pooled("embed", alias="a", task="embeddings"), pooled("b", 2))
+    berth.serve("b")
+    berth.serve("a")
+    berth.ask("embed")
+    assert berth.log == ["start b", "start a", "stop a"]  # not started beside it
+    berth.settle()
+    assert berth.log[3:] == ["start a"]
+    assert len(berth.placed) == 3
+
+
+def test_two_aliases_of_the_same_files_are_one_model_to_the_engine() -> None:
+    first = pooled("a")
+    berth = attached(first, replace(pooled("other"), real_model=first.model))
+    berth.serve("a")
+    berth.serve("other")
+    assert berth.log == ["start a", "stop a", "start other"]
+
+
+def test_a_parallel_limit_is_not_a_load_setting_there() -> None:
+    berth = attached(pooled("a"), pooled("work", alias="a", parallel=4))
+    berth.serve("a")
+    berth.serve("work")
+    assert berth.log == ["start a"]
+
+
+def test_a_busy_load_of_the_same_model_is_drained_after_30_seconds() -> None:
+    berth = attached(pooled("a"), pooled("embed", alias="a", task="embeddings"))
+    running = berth.ask("a")
+    berth.settle()
+    waiting = berth.ask("embed")
+    berth.wait(29)
+    later = berth.ask("a")
+    berth.wait(1)
+    assert berth.log == ["start a"]
+    berth.finish(running)
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start a"]
+    assert waiting in berth.placed
+    assert later not in berth.placed
+    berth.finish(waiting)  # and back again, now that the other one is idle
+    berth.settle()
+    assert later in berth.placed
+
+
+def test_a_resident_load_of_the_same_model_is_never_replaced() -> None:
+    berth = attached(pooled("a", resident=True), pooled("embed", alias="a", task="embeddings"))
+    berth.settle()
+    waiting = berth.ask("embed")
+    berth.wait(130)
+    assert berth.log == ["start a"]
+    assert "in use with other load settings" in str(berth.refused[waiting])
+
+
+def test_replacing_a_model_that_needs_more_room_unloads_nothing_in_vain() -> None:
+    berth = attached(
+        pooled("a", 3),
+        pooled("embed", 6, alias="a", task="embeddings", memory_gb=6),
+        pooled("b", 3),
+        pooled("r", 2, resident=True),
+    )
+    berth.settle()
+    running = berth.ask("b")
+    berth.settle()
+    berth.serve("a")
+    berth.ask("embed")
+    assert berth.log == ["start r", "start b", "start a"]  # `a` alone would not be enough
+    berth.finish(running)
+    assert sorted(berth.log[3:]) == ["stop a", "stop b"]
+    berth.settle()
+    assert berth.log[5:] == ["start a"]
+
+
+def test_nothing_starts_or_is_forwarded_while_the_engine_is_away() -> None:
+    berth = attached(pooled("a", idle_unload_s=60), pooled("b", 6), model("g", 2))
+    berth.serve("a")
+    engine_is(berth, AWAY)
+    loaded, other = berth.ask("a"), berth.ask("b")
+    berth.serve("g")  # the other engine does not notice
+    berth.wait(130)
+    assert berth.log == ["start a", "start g"]
+    assert str(berth.refused[loaded]) == str(berth.refused[other]) == AWAY.away
+    assert isinstance(berth.refused[loaded], HoldExpired)
+
+
+def test_a_model_that_is_still_there_goes_on_when_the_engine_is_back() -> None:
+    berth = attached(pooled("a"))
+    berth.serve("a")
+    engine_is(berth, AWAY)
+    waiting = berth.ask("a")
+    engine_is(berth, EngineStatus())
+    assert waiting in berth.placed
+    assert berth.log == ["start a"]
+
+
+def test_an_engine_that_was_started_again_loads_for_those_waiting_and_its_residents() -> None:
+    berth = attached(pooled("a"), pooled("b", 1), pooled("r", 1, resident=True))
+    berth.settle()
+    berth.serve("a")
+    berth.serve("b")
+    engine_is(berth, AWAY)
+    waiting = berth.ask("a")
+    engine_is(berth, EngineStatus(), "a", "b", "r")
+    berth.settle()
+    assert waiting in berth.placed
+    assert sorted(berth.log[-2:]) == ["start a", "start r"]
+    assert berth.log.count("start b") == 1  # nobody asked for it
+
+
+def test_a_resident_model_waits_for_an_engine_that_has_not_answered_yet() -> None:
+    loads = attached()
+    engine_is(loads, AWAY)
+    loads.rename(pooled("r", resident=True))
+    loads.wait(1000)
+    assert loads.log == []
+    engine_is(loads, EngineStatus())
+    assert loads.log == ["start r"]
+
+
+def test_a_model_that_something_else_unloads_is_forgotten_and_not_loaded_at_once() -> None:
+    berth = attached(pooled("a", resident=True))
+    berth.settle()
+    running, queued = berth.ask("a"), berth.ask("a")
+    engine_is(berth, EngineStatus(), "a")
+    berth.finish(running)
+    berth.settle()
+    assert isinstance(berth.refused[queued], LoadFailed)
+    assert berth.log == ["start a", "stop a"]
+    berth.serve("a")
+    assert berth.log == ["start a", "stop a", "start a"]
+
+
+def test_a_model_berth_did_not_load_keeps_new_loads_out_and_nothing_is_evicted() -> None:
+    berth = attached(pooled("a", 5), pooled("b", 5))
+    berth.serve("a")
+    engine_is(berth, BLOCKED)
+    waiting = berth.ask("b")
+    berth.wait(60)
+    berth.serve("a")  # what is loaded goes on answering
+    assert berth.log == ["start a"]
+    engine_is(berth, EngineStatus())
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start b"]
+    assert waiting in berth.placed
+
+
+def test_an_unload_by_hand_waits_until_the_engine_is_back() -> None:
+    berth = attached(pooled("a"))
+    berth.serve("a")
+    engine_is(berth, AWAY)
+    berth.loads.unload(berth.load("a").id)
+    berth.wait(10)
+    assert berth.log == ["start a"]
+    engine_is(berth, EngineStatus())
+    assert berth.log == ["start a", "stop a"]
 
 
 # --- Eviction ---

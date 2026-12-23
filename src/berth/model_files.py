@@ -7,6 +7,7 @@ are followed.
 import os
 import re
 import stat
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,21 +36,34 @@ class Found:
     size: int | None = None
 
 
+@dataclass(frozen=True)
+class Measured:
+    """What is behind a registered path."""
+
+    real: Path
+    """The path with links followed and each name as it is on disk. Two paths to one model have the
+    same."""
+    sizes: dict[Path, int]
+    """The files, links followed, each with its size in bytes."""
+
+
 class ModelFolders:
     def __init__(self, folders: Sequence[Path]) -> None:
         self._given = [Path(os.path.normpath(folder)) for folder in folders]
         self._folders = [Path(os.path.realpath(folder)) for folder in folders]
 
-    def measure(self, path: Path, model_format: ModelFormat) -> dict[Path, int]:
-        """The files behind a registered path, links followed, each with its size in bytes.
+    def measure(self, path: Path, model_format: ModelFormat) -> Measured:
+        """Follows links to the files behind a registered path.
 
         For GGUF the path is the file, or the first shard of a split model. For MLX it is the
         model's folder. Raises FileProblem.
         """
         try:
             if model_format == "gguf":
-                return dict(self._file(part) for part in _gguf_files(path))
-            return self._mlx_files(path)
+                sizes = dict(self._file(part) for part in _gguf_files(path))
+            else:
+                sizes = self._mlx_files(path)
+            return Measured(self._as_on_disk(self._inside(path)), sizes)
         except FileNotFoundError as error:
             missing = Path(error.filename).name if error.filename else path.name
             raise FileMissing(f"{missing} not found") from None
@@ -115,6 +129,16 @@ class ModelFolders:
             raise outside
         return real
 
+    def _as_on_disk(self, real: Path) -> Path:
+        """macOS finds a name in any case, and keeps the spelling it was asked with."""
+        found = next(folder for folder in self._folders if real.is_relative_to(folder))
+        for name in real.relative_to(found).parts:
+            names = os.listdir(found)
+            if name not in names:
+                name = next((one for one in names if _folded(one) == _folded(name)), name)
+            found /= name
+        return found
+
     def _mlx_files(self, path: Path) -> dict[Path, int]:
         if not self._inside(path).is_dir():
             if not path.exists():
@@ -149,6 +173,10 @@ def _gguf_files(path: Path) -> list[Path]:
         path.with_name(f"{shard['stem']}-{number:05}-of-{shard['count']}{path.suffix}")
         for number in range(1, int(shard["count"]) + 1)
     ]
+
+
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 def _leads_elsewhere(status: os.stat_result) -> bool:

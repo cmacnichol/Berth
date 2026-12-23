@@ -1,7 +1,8 @@
 """`berth serve`: listen, answer until asked to stop, then stop in order.
 
 Stopping: no new connections, requests that wait are refused, running answers get `FINISH_S` to end,
-then the engine instances are stopped. Being asked a second time skips the wait for answers.
+then the engine instances Berth started are stopped and its models in other engines unloaded. Being
+asked a second time skips the wait for answers.
 """
 
 import asyncio
@@ -15,12 +16,12 @@ from types import FrameType
 
 from aiohttp import web
 
+from berth.engines import Engines
 from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
 from berth.front_door import FrontDoor
 from berth.host_config import Address
 from berth.keys import KeyRing
-from berth.launcher import LlamaServerLauncher
 from berth.load_runner import LoadRunner
 from berth.problems import ConfigError, Problem, place
 from berth.resolve import Checked
@@ -66,8 +67,8 @@ async def run(
     with _take(config.listen, file) as address:
         async with (
             new_engine_session() as session,
-            LlamaServerLauncher(config, session) as launcher,
-            LoadRunner(config, checked.names, checked.rejected, launcher) as loads,
+            Engines(config, session, file) as engines,
+            LoadRunner(config, checked.names, checked.rejected, engines) as loads,
         ):
             door = FrontDoor(Entries(checked, loads.set_names), loads, keys, session)
             runner = new_runner(door.app(), shutdown_timeout=CUT_OFF_S)

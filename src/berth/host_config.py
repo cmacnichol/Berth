@@ -224,12 +224,23 @@ class OmlxEngine(_EngineBase):
     type: Literal["omlx"]
     endpoint: Annotated[str, BeforeValidator(_loopback_origin)]
     admin_key_file: AbsolutePath | None = None
+    admin_key_env: Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")] | None = (
+        None
+    )
+    """The name of an environment variable that holds the key, never the key itself."""
     memory_pool_gb: Gigabytes
+    start_timeout_s: Seconds = 300
 
     kind: ClassVar[str] = "multi-model"
     known_settings: ClassVar = tuple(
         name for name in ALL_SETTINGS if name not in ("context_length", "gpu_layers")
     )
+
+    @model_validator(mode="after")
+    def _one_key(self) -> Self:
+        if self.admin_key_file is not None and self.admin_key_env is not None:
+            raise ValueError("give admin_key_file or admin_key_env, not both")
+        return self
 
     @property
     def context(self) -> ContextLimits | None:

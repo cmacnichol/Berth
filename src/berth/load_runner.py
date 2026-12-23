@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any, Self
 
 from berth.host_config import HostConfig
-from berth.instance import EngineError, EngineInstance, Launcher
+from berth.instance import EngineError, EngineInstance, EngineStatus, Launcher
 from berth.loads import (
     Action,
     Forward,
@@ -47,8 +47,10 @@ class Place:
     load_id: str
     url: str
     """The engine instance's base URL."""
-    alias: str
+    model: str
     """The name the engine knows, for the request's `model` field."""
+    headers: Mapping[str, str]
+    """What the engine needs besides the client's headers: its own key. Never to be logged."""
     streaming: bool = False
     """Set this once a streamed answer has begun. If the client then leaves, the place is free at
     once. Until it is set, the engine is asked first."""
@@ -78,6 +80,8 @@ class LoadRunner:
         self._closed = False
 
     async def __aenter__(self) -> Self:
+        for engine, status in self._launcher.watch(self._engine_changed).items():
+            self._loads.engine_is(engine, status, (), self._now())
         self.set_names(*self._first_names)
         return self
 
@@ -156,6 +160,19 @@ class LoadRunner:
     def state(self) -> State:
         return self._loads.state()
 
+    def _engine_changed(
+        self, engine: str, status: EngineStatus, gone: Sequence[EngineInstance]
+    ) -> None:
+        if self._closed:
+            return
+        lost = [
+            load
+            for load_id, instance in self._instances.items()
+            if instance in gone and (load := self._loads.find(load_id)) is not None
+        ]
+        self._loads.engine_is(engine, status, lost, self._now())
+        self._step()
+
     def _now(self) -> float:
         return asyncio.get_running_loop().time()
 
@@ -199,8 +216,8 @@ class LoadRunner:
             # A waiter that is done already belongs to a client that has just left.
             case Forward(request, load):
                 if not (waiter := self._waiters[request]).done():
-                    url = self._instances[load.id].url
-                    waiter.set_result(Place(load.id, url, load.given.alias))
+                    engine = self._instances[load.id]
+                    waiter.set_result(Place(load.id, engine.url, engine.model, engine.headers))
             case Refuse(request, error):
                 if not (waiter := self._waiters[request]).done():
                     waiter.set_exception(error)

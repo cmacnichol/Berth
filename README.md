@@ -6,13 +6,13 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Berth serves GGUF models with `llama-server`.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows only; macOS, which it is made for, comes later. There is no oMLX and no catalog yet. The repository also holds the design, a draft contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
+**Berth serves GGUF models with `llama-server`, and MLX models with oMLX.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows only; macOS, which it is made for, comes later. oMLX has only been tested with a stand-in, and without draft models. There is no catalog yet. The repository also holds the design, a draft contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|
 | 1 | Front door with `llama-server` only, models and workloads from a hand-written file | Built, not yet run on macOS |
 | 2 | Management API and a small web UI to register models and edit workloads | Built, not yet run on macOS |
-| 3 | oMLX: load and unload through its API, inside the shared memory budget | Not started |
+| 3 | oMLX: load and unload through its API, inside the shared memory budget | Built without draft models, not yet run with a real oMLX |
 | 4 | An optional catalog (ModelHarbor) as the source of models | Not started |
 | 5 | Sync workload names to the LLM gateway | Not started |
 | 6 | One UI for the Berths of several inference hosts | Not started |
@@ -109,6 +109,7 @@ Conventions and guardrails for contributors and coding agents are in [AGENTS.md]
 | [docs/configuration.md](docs/configuration.md) | The commands, both files and every setting |
 | [docs/http-api.md](docs/http-api.md) | Endpoints, the model list, the management API and errors |
 | [docs/smoke-test.md](docs/smoke-test.md) | Checking a real model by hand |
+| [docs/omlx-check.md](docs/omlx-check.md) | Checking a real oMLX by hand |
 | [docs/design.md](docs/design.md) | Every decision and why |
 | [docs/hook-contract.md](docs/hook-contract.md) | The draft contract with the catalog |
 | [docs/research/](docs/research/) | Research behind the design: llama-swap, the LLM gateway, existing projects, ModelHarbor's earlier design. Read from documentation and source, not from runs |

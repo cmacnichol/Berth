@@ -1,9 +1,12 @@
-"""What Berth needs from an engine instance, whatever runs behind it.
+"""What Berth needs from the engine behind a load, whatever runs there.
 
-The scheduler works against these two interfaces only, so it can be tested with a fake.
-`berth.launcher` has the real one for `llama-server`.
+The scheduler works against these interfaces only, so it can be tested with a fake.
+`berth.launcher` has the real ones for `llama-server`, `berth.omlx` those for oMLX, and
+`berth.engines` picks between them.
 """
 
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 from berth.resolve import Resolved
@@ -17,8 +20,28 @@ class EngineError(Exception):
     """
 
 
+@dataclass(frozen=True)
+class EngineStatus:
+    """What Berth sees of a multi-model engine, whose process is not Berth's.
+
+    The texts hold no address, path or key, so they may be shown to a client.
+    """
+
+    away: str | None = None
+    """Why it cannot be used at all now. What it had loaded may still be there."""
+    blocked: str | None = None
+    """Why nothing new is loaded in it now. What is loaded goes on answering."""
+    problems: tuple[str, ...] = ()
+    """Its own settings that can act beside Berth, for the operator."""
+
+
 class EngineInstance(Protocol):
-    """One running process of a one-model engine, for one load. It is started once."""
+    """What serves one load. It is started once.
+
+    For a one-model engine that is an engine instance of its own, and the words below are about
+    its process. In a multi-model engine it is only the model inside the instance that the service
+    manager keeps running: starting loads it, and stopping unloads it.
+    """
 
     async def start(self) -> None:
         """Start the process and return when it can answer.
@@ -41,6 +64,16 @@ class EngineInstance(Protocol):
         """The base URL, such as `http://127.0.0.1:9100`. Use it only once `start` has returned."""
         ...
 
+    @property
+    def model(self) -> str:
+        """The name the engine knows, for a request's `model` field. Like `url`, after `start`."""
+        ...
+
+    @property
+    def headers(self) -> Mapping[str, str]:
+        """What a request to this engine needs besides the client's own headers: its key."""
+        ...
+
     async def wait_exited(self) -> str | None:
         """Wait until the process is gone.
 
@@ -61,3 +94,14 @@ class Launcher(Protocol):
     def new_instance(self, load: Resolved) -> EngineInstance:
         """An instance for this load, not started yet. Any of the names that share it will do."""
         ...
+
+    def watch(self, changed: "EngineChanged") -> Mapping[str, EngineStatus]:
+        """Watch the multi-model engines from now on, and give what is known of each now.
+
+        `changed` is called with the engine's name and new status, and with the instances whose
+        model has left its memory without Berth, both at once.
+        """
+        ...
+
+
+EngineChanged = Callable[[str, EngineStatus, Sequence[EngineInstance]], None]
