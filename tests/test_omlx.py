@@ -970,6 +970,8 @@ async def test_settings_of_omlx_that_act_beside_berth(
     omlx.known["other-mlx"].pinned = True
     async with omlx.running():
         await omlx.load_from_outside("other-mlx")
+        # Busy, so that Berth does not unload it before its problem has been seen.
+        omlx.known["other-mlx"].active = 1
         async with berth_with(files, omlx) as berth:
             seen: set[str] = set()
             async with asyncio.timeout(5):

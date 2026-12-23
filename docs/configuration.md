@@ -23,7 +23,7 @@ There are two kinds of problem:
 
 ### Stopping
 
-Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connections, refuses requests that wait with `503`, and gives running answers 30 s to end. Then it stops the engine instances it started and unloads its models from oMLX, which may take 10 s more, so **a service manager has to allow more than 40 s** before it kills Berth. Asked a second time, Berth cuts the running answers off. Ending the process in another way, on Windows also by closing its console, can leave engine instances running; the next start stops them.
+Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connections, refuses requests that wait with `503`, and gives running answers 30 s to end. Then it stops the engine instances it started and unloads its models from oMLX, which may take 10 s more, so **a service manager has to allow more than 40 s** before it kills Berth. Under launchd that is `ExitTimeOut`, which has to be set: without it, a LaunchAgent on macOS 27 was given 5 s, the running answer was cut off and `llama-server` was left running. Asked a second time, Berth cuts the running answers off. Ending the process in another way, on Windows also by closing its console, can leave engine instances running; the next start stops them.
 
 ## Units and values
 
@@ -172,6 +172,7 @@ An ordinary smaller model as a draft needs that second argument, and Berth learn
 - An alias or workload name has up to 128 letters, digits, `.`, `_`, `:`, `/`, `@` and `-`, and starts with a letter or digit.
 - A workload may not have the name of a registered model.
 - Every path must be inside a model folder as it is written, and still be inside one once links are followed. For a model folder that is itself a link, its real location counts too. Berth reads names and sizes there and opens no file.
+- In the Hugging Face cache a model's files are links from `snapshots/` into `blobs/`, so the model folder is the repository's folder, `models--<owner>--<name>`, not the snapshot.
 - An MLX folder needs a `config.json` and a `.safetensors` file, and may not contain a link to another folder.
 
 ### Engine profile settings

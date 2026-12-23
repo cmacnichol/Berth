@@ -160,7 +160,7 @@ Not chosen:
 
 ### What oMLX does
 
-**Read in its source and documentation on 2026-12-22, not run**, at 0.8.8, the newest release, and compared with 0.8.5, which is what the provisioning record names, and 0.8.6rc2. They agree on the endpoints Berth uses, except where it says so.
+**Read in its source and documentation on 2026-12-22**, and run once (below the table), at 0.8.8, the newest release, and compared with 0.8.5, which is what the provisioning record names, and 0.8.6rc2. They agree on the endpoints Berth uses, except where it says so.
 
 | Question | Read |
 |---|---|
@@ -188,6 +188,22 @@ Not chosen:
 | An applied oMLX profile | Detached when the change contradicts it. Otherwise the new settings are added to it |
 | A draft that cannot be used | The load answers `200` and the model runs without it. From 0.8.8 `drafter_error` says so, until the model is unloaded; before that only the log. Not even 0.8.8 says so for a model of a type or engine that takes no draft, or that runs in another program or on several machines |
 | A vision model that does not start as one | Loaded again as text only, unless its type exists only as a vision model, and the load answers `200`. Its `model_type` becomes `llm` and its `engine_type` `batched`, also after it is unloaded, until a rescan. A VLM MTP draft is then left out, and so is a DFlash draft for a type such as `gemma4` that takes one only as a vision model; `drafter_error` stays `null`. The same in 0.8.5 and 0.8.6rc2 |
+
+**Seen on 2026-12-22** with [omlx-check.md](omlx-check.md), on macOS 27.2 on Apple silicon with oMLX 0.8.8, with two MLX chat models (8-bit and 4-bit, 19 and 26 GB) and an MLX embedding model. Everything in the table above that the check touches held. Also:
+
+| Question | Seen |
+|---|---|
+| A body not marked as JSON | `422`, "Input should be a valid dictionary", and **oMLX logs the whole body, prompt included**, as a warning. `curl -d` sends `application/x-www-form-urlencoded`, and Berth passes the client's `Content-Type` on as it is. `llama-server` does not look at it |
+| Sizes | `actual_size` against Berth's estimate with an overhead factor of 1.15: 28.7 GB against 32.2 and 21.3 against 23.6 for the chat models, but **2.38 GB against 1.39** for the 0.6B embedding model |
+| Parallel requests | With 2 in Berth's profile: 2 active in oMLX and 1 queued in Berth, never more than 2 active |
+| Client leaves | Streamed: free in 0.3 s. Not streamed: oMLX stopped at once, and Berth freed the place about 1 s later. While a prompt of about 30,000 tokens was read, which took 10 s: active in oMLX all that time, stopped 0.2 s after the client left, and only then unloaded |
+| Unload after a very long prompt | After a client left a prompt of about 160,000 tokens, the unload took about 16 s. Berth waits 10 s for it, then logs an error with a traceback; the next load went ahead once the model was gone |
+| Unload and load from outside | An unload was out of Berth's state in 1.7 s, and the next request loaded the model again. A load from outside is put beside Berth's model whatever Berth's pool; Berth unloaded it 2 s after it had loaded |
+| Away | Berth logs it, requests wait, and are answered once oMLX is back; it starts in 3 s. Meanwhile Berth's state still shows its model as loaded |
+| Stop | Berth's stop let the running answer end and left oMLX running, with no model |
+| Its own files | Options given on its command line are saved in `settings.json` under `--base-path` and apply to later starts. It also finds models in the Hugging Face cache of its `HOME`, and writes `~/.omlx/bin` there whatever `--base-path` says |
+
+Not run: rerank, a load that the memory guard stops, a model that needs the compatibility tokenizer, a load that fails, and a model folder that is a link.
 
 ## What the LLM gateway does with Berth's answers
 
@@ -280,7 +296,7 @@ On a multi-model engine (issue 10), which holds a model once:
 
 ## What `llama-server` does
 
-Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM Studio ships in its llama.cpp 2.27.1 runtime (it reports `b1-1a064ab`). That is LM Studio's own build, so **check these again with the build the inference host uses**.
+Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM Studio ships in its llama.cpp 2.27.1 runtime (it reports `b1-1a064ab`). That is LM Studio's own build. Seen again on 2026-12-22 on macOS 27.2 on Apple silicon with Homebrew's `llama-server` 1.2.0 (build 13368, `b13368-7b923e60a`), a chat model in two GGUF shards and a small embedding model: `tests/test_real_llama_server.py` passes, and the rows marked macOS were seen there.
 
 | Question | Seen |
 |---|---|
@@ -295,12 +311,15 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 | When is it not split? | With `--kv-unified`, or when `--parallel` is left out (it then takes 4): every request may use the whole 4096, but all share it. Berth always passes `--parallel` |
 | Embeddings | Needs `--embeddings`. Without it a chat model answers `501`, and an embedding model crashed the process at start |
 | Rerank | Needs `--rerank`; without it `501`. Run with an embedding model only, so the scores were not checked |
-| Long inputs for either | One input must fit in `--ubatch-size`, 512 by default, or it gets `500`. Berth passes the context length as both `--batch-size` and `--ubatch-size` ([configuration.md](configuration.md)). Inputs over 2048 tokens have not been run |
+| Long inputs for either | One input must fit in `--ubatch-size`, 512 by default, or it gets `500`. Berth passes the context length as both `--batch-size` and `--ubatch-size` ([configuration.md](configuration.md)). Inputs over 2048 tokens have not been run: the only GGUF embedding model at hand was trained on 2048 |
+| A context above the model's own (macOS) | **Taken without an error, and cut to the model's length**: `--ctx-size 8192` for a model trained on 2048 gives its slot 2048 in `GET /slots`. A longer input then gets `400` with `exceed_context_size_error`, while Berth reports 8192. An input above the whole context gets `500`, "increase the physical batch size" |
 | Endpoints | `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings` and `/v1/rerank` all answer |
 | Another task's request | An engine started for embeddings or rerank answers chat with `500`. Berth's own `400` is clearer |
 | The `model` field | Ignored: any name is answered. Chat answers carry the `--alias` name, embeddings repeat the name in the request |
 | A streamed answer | `200` is sent at once, before the prompt is processed. Then nothing, 13 s in one run, until the first token. A prompt that is too long still gets a `400`. `--sse-ping-interval` sends an empty comment line during the wait: seen at 1 s and 2 s, the default is 30 s. With `return_progress` in the request, `prompt_progress` events come during the wait too, and on `/v1/responses` the events `response.created` and `response.in_progress` with them |
 | Client leaves a streamed answer | The engine stops within a second |
+| `SIGTERM` (macOS) | Ends it in 0.2 s, also during an answer. The stream then ends with an error event, "server is shutting down" (`503`), and no `[DONE]`. Berth reports the load as failed with exit code 0, and the next request starts it again |
+| A split model in the Hugging Face cache (macOS) | The shards in `snapshots/` are links into `blobs/`, named by their hash. Berth gives the engine the registered path, so it finds the second shard by name. The model folder has to hold both, as the repository's own folder `models--<owner>--<name>` does |
 | Client leaves an answer that is not streamed | **The engine does not notice and generates the whole answer**, also when called without Berth. Its slot stays busy until then |
 | `--model-draft` | Turns drafting on by itself only for a draft whose metadata says what kind it is, by its source MTP and DFlash. With an ordinary smaller model the engine loads it, does not use it and does not say so. That kind needs `--spec-type draft-simple` as well, which crashed the engine without a draft |
 | Is the draft used? | `GET /slots` has `speculative` for each slot. A draft with another vocabulary is loaded and not used: `speculative` is false. An answer has `draft_n` under `timings` when it was drafted |
