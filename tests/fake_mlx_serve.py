@@ -6,6 +6,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,6 +18,8 @@ WITH_VALUE = {
     *("--model", "--host", "--port", "--ctx-size", "--log-file", "--log-level", "--timeout"),
     *("--prefix-cache-mem", "--prefix-cache-disk", "--max-tokens"),
 }
+# The longest context of the model.
+MODEL_MAX = 16384
 SWITCHES = {"--no-drafter", "--no-plugins", "--metrics", "--no-mtp", "--no-warmup-eager"}
 
 
@@ -47,12 +50,43 @@ def chunk(delta: dict[str, str], model: str, reason: str | None = None) -> bytes
     return b"data: " + json.dumps(data, separators=(",", ":")).encode() + b"\n\n"
 
 
+class Requests:
+    """Counted now and then, as the real one does every 2 s: until then it gives the last count.
+    `frozen` stops counting once it is ready."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.now = 0
+        self.gauges = {"requests_running": 0, "requests_waiting": 0, "live_sampled_ms": 1}
+
+    def change(self, by: int) -> None:
+        with self.lock:
+            self.now += by
+
+    def count(self) -> None:
+        while HOW != "frozen":
+            time.sleep(0.4)
+            with self.lock:
+                self.gauges = {
+                    "requests_running": min(self.now, 1),
+                    "requests_waiting": max(self.now - 1, 0),
+                    "live_sampled_ms": self.gauges["live_sampled_ms"] + 400,
+                }
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/health":
             loading = HOW == "never-ready" or time.monotonic() < READY_AT
             status = {"status": "loading" if loading else "ok"}
             self.answer(503 if loading else 200, status)
+        elif self.path == "/metrics.json" and "--metrics" in OPTIONS:
+            self.answer(200, {"counters": {}, "gauges": REQUESTS.gauges})
+        elif self.path == "/props":
+            asked = int(OPTIONS["--ctx-size"])
+            given = {"n_ctx": min(asked, MODEL_MAX)}
+            settings = {"ctx_size": asked}
+            self.answer(200, {"default_generation_settings": given, "settings": settings})
         elif self.path == "/seen":
             seen = {
                 "arguments": ARGUMENTS,
@@ -64,6 +98,15 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(404, {"error": {"message": "not found"}})
 
     def do_POST(self) -> None:
+        """It works on the request until the end, also when the client has left. The real one
+        cancels it, but only after some seconds while it reads the prompt."""
+        REQUESTS.change(1)
+        try:
+            self.work()
+        finally:
+            REQUESTS.change(-1)
+
+    def work(self) -> None:
         """Any name is answered, and the answer carries the name that was sent. `wait` is how long
         the prompt takes, which is no setting of the real one."""
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -101,6 +144,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 OPTIONS = options()
+REQUESTS = Requests()
 HOME = Path(os.environ.get("HOME", "/tmp"))
 MODEL = Path(OPTIONS["--model"])
 if OPTIONS.get("--log-file") not in ("off", "none"):
@@ -116,4 +160,5 @@ if HOW == "fails":
     sys.exit(1)
 if HOW == "stubborn":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+threading.Thread(target=REQUESTS.count, daemon=True).start()
 ThreadingHTTPServer((OPTIONS["--host"], int(OPTIONS["--port"])), Handler).serve_forever()

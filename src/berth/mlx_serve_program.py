@@ -4,9 +4,12 @@ What the engine does is in docs/design.md, "What `mlx-serve` does". Its command 
 `berth.mlx_serve`.
 """
 
+import asyncio
+import json
 import logging
 import os
 from pathlib import Path
+from typing import Any
 
 import aiohttp
 
@@ -19,6 +22,11 @@ from berth.resolve import Resolved
 log = logging.getLogger(__name__)
 
 HOME_NAME = "mlx-serve-home"
+
+_ANSWER_TIMEOUT_S = 10
+# The engine counts its requests about every 2 s, and gives the last count until then.
+COUNT_TIMEOUT_S = 10.0
+LOOK_AGAIN_S = 0.25
 
 # It reads more than 100 variables, not all with a prefix of its own: options, keys, tokens and a
 # file to write requests to. So it is given only what a program needs to run, and none of those.
@@ -70,9 +78,30 @@ class MlxServeProgram:
         return await is_ready(url, self._programs.session)
 
     async def running_requests(self, url: str) -> int:
-        """Not known yet: the engine has a number, and nobody has seen what it counts. So it is
-        never taken for idle while a dropped request may still run (issue 56)."""
-        raise EngineError("Berth cannot see yet which requests mlx-serve is running")
+        """From a count the engine has made since this was called. The one it has when asked can be
+        2 s old: it may miss a request that runs, and have one that is over."""
+        try:
+            async with asyncio.timeout(COUNT_TIMEOUT_S):
+                _, old = await self._count(url)
+                while True:
+                    await asyncio.sleep(LOOK_AGAIN_S)
+                    running, counted_at = await self._count(url)
+                    if counted_at != old:
+                        return running
+        except TimeoutError:
+            raise EngineError("the engine does not count its requests any more") from None
+
+    async def _count(self, url: str) -> tuple[int, int]:
+        """The requests it had, those in its own queue included, and when it counted them."""
+        gauges = (await self._ask(url + "/metrics.json")).get("gauges")
+        found = [
+            gauges.get(name) if isinstance(gauges, dict) else None
+            for name in ("requests_running", "requests_waiting", "live_sampled_ms")
+        ]
+        if not all(type(number) is int and number >= 0 for number in found):
+            raise EngineError("the engine did not say which requests are running")
+        running, waiting, counted_at = found
+        return running + waiting, counted_at
 
     async def uses_draft(self, url: str) -> bool:
         raise EngineError("Berth gives mlx-serve no draft yet")  # refused before any load
@@ -81,6 +110,20 @@ class MlxServeProgram:
         return False
 
     async def context_length(self, url: str) -> int | None:
-        """It cuts a context above the model's own, and where it says so has not been seen yet
-        (issue 56)."""
-        return None
+        """The engine cuts a context above the model's own. `n_ctx` is what it gives; its
+        `ctx_size` stays what it was asked for."""
+        given = (await self._ask(url + "/props")).get("default_generation_settings")
+        length = given.get("n_ctx") if isinstance(given, dict) else None
+        return length if type(length) is int and length > 0 else None
+
+    async def _ask(self, url: str) -> dict[str, Any]:
+        """What the engine says about itself, empty when it does not. Never to be logged."""
+        try:
+            async with (
+                asyncio.timeout(_ANSWER_TIMEOUT_S),
+                self._programs.session.get(url) as answer,
+            ):
+                said = json.loads(await answer.read()) if answer.status == 200 else None
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            return {}
+        return said if isinstance(said, dict) else {}

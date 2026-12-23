@@ -24,6 +24,7 @@ from test_omlx import berth_with
 
 from berth import launcher as launcher_module
 from berth import load_runner as load_runner_module
+from berth import mlx_serve_program
 from berth.command_template import split_command
 from berth.forward import new_engine_session
 from berth.host_config import read_host_config
@@ -85,7 +86,8 @@ def test_the_command_line() -> None:
     assert build_command(command, port=9300, model=model, profile=profile()) == [
         *("mlx-serve", "--host", "127.0.0.1", "--port", "9300", "--model", str(model)),
         *("--ctx-size", "8192"),  # of one request, whatever `parallel` is
-        *("--log-file", "off", "--prefix-cache-mem", "2GB", "--no-drafter", "--no-plugins"),
+        *("--log-file", "off", "--prefix-cache-mem", "2GB"),
+        *("--no-drafter", "--no-plugins", "--metrics"),
     ]
 
 
@@ -319,11 +321,9 @@ async def test_it_gets_a_home_of_its_own_and_none_of_berths_variables(
         assert seen["home"] == []  # no log file either
         if os.name == "posix":
             assert own.stat().st_mode & 0o777 == 0o700
-        assert seen["arguments"][-2:] == ["--no-drafter", "--no-plugins"]
+        assert seen["arguments"][-3:] == ["--no-drafter", "--no-plugins", "--metrics"]
         assert files.path("small-mlx") in seen["arguments"]
 
-        with pytest.raises(EngineError, match="cannot see yet"):  # never taken for idle
-            await instance.running_requests()
         assert instance.context_cut_to is None
         assert instance.model == "small"
         await instance.stop()
@@ -368,6 +368,67 @@ async def test_an_option_it_does_not_know_is_a_failed_start(files: Files, cleane
     async with launcher(files) as opened:
         with pytest.raises(EngineError, match="exit code 1"):
             await opened.new_instance(files.check().names["small"]).start()
+
+
+async def ask_slowly(url: str, wait: float) -> None:
+    body = {"model": "x", "wait": wait}
+    async with new_engine_session() as session, session.post(url + CHAT, json=body) as answer:
+        await answer.read()
+
+
+@run_async
+async def test_which_requests_it_is_working_on(files: Files, cleaned: None) -> None:
+    """The engine's own number is old for a while: it says idle when it is not, and the reverse.
+    One of the two waits in the engine's queue, which it counts apart."""
+    add_engine(files)
+    async with launcher(files) as opened:
+        instance = opened.new_instance(files.check().names["small"])
+        await instance.start()
+        assert await instance.running_requests() == 0
+        two = [asyncio.create_task(ask_slowly(instance.url, 1.5)) for _ in range(2)]
+        await asyncio.sleep(0.1)
+        assert await instance.running_requests() == 2
+        await asyncio.gather(*two)
+        assert await instance.running_requests() == 0
+
+
+@pytest.mark.parametrize(
+    ("how", "said"), [("frozen", "does not count"), ("ended", "did not say which")]
+)
+@run_async
+async def test_one_that_does_not_say_is_not_idle(
+    files: Files, cleaned: None, monkeypatch: pytest.MonkeyPatch, how: str, said: str
+) -> None:
+    if how == "frozen":
+        monkeypatch.setattr(mlx_serve_program, "COUNT_TIMEOUT_S", 1.0)
+    add_engine(files, "frozen" if how == "frozen" else "well")
+    async with launcher(files) as opened:
+        instance = opened.new_instance(files.check().names["small"])
+        await instance.start()
+        if how == "ended":
+            await instance.stop()
+        with pytest.raises(EngineError, match=said):
+            await instance.running_requests()
+
+
+@pytest.mark.parametrize(("asked", "cut_to"), [(32768, 16384), (16384, None)])
+@run_async
+async def test_a_context_the_engine_cuts(
+    files: Files,
+    engines: FakeOmlx,
+    caplog: pytest.LogCaptureFixture,
+    asked: int,
+    cut_to: int | None,
+) -> None:
+    files.store["model_defaults"]["small"]["profile"] = {"context_length": asked}
+    async with engines.running(), berth_with(files, engines) as berth:
+        await chat(berth, "chat")
+        await chat(berth, "chat")
+        state = (await berth.call("GET", "/api/v1/state", headers=OPERATOR)).data
+        [load] = state["loads"]
+        assert (load["context_length"], load["context_cut_to"]) == (asked, cut_to)
+    said = [one.getMessage() for one in caplog.records if "context" in one.getMessage()]
+    assert len(said) == (cut_to is not None)
 
 
 @run_async
@@ -540,10 +601,13 @@ async def test_a_resident_one_is_loaded_at_the_start_and_an_idle_one_is_unloaded
         assert await loaded(berth) == {"small": "quick"}
 
 
+def in_flight(berth: Door) -> list[int]:
+    return [load.in_flight for load in berth.loads.state().loads]
+
+
 @run_async
-async def test_a_dropped_request_keeps_its_place(files: Files, engines: FakeOmlx) -> None:
-    """Until Berth can ask the engine what it is working on (issue 56). A streamed answer that has
-    begun gives its place back at once."""
+async def test_a_streamed_answer_the_client_leaves(files: Files, engines: FakeOmlx) -> None:
+    """One that has begun gives its place back at once."""
     async with engines.running(), berth_with(files, engines) as berth:
         await chat(berth, "chat")
         url = f"http://127.0.0.1:{berth.port}{CHAT}"
@@ -552,13 +616,51 @@ async def test_a_dropped_request_keeps_its_place(files: Files, engines: FakeOmlx
             await answer.content.readuntil(b"\n\n")
             assert b'"content":"0"' in await answer.content.readuntil(b"\n\n")
         await asyncio.sleep(0.3)
-        assert [load.in_flight for load in berth.loads.state().loads] == [0]
+        assert in_flight(berth) == [0]
 
-        dropped = asyncio.create_task(chat(berth, "chat", wait=0.3))
-        await asyncio.sleep(0.15)
+
+@pytest.mark.parametrize("stream", [False, True])
+@run_async
+async def test_a_dropped_request_keeps_its_place_until_the_engine_is_done(
+    files: Files, engines: FakeOmlx, stream: bool
+) -> None:
+    """Also a streamed one whose answer has not begun. Nothing is evicted for another model
+    before."""
+    sizes(files, 3)  # one of them fits in the 5 GB beside oMLX's pool
+    async with engines.running(), berth_with(files, engines) as berth:
+        await chat(berth, "chat")
+        url = f"http://127.0.0.1:{berth.port}{CHAT}"
+        body = {"model": "chat", "stream": stream, "wait": 2}
+
+        async def ask() -> None:
+            async with berth.session.post(url, json=body, headers=USER) as answer:
+                await answer.read()
+
+        dropped = asyncio.create_task(ask())
+        await asyncio.sleep(0.2)
         dropped.cancel()
-        await asyncio.sleep(0.8)  # the engine has ended it, and Berth cannot know
-        assert [load.in_flight for load in berth.loads.state().loads] == [1]
+        other = asyncio.create_task(chat(berth, "coding"))
+        await asyncio.sleep(1.2)  # the engine has counted more than once
+        assert not other.done()
+        assert await loaded(berth) == {"small": "quick"}
+        await asyncio.wait_for(other, 10)
+        assert await loaded(berth) == {"coder": "llama"}
+
+
+@run_async
+async def test_the_place_of_a_dropped_request_is_free_again(
+    files: Files, engines: FakeOmlx
+) -> None:
+    async with engines.running(), berth_with(files, engines) as berth:
+        first = await chat(berth, "chat")
+        dropped = asyncio.create_task(chat(berth, "chat", wait=0.5))
+        await asyncio.sleep(0.2)
+        dropped.cancel()
+        await asyncio.sleep(0.1)
+        assert in_flight(berth) == [1]
+        again = await asyncio.wait_for(chat(berth, "chat"), 10)
+        assert again["choices"] == first["choices"]  # the same process
+        assert in_flight(berth) == [0]
 
 
 @run_async

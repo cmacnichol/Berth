@@ -109,5 +109,6 @@ def build_command(
         "model": str(model),
         "context_length": str(profile.context_length),
     }
-    # Without the first, a draft inside the model's folder is loaded, which nobody has asked for.
-    return [*fill(command, values), "--no-drafter", "--no-plugins"]
+    # Without the first, some drafts inside the model's folder are loaded, which nobody has asked
+    # for. Without the last, the engine does not say which requests it is working on.
+    return [*fill(command, values), "--no-drafter", "--no-plugins", "--metrics"]
