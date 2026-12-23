@@ -54,6 +54,9 @@ class Resolved:
     engine: str
     profile: EffectiveProfile
     model: Path
+    real_model: Path
+    """`model` with links followed. A multi-model engine takes two paths to one folder for the same
+    model, so this is what tells models apart there."""
     projector: Path | None
     draft: DraftFile | None
     size: Size
@@ -289,6 +292,7 @@ class _Resolver:
             engine=engine_name,
             profile=effective,
             model=model.files.model,
+            real_model=Path(os.path.realpath(model.files.model)),  # `_size` has let it through
             projector=model.files.projector,
             draft=draft,
             size=size,
@@ -417,13 +421,13 @@ def _refuse_displaced(checked: Checked, loads: dict[Hashable, SharedLoad]) -> No
     for load in loads.values():
         if load.resident:
             served = checked.names[load.names[0]]
-            residents.setdefault(served.model, (served.alias, load))
+            residents.setdefault(served.real_model, (served.alias, load))
     for load in loads.values():
         for name in load.names:
             if name not in checked.names:
                 continue  # already refused
             served = checked.names[name]
-            alias, resident = residents.get(served.model, (None, load))
+            alias, resident = residents.get(served.real_model, (None, load))
             if resident is load:
                 continue
             what = "load settings differ" if alias == served.alias else "alias differs"
@@ -444,7 +448,7 @@ def switching(checked: Checked) -> dict[str, list[str]]:
     for name in checked.file.workloads:
         served = checked.names.get(name)
         if served is not None and isinstance(checked.config.engines[served.engine], OmlxEngine):
-            by_model.setdefault((served.engine, served.model), []).append(served)
+            by_model.setdefault((served.engine, served.real_model), []).append(served)
     found = {}
     for sharing in by_model.values():
         keys = {one.name: one.load_key(checked.config.engines[one.engine]) for one in sharing}

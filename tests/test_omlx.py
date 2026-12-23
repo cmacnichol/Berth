@@ -16,6 +16,7 @@ from conftest import Files, reasons
 from fake_omlx import ROLE, FakeOmlx
 from serving import run_async
 from test_front_door import CHAT, OPERATOR, USER, Answer, Door
+from test_resolve import link
 
 from berth import load_runner as load_runner_module
 from berth import omlx as omlx_module
@@ -280,6 +281,21 @@ async def test_switching_drains_a_busy_load(files: Files, two_tasks: FakeOmlx) -
         two_tasks.go_on.set()
         assert (await running).status == (await waiting).status == 200
         assert two_tasks.aborted == 0
+
+
+@run_async
+async def test_two_aliases_of_one_folder_take_turns(files: Files, omlx: FakeOmlx) -> None:
+    link(files.root / "shelf", files.models)
+    files.host["models"]["folders"].append(str(files.root / "shelf"))
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 5  # there is room for both
+    files.store["models"]["again"] = {
+        "format": "mlx",
+        "files": {"model": str(files.root / "shelf" / "small-mlx")},
+    }
+    async with both(files, omlx) as berth:
+        for name in ("small", "again"):
+            assert (await berth.chat(name)).status == 200
+    assert omlx.log == ["load small-mlx", "unload small-mlx"] * 2
 
 
 # --- Failed loads and new folders ---

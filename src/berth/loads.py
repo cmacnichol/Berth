@@ -619,7 +619,7 @@ class Loads:
         return (
             a.engine == b.engine
             and a.engine in self._status
-            and (a.alias == b.alias or a.model == b.model)
+            and (a.alias == b.alias or a.real_model == b.real_model)
         )
 
     def _status_of(self, load: Load) -> EngineStatus:

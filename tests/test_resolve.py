@@ -9,7 +9,7 @@ from conftest import Files, reasons
 from berth.model_files import FileProblem, ModelFolders
 from berth.problems import ConfigError
 from berth.profile import EffectiveProfile
-from berth.resolve import check
+from berth.resolve import check, switching
 
 pytestmark = pytest.mark.usefixtures("no_child")
 
@@ -373,6 +373,24 @@ def link(path: Path, target: Path) -> None:
         path.symlink_to(target)
     except OSError:
         pytest.skip("this account cannot create links")
+
+
+def test_two_aliases_that_reach_the_same_files(files: Files) -> None:
+    """A multi-model engine knows a model by its real folder, so a link makes no other model."""
+    shelf = files.root / "shelf"
+    link(shelf, files.models)
+    files.host["models"]["folders"].append(str(shelf))
+    files.store["models"]["again"] = {
+        "format": "mlx",
+        "files": {"model": str(shelf / "small-mlx")},
+    }
+    files.store["workloads"]["second"] = {"alias": "again"}
+    checked = files.check()
+    assert checked.names["again"].model == shelf / "small-mlx"  # the engine gets it as registered
+    assert switching(checked) == {"chat": ["second"], "second": ["chat"]}
+
+    files.store["workloads"]["chat"]["profile"] = {"resident": True}
+    assert "its alias differs from that of" in " ".join(files.check().rejected["second"])
 
 
 def test_a_linked_folder(files: Files) -> None:

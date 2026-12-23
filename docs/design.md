@@ -239,7 +239,7 @@ Built on 2026-12-22 (issue 4). `src/berth/loads.py` makes every decision and is 
 On a multi-model engine (issue 10), which holds a model once:
 
 - **A load of a model that is in memory with other load settings** has that one unloaded first, whatever room there is, and starts when it is gone. An idle one goes at once, a busy one is drained after `drain_after_s`, and one that is resident or loading is waited for. When it also needs more room, nothing is unloaded before all of it can be had.
-- **Two aliases of the same files** are one model to the engine, so they take turns too.
+- **Two aliases of the same files** are one model to the engine, also when one path goes through a link, so they take turns too.
 - **While the engine is away**, its loads keep their memory counted, and neither idle time nor an unload by hand has an effect before it is back.
 
 ## What `llama-server` does

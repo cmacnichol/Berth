@@ -363,7 +363,7 @@ def test_one_model_with_other_load_settings_replaces_the_idle_load_though_both_w
 
 def test_two_aliases_of_the_same_files_are_one_model_to_the_engine() -> None:
     first = pooled("a")
-    berth = attached(first, replace(pooled("other"), model=first.model))
+    berth = attached(first, replace(pooled("other"), real_model=first.model))
     berth.serve("a")
     berth.serve("other")
     assert berth.log == ["start a", "stop a", "start other"]
