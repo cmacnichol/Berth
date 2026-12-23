@@ -987,6 +987,49 @@ async def test_a_broken_folder_is_left_out_by_a_rescan(files: Files, omlx: FakeO
         assert (await berth.chat("other")).status == 200  # it waited for the rescan
 
 
+@pytest.mark.parametrize("helps", [True, False], ids=["helps", "in vain"])
+@pytest.mark.parametrize("known", [False, True], ids=["new failure", "known failure"])
+@run_async
+async def test_many_requests_during_one_rescan(
+    files: Files, omlx: FakeOmlx, helps: bool, known: bool
+) -> None:
+    """For several models. They wait for it, also when it is known already that the list fails."""
+    files.host["memory"]["budget_gb"] = 10
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 7
+    add_model(files, "third")
+    files.store["model_defaults"]["third"] = {"profile": {"memory_gb": 2}}
+    omlx.put(files.path("third-mlx"))
+    omlx.reload_s = 0.6
+    names = ["small", "other", "third", "chat"]
+    async with both(files, omlx) as berth:
+        before = []
+        if known:
+            assert (await berth.chat("small")).status == 200
+            before = ["load small-mlx", "unload small-mlx"]
+        omlx.put(files.path("broken-mlx"))
+        omlx.lost_config.add("broken-mlx")
+        omlx.list_fails = not helps
+        if known:
+            assert (await berth.chat("other")).error == (503, "model_not_ready")
+            await asyncio.sleep(0.2)
+            assert omlx.log == before[:1]  # nothing is unloaded to make a rescan possible
+            [load] = (await berth.state())["loads"]
+            await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+            await until(lambda: "rescan" in omlx.log)
+        asked = [asyncio.create_task(berth.chat(name)) for name in names * 3]
+        await until(lambda: "rescan" in omlx.log)
+        asked += [asyncio.create_task(berth.chat(name)) for name in names * 3]
+        await asyncio.sleep(0.2)
+        assert not any(one.done() for one in asked)
+        answers = await asyncio.gather(*asked)
+        assert {answer.status for answer in answers} == ({200} if helps else {503})
+        if not helps:
+            assert (await berth.chat("small")).error == (503, "model_not_ready")
+            await asyncio.sleep(0.2)
+            assert omlx.log == [*before, "rescan"]
+        assert omlx.log.count("rescan") == 1
+
+
 @run_async
 async def test_a_rescan_that_does_not_help_the_list_is_not_repeated(
     files: Files, omlx: FakeOmlx
