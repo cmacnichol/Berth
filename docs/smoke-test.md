@@ -110,7 +110,7 @@ Get-CimInstance Win32_Process -Filter "Name = 'llama-server.exe'" | Where-Object
 
 ## The same in zsh, on macOS
 
-The steps and what to expect are as above. Run on 2026-12-22 on macOS 27.2 with Homebrew's `llama-server`; the UI steps were done through the management API, not in a browser.
+The steps and what to expect are as above. Run on 2026-12-22 on macOS 27.2 with Homebrew's `llama-server`; the UI steps also with Playwright, in Chromium, Firefox and WebKit. In Playwright's WebKit, Tab reached links and buttons only with Option held.
 
 ```zsh
 program=/opt/homebrew/bin/llama-server; model=/path/to/models/chat-model.gguf; folder=$(dirname "$model")

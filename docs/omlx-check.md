@@ -1,8 +1,8 @@
 # oMLX check
 
-A check by hand that Berth works with a real oMLX. **Run once, on 2026-12-22, with oMLX 0.8.8** ([issue 28](https://github.com/cmacnichol/Berth/issues/28)); what was seen is in [design.md](design.md), "What oMLX does". The steps "Tokenizer" and "Failed load" were not run, and neither were sections 3 and 4, which are newer.
+A check by hand that Berth works with a real oMLX. **Run once, on 2026-12-22, with oMLX 0.8.8** ([issue 28](https://github.com/cmacnichol/Berth/issues/28)); what was seen is in [design.md](design.md), "What oMLX does". The steps "Tokenizer" and "Failed load" were not run. Section 3 was run on the same day, except "A draft that cannot be loaded". Section 4 is newer and has not been run.
 
-**The owner approved it on 2026-12-22**, to be run directly on the Mac when the macOS testing is done ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). The approval covers the check as this page describes it: a second, separate oMLX, not the installed one. The step "Client leaves while the prompt is read" was added afterwards, and the owner approved it too, on the same day. Any change to the inference host itself, such as its services, firewall, installed engines or LLM gateway, still needs an approval of its own. **Section 3, "Drafting", is newer and not approved yet**: leave it out until the owner has said yes to it.
+**The owner approved it on 2026-12-22**, to be run directly on the Mac when the macOS testing is done ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). The approval covers the check as this page describes it: a second, separate oMLX, not the installed one. The step "Client leaves while the prompt is read" was added afterwards, and the owner approved it too, on the same day. Any change to the inference host itself, such as its services, firewall, installed engines or LLM gateway, still needs an approval of its own. Section 3, "Drafting", was approved on the same day, with the same two chat models, and then with a third one of 60 GB and its DFlash draft. "A draft that cannot be loaded" needs a new folder among the models and has not been run. Other models need the owner's yes.
 
 The check starts a second oMLX of its own, on another port and with its own data folder, and does not touch the installed service. That matters: Berth unloads every model it did not load itself, so it must never be pointed at an oMLX that others still use.
 
@@ -102,9 +102,9 @@ Write down each result with the oMLX and macOS versions; they are wanted for the
 | Embeddings | Only with an embedding model: register it with `task: embeddings` and call `/v1/embeddings` | A vector, and `model_type` `embedding` in the status |
 | Stop | Ctrl-C in Berth's terminal while `ask first` runs | The answer is complete, Berth prints `stopped`, `inside` shows no model, and oMLX still runs |
 
-## 3. Drafting (not approved yet)
+## 3. Drafting
 
-**Ask the owner before running this section.** Berth changes settings here, but only in the test oMLX, which keeps them in `local/omlx-check`. It needs oMLX 0.8.8 or newer, a chat model in `$M` that takes a draft, and its draft in `$M` too: a DFlash draft, or an `_assistant` or `_mtp` draft for a model with the engine type `vlm`. `<target>`, `<draft>` and `<small>` are the names of the model, its draft, and an ordinary small chat model that is no draft. The pool has to hold the model and its draft together.
+**Ask the owner which models to use.** Berth changes settings here, but only in the test oMLX, which keeps them in `local/omlx-check`. It needs oMLX 0.8.8 or newer, a chat model in `$M` that takes a draft, and its draft in `$M` too: a DFlash draft, or an `_assistant` or `_mtp` draft for a model with the engine type `vlm`. `<target>`, `<draft>` and `<small>` are the names of the model, its draft, and an ordinary small chat model that is no draft. The pool has to hold the model and its draft together.
 
 `omlx-models` shows what oMLX says of each model, without its other settings:
 
