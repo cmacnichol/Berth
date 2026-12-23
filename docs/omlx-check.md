@@ -40,6 +40,7 @@ engines:
     formats: [mlx]
     memory_pool_gb: <pool>
     overhead_factor: 1.15
+    overhead_gb: 1.2
     settings: [task, parallel, idle_unload_s, resident, memory_gb]
 YML
 cat > "$T/data/workloads.json" <<JSON
@@ -87,7 +88,7 @@ Write down each result with the oMLX and macOS versions; they are wanted for the
 | Set up well | `state` | Under `engines`: `answers` true, `waits_for` null, no `problems`. Any problem listed is a finding |
 | Cold load | `ask check` | A pause, then `data:` lines with text, ending in `[DONE]`. Note the time to the first byte, and that an empty chunk and one with only the role come before the text |
 | Warm reuse | `ask check` | No pause. `inside` shows one model |
-| Its size | `inside`, against `size_bytes` in `state` | `actual_size` is not above it. If it is, the overhead factor is too low |
+| Its size | `inside`, against `size_bytes` in `state` | `actual_size` is not above it. If it is, `overhead_factor` or `overhead_gb` is too low: note both sizes and the size of the files |
 | Queue | `ask check true 800 & ask check true 800 & ask check true 800 & sleep 3; state; inside; wait` | 2 in flight and 1 queued in Berth, never more than 2 active in oMLX |
 | Eviction | `ask second` | `first` is unloaded, then `second` loads. `inside` never shows both |
 | Guarded unload | `ask second true 800 &`, then at once `ask first; wait` | The answer from `second` is complete. Only then is it unloaded, and `first` loads |

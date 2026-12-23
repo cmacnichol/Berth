@@ -30,7 +30,7 @@ from test_serve import USER, Berth
 
 from berth.forward import is_ready, new_engine_session
 from berth.instance import EngineError
-from berth.launcher import LlamaServerLauncher
+from berth.launcher import OneModelLauncher
 from berth.llama_server import build_command, check_command, split_command
 from berth.load_runner import LoadRunner
 from berth.processes import FILE_NAME, Started
@@ -183,7 +183,7 @@ async def test_the_launcher(files: Files, caplog: pytest.LogCaptureFixture) -> N
 
     async with (
         new_engine_session() as session,
-        LlamaServerLauncher(checked.config, session) as launcher,
+        OneModelLauncher(checked.config, session) as launcher,
     ):
         assert not left.running()
 

@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any, Self
 
 from berth.catalog import RETRY_S, Copying, FileSource, NoAnswer, Ready, Refused
-from berth.doubts import Doubts
+from berth.doubts import Doubts, NotKept
 from berth.host_config import HostConfig
 from berth.instance import (
     EngineError,
@@ -222,13 +222,15 @@ class LoadRunner:
     async def release(
         self, alias: str, limit_s: float, with_a_path: Callable[[str], Iterable[str]]
     ) -> None:
-        """Unload everything that uses this alias's files, and return when it is out of memory.
-        Raises NotPossible, also when that takes longer than `limit_s`; the unloading goes on.
+        """Unload everything that uses this alias's files, and return when it is out of memory and
+        the release would outlive a crash of Berth. Raises NotPossible, also when the two together
+        take longer than `limit_s`; the unloading and the writing go on.
 
         A request that comes meanwhile has the catalog make the files ready again. Until it says
         they are, their paths in the inventory are not used. `with_a_path` gives the revisions of an
         alias that Berth has such a path for, also when no load uses them yet.
         """
+        until = self._now() + limit_s
         released = self._loads.release(alias, self._now())
         self._step()
         stopping = [task for load in released if (task := self._stopping.get(load.id)) is not None]
@@ -236,7 +238,10 @@ class LoadRunner:
             await asyncio.wait(stopping, timeout=limit_s)
         if left := [load for load in released if self._loads.find(load.id) is not None]:
             raise NotPossible(f"{left[0].given.alias} is still being unloaded")
-        self._doubts.expect_change(alias, with_a_path(alias))
+        try:
+            await self._doubts.expect_change(alias, with_a_path(alias), until - self._now())
+        except NotKept as problem:
+            raise NotPossible(str(problem)) from None
 
     def names_with_a_load(self) -> set[str]:
         return {name for load in self._loads.state().loads for name in load.names}

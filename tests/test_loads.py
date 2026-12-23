@@ -374,6 +374,26 @@ def test_an_engine_pool_is_reserved_and_its_models_compete_only_with_each_other(
     }
 
 
+def test_one_model_engines_share_what_the_pools_leave() -> None:
+    llama = host().engines["llama"].model_dump(mode="json", exclude={"command", "ports"})
+    command = " ".join(host().engines["llama"].command)
+    engines = {
+        "llama": llama | {"command": command, "ports": "9100-9119"},
+        "second": llama | {"command": command, "ports": "9200-9219"},
+    }
+    berth = Host(
+        model("a", 4),
+        model("b", 4, engine="second"),
+        model("c", 6, engine="second"),
+        config=host(budget_gb=10, engines=engines),
+    )
+    berth.serve("a")
+    berth.serve("b")
+    assert berth.log == ["start a", "start b"]  # both are loaded
+    berth.serve("c")  # only the one used longest ago has to go, whichever engine has it
+    assert berth.log[2:] == ["stop a", "start c"]
+
+
 # --- A multi-model engine ---
 
 
@@ -1187,3 +1207,14 @@ def test_the_checked_files_can_be_scheduled(files: Files) -> None:
     berth.serve("chat")
     assert berth.log == ["start coder", "start small"]
     assert set(berth.loads.state().rejected) == {"broken", "huge", "huge-model"}
+
+
+@pytest.mark.parametrize(("overhead_gb", "both"), [(0.0015, True), (0.0016, False)])
+def test_overhead_gb_counts_when_room_is_made(files: Files, overhead_gb: float, both: bool) -> None:
+    files.host["engines"]["llama"]["overhead_gb"] = overhead_gb
+    files.store["models"]["other"] = files.store["models"]["coder"]
+    checked = files.check()
+    berth = Host(*checked.names.values(), config=checked.config)
+    berth.serve("coder")
+    berth.serve("other")  # 0.003 GB each fill the 0.006 GB beside the pool
+    assert berth.log == ["start coder", *([] if both else ["stop coder"]), "start other"]

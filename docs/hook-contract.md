@@ -154,14 +154,15 @@ Unloads every load of that alias, whatever its revision, including loads that us
 
 | Answer | Meaning |
 |---|---|
-| `200` `{ "state": "released" }` | Every such load is out of memory and its files are closed, or there was none |
-| `409` `{ "state": "refused", "reason": "..." }` | One is loading (from when it is in `loading`), has a request in flight, is resident, is in an engine that does not answer, or is still being unloaded after 3 seconds. The catalog shows its action as waiting and asks again |
+| `200` `{ "state": "released" }` | Every such load is out of memory and its files are closed, or there was none. Berth has also written to its own disk that it may not load these files from the inventory it kept, so a crash or a restart of Berth does not undo the release |
+| `409` `{ "state": "refused", "reason": "..." }` | One is loading (from when it is in `loading`), has a request in flight, is resident, is in an engine that does not answer, or is still being unloaded after 3 seconds. Or Berth could not write the release to its own disk, or not within those 3 seconds. The catalog leaves the files alone, shows its action as waiting and asks again |
 
 - **All or none.** When one of several loads cannot be unloaded, none is, and `reason` names each that is in the way. The catalog cannot go ahead with one left, so the others go on answering.
 - **An engine that does not answer** means `409` for every alias that has a load there, whatever that load was last doing. Nobody can say that its files are closed. It stays so until the engine answers again.
 - `reason` is a sentence to show to the user. Its wording can change, so the catalog shows it and decides nothing by it.
-- A load that is still being unloaded after 3 seconds goes on being unloaded, also when the catalog has stopped waiting.
+- A load that is still being unloaded after 3 seconds goes on being unloaded, also when the catalog has stopped waiting. The 3 seconds are for the unloading and the writing together.
+- **A `409` because of Berth's disk** can come after the loads were unloaded. They are not loaded again for that. Each new release tries to write again, and has nothing to write once it is there.
 - **A `200` is about that moment.** A request that arrives during or after a release makes a new load, which starts with prepare, so the catalog decides whether it gets the files. The catalog still reads state before it touches a file.
 - A model whose files are being prepared is not loading yet and does not stop a release.
-- After a `200`, Berth does not load that alias's files from the inventory's paths while the catalog does not answer, until prepare has said `ready` for them (see "Prepare").
+- After a `200`, Berth does not load that alias's files from the inventory's paths while the catalog does not answer, until prepare has said `ready` for them (see "Prepare"). While Berth runs, that is so after a `409` because of its disk too.
 - Anything but `200` and `409` means that nothing was decided: `400` for a body without an `alias`, `401` for another token.
