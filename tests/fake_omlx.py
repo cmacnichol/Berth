@@ -127,6 +127,8 @@ class FakeOmlx:
     most_active: int = 0
     most_loading: int = 0
     aborted: int = 0
+    slow_to_unload: bool = False
+    """While set, a model stays in memory, as after a client has left a very long prompt."""
     idle_timeout: int | None = None
     single_model_mode: bool = False
     guard_from: int | None = None
@@ -345,6 +347,8 @@ class FakeOmlx:
             return _detail(404, "Model not found")
         if not model.loaded:
             return _detail(400, "Model not loaded")  # also while it is loading
+        if self.slow_to_unload:
+            return _detail(202, "Aborting active requests")
         if model.active:
             self.aborted += model.active
             self.log.append(f"abort {model.id}")
@@ -353,6 +357,8 @@ class FakeOmlx:
         return web.json_response({"status": "ok"})
 
     async def _infer(self, request: web.Request) -> web.StreamResponse:
+        if request.content_type != "application/json":
+            return _detail(422, "body: Input should be a valid dictionary")
         body = await request.json()
         model = self.known.get(body["model"])
         if model is None:

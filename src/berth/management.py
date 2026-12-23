@@ -381,6 +381,8 @@ def _load(load: LoadState) -> dict[str, Any]:
         "resident": load.resident,
         "size_bytes": load.size,
         "size_stated": load.size_stated,
+        "context_length": load.context_length,
+        "context_cut_to": load.context_cut_to,
         "in_flight": load.in_flight,
         "queued": load.queued,
         "last_request_at": at.isoformat(timespec="seconds") if at is not None else None,

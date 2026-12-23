@@ -28,6 +28,14 @@ def drafting() -> bool:
     return draft.startswith("mtp") != ("--spec-type" in ARGUMENTS)
 
 
+def context() -> int:
+    """What one request gets. As the real one does, it cuts this to the model's own length without
+    a word; `short` has a model of 2048."""
+    total = int(ARGUMENTS[ARGUMENTS.index("--ctx-size") + 1])
+    share = total // int(ARGUMENTS[ARGUMENTS.index("--parallel") + 1])
+    return min(share, 2048) if HOW == "short" else share
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         global busy
@@ -36,9 +44,9 @@ class Handler(BaseHTTPRequestHandler):
             loading = HOW == "never-ready" or time.monotonic() < READY_AT
             self.answer(503 if loading else 200, {})
         elif path == "/slots":
-            slot = {"speculative": DRAFTING, "prompt": "PRIVATE"}
+            slot = {"speculative": DRAFTING, "prompt": "PRIVATE", "n_ctx": context()}
             if HOW == "older":
-                del slot["speculative"]
+                del slot["speculative"], slot["n_ctx"]
             slots = [{"id": n, "is_processing": n < busy, **slot} for n in range(4)]
             self.answer(500 if busy < 0 else 200, slots)
         elif path == "/busy":

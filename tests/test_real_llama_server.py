@@ -46,6 +46,13 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def folders_of(model: str) -> list[str]:
+    """The model's folder, and the one its file is in once links are followed, as in the Hugging
+    Face cache, where a snapshot's files are links into its blobs."""
+    given, real = Path(model).parent, Path(os.path.realpath(model)).parent
+    return [str(given)] if given == real else [str(given), str(real)]
+
+
 def chat(**settings: object) -> bytes:
     messages = [{"role": "user", "content": "Count upwards from one."}]
     return json.dumps({"model": "workload", "messages": messages, **settings}).encode()
@@ -155,7 +162,7 @@ async def test_the_launcher(files: Files, caplog: pytest.LogCaptureFixture) -> N
     )
     engine["ports"] = "29100-29101"
     engine["context_length"]["default"] = 2048
-    files.host["models"]["folders"].append(str(Path(MODEL).parent))
+    files.host["models"]["folders"] += folders_of(MODEL)
     files.host["memory"]["budget_gb"] = 100
     files.store["models"]["coder"]["files"]["model"] = MODEL
     files.store["models"]["broken"] = {
@@ -293,10 +300,10 @@ def use_real_models(berth: Berth) -> None:
     engine["start_timeout_s"] = 300
     berth.engine.use(ports=3)
     files.host["memory"]["budget_gb"] = 100
-    files.host["models"]["folders"].append(str(Path(MODEL).parent))
+    files.host["models"]["folders"] += folders_of(MODEL)
     files.store["models"]["coder"]["files"]["model"] = MODEL
     if EMBEDDING_MODEL:
-        files.host["models"]["folders"].append(str(Path(EMBEDDING_MODEL).parent))
+        files.host["models"]["folders"] += folders_of(EMBEDDING_MODEL)
         files.store["models"]["vectors"] = {
             "format": "gguf",
             "files": {"model": EMBEDDING_MODEL},

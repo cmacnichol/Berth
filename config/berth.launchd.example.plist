@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Berth as a macOS service. Copy it to /Library/LaunchDaemons/, owned by root and writable by root
+  only, and replace the label, the account and every path. No key belongs in here: the key files are
+  named in the host config. See docs/configuration.md, "As a service on macOS".
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.berth</string>
+
+  <key>UserName</key>
+  <string>service-user</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/berth/venv/bin/berth</string>
+    <string>serve</string>
+    <string>--config</string>
+    <string>/usr/local/etc/berth/berth.yml</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <!-- Start it again after a crash, but not after it was asked to stop. -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <!-- Seconds between two starts, for a Berth that cannot start. -->
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+
+  <!-- Berth needs more than 40 s to stop. launchd allows far less by itself, then kills it: the
+       running answers are cut off and llama-server is left running. -->
+  <key>ExitTimeOut</key>
+  <integer>60</integer>
+
+  <!-- Keeps macOS from slowing down Berth and the engines it starts. -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
+
+  <key>StandardOutPath</key>
+  <string>/usr/local/var/log/berth.log</string>
+  <key>StandardErrorPath</key>
+  <string>/usr/local/var/log/berth.log</string>
+</dict>
+</plist>

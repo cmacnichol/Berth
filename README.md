@@ -6,13 +6,13 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Berth serves GGUF models with `llama-server`, and MLX models with oMLX.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows only; macOS, which it is made for, comes later. oMLX has only been tested with a stand-in. There is no catalog yet. The repository also holds the design, a draft contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
+**Berth serves GGUF models with `llama-server`, and MLX models with oMLX.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows and on macOS, which it is made for, there also with a real oMLX. Drafting on oMLX and the web UI have not been tried on macOS yet. There is no catalog yet. The repository also holds the design, a draft contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|
-| 1 | Front door with `llama-server` only, models and workloads from a hand-written file | Built, not yet run on macOS |
-| 2 | Management API and a small web UI to register models and edit workloads | Built, not yet run on macOS |
-| 3 | oMLX: load and unload through its API, inside the shared memory budget | Built, not yet run with a real oMLX |
+| 1 | Front door with `llama-server` only, models and workloads from a hand-written file | Built, run on Windows and macOS |
+| 2 | Management API and a small web UI to register models and edit workloads | Built, the web UI not yet run on macOS |
+| 3 | oMLX: load and unload through its API, inside the shared memory budget | Built and run with a real oMLX, except drafting |
 | 4 | An optional catalog (ModelHarbor) as the source of models | Not started |
 | 5 | Sync workload names to the LLM gateway | Not started |
 | 6 | One UI for the Berths of several inference hosts | Not started |

@@ -23,7 +23,27 @@ There are two kinds of problem:
 
 ### Stopping
 
-Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connections, refuses requests that wait with `503`, and gives running answers 30 s to end. Then it stops the engine instances it started and unloads its models from oMLX, which may take 10 s more, so **a service manager has to allow more than 40 s** before it kills Berth. Asked a second time, Berth cuts the running answers off. Ending the process in another way, on Windows also by closing its console, can leave engine instances running; the next start stops them.
+Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connections, refuses requests that wait with `503`, and gives running answers 30 s to end. Then it stops the engine instances it started and unloads its models from oMLX, which may take 10 s more, so **a service manager has to allow more than 40 s** before it kills Berth. launchd does not by itself: see [As a service on macOS](#as-a-service-on-macos). Asked a second time, Berth cuts the running answers off. Ending the process in another way, on Windows also by closing its console, can leave engine instances running; the next start stops them.
+
+### As a service on macOS
+
+[berth.launchd.example.plist](../config/berth.launchd.example.plist) is a launchd service to copy. What matters in it:
+
+| Key | Value | Otherwise |
+|---|---|---|
+| `ExitTimeOut` | Above 40, here 60 | launchd kills Berth too early. Without it a LaunchAgent on macOS 27 was given 5 s: the running answer was cut off, and `llama-server` ran on until the next start of Berth |
+| `KeepAlive` | `SuccessfulExit` false | Berth is not started again after a crash. launchd does not end `llama-server` then; the new Berth does |
+| `UserName` | An account of its own that can read the key files and model folders and write `data_dir` and the log | Berth, and the engines it starts, run as root |
+
+`ExitTimeOut` and `KeepAlive` were tried on macOS 27 with a LaunchAgent: a stop during an answer, a restart and a crash. The example itself, a LaunchDaemon that starts at boot under its own account, has not been run yet.
+
+| To | Run |
+|---|---|
+| Install and start | `sudo launchctl bootstrap system /Library/LaunchDaemons/com.example.berth.plist` |
+| Restart | `sudo launchctl kickstart -k system/com.example.berth` |
+| Stop and remove | `sudo launchctl bootout system/com.example.berth`. It may return before Berth has stopped |
+
+A changed file is read only when the service is removed and installed again. oMLX keeps a service of its own.
 
 ## Units and values
 
@@ -172,6 +192,7 @@ An ordinary smaller model as a draft needs that second argument, and Berth learn
 - An alias or workload name has up to 128 letters, digits, `.`, `_`, `:`, `/`, `@` and `-`, and starts with a letter or digit.
 - A workload may not have the name of a registered model.
 - Every path must be inside a model folder as it is written, and still be inside one once links are followed. For a model folder that is itself a link, its real location counts too. Berth reads names and sizes there and opens no file.
+- In the Hugging Face cache a model's files are links from `snapshots/` into `blobs/`, so the model folder is the repository's folder, `models--<owner>--<name>`, not the snapshot.
 - An MLX folder needs a `config.json` and a `.safetensors` file, and may not contain a link to another folder.
 
 ### Engine profile settings

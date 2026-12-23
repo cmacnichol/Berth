@@ -257,7 +257,7 @@ class LoadRunner:
             self._loads.failed(load, reason)
             self._step()
             return
-        self._loads.ready(load, self._now())
+        self._loads.ready(load, self._now(), instance.context_cut_to)
         self._step()
 
         reason = await instance.wait_exited()
@@ -273,13 +273,19 @@ class LoadRunner:
 
     async def _stop_instance(self, instance: EngineInstance) -> None:
         """Its memory counts as used until this has worked."""
+        told = False
         while True:
             try:
                 return await instance.stop()
+            except EngineError as error:
+                # Nothing is wrong yet: oMLX can take long to unload after a very long prompt.
+                if not told:
+                    log.warning("the memory of a load is not free yet: %s", error)
+                told = True
             except Exception:
                 log.exception("an engine instance could not be stopped")
-                if self._closed:
-                    return None
+            if self._closed:
+                return None
             await asyncio.sleep(STOP_RETRY_S)
 
     async def _ask(self, load: Load) -> None:
