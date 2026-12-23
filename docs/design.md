@@ -119,14 +119,44 @@ A multi-model engine such as oMLX has behaviour of its own that overlaps with Be
 | A model of Berth's that something else unloaded | The load is forgotten and those who wait get `502`. The next request loads it again | As when an engine instance ends. Loading at once could go on for ever against, say, the engine's own memory guard |
 | The engine is away: no answer, or it refuses Berth's key | Requests are held up to the hold limit, and nothing is loaded, unloaded or evicted there. When it is back with its models gone, they are loaded again for the requests that wait and for resident marks | It was most likely started again by the service manager, which takes seconds |
 | A load that fails because the engine goes away meanwhile | `502`, and no other try before the next request | A model that crashes the engine must not do so again and again |
-| Its own settings | Read, and shown as a problem in state, in the UI and once in the log. **Berth never changes them** | They belong to whoever installs the engine. What they have to be is in [configuration.md](configuration.md), "Setting up oMLX" |
+| Its own settings | Read, and shown as a problem in state, in the UI and once in the log. **Berth changes none of them but a model's four draft settings** ("Drafting on oMLX" below) | They belong to whoever installs the engine. What they have to be is in [configuration.md](configuration.md), "Setting up oMLX" |
 | Rescans | Only when the engine does not list a model, or remembers that its load failed, and only while nothing is in memory there. Otherwise the request fails and says so | A rescan unloads every model. The catalog's own rescan has to follow the same rule in step 4: through Berth, or while state shows nothing loaded in that engine |
 | What the engine says about an error | Not shown and not logged. Berth gives a reason of its own | It can hold paths |
 | Its key | From a file or an environment variable, read again at every look. Added to each request that is forwarded | The engine wants a key for inference too |
 | Stopping Berth | Its models are unloaded, for up to 10 s. The engine's process is left alone. What is left after a crash, or was still loading, is unloaded at the next start | The pool is Berth's to fill |
-| Drafting | Refused with the reason until it is built (issue 1) | Never a plain load instead |
 
-Because drafting is not built, `task` is the only load setting that can differ between two loads of one model there, and a real oMLX uses a model for one task. Switching back and forth has therefore only been seen with the fake.
+Two loads of one model there can differ in `task` and in the draft. A real oMLX uses a model for one task, so in practice it is the draft that makes them take turns.
+
+### Drafting on oMLX
+
+Built on 2026-12-22 (issue 1): `src/berth/omlx_drafts.py` has the rules and `src/berth/omlx.py` carries them out. **Tested with the fake only.**
+
+oMLX has no draft in the call that loads a model. It is a saved setting of the model, so Berth can only choose the draft for each load by changing that setting. **The owner decided on 2026-12-22 that Berth may, within these limits:**
+
+- Four settings and no others: `dflash_enabled`, `dflash_draft_model`, `vlm_mtp_enabled` and `vlm_mtp_draft_model`. Any other setting of oMLX needs a new decision.
+- Only for a model Berth is about to load, while that model is not in memory, and only those that differ from what the load needs.
+- A plain load turns both switches off. The draft that is named there stays named.
+
+oMLX saves them for good, so they replace what was set there by hand. An oMLX profile that is applied to the model may be detached or updated by it.
+
+Not chosen:
+
+- **The operator sets the draft in oMLX and Berth only checks it.** A model could then have a profile with drafting or one without, not both.
+- **No drafting on oMLX.**
+- **oMLX's own profiles, exposed as models of their own.** They cannot be loaded with the load call, only by a request, and then oMLX loads by itself.
+
+| Question | Choice | Why |
+|---|---|---|
+| Which kind of draft it is | What oMLX lists for the draft: a DFlash draft, or one whose `config_model_type` ends in `_assistant` or `_mtp`, for VLM MTP. The draft therefore has to be in oMLX's model folders. Any other model is refused as a draft | Berth opens no model file |
+| Is the draft used? | Before the load: the model has to take that kind of draft, and oMLX's answer to the change has to show it. After the load: the settings are still so, `drafter_error` is `null`, and the model as oMLX lists it now passes the same rules as before the load. Otherwise the model is unloaded and the load fails with a reason | oMLX answers `200` to a load that left its draft out. Never a plain load instead |
+| An oMLX older than 0.8.8 | Drafting is refused, with that reason. Plain loads work | It says only in its log that a draft was left out |
+| A model that something else brought into memory with other draft settings, just before the load | Unloaded first, once nobody uses it | oMLX would unload it for the change, and Berth's limits forbid the change |
+| oMLX could not start a vision model as one and runs it as text only | A load whose draft does not work with that fails with the reason, and the model is unloaded. Later ones fail before loading, until oMLX has rescanned its model folders. Berth asks for no rescan for this. A plain load goes on, and so does one with a DFlash draft that works with the model as text too | oMLX remembers the change and reports it only as another type of the model. To try again by itself would load the whole model in vain for each request. A plain load answers text as before |
+| SpecPrefill is on for the model in oMLX | The load fails with the reason, also a plain one. Turned on later, it is shown as a problem | It loads a second model that Berth does not count, and changes answers. Berth may not turn it off |
+| Lightning MTP is on for the model in oMLX | A plain load goes on, and it is shown as a problem. A load with a draft fails with the reason | It drafts with parts of the model's own files, which are counted, and oMLX turns it on by itself for models that have them. oMLX refuses it together with a draft |
+| The draft settings are changed by hand while the model is loaded | Shown as a problem. A change of the DFlash settings makes oMLX unload the model, which Berth sees | |
+
+**What Berth cannot see**: oMLX may answer a single request without its draft, for example because of the request's sampling settings. A draft that fails is found only after the whole model has loaded, and each new request tries again.
 
 ### What oMLX does
 
@@ -135,7 +165,7 @@ Because drafting is not built, `task` is the only load setting that can differ b
 | Question | Read |
 |---|---|
 | Keys | One main key, as `Authorization: Bearer`. The endpoints under `/admin/api/` take it too, but not its sub-keys, except for the load. Inference needs a key unless that is turned off. A wrong one gets `401` |
-| Which models there are | `GET /v1/models/status`: `id`, `model_path`, `model_type`, `loaded`, `is_loading`. The `id` is the folder's name. A folder added later is not seen before a rescan |
+| Which models there are | `GET /admin/api/models`: `id`, `model_path`, `model_type`, `loaded`, `is_loading`, `engine_type`, `config_model_type`, and `settings` once any was saved for the model. From 0.8.8 also `is_dflash_draft` and `drafter_error`. The `id` is the folder's name. A folder added later is not seen before a rescan |
 | Load | `POST /admin/api/models/<id>/load` answers when the model is loaded. `404` unknown, `409` already loading or **failed before**, `507` too little memory, `500` another failure. Loads run one at a time. A caller that leaves does not stop one |
 | Unload | `POST /admin/api/models/<id>/unload`: `200` when it was idle. `202` when it is busy, and then **its requests are aborted**. `400` when it is not loaded, which is also the answer while it is still loading |
 | What is in memory | `GET /admin/api/activity`: each model loaded or loading with `active_requests`, `waiting_requests` and `idle_seconds`, which is exactly 0 while it is in use. Its source calls this cheap enough to poll |
@@ -151,7 +181,13 @@ Because drafting is not built, `task` is the only load setting that can differ b
 | A streamed answer | `200` at once. Before the prompt is read come an empty chunk, unless keepalives are set to comments or off, and on chat a chunk with only the role. On `/v1/responses` they are `response.created`, which repeats the client's tools and can be long, and `response.in_progress`. The keepalive comes again every 10 s. Berth counts none of these as the first output |
 | An answer that is not streamed | After 2 s, `200` and spaces. An error after that is only in the body |
 | Client leaves | Streamed: stopped. Not streamed: noticed within 1 to 2 s and stopped, except rerank, which goes on. From 0.8.8 a client that reads nothing for 60 s counts as gone |
-| A draft that cannot be used | The model loads without it, and reports `drafter_error` (0.8.8). Issue 1 has to check for that |
+| Kinds of draft | **DFlash**: `dflash_enabled` and `dflash_draft_model`, for some model types; without a name, a draft in the model's own `dflash` folder. **VLM MTP**: `vlm_mtp_enabled` and `vlm_mtp_draft_model`, for a model with the engine type `vlm`. **SpecPrefill**: `specprefill_enabled` and `specprefill_draft_model`, a small model that picks which parts of a prompt are read. **Lightning MTP**: `mtp_enabled`, with parts of the model itself; on from the start for a model that has them. A draft is given by its path or oMLX's name for it |
+| Changing them | `PUT /admin/api/models/<id>/settings`. Only the fields that are sent change, `null` clears one, and an unknown one is refused. The answer has the settings as they are now. `400` for a draft the model cannot take or a setting that conflicts, `422` for a draft without `config.json`, `404` for an unknown model. For a diffusion model the switches stay off and the answer is still `200` |
+| What does not go with a draft | With DFlash: Lightning MTP. With VLM MTP: DFlash, SpecPrefill, Lightning MTP, KV cache compression, and penalties or a grammar set for the model. With either: a LoRA adapter and expert offload |
+| A change under a loaded model | Any DFlash field that is sent, or a change of the VLM MTP ones, unloads the model once its requests are done |
+| An applied oMLX profile | Detached when the change contradicts it. Otherwise the new settings are added to it |
+| A draft that cannot be used | The load answers `200` and the model runs without it. From 0.8.8 `drafter_error` says so, until the model is unloaded; before that only the log. Not even 0.8.8 says so for a model of a type or engine that takes no draft, or that runs in another program or on several machines |
+| A vision model that does not start as one | Loaded again as text only, unless its type exists only as a vision model, and the load answers `200`. Its `model_type` becomes `llm` and its `engine_type` `batched`, also after it is unloaded, until a rescan. A VLM MTP draft is then left out, and so is a DFlash draft for a type such as `gemma4` that takes one only as a vision model; `drafter_error` stays `null`. The same in 0.8.5 and 0.8.6rc2 |
 
 ## What the LLM gateway does with Berth's answers
 
@@ -266,6 +302,8 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 | A streamed answer | `200` is sent at once, before the prompt is processed. Then nothing, 13 s in one run, until the first token. A prompt that is too long still gets a `400`. `--sse-ping-interval` sends an empty comment line during the wait: seen at 1 s and 2 s, the default is 30 s. With `return_progress` in the request, `prompt_progress` events come during the wait too, and on `/v1/responses` the events `response.created` and `response.in_progress` with them |
 | Client leaves a streamed answer | The engine stops within a second |
 | Client leaves an answer that is not streamed | **The engine does not notice and generates the whole answer**, also when called without Berth. Its slot stays busy until then |
+| `--model-draft` | Turns drafting on by itself only for a draft whose metadata says what kind it is, by its source MTP and DFlash. With an ordinary smaller model the engine loads it, does not use it and does not say so. That kind needs `--spec-type draft-simple` as well, which crashed the engine without a draft |
+| Is the draft used? | `GET /slots` has `speculative` for each slot. A draft with another vocabulary is loaded and not used: `speculative` is false. An answer has `draft_n` under `timings` when it was drafted |
 | Requests running | `GET /slots` shows `is_processing` for each slot. Berth counts for itself and asks only after a dropped request that was not streamed. The answer can take seconds while a prompt is read (4 s seen), and with `--no-slots` it is `501` |
 
 ## Engine instances
@@ -273,6 +311,7 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 Built on 2026-12-22 (issue 5): `src/berth/launcher.py` and `src/berth/processes.py`, behind the interface in `src/berth/instance.py`.
 
 - **Ready** means that health answers `200` and that the port belongs to the process Berth started, so another program's answer is never taken for the engine's.
+- **With a draft**, the engine is started with `--model-draft` alone, so that it can recognise the kind of draft. If `GET /slots` then says that it does not draft, it is stopped and started once more with `--spec-type draft-simple`, for an ordinary model. Berth remembers that for the draft until it stops. If the engine does not draft then either, the load fails: never a plain load instead. Berth opens no model file, so it cannot know the kind beforehand. Each of the two starts has the whole start timeout.
 - **A failed start or an unexpected exit** gives a reason that may be shown to a client. What the engine printed until then goes to Berth's log, with the folders of the program and the model files left out. Once it is ready its output is read and thrown away, because it can quote requests.
 - **Stopping** asks first (`SIGTERM`) and kills after 10 s, for the whole process group. Windows has no request that `llama-server` answers, so there the process and those it started are ended at once.
 - **After a crash**, `instances.json` in the data folder says which processes were Berth's, by process ID and start time together. At start Berth stops those and no others. Berth holds a lock on `instances.lock` beside it for as long as it runs, so a second Berth on the same data folder does not start. A crash in the moment between starting a process and writing the file leaves a process Berth will not stop.
@@ -325,6 +364,7 @@ Built on 2026-12-22 (issue 16). `src/berth/management.py` has the endpoints, `sr
 | Import | Replaces all entries, and asks first when that would remove or change any | It is also how a backup is restored |
 | An import that cannot be served | Kept, except when the resident models do not fit together: that is refused | Berth could not start with it |
 | A model file that goes missing while Berth runs | Shown with the reason, and the name is not withdrawn: Berth keeps the size it saw. At a start there is no such size, and the name is rejected | Opening the UI, or editing another workload, must not stop a loaded model from answering because a disk is away for a moment |
+| The only draft | When a workload or model default is saved or imported with drafting on, no draft named and one registered, that draft's name is written into it | A draft registered later must not change what a workload uses, or make it unavailable |
 | Looking at the files again | When the entries are read and at each edit | A file put on disk later must not need a restart, and nothing has to run in the background |
 | A client that leaves during an edit | The edit goes on | It must not stop between the file and what is served |
 | `outdated`, for Reload | Compares the files of the load with those its alias has now. With the local source that is a model registered again with other files, or whose path goes through a link that has changed, once an edit makes Berth look; with the catalog, also another revision | One rule for both sources |

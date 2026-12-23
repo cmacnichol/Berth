@@ -247,6 +247,93 @@ async def test_an_unexpected_exit_is_noticed_and_the_next_start_works(
     assert "PRIVATE" not in caplog.text
 
 
+def with_draft(host: Host, name: str) -> None:
+    host.files.add_file(name, 200_000)
+    host.files.store["models"]["coder"]["drafts"] = {"fast": host.files.path(name)}
+    host.files.store["model_defaults"]["coder"] = {"profile": {"drafting": True}}
+
+
+@pytest.mark.parametrize(
+    ("draft", "starts", "simple"), [("mtp.gguf", [1, 1], False), ("small.gguf", [2, 1], True)]
+)
+@run_async
+async def test_the_engine_is_started_so_that_it_uses_the_draft(
+    host: Host, monkeypatch: pytest.MonkeyPatch, draft: str, starts: list[int], simple: bool
+) -> None:
+    started = []
+    create = asyncio.create_subprocess_exec
+
+    async def count(*arguments: str, **options: Any) -> asyncio.subprocess.Process:
+        started.append(arguments)
+        return await create(*arguments, **options)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", count)
+    with_draft(host, draft)
+    async with host.launcher() as launcher:
+        for expected in starts:  # what the draft needs is remembered
+            started.clear()
+            instance = host.new(launcher)
+            await instance.start()
+            assert len(started) == expected
+            seen = await ask(instance, "/seen")
+            assert host.files.path(draft) in seen["arguments"]
+            assert ("draft-simple" in seen["arguments"]) is simple
+            assert len(host.on_file()) == 1
+            exited = asyncio.create_task(instance.wait_exited())
+            await asyncio.sleep(0.05)
+            assert not exited.done()  # the first process's end is not the instance's
+            await instance.stop()
+            assert await exited is None
+
+
+@pytest.mark.parametrize(
+    ("how", "draft", "expected"),
+    [
+        ("well", "other.gguf", "cannot use the draft with this model"),
+        ("older", "mtp.gguf", "does not say whether it uses the draft"),
+    ],
+)
+@run_async
+async def test_an_engine_without_its_draft_is_a_failed_load(
+    host: Host, caplog: pytest.LogCaptureFixture, how: str, draft: str, expected: str
+) -> None:
+    host.behaves(how)
+    with_draft(host, draft)
+    async with host.launcher() as launcher:
+        for _ in range(2):  # the port was given back
+            instance = host.new(launcher)
+            with pytest.raises(EngineError, match=expected):
+                await instance.start()
+            assert host.running() == []
+            assert host.on_file() == []
+            assert await instance.wait_exited() is None
+    assert ("vocabs are not compatible" in caplog.text) is (draft == "other.gguf")
+
+
+@pytest.mark.parametrize("wait", [0.45, 0.6, 0.75, 0.9, 1.1])
+@pytest.mark.parametrize("how", ["cancel", "stop"])
+@run_async
+async def test_giving_up_while_the_engine_is_started_again(
+    host: Host, how: str, wait: float
+) -> None:
+    with_draft(host, "small.gguf")
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        start = asyncio.create_task(instance.start())
+        await asyncio.sleep(wait)
+        if how == "cancel":
+            start.cancel()
+        else:
+            await instance.stop()
+        await asyncio.wait({start})
+        if how == "cancel" and not start.cancelled():
+            await instance.stop()  # it was ready before
+        assert host.running() == []
+        assert host.on_file() == []
+        # The only port is free again.
+        await host.new(launcher).start()
+
+
 @run_async
 async def test_running_requests(host: Host) -> None:
     async with host.launcher() as launcher:

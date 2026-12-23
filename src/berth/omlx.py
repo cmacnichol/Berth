@@ -2,8 +2,8 @@
 it has in memory. Its process belongs to the service manager and is never started or stopped here.
 
 The interface is in `berth.instance`; what the engine does, and in which version that was read, is
-in docs/design.md, "What oMLX does". Its settings are only read, and its error texts are neither
-shown nor logged: they can hold paths.
+in docs/design.md, "What oMLX does". Of its settings only a model's draft settings are changed, just
+before that model is loaded. Its error texts are neither shown nor logged: they can hold paths.
 """
 
 import asyncio
@@ -21,6 +21,15 @@ import aiohttp
 
 from berth.host_config import OmlxEngine
 from berth.instance import EngineChanged, EngineError, EngineInstance, EngineStatus
+from berth.omlx_drafts import (
+    OFF,
+    DraftSettings,
+    Listed,
+    differing,
+    listed,
+    needed,
+    problems,
+)
 from berth.problems import ConfigError, Problem, place
 from berth.profile import Task
 from berth.resolve import Resolved
@@ -34,6 +43,8 @@ LOOK_AWAY_EVERY_S = 1.0
 SETTINGS_EVERY_S = 60.0
 ANSWER_S = 10.0
 """How long it may take to answer anything but a load."""
+LIST_S = 30.0
+"""The same for the list of its models. For that it reads something of each model."""
 STOP_S = 10.0
 """How long an unload may take before it counts as failed. The runner then tries again."""
 RETRY_S = 0.5
@@ -55,17 +66,6 @@ class _Away(Exception):
 
 class _NotRunning(_Away):
     """Nothing listens at its address, so none of its models is in memory."""
-
-
-@dataclass(frozen=True)
-class _Known:
-    """A model oMLX has found in its model folder."""
-
-    id: str
-    path: str
-    type: str | None
-    loaded: bool
-    loading: bool
 
 
 @dataclass(frozen=True)
@@ -102,6 +102,7 @@ class Omlx:
         self._watching: asyncio.Task[None] | None = None
         self._settings_read: float | None = None
         self._settings_problems: list[str] = []
+        self._model_problems: list[str] = []
         self._logged: set[str] = set()
         self._key: str | None = None
         self._key_problem = self._read_key()
@@ -158,6 +159,7 @@ class Omlx:
             here, guard_from = await self._in_memory()
             if self._settings_read is None or asked >= self._settings_read + SETTINGS_EVERY_S:
                 self._settings_problems = await self._check_settings()
+                self._model_problems = await self._check_models()
                 self._settings_read = asked
         except _Away as away:
             self._settings_read = None
@@ -214,42 +216,64 @@ class Omlx:
 
     def _problems(self, here: Sequence[_InMemory], guard_from: int | None) -> tuple[str, ...]:
         """What the operator should change in oMLX. No numbers that move: each is logged once."""
-        problems = [self._key_problem] if self._key_problem is not None else []
-        problems += self._settings_problems
-        problems += [
+        found = [self._key_problem] if self._key_problem is not None else []
+        found += self._settings_problems
+        found += self._model_problems
+        found += [
             f"{model.id} is pinned in oMLX, which loads it without Berth; unpin it there and use "
             "resident in Berth"
             for model in here
             if model.pinned
         ]
-        problems += [
+        found += [
             f"oMLX unloads {model.id} by itself after a time without requests; turn off its idle "
             "timeout there"
             for model in here
             if model.times_out and not self._settings_problems
         ]
         if guard_from is not None and guard_from < gb_to_bytes(self._engine.memory_pool_gb):
-            problems.append(
+            found.append(
                 "oMLX's memory guard acts before memory_pool_gb is full, so it can unload models "
                 "Berth has loaded; raise its limit or lower the pool"
             )
-        return tuple(problems)
+        return tuple(found)
 
     async def _check_settings(self) -> list[str]:
         """The answer also holds keys of oMLX's: only these two values are looked at."""
         status, settings = await self._call("GET", "/admin/api/global-settings")
         if status != 200 or not isinstance(settings, dict):
             return ["oMLX does not show its settings, so Berth cannot check them"]
-        problems = []
+        found = []
         if _value(settings, "idle_timeout", "idle_timeout_seconds") is not None:
-            problems.append(
+            found.append(
                 "oMLX's own idle timeout is on, so it unloads models Berth has loaded; turn it off"
             )
         if _value(settings, "model", "single_model_mode"):
-            problems.append(
+            found.append(
                 "oMLX's single model mode is on, so each load unloads the other models; turn it off"
             )
-        return problems
+        return found
+
+    async def _check_models(self) -> list[str]:
+        """What is set in oMLX for the models Berth has loaded. The list takes oMLX longer than its
+        other answers, so having none of it here does not mean that oMLX is away."""
+        ready = {name: one for name, one in self._models.items() if one.ready_at is not None}
+        if not ready:
+            return []
+        try:
+            models = await self._list()
+        except _Away:
+            return self._model_problems
+        return [
+            problem
+            for model in models
+            if model.id in ready
+            for problem in problems(model, ready[model.id].draft_settings)
+        ]
+
+    def check_settings_soon(self) -> None:
+        """With the next look, instead of up to SETTINGS_EVERY_S later."""
+        self._settings_read = None
 
     # What the models use.
 
@@ -261,36 +285,51 @@ class Omlx:
     def release(self, model: "OmlxModel") -> None:
         for name in [name for name, one in self._models.items() if one is model]:
             del self._models[name]
+            self.check_settings_soon()
 
     def has(self, model: "OmlxModel") -> bool:
         return model in self._models.values()
 
-    async def find(self, load: Resolved) -> _Known | None:
-        """The model oMLX has under the load's folder. Its name for it is only the folder's own
-        name, and the same name in two of its model folders means the first, so the whole path is
-        compared.
+    async def find(self, load: Resolved) -> tuple[Listed | None, Listed | None]:
+        """What oMLX has under the load's folder, and under its draft's.
+
+        Its name for a model is only the folder's own name, and the same name in two of its model
+        folders means the first, so the whole path is compared.
 
         Links are not followed again here: they may lead to a folder that Berth has not checked.
         """
-        status, answer = await self._call("GET", "/v1/models/status")
+        paths = {_plain(one.path): one for one in reversed(await self._list())}
+        model = paths.get(_plain(load.real_model)) or paths.get(_plain(load.model))
+        draft = None
+        if load.draft is not None:
+            draft = paths.get(_plain(load.real_draft or load.draft.path))
+            draft = draft or paths.get(_plain(load.draft.path))
+        return model, draft
+
+    async def _list(self) -> list[Listed]:
+        """The answer holds every setting of every model: only what `listed` takes is looked at."""
+        status, answer = await self._call("GET", "/admin/api/models", LIST_S)
         if status != 200:
             raise self._unclear()
         try:
-            known = [
-                _Known(
-                    id=str(one["id"]),
-                    path=str(one["model_path"]),
-                    type=one.get("model_type"),
-                    loaded=bool(one["loaded"]),
-                    loading=bool(one["is_loading"]),
-                )
-                for one in answer["models"]
-                if one.get("model_path")
-            ]
+            return [listed(one) for one in answer["models"] if one.get("model_path")]
         except (KeyError, TypeError, AttributeError):
             raise self._unclear() from None
-        paths = {_plain(one.path): one for one in reversed(known)}
-        return paths.get(_plain(load.real_model)) or paths.get(_plain(load.model))
+
+    async def write_draft_settings(self, name: str, settings: DraftSettings) -> int:
+        """Only for a model that Berth is about to load and that is not in memory: oMLX unloads
+        one whose draft changes. It saves these for good, and leaves its other settings as they
+        are. Gives the HTTP status, and raises EngineError when it did not take them."""
+        status, answer = await self._call("PUT", _of_model(name, "settings"), body=settings)
+        if status != 200:
+            return status
+        saved = answer.get("settings") if isinstance(answer, dict) else None
+        if not isinstance(saved, dict):
+            raise self._unclear()
+        if differing(saved, settings):  # it answers so for a kind of model that takes no draft
+            raise EngineError("oMLX does not use a draft with this kind of model")
+        log.info("engine %s: set %s for %s", self.name, ", ".join(sorted(settings)), name)
+        return status
 
     async def load(self, name: str) -> int:
         """Gives the HTTP status, once the load has ended. oMLX goes on when Berth stops waiting."""
@@ -358,17 +397,25 @@ class Omlx:
     # Calls.
 
     async def _call(
-        self, method: str, path: str, limit_s: float | None = ANSWER_S
+        self,
+        method: str,
+        path: str,
+        limit_s: float | None = ANSWER_S,
+        body: DraftSettings | None = None,
     ) -> tuple[int, Any]:
         """The status, and the body of a `200`. Of any other answer the body is not looked at."""
         try:
             async with (
                 asyncio.timeout(limit_s),
                 self._session.request(
-                    method, self.url + path, headers=self.headers, allow_redirects=False
+                    method,
+                    self.url + path,
+                    json=body,
+                    headers=self.headers,
+                    allow_redirects=False,
                 ) as answer,
             ):
-                status, body = answer.status, await answer.read()
+                status, text = answer.status, await answer.read()
         except aiohttp.ClientConnectorError as error:
             kind = _NotRunning if error.os_error.errno in _REFUSED else _Away
             raise kind(f"engine {self.name} does not answer") from None
@@ -379,7 +426,7 @@ class Omlx:
         if status != 200:
             return status, None
         try:
-            return status, json.loads(body)
+            return status, json.loads(text)
         except ValueError:
             raise self._unclear() from None
 
@@ -412,6 +459,8 @@ class OmlxModel:
     def __init__(self, engine: Omlx, load: Resolved) -> None:
         self.ready_at: float | None = None
         self.stopping = False
+        self.draft_settings: DraftSettings = dict(OFF)
+        """What this load needs, once it is known which kind of draft it has."""
         self._engine = engine
         self._load = load
         self._name: str | None = None
@@ -450,31 +499,38 @@ class OmlxModel:
                     reason = str(error)
                 raise EngineError(reason) from None
             self.ready_at = _now()
+            self._engine.check_settings_soon()
 
     async def _start(self) -> None:
         rescanned = False
         while True:
             if self.stopping:
                 raise EngineError("it was unloaded before it was ready")
-            known = await self._engine.find(self._load)
-            if known is None:
+            known, draft = await self._engine.find(self._load)
+            if known is None or (draft is None and self._load.draft is not None):
+                what, which = ("it", "this model") if known is None else ("its draft",) * 2
                 if rescanned or not await self._engine.rescan():
                     raise EngineError(
-                        "the engine does not find it in its model folders"
+                        f"the engine does not find {what} in its model folders"
                         if rescanned
-                        else "the engine does not know this model yet, and can look for new ones "
+                        else f"the engine does not know {which} yet, and can look for new ones "
                         "only while it has none in memory"
                     )
                 rescanned = True
                 continue
             self._check_task(known)
+            self.draft_settings = needed(known, draft)
             self._name = known.id
             self._engine.claim(known.id, self)
+            if not await self._set_draft(known):
+                await asyncio.sleep(RETRY_S)
+                continue
 
             status = await self._engine.load(known.id)
             if status in (200, 409):
-                known = await self._engine.find(self._load)
+                known, draft = await self._engine.find(self._load)
                 if status == 200 and known is not None and known.loaded and not known.loading:
+                    await self._check_draft(known, draft)
                     return
                 if status == 200 or (known is not None and (known.loaded or known.loading)):
                     # Something else is loading or unloading it.
@@ -498,7 +554,51 @@ class OmlxModel:
                 raise EngineError("the engine has too little memory for it")
             raise EngineError("the engine could not load it; its own log says why")
 
-    def _check_task(self, known: _Known) -> None:
+    async def _set_draft(self, known: Listed) -> bool:
+        """Have oMLX use the load's draft, or none. False when the model has to be looked at again.
+
+        One that something else has just brought into memory has other draft settings than this
+        load needs. They are not changed under it: it is unloaded first, once nobody uses it.
+        """
+        change = differing(known.settings, self.draft_settings)
+        if not change:
+            return True
+        if known.loading:
+            return False
+        if known.loaded:
+            if not await self._engine.working_on(known.id):
+                await self._engine.unload(known.id)
+            return False
+        status = await self._engine.write_draft_settings(known.id, change)
+        if status == 404:
+            return False
+        if status != 200:
+            raise EngineError(
+                "oMLX refuses this draft for the model: another setting the model has there does "
+                "not go with it, or the draft's files are not usable"
+                if self._load.draft is not None
+                else "oMLX does not turn its draft off"
+            )
+        return True
+
+    async def _check_draft(self, known: Listed, draft: Listed | None) -> None:
+        """oMLX also answers `200` when it has loaded the model without its draft."""
+        changed = "its draft settings in oMLX were changed while it was being loaded"
+        try:
+            if known.draft_failed and self._load.draft is not None:
+                raise EngineError(
+                    "the engine cannot use its draft and loaded it without; its own log says why"
+                )
+            if differing(known.settings, self.draft_settings):
+                raise EngineError(changed)
+            # oMLX may run the model in another way than before the load, and then takes no draft.
+            if needed(known, draft) != self.draft_settings:
+                raise EngineError(changed)
+        except EngineError:
+            await self._engine.unload(known.id)
+            raise
+
+    def _check_task(self, known: Listed) -> None:
         """A type Berth does not know is let through: a newer oMLX may have more of them."""
         wanted = self._load.profile.task
         task = _TASKS.get(known.type or "")

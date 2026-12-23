@@ -4,9 +4,10 @@ differences of v0.8.5 noted in docs/design.md, "What oMLX does"). Tests change w
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
@@ -22,6 +23,32 @@ ROLE = (
 """Sent before the engine inside is asked, whatever keepalives are set to."""
 TOKEN = b'data: {"id":"c-1","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
 
+ENGINE_TYPES = {"llm": "batched", "vlm": "vlm", "embedding": "embedding", "reranker": "reranker"}
+DFLASH_MODELS = {
+    ("batched", "qwen3"),
+    ("batched", "qwen3_5"),
+    ("vlm", "qwen3_5"),
+    ("vlm", "gemma4"),
+    ("vlm", "glm5_next"),
+}
+"""Some of the engine and model types it can use a DFlash draft with."""
+ONLY_AS_VISION = {"glm5_next"}
+"""Some of the model types it cannot run as text instead."""
+SETTINGS: dict[str, Any] = {
+    "is_pinned": False,
+    "external_engine": None,
+    "turboquant_kv_enabled": False,
+    "specprefill_enabled": False,
+    "specprefill_draft_model": None,
+    "dflash_enabled": False,
+    "dflash_draft_model": None,
+    "mtp_enabled": False,
+    "vlm_mtp_enabled": False,
+    "vlm_mtp_draft_model": None,
+    "active_profile_name": None,
+}
+"""Some of what it saves for each model, with the defaults. It shows them all once one is saved."""
+
 
 @dataclass
 class Model:
@@ -35,6 +62,37 @@ class Model:
     pinned: bool = False
     active: int = 0
     last_access: float = 0
+    config_type: str = "qwen3"
+    dflash_draft: bool = False
+    settings: dict[str, Any] | None = None
+    drafter_error: str | None = None
+    vision_fails: bool = False
+    """It does not start as a vision model, but does as text."""
+    found_as: str = ""
+    """Its type by its files. A rescan gives it back."""
+    drafts_with: str | None = None
+    """The draft it really uses, which it says only in its log."""
+
+    @property
+    def engine_type(self) -> str:
+        return ENGINE_TYPES.get(self.type, "batched")
+
+    @property
+    def helper(self) -> bool:
+        return self.dflash_draft or self.config_type.endswith(("_assistant", "_mtp"))
+
+    @property
+    def draft(self) -> tuple[str, str] | None:
+        """The kind and path of the draft its settings ask for."""
+        now = self.settings or {}
+        for kind in ("dflash", "vlm_mtp"):
+            if now.get(f"{kind}_enabled") and now.get(f"{kind}_draft_model"):
+                return kind, now[f"{kind}_draft_model"]
+        return None
+
+    def set(self, **settings: Any) -> None:
+        """By hand, on oMLX's own page, while the model is not in memory."""
+        self.settings = (self.settings or dict(SETTINGS)) | settings
 
     @property
     def in_memory(self) -> bool:
@@ -54,7 +112,13 @@ class FakeOmlx:
     on_disk: dict[str, Model] = field(default_factory=dict)
     known: dict[str, Model] = field(default_factory=dict)
     broken: set[str] = field(default_factory=set)
-    """Models whose load fails."""
+    """Models whose load fails, also as a draft."""
+    tells_draft_failed: bool = True
+    """Off for a version before 0.8.8."""
+    before_load: Callable[[Model], None] | None = None
+    """Something that happens between Berth's settings and its load."""
+    written: list[tuple[str, dict[str, Any], bool]] = field(default_factory=list)
+    """Each change of a model's settings, and whether it was in memory then."""
     log: list[str] = field(default_factory=list)
     """Loads and unloads that happened, and rescans."""
     received: list[tuple[dict[str, Any], dict[str, str]]] = field(default_factory=list)
@@ -76,10 +140,10 @@ class FakeOmlx:
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
 
-    def put(self, path: Any, model_type: str = "llm", *, found: bool = True) -> Model:
+    def put(self, path: Any, model_type: str = "llm", *, found: bool = True, **more: Any) -> Model:
         """A model folder. With `found` off it was put there after the last scan."""
         name = str(path).replace("\\", "/").rsplit("/", 1)[-1]
-        model = self.on_disk[name] = Model(name, str(path), model_type)
+        model = self.on_disk[name] = Model(name, str(path), model_type, **more)
         if found:
             self.known[name] = model
         return model
@@ -91,7 +155,8 @@ class FakeOmlx:
     async def running(self) -> AsyncIterator["FakeOmlx"]:
         """One life of its process. The next one is on the same port, with nothing loaded."""
         app = web.Application(middlewares=[self._check_key])
-        app.router.add_get("/v1/models/status", self._status)
+        app.router.add_get("/admin/api/models", self._list)
+        app.router.add_put("/admin/api/models/{id}/settings", self._change)
         app.router.add_get("/admin/api/activity", self._activity)
         app.router.add_get("/admin/api/global-settings", self._settings)
         app.router.add_post("/admin/api/reload", self._reload)
@@ -112,6 +177,7 @@ class FakeOmlx:
                 task.cancel()
             for model in self.known.values():
                 model.loaded = model.loading = False
+                model.drafter_error = model.drafts_with = None
                 model.active = 0
 
     # The API.
@@ -122,20 +188,97 @@ class FakeOmlx:
             return _detail(401, "Invalid API key")
         return await handler(request)
 
-    async def _status(self, request: web.Request) -> web.Response:
-        models: list[dict[str, Any]] = [
-            {
+    async def _list(self, request: web.Request) -> web.Response:
+        models: list[dict[str, Any]] = []
+        for model in self.known.values():
+            takes = (model.engine_type, model.config_type) in DFLASH_MODELS
+            one = {
                 "id": model.id,
                 "model_path": model.path,
                 "loaded": model.loaded,
                 "is_loading": model.loading,
-                "model_type": model.type,
                 "pinned": model.pinned,
+                "is_helper": model.helper,
+                "engine_type": model.engine_type,
+                "model_type": model.type,
+                "config_model_type": model.config_type,
+                "distributed": False,
+                "dflash_compatible": takes,
+                "dflash_compatibility_reason": "" if takes else "DFlash supports Qwen3, ...",
             }
-            for model in self.known.values()
-        ]
-        models.append({"id": "markitdown", "loaded": True, "virtual": True})
+            if self.tells_draft_failed:
+                one |= {"is_dflash_draft": model.dflash_draft, "drafter_error": model.drafter_error}
+            if model.settings is not None:
+                one["settings"] = dict(model.settings)
+            models.append(one)
+        models.append(
+            {
+                "id": "markitdown",
+                "model_path": "builtin://markitdown",
+                "loaded": True,
+                "is_loading": False,
+                "engine_type": "markitdown",
+                "model_type": "markitdown",
+                "config_model_type": "markitdown",
+                "dflash_compatible": False,
+                "virtual": True,
+            }
+        )
         return web.json_response({"models": models})
+
+    async def _change(self, request: web.Request) -> web.Response:
+        """Only what is sent is changed. A draft that does not fit is refused only here."""
+        model = self.known.get(request.match_info["id"])
+        sent = await request.json()
+        if any(name not in SETTINGS for name in sent):
+            return _detail(422, "Extra inputs are not permitted")
+        if model is None:
+            return _detail(404, f"Model not found: {request.match_info['id']}")
+        now = dict(model.settings or SETTINGS)
+        for name, value in sent.items():
+            now[name] = bool(value) if name.endswith("_enabled") else value or None
+        diffusion = model.config_type == "diffusion"
+        if diffusion:
+            now |= {"dflash_enabled": False, "vlm_mtp_enabled": False, "mtp_enabled": False}
+        if sent.get("dflash_enabled") and not diffusion:
+            if (model.engine_type, model.config_type) not in DFLASH_MODELS:
+                return _detail(400, "DFlash supports Qwen3, ...")
+            if now["mtp_enabled"]:
+                return _detail(400, "mtp_enabled and dflash_enabled cannot both be True")
+        if sent.get("vlm_mtp_enabled") and not diffusion:
+            if not now["vlm_mtp_draft_model"]:
+                return _detail(400, "vlm_mtp_enabled requires vlm_mtp_draft_model")
+            others = ("dflash", "specprefill", "mtp", "turboquant_kv")
+            if any(now[f"{one}_enabled"] for one in others):
+                return _detail(400, "choose one speculative-decoding path.")
+        for kind in ("dflash", "vlm_mtp"):
+            draft = now[f"{kind}_draft_model"]
+            touched = {f"{kind}_enabled", f"{kind}_draft_model"} & set(sent)
+            used = touched and now[f"{kind}_enabled"] and draft
+            if used and not (Path(draft) / "config.json").is_file():
+                return _detail(422, f"Draft model has no config.json: {draft}")
+
+        before, model.settings = model.draft, now
+        self.written.append((model.id, sent, model.in_memory))
+        if before != model.draft:
+            model.failed = False
+        reload = model.loaded and (before != model.draft or any("dflash" in one for one in sent))
+        unloaded = reload and not model.active
+        if unloaded:
+            self._drop(model)
+        return web.json_response(
+            {
+                "success": True,
+                "model_id": model.id,
+                "settings": {name: value for name, value in now.items() if value is not None},
+                "model_type": model.type,
+                "engine_type": model.engine_type,
+                "requires_reload": reload,
+                "auto_unloaded": unloaded,
+                "auto_reloaded": False,
+                "reload_deferred": reload and not unloaded,
+            }
+        )
 
     async def _activity(self, request: web.Request) -> web.Response:
         models = []
@@ -179,6 +322,8 @@ class FakeOmlx:
             if model.loaded:
                 self._drop(model)
             model.failed = False
+            model.type = model.found_as or model.type
+            model.found_as = ""
         self.known = dict(self.on_disk)
         return web.json_response({"status": "ok"})
 
@@ -190,6 +335,8 @@ class FakeOmlx:
             return web.json_response({"status": "ok"})
         if model.loading:
             return _detail(409, "Model is already loading")
+        if self.before_load is not None:
+            self.before_load(model)
         return await self._get(model) or web.json_response({"status": "ok"})
 
     async def _unload(self, request: web.Request) -> web.Response:
@@ -271,16 +418,42 @@ class FakeOmlx:
             )
             try:
                 await asyncio.sleep(self.load_s)
-                if model.id in self.broken:
+                falls_back = model.engine_type == "vlm" and model.vision_fails
+                if model.id in self.broken or (falls_back and model.config_type in ONLY_AS_VISION):
                     model.failed = True
                     return
+                if falls_back:  # it stays text, also after an unload, and is said nowhere else
+                    model.found_as, model.type = model.type, "llm"
                 model.loaded, model.last_access = True, time.time()
-                self.log.append(f"load {model.id}")
+                await self._attach_draft(model)
+                with_draft = f" with {model.drafts_with}" if model.drafts_with else ""
+                self.log.append(f"load {model.id}{with_draft}")
             finally:
                 model.loading = False
 
+    async def _attach_draft(self, model: Model) -> None:
+        """The model counts as loaded already, and as loading still. A draft that fails is left
+        out, and the load ends well all the same."""
+        if model.draft is None:
+            return
+        kind, path = model.draft
+        if kind == "vlm_mtp" and model.engine_type != "vlm":
+            return
+        if kind == "dflash" and (model.engine_type, model.config_type) not in DFLASH_MODELS:
+            return
+        await asyncio.sleep(self.load_s)
+        name = Path(path).name
+        if name in self.broken:
+            feature = "DFlash" if kind == "dflash" else "VLM MTP"
+            model.drafter_error = (
+                f"{feature} is off because its draft model failed to load: cannot read {path}"
+            )
+        else:
+            model.drafts_with = name
+
     def _drop(self, model: Model) -> None:
         model.loaded = False
+        model.drafter_error = model.drafts_with = None
         self.log.append(f"unload {model.id}")
 
     # Something other than Berth.

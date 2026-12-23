@@ -270,7 +270,7 @@ async def test_the_version_outlives_a_restart(files: Files) -> None:
             "workloads/new",
             {"alias": "small", "profile": {"drafting": True}},
             422,
-            "drafting is not built yet for engine omlx",
+            "drafting is on and the model has no draft",
         ),
         (
             "workloads/new",
@@ -476,6 +476,73 @@ async def test_workloads_that_would_switch_one_model_back_and_forth(files: Files
         assert "cannot hold one model twice" in answer.message
 
 
+# --- Drafts ---
+
+
+@run_async
+async def test_the_only_draft_is_recorded_when_an_entry_is_saved(files: Files) -> None:
+    files.add_draft("fast")
+    files.add_file("other.gguf", 100_000)
+    drafting = {"drafting": True}
+    async with door(files, FakeEngine(echo)) as berth:
+        manager = Manager(berth)
+
+        async def save(path: str, body: Any) -> Any:
+            answer = await manager.edit("PUT", path, body)
+            assert answer.status == 200, answer.data
+            return answer.data
+
+        saved = await save("workloads/on", {"alias": "coder", "profile": drafting})
+        assert saved["workloads"]["on"]["profile"] == {**drafting, "draft": "fast"}
+        saved = await save("workloads/off", {"alias": "coder", "profile": {"drafting": False}})
+        assert "draft" not in saved["workloads"]["off"]["profile"]
+        assert saved["workloads"]["off"]["served"]["draft"] is None
+        assert saved["workloads"]["coding"]["profile"] == {}
+
+        saved = await save("model-defaults/coder", {"profile": drafting})
+        assert saved["model_defaults"]["coder"]["profile"] == {**drafting, "draft": "fast"}
+        # The model's default names it, so the workload goes on following the default.
+        saved = await save("workloads/coding", {"alias": "coder"})
+        assert saved["workloads"]["coding"]["profile"] == {}
+        assert saved["workloads"]["coding"]["served"]["draft"] == "fast"
+        assert on_disk(files)["workloads"]["on"]["profile"]["draft"] == "fast"
+
+        # A draft added later changes nothing for these, and a new entry has to name one.
+        drafts = {"fast": files.path("draft.gguf"), "faster": files.path("other.gguf")}
+        saved = await save("models/coder", gguf(files, "coder.gguf", drafts=drafts))
+        for name in ("on", "coding"):
+            assert saved["workloads"][name]["served"]["draft"] == "fast"
+        assert (await manager.edit("DELETE", "model-defaults/coder")).status == 200
+        answer = await manager.edit("PUT", "workloads/new", {"alias": "coder", "profile": drafting})
+        assert code(answer) == (422, "cannot_be_served")
+        assert "several drafts; name one" in answer.message
+        await save("workloads/new", {"alias": "coder", "profile": {**drafting, "draft": "faster"}})
+
+        # Taking away a draft that is in use asks first.
+        one = gguf(files, "coder.gguf", drafts={"fast": files.path("draft.gguf")})
+        answer = await manager.edit("PUT", "models/coder", one)
+        assert code(answer) == (409, "confirm_needed")
+        assert "the model has no draft faster" in answer.data["unavailable"]["new"][0]
+
+
+@run_async
+async def test_a_default_that_turns_drafting_on_for_a_workload(files: Files) -> None:
+    files.add_draft("fast")
+    files.store["model_defaults"]["coder"] = {"profile": {"drafting": True}}  # by hand, unnamed
+    async with door(files, FakeEngine(echo)) as berth:
+        manager = Manager(berth)
+        answer = await manager.edit("PUT", "workloads/coding", {"alias": "coder"})
+        assert answer.data["workloads"]["coding"]["profile"] == {"draft": "fast"}
+        assert answer.data["model_defaults"]["coder"]["profile"] == {"drafting": True}
+
+        exported = (await manager.call("GET", "export")).data
+        del exported["workloads"]["coding"]["profile"]["draft"]
+        answer = await manager.edit("POST", "import", exported, confirm=True)
+        # An import saves every entry, and the default comes first.
+        assert answer.data["model_defaults"]["coder"]["profile"]["draft"] == "fast"
+        assert answer.data["workloads"]["coding"]["profile"] == {}
+
+
 # --- Export and import ---
 
 
@@ -483,7 +550,8 @@ async def test_workloads_that_would_switch_one_model_back_and_forth(files: Files
 async def test_an_export_imported_into_an_empty_berth(files: Files, tmp_path: Path) -> None:
     files.add_draft("fast")
     files.store["model_defaults"]["coder"] = {"engine": "llama", "profile": {"gpu_layers": "all"}}
-    files.store["workloads"]["coding"]["profile"] = {"drafting": True, "memory_gb": 0.0015}
+    draft = {"drafting": True, "draft": "fast"}
+    files.store["workloads"]["coding"]["profile"] = {**draft, "memory_gb": 0.0015}
     files.store["workloads"]["broken"] = {"alias": "gone"}
     async with door(files, FakeEngine(echo)) as berth:
         before = await Manager(berth).entries()

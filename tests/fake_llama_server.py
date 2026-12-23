@@ -16,6 +16,18 @@ READY_AT = time.monotonic() + 0.4
 busy = 0
 
 
+def drafting() -> bool:
+    """As seen with a real one: it finds out by itself only about a draft of a special kind, and
+    serves without a draft that it cannot use. The draft's name says here what it is."""
+    if "--model-draft" not in ARGUMENTS:
+        return False
+    draft = os.path.basename(ARGUMENTS[ARGUMENTS.index("--model-draft") + 1])
+    if draft.startswith("other"):
+        print("the target and draft vocabs are not compatible", flush=True)
+        return False
+    return draft.startswith("mtp") != ("--spec-type" in ARGUMENTS)
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         global busy
@@ -24,7 +36,10 @@ class Handler(BaseHTTPRequestHandler):
             loading = HOW == "never-ready" or time.monotonic() < READY_AT
             self.answer(503 if loading else 200, {})
         elif path == "/slots":
-            slots = [{"id": n, "is_processing": n < busy, "prompt": "PRIVATE"} for n in range(4)]
+            slot = {"speculative": DRAFTING, "prompt": "PRIVATE"}
+            if HOW == "older":
+                del slot["speculative"]
+            slots = [{"id": n, "is_processing": n < busy, **slot} for n in range(4)]
             self.answer(500 if busy < 0 else 200, slots)
         elif path == "/busy":
             busy = int(value)
@@ -78,5 +93,6 @@ if HOW == "stubborn":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if HOW == "parent":
     subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *ARGUMENTS])
+DRAFTING = drafting()
 port = int(ARGUMENTS[ARGUMENTS.index("--port") + 1])
 ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()

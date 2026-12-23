@@ -719,7 +719,13 @@ def _to_drain(busy: Sequence[Load], room: int) -> list[Load]:
 
 def _files(resolved: Resolved) -> tuple[Hashable, ...]:
     revisions = tuple(sorted(resolved.revisions.items()))
-    return resolved.real_model, resolved.projector, resolved.draft, revisions
+    return (
+        resolved.real_model,
+        resolved.projector,
+        resolved.draft,
+        resolved.real_draft,
+        revisions,
+    )
 
 
 def _trouble(status: EngineStatus) -> str | None:

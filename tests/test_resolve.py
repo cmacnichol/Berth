@@ -169,6 +169,13 @@ def test_drafting_uses_the_named_draft_else_the_only_one(files: Files) -> None:
     assert "the model has no draft gone" in reasons(files.check())
 
 
+@pytest.mark.parametrize("task", ["embeddings", "rerank"])
+def test_drafting_is_for_chat(files: Files, task: str) -> None:
+    files.add_draft("fast")
+    workload(files, drafting=True, task=task)
+    assert f"drafting is for chat, not for {task}" in reasons(files.check())
+
+
 def test_memory_gb_covers_the_draft_and_has_no_overhead(files: Files) -> None:
     files.add_draft("fast")
     workload(files, drafting=True, memory_gb=0.0011)

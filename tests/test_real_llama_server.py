@@ -223,7 +223,7 @@ async def test_the_launcher(files: Files, caplog: pytest.LogCaptureFixture) -> N
         async with LoadRunner(checked.config, checked.names, checked.rejected, launcher) as runner:
             async with (
                 runner.place("coding") as place,
-                serving(place.url, place.alias) as port,
+                serving(place.url, place.model) as port,
                 post(port, CHAT, chat(max_tokens=5)) as answer,
             ):
                 assert (await read_head(answer))[0] == "HTTP/1.1 200 OK"
@@ -248,6 +248,38 @@ async def test_the_launcher(files: Files, caplog: pytest.LogCaptureFixture) -> N
                     await asyncio.sleep(0.05)
             await wait_busy(place.url, session, 0)
         assert not running.running()
+
+
+@run_async
+async def test_drafts(files: Files, caplog: pytest.LogCaptureFixture) -> None:
+    """The model as its own draft, and an embedding model as one that cannot be used."""
+    assert PROGRAM and MODEL
+    berth = Berth(files)
+    use_real_models(berth)
+    drafts = {"itself": MODEL}
+    if EMBEDDING_MODEL:
+        drafts["other"] = EMBEDDING_MODEL
+    files.store["models"]["coder"]["drafts"] = drafts
+    files.host["engines"]["llama"]["context_length"]["default"] = 512
+    for name in drafts:
+        profile = {"drafting": True, "draft": name}
+        files.store["workloads"][name] = {"alias": "coder", "profile": profile}
+    async with berth.running() as task:
+        for name in drafts:
+            body = {"model": name, "max_tokens": 20, "messages": [{"role": "user", "content": "1"}]}
+            status, answer = await berth.call("POST", CHAT, body)
+            if name == "other":
+                assert status == 502
+                assert "cannot use the draft" in answer["error"]["message"]
+                assert "vocab" in caplog.text
+                continue
+            assert status == 200, answer
+            assert answer["timings"]["draft_n"] > 0
+            [load] = [load for load in await berth.loads() if name in load["names"]]
+            assert load["draft"] == name
+            assert load["size_bytes"] > 0
+        berth.stop.ask()
+        await task
 
 
 def use_real_models(berth: Berth) -> None:
