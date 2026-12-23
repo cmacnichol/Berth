@@ -134,6 +134,8 @@ class FakeOmlx:
     most_active: int = 0
     most_loading: int = 0
     aborted: int = 0
+    silent: bool = False
+    """While set, it answers nothing. It goes on running, with the models it has."""
     slow_to_unload: bool = False
     """While set, a model stays in memory, as after a client has left a very long prompt."""
     idle_timeout: int | None = None
@@ -193,6 +195,8 @@ class FakeOmlx:
 
     @web.middleware
     async def _check_key(self, request: web.Request, handler: Any) -> web.StreamResponse:
+        if self.silent and request.transport is not None:
+            request.transport.abort()
         if request.headers.get("Authorization") != f"Bearer {self.key}":
             return _detail(401, "Invalid API key")
         return await handler(request)

@@ -237,7 +237,7 @@ Not chosen:
 | Client leaves | Streamed: free in 0.3 s. Not streamed: oMLX stopped at once, and Berth freed the place about 1 s later. While a prompt of about 30,000 tokens was read, which took 10 s: active in oMLX all that time, stopped 0.2 s after the client left, and only then unloaded |
 | Unload after a very long prompt | After a client left a prompt of about 160,000 tokens, the unload took about 16 s. Berth waits 10 s for it, logs one warning and tries again; the memory counts as used until the model is gone, and the next load went ahead then |
 | Unload and load from outside | An unload was out of Berth's state in 1.7 s, and the next request loaded the model again. A load from outside is put beside Berth's model whatever Berth's pool; Berth unloaded it 2 s after it had loaded |
-| Away | Berth logs it, requests wait, and are answered once oMLX is back; it starts in 3 s. Meanwhile Berth's state still shows its model as loaded |
+| Away | Berth logs it, requests wait, and are answered once oMLX is back; it starts in 3 s. Meanwhile Berth's state still showed its model as loaded. Since 2026-12-23 it says `unknown`, as `/v1/models` does ("How loads are scheduled", issue 36) |
 | Stop | Berth's stop let the running answer end and left oMLX running, with no model |
 | Its own files | Options given on its command line are saved in `settings.json` under `--base-path` and apply to later starts. It also finds models in the Hugging Face cache of its `HOME`, and writes `~/.omlx/bin` there whatever `--base-path` says |
 
@@ -360,7 +360,7 @@ On a multi-model engine (issue 10), which holds a model once:
 
 - **A load of a model that is in memory with other load settings** has that one unloaded first, whatever room there is, and starts when it is gone. An idle one goes at once, a busy one is drained after `drain_after_s`, and one that is resident or loading is waited for. When it also needs more room, nothing is unloaded before all of it can be had.
 - **Two aliases of the same files** are one model to the engine, also when one path goes through a link or differs in upper and lower case on a file system that ignores that, so they take turns too.
-- **While the engine is away**, its loads keep their memory counted, and neither idle time nor an unload by hand has an effect before it is back.
+- **While the engine is away**, its loads keep their memory counted, and neither idle time nor an unload by hand has an effect before it is back. State and `/v1/models` report as `unknown` those that were loaded, because nobody can say whether the model is still in memory. One that is loading or unloading keeps that phase: it says what Berth is doing, not that the model can answer. `unknown` is only reported. The scheduler has no such phase, so its rules and what the catalog is told ("The catalog source") do not depend on it.
 
 ## The catalog source
 

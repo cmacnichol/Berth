@@ -105,6 +105,7 @@ p.attention { color: var(--amber); }
 .hull span { display: block; overflow: hidden; text-overflow: ellipsis; }
 .hull.loading { background: repeating-linear-gradient(115deg, var(--hull) 0 10px, light-dark(#2c6a85, #215a72) 10px 20px); }
 .hull.unloading { opacity: 0.45; }
+.hull.unknown { background: light-dark(#5a6b74, #4d626d); }
 .hull.draining { background: light-dark(#8a5a00, #8f6410); }
 
 /* Rows */

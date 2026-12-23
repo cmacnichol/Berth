@@ -53,6 +53,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2026-12-23 | While an oMLX does not answer, or refuses Berth's key, a model that was loaded there is `unknown` in state and in `/v1/models`, and the State page says why (issue 36): [http-api.md](http-api.md). What the catalog is told is unchanged. Tested with a fake oMLX on Windows only. |
 | 2026-12-23 | An engine in the host config can have `overhead_gb`, a fixed amount of memory added once to the estimate of each load (issue 37). The owner decided it, with the factor kept: [design.md](design.md), "The fixed part of a load's size". Without the setting nothing changes. The example sets 1.2 for oMLX. |
 | 2026-12-23 | The launcher can run more than one type of one-model engine (issue 53), to make room for mlx-serve (issues 54 to 59 and 61). `llama-server` is still the only type, and nothing changes for it: [design.md](design.md), "Engine instances". |
 | 2026-12-23 | Every answer from an engine names the model the client asked for, and the header `Berth-Alias` the alias of the load that answered (issue 47). The owner decided both, without a setting: [design.md](design.md), "The model's name in an answer". Engines are asked not to compress. |

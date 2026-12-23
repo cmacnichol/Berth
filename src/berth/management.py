@@ -436,7 +436,7 @@ def _load(load: LoadState) -> dict[str, Any]:
         "draft": load.draft,
         "dependencies": dict(load.dependencies),
         "revisions": dict(load.revisions),
-        "phase": load.phase,
+        "phase": load.reported,
         "preparing": {
             "done_bytes": load.preparation.done_bytes,
             "total_bytes": load.preparation.total_bytes,
