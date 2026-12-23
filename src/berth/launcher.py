@@ -1,29 +1,27 @@
-"""Starts and stops `llama-server`, one engine instance per load, as children of Berth.
+"""Starts and stops the one-model engines, one engine instance per load, as children of Berth.
 
-The interface is in `berth.instance`; what the engine does is in docs/design.md, "What
-`llama-server` does".
+The interface is in `berth.instance`. What belongs to one engine type only is behind `Program`:
+`berth.llama_server_program` has it for `llama-server`.
 """
 
 import asyncio
 import errno
 import json
 import logging
-import os
 import socket
 import sys
 from collections.abc import Mapping
 from contextlib import suppress
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Self
+from typing import Any, Protocol, Self
 
 import aiohttp
 import psutil
 
-from berth.forward import is_ready
-from berth.host_config import HostConfig, LlamaServerEngine
+from berth.host_config import HostConfig, LlamaServerEngine, OneModelEngine
 from berth.instance import EngineChanged, EngineError, EngineStatus, LoadsWait
-from berth.llama_server import build_command, listen_host
+from berth.llama_server_program import LlamaServerPrograms
 from berth.processes import (
     STOP_TIMEOUT_S,
     InstanceFile,
@@ -38,12 +36,54 @@ from berth.resolve import Resolved
 log = logging.getLogger(__name__)
 
 _POLL_S = 0.1
-# While it reads a prompt the engine answers only between batches: 4 s was seen on a CPU.
-_SLOTS_TIMEOUT_S = 30
 _KEPT_OUTPUT = 4000
 
 
-class LlamaServerLauncher:
+class Program(Protocol):
+    """How one load runs on an engine of its type. Made for one engine instance.
+
+    A `url` is that of the running engine. What it answers may hold request text, so none of it is
+    logged or put into an error.
+    """
+
+    def arguments(self, port: int) -> list[str]:
+        """The command line for the next start, the engine program first."""
+        ...
+
+    def environment(self) -> dict[str, str]:
+        """The environment variables the engine gets. Berth's own can hold options for it."""
+        ...
+
+    async def is_ready(self, url: str) -> bool:
+        """Whether the engine can answer requests."""
+        ...
+
+    async def running_requests(self, url: str) -> int:
+        """See `berth.instance.EngineInstance`."""
+        ...
+
+    async def uses_draft(self, url: str) -> bool:
+        """Whether the engine uses the load's draft. Asked once it is ready, and only for a load
+        with a draft. Raises EngineError when it does not say."""
+        ...
+
+    def try_draft_again(self) -> bool:
+        """Whether to start the engine once more because it did not use the draft. `arguments` then
+        gives another command line."""
+        ...
+
+    async def context_length(self, url: str) -> int | None:
+        """The tokens one request really gets, or None when the engine does not say."""
+        ...
+
+
+class Programs(Protocol):
+    """One engine type, for all engines of that type in the host config."""
+
+    def new(self, engine: Any, load: Resolved) -> Program: ...
+
+
+class OneModelLauncher:
     """Use it with `async with`.
 
     Entering stops what a crashed Berth left running, and raises ConfigError when another Berth
@@ -51,13 +91,13 @@ class LlamaServerLauncher:
     """
 
     def __init__(self, config: HostConfig, session: aiohttp.ClientSession) -> None:
-        self.session = session
+        self._programs: dict[type[OneModelEngine], Programs] = {
+            LlamaServerEngine: LlamaServerPrograms(session)
+        }
         self.file = InstanceFile(config.data_dir)
         self._engines = config.engines
         self._ports: set[int] = set()
-        self._instances: set[LlamaServerInstance] = set()
-        self.simple_drafts: set[Path] = set()
-        """Drafts that are an ordinary model, as seen when they were first used."""
+        self._instances: set[OneModelInstance] = set()
         self._open = False
 
     async def __aenter__(self) -> Self:
@@ -77,24 +117,24 @@ class LlamaServerLauncher:
         finally:
             self.file.release()
 
-    def new_instance(self, load: Resolved) -> "LlamaServerInstance":
+    def new_instance(self, load: Resolved) -> "OneModelInstance":
         engine = self._engines[load.engine]
-        if not isinstance(engine, LlamaServerEngine):
-            raise ValueError(f"engine {load.engine} is not a llama-server engine")
-        return LlamaServerInstance(self, engine, load)
+        if not isinstance(engine, OneModelEngine):
+            raise ValueError(f"engine {load.engine} is not a one-model engine")
+        return OneModelInstance(self, engine, self._programs[type(engine)].new(engine, load), load)
 
     def watch(self, changed: EngineChanged, waiting: LoadsWait) -> Mapping[str, EngineStatus]:
         return {}  # a one-model engine has no process of its own to watch
 
-    def take_port(self, engine: LlamaServerEngine) -> int:
-        host = listen_host(engine.command)
+    def take_port(self, engine: OneModelEngine) -> int:
+        host = engine.listen_host
         for port in range(engine.ports.first, engine.ports.last + 1):
             if port not in self._ports and _is_free(host, port):
                 self._ports.add(port)
                 return port
         raise EngineError("every port in the engine's range is in use")
 
-    def begin(self, instance: "LlamaServerInstance") -> None:
+    def begin(self, instance: "OneModelInstance") -> None:
         if not self._open:
             raise EngineError("Berth is stopping")
         self._instances.add(instance)
@@ -102,19 +142,24 @@ class LlamaServerLauncher:
     def give_back(self, port: int | None) -> None:
         self._ports.discard(port)
 
-    def end(self, instance: "LlamaServerInstance", port: int | None) -> None:
+    def end(self, instance: "OneModelInstance", port: int | None) -> None:
         self._instances.discard(instance)
         self._ports.discard(port)
 
 
-class LlamaServerInstance:
+class OneModelInstance:
     """See `berth.instance.EngineInstance`."""
 
     def __init__(
-        self, launcher: LlamaServerLauncher, engine: LlamaServerEngine, load: Resolved
+        self,
+        launcher: OneModelLauncher,
+        engine: OneModelEngine,
+        program: Program,
+        load: Resolved,
     ) -> None:
         self._launcher = launcher
         self._engine = engine
+        self._program = program
         self._load = load
         self._port: int | None = None
         self._process: asyncio.subprocess.Process | None = None
@@ -130,7 +175,7 @@ class LlamaServerInstance:
 
     @property
     def url(self) -> str:
-        host = listen_host(self._engine.command)
+        host = self._engine.listen_host
         return f"http://{f'[{host}]' if ':' in host else host}:{self._port}"
 
     @property
@@ -156,7 +201,7 @@ class LlamaServerInstance:
             if self._load.draft is None:
                 await self._start_once()
             else:
-                await self._start_with_draft(self._load.draft.path)
+                await self._start_with_draft()
             await self._look_at_context()
         except BaseException as error:
             failed = isinstance(error, EngineError | TimeoutError) and not self._stop_asked
@@ -201,40 +246,21 @@ class LlamaServerInstance:
         return await asyncio.shield(self._ended)
 
     async def running_requests(self) -> int:
-        slots = await self._slots()
-        if slots is None or not all("is_processing" in slot for slot in slots):
-            raise EngineError("the engine did not say which requests are running")
-        return sum(slot["is_processing"] is True for slot in slots)
+        return await self._program.running_requests(self.url)
 
-    async def _slots(self) -> list[dict[str, Any]] | None:
-        """What the engine says about its slots, or None. Never to be logged: a slot may hold
-        request text."""
-        try:
-            async with (
-                asyncio.timeout(_SLOTS_TIMEOUT_S),
-                self._launcher.session.get(self.url + "/slots") as answer,
-            ):
-                slots = json.loads(await answer.read()) if answer.status == 200 else None
-        except (aiohttp.ClientError, TimeoutError, ValueError):
-            return None
-        whole = isinstance(slots, list) and all(isinstance(slot, dict) for slot in slots)
-        return slots if whole else None
-
-    async def _start_once(self, *, simple_draft: bool = False) -> None:
+    async def _start_once(self) -> None:
         async with asyncio.timeout(self._engine.start_timeout_s):
-            await self._start_process(simple_draft)
+            await self._start_process()
             await self._until_ready()
 
-    async def _start_with_draft(self, draft: Path) -> None:
-        """The engine has to be told when the draft is an ordinary model, and Berth does not look
-        into the file. So the engine tries first, and is started once more when it did not use the
-        draft. What a draft needed is remembered until Berth ends."""
-        simple = self._launcher.simple_drafts
-        if draft not in simple:
-            await self._start_once()
-            if await self._uses_draft():
-                return
-            log.info("engine %s is started again, for an ordinary draft", self._load.engine)
+    async def _start_with_draft(self) -> None:
+        """Some engines have to be told what kind of draft it is, which shows only when they do not
+        use it. A load whose draft is not used fails: it is never served without."""
+        await self._start_once()
+        while not await self._program.uses_draft(self.url):
+            if not self._program.try_draft_again():
+                raise EngineError("the engine cannot use the draft with this model")
+            log.info("engine %s is started again, for its draft", self._load.engine)
             self._changing_process = True
             await self._stop_process()
             self._launcher.give_back(self._port)
@@ -242,29 +268,15 @@ class LlamaServerInstance:
             self._output = b""
             if self._stop_asked or self._ended.done():
                 raise EngineError("the engine was stopped while it was starting")
-        await self._start_once(simple_draft=True)
-        if not await self._uses_draft():
-            raise EngineError("the engine cannot use the draft with this model")
-        simple.add(draft)
-
-    async def _uses_draft(self) -> bool:
-        """An engine that cannot use its draft says so in its output, and serves without it."""
-        slots = await self._slots()
-        if not slots or not all(isinstance(slot.get("speculative"), bool) for slot in slots):
-            raise EngineError("the engine does not say whether it uses the draft")
-        return all(slot["speculative"] for slot in slots)
+            await self._start_once()
 
     async def _look_at_context(self) -> None:
-        """The engine cuts the context to the length the model was trained on, and says so only
-        here. Berth does not look into the file, so it cannot know before."""
-        slots = await self._slots() or []
+        """An engine may give a request less than it was asked to."""
+        least = await self._program.context_length(self.url)
         if self._stop_asked or self._ended.done():
             raise EngineError("the engine was stopped while it was starting")
-        given = [slot.get("n_ctx") for slot in slots]
         asked = self._load.profile.context_length
-        if asked is None or not given or not all(isinstance(one, int) for one in given):
-            return
-        if (least := min(given)) < asked:
+        if asked is not None and least is not None and least < asked:
             self._context_cut_to = least
             log.warning(
                 "%s gets a context of %d tokens per request, not the %d of its profile: "
@@ -275,26 +287,17 @@ class LlamaServerInstance:
                 self._load.engine,
             )
 
-    async def _start_process(self, simple_draft: bool) -> None:
+    async def _start_process(self) -> None:
         self._port = self._launcher.take_port(self._engine)
         load = self._load
-        arguments = build_command(
-            self._engine.command,
-            port=self._port,
-            alias=load.alias,
-            model=load.model,
-            projector=load.projector,
-            draft=load.draft.path if load.draft else None,
-            profile=load.profile,
-            simple_draft=simple_draft,
-        )
+        arguments = self._program.arguments(self._port)
         try:
             process = await asyncio.create_subprocess_exec(
                 *arguments,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
-                env=_environment(),
+                env=self._program.environment(),
                 **own_group(),
             )
         except OSError as error:
@@ -319,9 +322,7 @@ class LlamaServerInstance:
         assert self._process is not None and self._port is not None
         while not self._stop_asked and not self._ended.done():
             # Another program may have taken the port just before the engine could.
-            if await is_ready(self.url, self._launcher.session) and listens_on(
-                self._process.pid, self._port
-            ):
+            if await self._program.is_ready(self.url) and listens_on(self._process.pid, self._port):
                 if self._stop_asked or self._ended.done():
                     break
                 return
@@ -381,11 +382,6 @@ class LlamaServerInstance:
                 for written in (json.dumps(folder)[1:-1], folder):
                     text = text.replace(written, "...")
         return text
-
-
-def _environment() -> dict[str, str]:
-    """Berth's own, without what `llama-server` reads options from, an API key among them."""
-    return {name: value for name, value in os.environ.items() if not name.startswith("LLAMA_")}
 
 
 def _is_free(host: str, port: int) -> bool:

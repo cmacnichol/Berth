@@ -374,6 +374,26 @@ def test_an_engine_pool_is_reserved_and_its_models_compete_only_with_each_other(
     }
 
 
+def test_one_model_engines_share_what_the_pools_leave() -> None:
+    llama = host().engines["llama"].model_dump(mode="json", exclude={"command", "ports"})
+    command = " ".join(host().engines["llama"].command)
+    engines = {
+        "llama": llama | {"command": command, "ports": "9100-9119"},
+        "second": llama | {"command": command, "ports": "9200-9219"},
+    }
+    berth = Host(
+        model("a", 4),
+        model("b", 4, engine="second"),
+        model("c", 6, engine="second"),
+        config=host(budget_gb=10, engines=engines),
+    )
+    berth.serve("a")
+    berth.serve("b")
+    assert berth.log == ["start a", "start b"]  # both are loaded
+    berth.serve("c")  # only the one used longest ago has to go, whichever engine has it
+    assert berth.log[2:] == ["stop a", "start c"]
+
+
 # --- A multi-model engine ---
 
 

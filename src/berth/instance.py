@@ -1,7 +1,7 @@
 """What Berth needs from the engine behind a load, whatever runs there.
 
 The scheduler works against these interfaces only, so it can be tested with a fake.
-`berth.launcher` has the real ones for `llama-server`, `berth.omlx` those for oMLX, and
+`berth.launcher` has the real ones for one-model engines, `berth.omlx` those for oMLX, and
 `berth.engines` picks between them.
 """
 

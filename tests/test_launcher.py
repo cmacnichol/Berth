@@ -25,7 +25,7 @@ from berth import loads as loads_module
 from berth import processes as processes_module
 from berth.forward import new_engine_session
 from berth.instance import EngineError, EngineInstance, Launcher
-from berth.launcher import LlamaServerLauncher
+from berth.launcher import OneModelLauncher
 from berth.load_runner import LoadRunner
 from berth.problems import ConfigError
 from berth.processes import FILE_NAME, Started, own_group
@@ -73,11 +73,11 @@ class Host:
         return [Started(*each) for each in json.loads(self.file.read_text())["instances"]]
 
     @contextlib.asynccontextmanager
-    async def launcher(self) -> AsyncIterator[LlamaServerLauncher]:
+    async def launcher(self) -> AsyncIterator[OneModelLauncher]:
         config = self.files.check().config
         async with (
             new_engine_session() as session,
-            LlamaServerLauncher(config, session) as launcher,
+            OneModelLauncher(config, session) as launcher,
         ):
             yield launcher
 
@@ -352,7 +352,7 @@ async def test_a_context_the_engine_cuts(
     checked = host.files.check()
     async with (
         new_engine_session() as session,
-        LlamaServerLauncher(checked.config, session) as launcher,
+        OneModelLauncher(checked.config, session) as launcher,
         LoadRunner(checked.config, checked.names, checked.rejected, launcher) as runner,
     ):
         for _ in range(2):  # said once for a load, not for a request
@@ -501,6 +501,65 @@ async def test_after_a_crash_only_berths_own_processes_are_stopped(host: Host) -
         other.wait()
 
 
+def with_second_engine(host: Host) -> int:
+    """Another engine with a port of its own, which cuts the context. It serves `other`."""
+    second = free_ports(1)
+    host.behaves("short")
+    host.files.host["engines"]["second"] = {**host.engine, "ports": f"{second}-{second}"}
+    host.behaves("well")
+    host.files.store["models"]["other"] = {
+        "format": "gguf",
+        "files": {"model": host.files.path("draft.gguf")},
+    }
+    host.files.store["model_defaults"]["other"] = {"engine": "second"}
+    return second
+
+
+@run_async
+async def test_two_one_model_engines_run_in_one_berth(host: Host) -> None:
+    second = with_second_engine(host)
+    checked = host.files.check()
+    assert not checked.problems
+    async with (
+        new_engine_session() as session,
+        OneModelLauncher(checked.config, session) as launcher,
+        LoadRunner(checked.config, checked.names, checked.rejected, launcher) as runner,
+    ):
+        async with runner.place("coder") as coder, runner.place("other") as other:
+            assert coder.url == f"http://127.0.0.1:{host.port}"
+            assert other.url == f"http://127.0.0.1:{second}"
+            assert sorted(host.engines()) == ["coder", "other"]
+            for place in (coder, other):
+                async with session.get(place.url + "/seen") as answer:
+                    assert answer.status == 200
+        cut = {load.engine: load.context_cut_to for load in runner.state().loads}
+        assert cut == {"llama": None, "second": 2048}  # each has its own command
+        assert len(host.on_file()) == 2
+    assert host.running() == []
+    assert host.on_file() == []
+
+
+@run_async
+async def test_after_a_crash_the_processes_of_every_one_model_engine_are_stopped(
+    host: Host,
+) -> None:
+    second = with_second_engine(host)
+    crashed = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, TESTS / "crashing_berth.py", host.files.write(), "coder", "other"],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    urls = [f"http://127.0.0.1:{port}" for port in (host.port, second)]
+    assert crashed.stdout.split() == urls, crashed.stderr
+    left = host.on_file()
+    assert [each.running() is not None for each in left] == [True, True]
+    async with host.launcher():
+        assert not any(each.running() for each in left)
+        assert host.on_file() == []
+
+
 @run_async
 async def test_a_data_folder_another_berth_uses(host: Host) -> None:
     async with host.launcher() as first:
@@ -586,7 +645,7 @@ async def test_loads_on_real_processes(host: Host, monkeypatch: pytest.MonkeyPat
 
     async with (
         new_engine_session() as session,
-        LlamaServerLauncher(checked.config, session) as launcher,
+        OneModelLauncher(checked.config, session) as launcher,
         LoadRunner(checked.config, checked.names, checked.rejected, launcher) as runner,
     ):
 
