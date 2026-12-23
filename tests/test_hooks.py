@@ -351,6 +351,30 @@ async def test_a_request_during_a_release_asks_the_catalog(
         assert (await berth.chat()).status == 200
 
 
+@pytest.mark.parametrize("released", [False, True])
+@run_async
+async def test_a_released_draft_that_nothing_used_is_not_loaded_from_the_inventory(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack, released: bool
+) -> None:
+    """The catalog has it released, begins to replace it and goes away. Then drafting is put on."""
+    catalog.put("quick", "draft.gguf", listed=False)
+    catalog.artifacts["coder"].drafts = ["quick"]
+    async with stack:
+        berth = await start(stack, files, catalog, hold_s=0.5)
+        if released:
+            assert await release(berth, "quick") == RELEASED
+        catalog.service_is_down = True
+        body = {"alias": "coder", "profile": {"drafting": True}}
+        assert (await edit(berth, "PUT", "workloads/drafted", body)).status == 200
+        answer = await berth.chat("drafted")
+        assert (answer.status == 200) is not released, answer.data
+        assert len(berth.launcher.instances) == (0 if released else 1)
+        assert (await berth.chat()).status == 200  # its files are not in doubt
+        if released:
+            catalog.service_is_down = False
+            assert (await berth.chat("drafted")).status == 200
+
+
 @run_async
 async def test_a_restart_has_new_ids_and_the_same_workloads(
     files: Files, catalog: FakeCatalog, stack: AsyncExitStack

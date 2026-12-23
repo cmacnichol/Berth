@@ -89,13 +89,11 @@ class Doubts:
             self._revisions.update(other)
         self._save_soon()
 
-    def expect_change(self, alias: str, served: Iterable[Resolved]) -> None:
+    def expect_change(self, alias: str, revisions: Iterable[str]) -> None:
         """The catalog is about to replace or remove this alias's files, and may stop answering
-        before it has. `served` are the loads that use them, as the inventory has them."""
-        for load in served:
-            for role, part, revision in _parts(load):
-                if part == alias and _has_path(load, role):
-                    self._revisions[alias] = revision
+        before it has. `revisions` are those the inventory has a path for."""
+        for revision in revisions:
+            self._revisions[alias] = revision
         self._save_soon()
 
     async def close(self) -> None:

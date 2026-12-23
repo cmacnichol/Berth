@@ -125,6 +125,19 @@ class Inventory:
     """As the catalog wrote it. Only shown."""
     models: Mapping[str, CatalogModel] = field(default_factory=dict)
 
+    def revisions_with_a_path(self, alias: str) -> set[str]:
+        """Of this alias's files, wherever they are listed: as a model, as what one always needs, or
+        as a draft that matches one, chosen or not."""
+        found = set()
+        for model in self.models.values():
+            if model.on_serving_tier:
+                parts = [model, *model.dependencies]
+                found |= {part.revision for part in parts if part.alias == alias}
+            draft = model.draft(alias)
+            if draft is not None and draft.on_serving_tier:
+                found.add(draft.revision)
+        return found
+
 
 def read_inventory(data: bytes) -> Inventory:
     """Raises InventoryProblem."""

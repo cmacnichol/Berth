@@ -7,7 +7,15 @@ A client that leaves cancels its handler, so loads and unloads run in tasks of t
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Coroutine, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Coroutine,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -208,12 +216,15 @@ class LoadRunner:
             raise NotKnownYet from None
         return self._loads.state()
 
-    async def release(self, alias: str, limit_s: float) -> None:
+    async def release(
+        self, alias: str, limit_s: float, with_a_path: Callable[[str], Iterable[str]]
+    ) -> None:
         """Unload everything that uses this alias's files, and return when it is out of memory.
         Raises NotPossible, also when that takes longer than `limit_s`; the unloading goes on.
 
         A request that comes meanwhile has the catalog make the files ready again. Until it says
-        they are, their paths in the inventory are not used.
+        they are, their paths in the inventory are not used. `with_a_path` gives the revisions of an
+        alias that Berth has such a path for, also when no load uses them yet.
         """
         released = self._loads.release(alias, self._now())
         self._step()
@@ -222,7 +233,7 @@ class LoadRunner:
             await asyncio.wait(stopping, timeout=limit_s)
         if left := [load for load in released if self._loads.find(load.id) is not None]:
             raise NotPossible(f"{left[0].given.alias} is still being unloaded")
-        self._doubts.expect_change(alias, self._loads.served_with(alias))
+        self._doubts.expect_change(alias, with_a_path(alias))
 
     def names_with_a_load(self) -> set[str]:
         return {name for load in self._loads.state().loads for name in load.names}

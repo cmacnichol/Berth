@@ -107,7 +107,7 @@ class Hooks:
         except ConfigError:
             return error(400, "The body must be a JSON object with an alias.")
         try:
-            await self._loads.release(alias, WAIT_S)
+            await self._loads.release(alias, WAIT_S, self._entries.revisions_with_a_path)
         except NotPossible as problem:
             return web.json_response({"state": "refused", "reason": str(problem)}, status=409)
         return web.json_response({"state": "released"})

@@ -50,6 +50,11 @@ def release(berth: Host, alias: str) -> list[str]:
     return [load.group.names[0] for load in released]
 
 
+async def let_go(runner: LoadRunner, alias: str, limit_s: float) -> None:
+    """With an inventory that has a path for every alias."""
+    await runner.release(alias, limit_s, lambda each: [f"{each}@r1"])
+
+
 def refusal(berth: Host, alias: str) -> str:
     with pytest.raises(NotPossible) as stop:
         berth.loads.release(alias, berth.now)
@@ -186,10 +191,10 @@ async def test_a_release_ends_when_the_engine_has_let_go() -> None:
     async with running(launcher, FakeSource(ready(a)), a) as runner:
         await ask(runner, "a")
         before = now()
-        await runner.release("a", 3)
+        await let_go(runner, "a", 3)
         assert now() == before + 2
         assert runner.state().loads == launcher.alive() == []
-        await runner.release("a", 3)
+        await let_go(runner, "a", 3)
         assert now() == before + 2
 
 
@@ -200,12 +205,12 @@ async def test_a_release_that_takes_too_long_goes_on() -> None:
         await ask(runner, "a")
         launcher.stop_errors = [EngineError("not yet")]  # and it is tried again after 5 s
         both = await asyncio.gather(
-            runner.release("a", 3), runner.release("a", 3), return_exceptions=True
+            let_go(runner, "a", 3), let_go(runner, "a", 3), return_exceptions=True
         )
         assert [str(one) for one in both] == ["a is still being unloaded"] * 2
         assert [load.phase for load in runner.state().loads] == ["unloading"]
         await asyncio.sleep(1)
-        await runner.release("a", 3.5)
+        await let_go(runner, "a", 3.5)
         assert launcher.alive() == []
 
 
@@ -214,7 +219,7 @@ async def test_a_catalog_that_leaves_does_not_stop_the_unloading() -> None:
     launcher, a = FakeLauncher(stop_s=2), listed("a")
     async with running(launcher, FakeSource(ready(a)), a) as runner:
         await ask(runner, "a")
-        asked = asyncio.create_task(runner.release("a", 3))
+        asked = asyncio.create_task(let_go(runner, "a", 3))
         await asyncio.sleep(1)
         asked.cancel()
         await asyncio.sleep(2)
@@ -231,13 +236,13 @@ async def test_released_files_are_not_loaded_from_the_inventory(alias: str) -> N
     source = FakeSource(files, AWAY)
     async with running(launcher, source, a, b) as runner:
         await ask(runner, "a")
-        await runner.release(alias, 3)
+        await let_go(runner, alias, 3)
         with pytest.raises(HoldExpired, match="the catalog does not answer"):
             await ask(runner, "a")
         await ask(runner, "b")
         source.answers = [files, AWAY]
         await ask(runner, "a")  # the catalog says that they are there after all
-        await runner.release("nobody", 3)
+        await let_go(runner, "nobody", 3)
         runner.unload(next(load.id for load in runner.state().loads if load.alias == "a"))
         await asyncio.sleep(5)
         await ask(runner, "a")
@@ -250,7 +255,7 @@ async def test_a_refused_release_puts_nothing_in_doubt() -> None:
         await ask(runner, "a")
         async with runner.place("a"):
             with pytest.raises(NotPossible):
-                await runner.release("a", 3)
+                await let_go(runner, "a", 3)
         runner.unload(runner.state().loads[0].id)
         await asyncio.sleep(5)
         await ask(runner, "a")
@@ -354,7 +359,7 @@ class RemovingSource(FakeSource):
         self.there = False
         while True:
             try:
-                await runner.release("a", 3)
+                await let_go(runner, "a", 3)
                 loads = (await runner.state_for_catalog(3)).loads
                 if all(load.phase == "preparing" for load in loads):  # which it is not told of
                     self.removed_at = now()

@@ -348,7 +348,7 @@ For the hooks the catalog calls:
 | Models of an engine that is away | Shown as loaded, and not released | Protecting too much delays an update. Protecting too little breaks a load |
 | A release that some of the loads do not allow | Unloads none | The catalog cannot go on with one left, and loading the others again costs time for nothing |
 | How long a release waits | 3 s, then the answer is "still being unloaded" and the unloading goes on | The catalog asks again anyway, and a call that waits for a slow engine could time out on its side |
-| Paths in the inventory after a release | In doubt until prepare says "ready" | The catalog has just said that it will replace or remove these files, and could go away in the middle |
+| Paths in the inventory after a release | In doubt until prepare says "ready", wherever the inventory lists the alias, also as a draft that nothing uses | The catalog has just said that it will replace or remove these files, and could go away in the middle |
 | While Berth stops | The catalog gets no answer from the first moment | Without an answer it changes nothing |
 | Where they listen | On an address of their own, with only these two paths, taken before anything is loaded | A mistake in one listener opens nothing on the other |
 

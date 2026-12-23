@@ -600,11 +600,6 @@ class Loads:
             return f"cannot be unloaded: {self._status_of(load).away}"
         return None
 
-    def served_with(self, alias: str) -> list[Resolved]:
-        """What each load that would use this alias's files is given next, loaded or not."""
-        specs = [group.spec for group in self._groups.values()]
-        return [spec for spec in specs if alias in spec.aliases.values()]
-
     # What to do.
 
     def decide(self, now: float) -> list[Action]:
