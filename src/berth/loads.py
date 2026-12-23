@@ -113,6 +113,8 @@ class Load:
     size: int
     phase: Phase = Phase.WAITING
     preparation: Preparation = Preparation()
+    context_cut_to: int | None = None
+    """Tokens one request gets, when the engine gives less than the profile asks for."""
     in_flight: list[Request] = field(default_factory=list)
     first: set[Request] = field(default_factory=set)
     """Requests that were queued when it became ready and still are. It is not drained for room
@@ -239,6 +241,10 @@ class LoadState:
     preparation: Preparation | None
     size: int
     size_stated: bool
+    context_length: int | None
+    """What its profile asks for."""
+    context_cut_to: int | None
+    """What the engine gives, when that is less."""
     in_flight: int
     """Dropped requests the engine may still be working on are included, so for a short time it can
     be above the parallel limit."""
@@ -426,8 +432,9 @@ class Loads:
     def _is_preparing(self, load: Load) -> bool:
         return load.id in self._loads and load.phase is Phase.PREPARING
 
-    def ready(self, load: Load, now: float) -> None:
+    def ready(self, load: Load, now: float, context_cut_to: int | None = None) -> None:
         load.phase = Phase.LOADED
+        load.context_cut_to = context_cut_to
         load.last_used = now
         load.first = set(load.group.queue)
         load.needs_empty = False
@@ -877,6 +884,8 @@ def _load_state(load: Load) -> LoadState:
         preparation=load.preparation if load.phase is Phase.PREPARING else None,
         size=load.size,
         size_stated=group.share.stated,
+        context_length=load.given.profile.context_length,
+        context_cut_to=load.context_cut_to,
         in_flight=len(load.in_flight),
         queued=len(group.queue) if current else 0,
         last_request_at=group.last_request_at,

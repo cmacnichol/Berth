@@ -2,7 +2,7 @@
 
 import { call } from "./api.js";
 import { h, list } from "./dom.js";
-import { clock, count, size, sized } from "./words.js";
+import { clock, count, size, sized, tokens } from "./words.js";
 
 const PHASES = {
   preparing: "Waiting for its files",
@@ -187,6 +187,12 @@ function loadRow(load, act) {
     ),
     load.preparing && h("p", { class: "attention" }, prepares(load.preparing)),
     load.draining && h("p", { class: "attention" }, waitsFor(load)),
+    load.context_cut_to &&
+      h(
+        "p",
+        { class: "attention" },
+        `The engine gives each request ${tokens(load.context_cut_to)}, not the ${tokens(load.context_length)} of the profile. Longer requests fail.`,
+      ),
     load.outdated &&
       h(
         "p",

@@ -1,6 +1,6 @@
 # oMLX check
 
-A check by hand that Berth works with a real oMLX. **It has not been run.** Until it has, everything Berth knows about oMLX comes from its source ([design.md](design.md), "What oMLX does") and its tests from a fake.
+A check by hand that Berth works with a real oMLX. **Run once, on 2026-12-22, with oMLX 0.8.8** ([issue 28](https://github.com/cmacnichol/Berth/issues/28)); what was seen is in [design.md](design.md), "What oMLX does". The steps "Tokenizer" and "Failed load" were not run, and neither was section 3, which is newer.
 
 **The owner approved it on 2026-12-22**, to be run directly on the Mac when the macOS testing is done ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). The approval covers the check as this page describes it: a second, separate oMLX, not the installed one. The step "Client leaves while the prompt is read" was added afterwards, and the owner approved it too, on the same day. Any change to the inference host itself, such as its services, firewall, installed engines or LLM gateway, still needs an approval of its own. **Section 3, "Drafting", is newer and not approved yet**: leave it out until the owner has said yes to it.
 
@@ -73,7 +73,7 @@ B=http://127.0.0.1:18080 O=http://127.0.0.1:18001 U="Authorization: Bearer check
 ask() { curl -sN -w '\nfirst byte %{time_starttransfer} s, total %{time_total} s\n' $B/v1/chat/completions -H "$U" -d "{\"model\":\"$1\",\"stream\":${2:-true},\"max_tokens\":${3:-200},\"messages\":[{\"role\":\"user\",\"content\":\"Count from one to fifty in words.\"}]}"; }
 state() { curl -s $B/api/v1/state -H "$A" | python3 -m json.tool; }
 inside() { curl -s $O/admin/api/activity -H "$K" | python3 -c 'import json,sys; [print({k: m[k] for k in ("id", "is_loading", "active_requests", "waiting_requests", "idle_seconds", "pinned", "ttl_remaining_seconds", "actual_size")}) for m in json.load(sys.stdin)["active_models"]["models"]]'; }
-leave() { python3 -c 'import json, sys, time; print(json.dumps({"model": sys.argv[1], "stream": True, "max_tokens": 50, "messages": [{"role": "user", "content": f"{time.time()} " + " ".join(f"Item {i} costs {i * 7919 % 1000}." for i in range(int(sys.argv[2]))) + " Which item costs most?"}]}))' "$1" "$2" | curl -sN -m "$3" $B/v1/chat/completions -H "$U" -d @-; }
+leave() { python3 -c 'import json, sys, time; print(json.dumps({"model": sys.argv[1], "stream": True, "max_tokens": 50, "messages": [{"role": "user", "content": f"{time.time()} " + " ".join(f"Item {i} costs {i * 7919 % 1000}." for i in range(int(sys.argv[2]))) + " Which item costs most?"}]}))' "$1" "$2" | curl -sN -m "$3" $B/v1/chat/completions -H "$U" -H 'Content-Type: application/json' -d @-; }
 follow() { for i in $(seq 30); do date +%T; inside; state | grep -E '"(alias|phase|in_flight)"'; sleep 0.5; done; }
 ```
 

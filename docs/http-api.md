@@ -48,6 +48,8 @@ For the three on a load: `404` when there is no such load, `409` when it cannot 
 
 In state, a load is `outdated` when its alias has moved to other files since it was loaded. It goes on answering, and a reload gives it the new files. Berth never reloads by itself. A file replaced under the same path is not noticed, and a changed link only at the next edit or start.
 
+A load's `context_length` is what its profile asks for one request, or `null` where the engine has no such setting. `context_cut_to` is what the engine gives when that is less, else `null`: `llama-server` cuts it to the length the model was trained on. It is known once the model is loaded; `served` of an entry shows what is asked for.
+
 `engines` in state lists the engines whose process is not Berth's (oMLX), each with its `name` and:
 
 | Field | Value |

@@ -15,13 +15,15 @@ export function duration(seconds) {
   return count(seconds, "second");
 }
 
+export const tokens = (number) => `${number.toLocaleString("en")} tokens`;
+
 export const clock = (iso) => new Date(iso).toLocaleTimeString();
 
 // What a request for a name gets, in one line.
 export function served(one) {
   return [
     one.task,
-    one.context_length && `${one.context_length.toLocaleString("en")} tokens`,
+    one.context_length && tokens(one.context_length),
     `${count(one.parallel, "request")} at once`,
     one.drafting && `draft ${one.draft}`,
     sized(one),

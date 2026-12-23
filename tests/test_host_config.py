@@ -1,4 +1,5 @@
 import json
+import plistlib
 import re
 from pathlib import Path
 
@@ -7,8 +8,10 @@ from conftest import Files
 from fake_catalog import FakeCatalog
 
 from berth.host_config import read_host_config
+from berth.launcher import STOP_TIMEOUT_S
 from berth.problems import ConfigError
 from berth.resolve import check
+from berth.serve import CUT_OFF_S, FINISH_S
 from berth.workloads_file import WorkloadsFile
 
 REPOSITORY = Path(__file__).parent.parent
@@ -218,6 +221,13 @@ def test_the_example_config_is_valid(tmp_path: Path) -> None:
     config = read_host_config(path)
     assert list(config.engines) == ["omlx", "llama-server"]
     assert config.engines["llama-server"].command[0] == "/usr/local/bin/llama-server"
+
+
+def test_the_example_service_gives_berth_time_to_stop() -> None:
+    example = REPOSITORY / "config" / "berth.launchd.example.plist"
+    service = plistlib.loads(example.read_bytes())
+    assert service["ExitTimeOut"] > FINISH_S + 2 * CUT_OFF_S + STOP_TIMEOUT_S
+    assert service["ProgramArguments"][1:3] == ["serve", "--config"]
 
 
 def test_the_documented_workloads_file_is_valid(tmp_path: Path) -> None:

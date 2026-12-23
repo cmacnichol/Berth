@@ -2,7 +2,7 @@
 
 Checks by hand that Berth loads a real model, streams, reuses the load, unloads and stops cleanly. It takes about five minutes and needs a `llama-server` program and one GGUF chat model that are already on this machine. Nothing is downloaded, and Berth listens on `127.0.0.1` only.
 
-The commands are for PowerShell 7, run in the repository's folder. `local/` is ignored by Git.
+The commands are for PowerShell 7, run in the repository's folder; those for zsh are under "The same in zsh, on macOS". `local/` is ignored by Git.
 
 ## 1. Set up
 
@@ -106,6 +106,66 @@ Expected: the answer still ends in `data: [DONE]`, then Berth prints `stopped`. 
 
 ```powershell
 Get-CimInstance Win32_Process -Filter "Name = 'llama-server.exe'" | Where-Object CommandLine -Match "--alias smoke-model"
+```
+
+## The same in zsh, on macOS
+
+The steps and what to expect are as above. Run on 2026-12-22 on macOS 27.2 with Homebrew's `llama-server`; the UI steps were done through the management API, not in a browser.
+
+```zsh
+program=/opt/homebrew/bin/llama-server; model=/path/to/models/chat-model.gguf; folder=$(dirname "$model")
+```
+
+For a model in the Hugging Face cache, `folder` is the repository's folder, `models--<owner>--<name>` ([configuration.md](configuration.md)).
+
+```zsh
+smoke="$PWD/local/smoke"; mkdir -p "$smoke/data"; umask 077
+echo smoke-inference-key > "$smoke/inference.keys"; echo smoke-admin-key > "$smoke/admin.key"
+cat > "$smoke/berth.yml" <<YML
+listen: 127.0.0.1:18080
+keys: { inference_file: '$smoke/inference.keys', admin_file: '$smoke/admin.key' }
+memory: { budget_gb: 100 }
+data_dir: '$smoke/data'
+models: { folders: ['$folder'], default_engine: { gguf: llama-server } }
+engines:
+  llama-server:
+    type: llama-server
+    command: >-
+      $program --host 127.0.0.1 --port {port} --model {model} --alias {alias}
+      --fit off --ctx-size {total_context} --parallel {parallel}
+    ports: 19100-19109
+    formats: [gguf]
+    overhead_factor: 1.2
+    settings: [task, context_length, parallel, idle_unload_s, resident, memory_gb]
+    context_length: { default: 4096, max: 8192 }
+YML
+cat > "$smoke/data/workloads.json" <<JSON
+{ "version": 1,
+  "models": { "smoke-model": { "format": "gguf", "files": { "model": "$model" } } },
+  "workloads": { "smoke-chat": { "alias": "smoke-model" } } }
+JSON
+echo '{"model":"smoke-chat","stream":true,"max_tokens":300,"messages":[{"role":"user","content":"Count from one to fifty in words."}]}' > "$smoke/chat.json"
+uv run berth check --config local/smoke/berth.yml
+```
+
+`uv run berth serve --config local/smoke/berth.yml` in one terminal, then in another:
+
+```zsh
+U="Authorization: Bearer smoke-inference-key" A="Authorization: Bearer smoke-admin-key" B=http://127.0.0.1:18080
+curl -s $B/v1/models -H "$U"
+curl -N $B/v1/chat/completions -H "$U" -H 'Content-Type: application/json' -d @local/smoke/chat.json
+curl -s $B/api/v1/state -H "$A"
+curl -s $B/api/v1/state -H "$U"
+curl -s $B/v1/embeddings -H "$U" -H 'Content-Type: application/json' -d @local/smoke/chat.json
+curl -s -X POST $B/api/v1/loads/<id>/unload -H "$A"
+```
+
+After the stop, nothing is left: `pgrep -fl "llama-server.*--alias smoke-model"` prints nothing.
+
+The tests with a real `llama-server`:
+
+```zsh
+BERTH_TEST_LLAMA_SERVER=$program BERTH_TEST_CHAT_MODEL=$model BERTH_TEST_EMBEDDING_MODEL=/path/to/embedding-model.gguf uv run pytest tests/test_real_llama_server.py
 ```
 
 ## With pytest

@@ -334,6 +334,36 @@ async def test_giving_up_while_the_engine_is_started_again(
         await host.new(launcher).start()
 
 
+@pytest.mark.parametrize(
+    ("how", "asked", "cut_to"),
+    [("short", 8192, 2048), ("short", 2048, None), ("well", 8192, None), ("older", 8192, None)],
+)
+@run_async
+async def test_a_context_the_engine_cuts(
+    host: Host, caplog: pytest.LogCaptureFixture, how: str, asked: int, cut_to: int | None
+) -> None:
+    host.behaves(how)
+    host.engine["context_length"]["max"] = 8192
+    host.files.store["model_defaults"]["coder"] = {
+        "profile": {"context_length": asked, "parallel": 2}
+    }
+    checked = host.files.check()
+    async with (
+        new_engine_session() as session,
+        LlamaServerLauncher(checked.config, session) as launcher,
+        LoadRunner(checked.config, checked.names, checked.rejected, launcher) as runner,
+    ):
+        for _ in range(2):  # said once for a load, not for a request
+            async with runner.place("coder"):
+                pass
+        [load] = runner.state().loads
+        assert (load.context_length, load.context_cut_to) == (asked, cut_to)
+    said = [one.getMessage() for one in caplog.records if "context" in one.getMessage()]
+    assert len(said) == (cut_to is not None)
+    if cut_to:
+        assert "coder" in said[0] and "2048" in said[0] and "8192" in said[0]
+
+
 @run_async
 async def test_running_requests(host: Host) -> None:
     async with host.launcher() as launcher:

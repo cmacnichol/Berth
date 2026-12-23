@@ -88,6 +88,32 @@ async def test_only_the_model_changes_and_connection_details_are_dropped() -> No
     assert not {"authorization", "accept-encoding", "user-agent"} & received.headers.keys()
 
 
+@pytest.mark.parametrize(
+    "sent",
+    [
+        {},
+        {"Content-Type": "application/x-www-form-urlencoded"},
+        {"content-type": "text/plain; charset=latin-1"},
+        {"Content-Type": "application/json"},
+    ],
+    ids=["none", "form", "text", "json"],
+)
+@run_async
+async def test_the_engine_is_always_told_that_the_body_is_json(sent: dict[str, str]) -> None:
+    async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        await writer.drain()
+
+    async with (
+        FakeEngine(script).running() as engine,
+        serving(engine.url) as port,
+        post(port, CHAT, BODY, sent) as answer,
+    ):
+        await read_head(answer)
+    [received] = engine.received
+    assert received.headers["content-type"] == "application/json"
+
+
 @run_async
 async def test_a_large_or_compressed_request_reaches_the_engine() -> None:
     async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:

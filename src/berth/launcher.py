@@ -124,6 +124,7 @@ class LlamaServerInstance:
         self._watcher: asyncio.Task[None] | None = None
         self._reader: asyncio.Task[None] | None = None
         self._output: bytes | None = b""
+        self._context_cut_to: int | None = None
         self._changing_process = False
         """While the first process is stopped to start another, which `start` does itself."""
 
@@ -140,6 +141,10 @@ class LlamaServerInstance:
     def headers(self) -> Mapping[str, str]:
         return {}
 
+    @property
+    def context_cut_to(self) -> int | None:
+        return self._context_cut_to
+
     async def start(self) -> None:
         if self._start_called:
             raise RuntimeError("an engine instance is started once")
@@ -152,6 +157,7 @@ class LlamaServerInstance:
                 await self._start_once()
             else:
                 await self._start_with_draft(self._load.draft.path)
+            await self._look_at_context()
         except BaseException as error:
             failed = isinstance(error, EngineError | TimeoutError) and not self._stop_asked
             self._stop_asked = True
@@ -247,6 +253,27 @@ class LlamaServerInstance:
         if not slots or not all(isinstance(slot.get("speculative"), bool) for slot in slots):
             raise EngineError("the engine does not say whether it uses the draft")
         return all(slot["speculative"] for slot in slots)
+
+    async def _look_at_context(self) -> None:
+        """The engine cuts the context to the length the model was trained on, and says so only
+        here. Berth does not look into the file, so it cannot know before."""
+        slots = await self._slots() or []
+        if self._stop_asked or self._ended.done():
+            raise EngineError("the engine was stopped while it was starting")
+        given = [slot.get("n_ctx") for slot in slots]
+        asked = self._load.profile.context_length
+        if asked is None or not given or not all(isinstance(one, int) for one in given):
+            return
+        if (least := min(given)) < asked:
+            self._context_cut_to = least
+            log.warning(
+                "%s gets a context of %d tokens per request, not the %d of its profile: "
+                "engine %s gives no more",
+                self._load.alias,
+                least,
+                asked,
+                self._load.engine,
+            )
 
     async def _start_process(self, simple_draft: bool) -> None:
         self._port = self._launcher.take_port(self._engine)

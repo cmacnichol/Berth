@@ -229,6 +229,30 @@ async def test_a_dropped_answer_keeps_the_model_until_omlx_has_stopped(
 
 
 @run_async
+async def test_a_model_that_is_slow_to_leave_keeps_its_memory(
+    files: Files, omlx: FakeOmlx, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(omlx_module, "STOP_S", 0.05)
+    async with both(files, omlx) as berth:
+        await berth.chat("small")
+        omlx.slow_to_unload = True
+        waiting = asyncio.create_task(berth.chat("other"))
+        await berth.until_loads_are("unloading", "waiting")
+        await asyncio.sleep(0.6)  # several tries
+        assert omlx.in_memory() == ["small-mlx"]
+        assert [load["phase"] for load in (await berth.state())["loads"]] == [
+            "unloading",
+            "waiting",
+        ]
+        omlx.slow_to_unload = False
+        assert (await waiting).status == 200
+        assert omlx.in_memory() == ["other-mlx"]
+    [told] = [one for one in caplog.records if one.levelno >= logging.WARNING]
+    assert (told.levelno, told.exc_info) == (logging.WARNING, None)
+    assert "engine omlx has not unloaded a model yet" in told.getMessage()
+
+
+@run_async
 async def test_a_client_that_leaves_while_the_prompt_is_read(files: Files, omlx: FakeOmlx) -> None:
     omlx.hold, omlx.notices_s = True, 0.5
     async with both(files, omlx) as berth:
@@ -975,6 +999,8 @@ async def test_settings_of_omlx_that_act_beside_berth(
     omlx.known["other-mlx"].pinned = True
     async with omlx.running():
         await omlx.load_from_outside("other-mlx")
+        # Busy, so that Berth does not unload it before its problem has been seen.
+        omlx.known["other-mlx"].active = 1
         async with berth_with(files, omlx) as berth:
             seen: set[str] = set()
             async with asyncio.timeout(5):

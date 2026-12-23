@@ -43,7 +43,9 @@ class FakeEngine:
 
     @asynccontextmanager
     async def running(self) -> AsyncIterator["FakeEngine"]:
-        server = await asyncio.start_server(self._answer, "127.0.0.1", 0)
+        # asyncio listens with a backlog of 100. On macOS, more connections than that at once can
+        # wait so long that Berth gives up connecting, as after a test that filled the sockets.
+        server = await asyncio.start_server(self._answer, "127.0.0.1", 0, backlog=1024)
         self.port = server.sockets[0].getsockname()[1]
         try:
             yield self

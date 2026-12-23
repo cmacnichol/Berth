@@ -33,9 +33,12 @@ _HOP_BY_HOP = {
 }
 # aiohttp sets the first two for the engine, has already answered `Expect` and has already
 # decompressed the body. `Authorization` holds Berth's own inference key, and `llama-server` also
-# reads a key from `X-Api-Key`, where some clients send theirs a second time.
+# reads a key from `X-Api-Key`, where some clients send theirs a second time. `Content-Type` is
+# replaced: Berth has read the body as JSON whatever the client called it, and oMLX refuses one that
+# is not marked as JSON and writes it, prompt included, to its log.
 _NOT_TO_ENGINE = {
     "host",
+    "content-type",
     "content-length",
     "expect",
     "content-encoding",
@@ -130,6 +133,7 @@ async def forward(
     `engine_headers` are added to the client's: the engine's own key.
     """
     headers = _passed_on(request.headers, _NOT_TO_ENGINE)
+    headers["Content-Type"] = "application/json"
     headers.update(engine_headers)
     try:
         answer = await session.post(
