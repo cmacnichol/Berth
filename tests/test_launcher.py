@@ -87,6 +87,8 @@ class Host:
     def running(self) -> list[psutil.Process]:
         """This test's fakes and what they started: their command line names its folder."""
         found = []
+        # Else it gives a process it saw before for a new one that has got the same ID.
+        psutil.process_iter.cache_clear()
         for process in psutil.process_iter(["cmdline"]):
             line = " ".join(process.info["cmdline"] or [])
             berth = "crashing_berth" in line or "berth.cli" in line

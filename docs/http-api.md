@@ -1,6 +1,6 @@
 # HTTP API
 
-What Berth answers on the `listen` address of the host config. The reasons are in [design.md](design.md), "How Berth answers". The hooks between Berth and the catalog are separate ([hook-contract.md](hook-contract.md)).
+What Berth answers on the `listen` address of the host config. The reasons are in [design.md](design.md), "How Berth answers". The hooks the catalog calls are on an address of their own, `hooks_listen`, with their own token and none of the paths below ([hook-contract.md](hook-contract.md)).
 
 Every request needs `Authorization: Bearer <key>`, or for the management API a browser session (see "Browser sessions"). There are two kinds of key, and neither opens the other's part ([configuration.md](configuration.md), "Key files").
 

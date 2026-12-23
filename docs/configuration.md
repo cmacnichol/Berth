@@ -61,7 +61,7 @@ A changed file is read only when the service is removed and installed again. oML
 | `listen` | Required | IP address and port for clients, the management API and the UI. Quote IPv6: `"[::1]:8080"` |
 | `public_url` | None | Where browsers open the UI: `http` or `https`, a host and nothing after it. When given, signing in works only at this address ([http-api.md](http-api.md), "Browser sessions"). Set it when a reverse proxy provides HTTPS |
 | `trusted_proxies` | None | List of IP addresses or networks whose `X-Forwarded-Host` and `X-Forwarded-Proto` Berth believes. They count only without a `public_url` |
-| `hooks_listen` | None | Loopback address and port for the catalog's calls. Required with `source: catalog` |
+| `hooks_listen` | None | Loopback address and port for the catalog's calls, state and release. Required with `source: catalog`, and not used without it |
 | `keys.inference_file`, `keys.admin_file` | Required | Two different files, see "Key files". They must exist; `berth check` does not read them |
 | `hold_s` | `120` | How long a request waits before `503`. Above 0 |
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained. 0 or more; at `hold_s` or above, no model is ever drained for room |
@@ -91,7 +91,7 @@ UTF-8 text with one key per line. Empty lines and lines that start with `#` are 
 
 With `source: catalog` the models come from the catalog's agent on this host. Berth asks it for the inventory at the start, every `inventory_poll_s` and after a prepare, and has it make a model's files ready before each load ([hook-contract.md](hook-contract.md)).
 
-- **The token** is the one the catalog's agent has for its hooks, and none of Berth's own keys. Berth reads the file for each question, so a new token counts at once. It goes only to `catalog.url`; a redirect is not followed.
+- **The token** is the one the catalog's agent has for its hooks, and none of Berth's own keys. Berth reads the file for each question, in both directions, so a new token counts at once. Berth sends it only to `catalog.url`; a redirect is not followed. On `hooks_listen` it is the only thing that is accepted, and on `listen` it is not.
 - **The last usable inventory** is in `inventory_cache`, and Berth starts with it when the catalog is down. Delete it only to forget the catalog's models. Without it and without the catalog, no name can be served.
 - **`models.folders`** is not used, and neither are the models in `workloads.json`. Both may stay for a change back.
 - **Changing the source** keeps every workload and model default. They are matched by alias: one whose alias the other source does not have is unavailable, with the reason, until it does or is pointed elsewhere. An alias that both have can stand for different models, so look through the workloads after a change. It takes a restart.

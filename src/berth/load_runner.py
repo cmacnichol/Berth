@@ -7,8 +7,8 @@ A client that leaves cancels its handler, so loads and unloads run in tasks of t
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Coroutine, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Coroutine, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Self
@@ -30,6 +30,7 @@ from berth.loads import (
     Load,
     Loads,
     Look,
+    NotPossible,
     Phase,
     Preparation,
     Prepare,
@@ -55,6 +56,10 @@ _NOT_LISTED = "the catalog has made files ready that its list of models does not
 
 class ShuttingDown(RequestRefused):
     """Berth is stopping."""
+
+
+class NotKnownYet(Exception):
+    """The catalog may have just told Berth to use files that no load shows yet."""
 
 
 @dataclass
@@ -100,6 +105,8 @@ class LoadRunner:
         """By load: starts the instance, then watches it."""
         self._asking: dict[str, asyncio.Task[None]] = {}
         self._stopping: dict[str, asyncio.Task[None]] = {}
+        self._questions: set[asyncio.Event] = set()
+        """To prepare, that have no answer yet or whose load does not show it. Each is set then."""
         self._timer: asyncio.TimerHandle | None = None
         self._refusing = False
         self._closed = False
@@ -186,6 +193,36 @@ class LoadRunner:
 
     def state(self) -> State:
         return self._loads.state()
+
+    async def state_for_catalog(self, limit_s: float) -> State:
+        """The state, with a load for every "ready" the catalog said before this was called.
+
+        One may still be on its way. Without this the catalog could be told that nothing uses the
+        files, remove them, and Berth would then load them. Raises NotKnownYet after `limit_s`.
+        """
+        try:
+            async with asyncio.timeout(limit_s):
+                for shown in list(self._questions):
+                    await shown.wait()
+        except TimeoutError:
+            raise NotKnownYet from None
+        return self._loads.state()
+
+    async def release(self, alias: str, limit_s: float) -> None:
+        """Unload everything that uses this alias's files, and return when it is out of memory.
+        Raises NotPossible, also when that takes longer than `limit_s`; the unloading goes on.
+
+        A request that comes meanwhile has the catalog make the files ready again. Until it says
+        they are, their paths in the inventory are not used.
+        """
+        released = self._loads.release(alias, self._now())
+        self._step()
+        stopping = [task for load in released if (task := self._stopping.get(load.id)) is not None]
+        if stopping:
+            await asyncio.wait(stopping, timeout=limit_s)
+        if left := [load for load in released if self._loads.find(load.id) is not None]:
+            raise NotPossible(f"{left[0].given.alias} is still being unloaded")
+        self._doubts.expect_change(alias, self._loads.served_with(alias))
 
     def names_with_a_load(self) -> set[str]:
         return {name for load in self._loads.state().loads for name in load.names}
@@ -284,37 +321,51 @@ class LoadRunner:
         assert self._catalog is not None
         copying = False
         while True:
-            retry_s = RETRY_S
-            given = None
-            try:
-                in_doubt = self._doubts.about(load.given)
-                asked = without_files(load.given) if in_doubt else load.given
-                answer = await self._catalog.prepare(asked, load.id)
-                self._doubts.learn(load.given, answer)
-                if isinstance(answer, Copying):
-                    copying = True
-                    retry_s = min(max(answer.retry_after_s, 1), LONGEST_RETRY_S)
-                    now = Preparation(answer.done_bytes, answer.total_bytes, retry_after_s=retry_s)
-                else:
-                    given = await self._with_files(load, answer)
-                    now = Preparation(problem=_NOT_LISTED)
-            except Refused as refusal:
-                self._loads.refused(load, str(refusal))
-                return self._step()
-            except NoAnswer as problem:
-                # The inventory says where the files are, unless prepare has said something else
-                # since: for this load, an earlier one, or before a restart.
-                if load.given.has_files and not self._doubts.about(load.given):
-                    given = load.given
-                now = Preparation(problem=str(problem))
-            except Exception as error:
-                log.error("asking the catalog for files failed: %s", type(error).__name__)
-                now = Preparation(problem="Berth failed to ask the catalog")
-            if given is not None:
-                self._loads.prepared(load, given, new_files=copying)
-                return self._step()
-            self._loads.preparing(load, now)
+            with self._question():
+                retry_s = RETRY_S
+                given = None
+                try:
+                    in_doubt = self._doubts.about(load.given)
+                    asked = without_files(load.given) if in_doubt else load.given
+                    answer = await self._catalog.prepare(asked, load.id)
+                    self._doubts.learn(load.given, answer)
+                    if isinstance(answer, Copying):
+                        copying = True
+                        retry_s = min(max(answer.retry_after_s, 1), LONGEST_RETRY_S)
+                        now = Preparation(
+                            answer.done_bytes, answer.total_bytes, retry_after_s=retry_s
+                        )
+                    else:
+                        given = await self._with_files(load, answer)
+                        now = Preparation(problem=_NOT_LISTED)
+                except Refused as refusal:
+                    self._loads.refused(load, str(refusal))
+                    return self._step()
+                except NoAnswer as problem:
+                    # The inventory says where the files are, unless prepare has said something else
+                    # since: for this load, an earlier one, or before a restart.
+                    if load.given.has_files and not self._doubts.about(load.given):
+                        given = load.given
+                    now = Preparation(problem=str(problem))
+                except Exception as error:
+                    log.error("asking the catalog for files failed: %s", type(error).__name__)
+                    now = Preparation(problem="Berth failed to ask the catalog")
+                if given is not None:
+                    self._loads.prepared(load, given, new_files=copying)
+                    return self._step()
+                self._loads.preparing(load, now)
             await asyncio.sleep(retry_s)
+
+    @contextmanager
+    def _question(self) -> Iterator[None]:
+        """Around one question to prepare, until its answer shows in the loads."""
+        shown = asyncio.Event()
+        self._questions.add(shown)
+        try:
+            yield
+        finally:
+            self._questions.discard(shown)
+            shown.set()
 
     async def _with_files(self, load: Load, ready: Ready) -> Resolved | None:
         """The load with these files, or None when the inventory does not have their revisions.

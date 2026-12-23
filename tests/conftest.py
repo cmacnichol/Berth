@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 from collections.abc import Iterator
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
@@ -164,6 +165,12 @@ def catalog(files: Files) -> FakeCatalog:
     fake.put("small", "small-mlx", format="mlx", bytes=500_000, engines=["omlx"])
     files.use_catalog(fake)
     return fake
+
+
+@pytest.fixture
+def stack() -> AsyncExitStack:
+    """What a test has opened. It closes that with `async with`."""
+    return AsyncExitStack()
 
 
 @pytest.fixture

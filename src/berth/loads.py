@@ -52,7 +52,8 @@ class LoadFailed(RequestRefused):
 
 
 class NotPossible(Exception):
-    """An unload, reload or cancel by hand that cannot be done now. The message is the reason."""
+    """An unload, reload or cancel by hand, or a release, that cannot be done now. The message is
+    the reason."""
 
 
 # --- Loads and requests ---
@@ -249,6 +250,8 @@ class LoadState:
     draft: str | None
     dependencies: Mapping[str, str]
     """By role, the alias of each file the model always needs."""
+    files: Mapping[str, str]
+    """By role, the alias of every file it uses: the model, its dependencies and the draft."""
     revisions: Mapping[str, str]
     """By role, of the files the engine was given. They stay when the alias moves."""
     phase: Phase
@@ -559,6 +562,48 @@ class Loads:
         if load.phase is not Phase.LOADED:
             raise NotPossible("this load is not ready yet")
         load.by_hand = action
+
+    # What the catalog asks for.
+
+    def release(self, alias: str, now: float) -> list[Load]:
+        """Unload every load that uses this alias's files, as its model or as a dependency. Gives
+        them, with those that were being unloaded already; each is gone once `stopped`.
+
+        All or none: the catalog can do nothing while one is left, so the others go on answering.
+        A load that still waits for the catalog has no files and is not one of them. Raises
+        NotPossible, and never drains a load.
+        """
+        using = [
+            load
+            for load in self._loads.values()
+            if load.phase is not Phase.PREPARING and alias in load.given.aliases.values()
+        ]
+        kept = [f"{one.given.alias} {why}" for one in using if (why := self._why_kept(one))]
+        if kept:
+            raise NotPossible("; ".join(dict.fromkeys(kept)))
+        for load in using:
+            if load.phase is Phase.LOADED:
+                self._unload(load, now)
+        return using
+
+    def _why_kept(self, load: Load) -> str | None:
+        """Why the catalog cannot have this load unloaded now."""
+        if load.phase is Phase.UNLOADING:
+            return None
+        if load.resident:
+            return "is resident"
+        if load.phase is not Phase.LOADED:
+            return "is loading"
+        if load.in_flight:
+            return "has a request in flight"
+        if self._away(load):
+            return f"cannot be unloaded: {self._status_of(load).away}"
+        return None
+
+    def served_with(self, alias: str) -> list[Resolved]:
+        """What each load that would use this alias's files is given next, loaded or not."""
+        specs = [group.spec for group in self._groups.values()]
+        return [spec for spec in specs if alias in spec.aliases.values()]
 
     # What to do.
 
@@ -938,6 +983,7 @@ def _load_state(load: Load, waits_for: str | None) -> LoadState:
         engine=load.given.engine,
         draft=load.given.draft.alias if load.given.draft is not None else None,
         dependencies=dict(load.given.dependencies),
+        files=load.given.aliases,
         revisions=dict(load.given.revisions),
         phase=load.phase,
         preparation=load.preparation if load.phase is Phase.PREPARING else None,

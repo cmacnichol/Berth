@@ -120,10 +120,7 @@ def listed(name: str, gb: float = 6, *, cached: bool = False, **more: Any) -> Re
 
 def at_paths(load: Resolved) -> Resolved:
     """`load` once its files are ready."""
-    files = {"model": MODELS / f"{load.alias}.gguf"}
-    if load.draft is not None:
-        files["draft"] = MODELS / f"{load.draft.alias}.gguf"
-    return with_files(load, files)
+    return with_files(load, {role: MODELS / f"{one}.gguf" for role, one in load.aliases.items()})
 
 
 def named(*models: Resolved) -> dict[str, Resolved]:

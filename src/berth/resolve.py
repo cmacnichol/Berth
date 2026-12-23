@@ -89,6 +89,12 @@ class Resolved:
     format: ModelFormat | None = None
 
     @property
+    def aliases(self) -> dict[str, str]:
+        """The alias of each file the load uses, by role."""
+        draft = {DRAFT: self.draft.alias} if self.draft is not None else {}
+        return {MODEL: self.alias, **self.dependencies, **draft}
+
+    @property
     def has_files(self) -> bool:
         return (
             self.model is not None
@@ -592,6 +598,17 @@ def _choose(profile: EffectiveProfile, drafts: list[str], usable: list[str]) -> 
             else "drafting is on and the model has no draft"
         )
     return usable[0]
+
+
+def named_draft(file: WorkloadsFile, workload: Workload) -> str | None:
+    """The draft a workload names, itself or by its model's default, whether or not it can be served
+    now. None with drafting off, or when no draft is named."""
+    default = file.model_defaults.get(workload.alias, ModelDefault())
+    profiles = workload.profile, default.profile
+    drafting = next((one.drafting for one in profiles if one.drafting is not None), False)
+    return (
+        next((one.draft for one in profiles if one.draft is not None), None) if drafting else None
+    )
 
 
 def with_recorded_draft[E: (ModelDefault, Workload)](checked: Checked, alias: str, entry: E) -> E:

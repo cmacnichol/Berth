@@ -1,8 +1,9 @@
-"""`berth serve`: listen, answer until asked to stop, then stop in order.
+"""`berth serve`: listen, answer until asked to stop, then stop in order. With the catalog source
+Berth also listens where the catalog calls it.
 
-Stopping: no new connections, requests that wait are refused, running answers get `FINISH_S` to end,
-then the engine instances Berth started are stopped and its models in other engines unloaded. Being
-asked a second time skips the wait for answers.
+Stopping: no new connections, and the catalog gets no answer any more. Requests that wait are
+refused, running answers get `FINISH_S` to end, then the engine instances Berth started are stopped
+and its models in other engines unloaded. Being asked a second time skips the wait for answers.
 """
 
 import asyncio
@@ -24,6 +25,7 @@ from berth.engines import Engines
 from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
 from berth.front_door import FrontDoor
+from berth.hooks import Hooks
 from berth.host_config import Address, HostConfig
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
@@ -68,17 +70,22 @@ async def run(
     config = checked.config
     keys = KeyRing(config.keys, file)
     doubts = Doubts.read(config.data_dir / DOUBTS) if checked.from_catalog else None
-    # The address is taken first: when it is in use, no resident model is loaded in vain.
-    with _take(config.listen, file) as address:
+    # The addresses are taken first: when one is in use, no resident model is loaded in vain.
+    with _take(config.listen, file, "listen") as address, _taken_for_hooks(config, file) as hooks:
         async with (
             new_engine_session() as session,
             Engines(config, session, file) as engines,
             catalog_of(config, session, keys, file) as catalog,
             LoadRunner(config, checked.names, checked.rejected, engines, catalog, doubts) as loads,
+            contextlib.AsyncExitStack() as hooks_open,
         ):
             entries = Entries(checked, loads.set_names, loads.names_with_a_load)
             if catalog is not None:
                 catalog.watch(entries.use_inventory)
+                if hooks is not None:
+                    await hooks_open.enter_async_context(
+                        Hooks(entries, loads, catalog).listening(hooks)
+                    )
             door = FrontDoor(entries, loads, keys, session, catalog)
             runner = new_runner(door.app(), shutdown_timeout=CUT_OFF_S)
             await runner.setup()
@@ -90,6 +97,7 @@ async def run(
                 await stop.asked.wait()
 
                 log.info("stopping")
+                await hooks_open.aclose()
                 await site.stop()
                 loads.refuse_waiting()
                 await door.finish(FINISH_S, stop.hurry)
@@ -107,7 +115,16 @@ def catalog_of(
     return Catalog(config.catalog, session, keys, file)
 
 
-def _take(listen: Address, file: str) -> socket.socket:
+def _taken_for_hooks(
+    config: HostConfig, file: str
+) -> contextlib.AbstractContextManager[socket.socket | None]:
+    """The address for the catalog's calls. With the local source nothing listens there."""
+    if config.models.source != "catalog" or config.hooks_listen is None:
+        return contextlib.nullcontext()
+    return _take(config.hooks_listen, file, "hooks_listen")
+
+
+def _take(listen: Address, file: str, setting: str) -> socket.socket:
     family = socket.AF_INET6 if ":" in listen.host else socket.AF_INET
     taken = socket.socket(family, socket.SOCK_STREAM)
     try:
@@ -121,7 +138,7 @@ def _take(listen: Address, file: str) -> socket.socket:
     except OSError as error:
         taken.close()
         reason = f"Berth cannot listen there: {error.strerror}"
-        raise ConfigError([Problem(place(file, "listen"), reason)]) from None
+        raise ConfigError([Problem(place(file, setting), reason)]) from None
     return taken
 
 

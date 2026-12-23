@@ -95,7 +95,7 @@ To unload an idle model so another fits. Least recently used first; never a resi
 To stop giving a busy model new requests so that it becomes idle and can be evicted, unloaded or reloaded. Running requests finish; new ones queue. Never done to a resident model to make room.
 
 **Release**:
-The catalog asking Berth to unload a model so its files can be replaced or removed. Berth refuses while the model is loading, while a request is in flight and for a resident model.
+The catalog asking Berth to unload a model so its files can be replaced or removed. Berth refuses while the model is loading, while a request is in flight, for a resident model and while its engine does not answer.
 
 **State**:
 What Berth reports about itself: its workloads, models loaded and loading, engine instances, requests in flight and each model's last request time.
