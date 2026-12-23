@@ -139,7 +139,8 @@ async def test_a_cold_load_then_warm_reuse(files: Files, omlx: FakeOmlx) -> None
         answer = await berth.call(
             "POST", CHAT, b'{"model":"chat","n":1.50}', USER | {"X-Api-Key": "inference-key"}
         )
-        assert (answer.status, answer.data["model"]) == (200, "small-mlx")
+        assert (answer.status, answer.data["model"]) == (200, "chat")
+        assert answer.headers["Berth-Alias"] == "small"
         assert (await berth.chat("small")).status == 200
         assert omlx.log == ["load small-mlx"]  # once, by Berth, for both names
 
@@ -263,7 +264,7 @@ async def test_a_client_that_leaves_while_the_prompt_is_read(files: Files, omlx:
             data=b'{"model":"small","stream":true}',
             headers=USER,
         )
-        await answer.content.readuntil(ROLE)
+        await answer.content.readuntil(ROLE.replace(b'"model":"m"', b'"model":"small"'))
         answer.close()
         omlx.hold = False
         waiting = asyncio.create_task(berth.chat("other"))
@@ -409,7 +410,7 @@ async def test_drafting_and_plain_take_turns(files: Files, drafts: FakeOmlx, kin
         for _ in range(2):
             for name, draft in (("chat", None), ("fast", "small-draft")):
                 answer = await berth.chat(name)
-                assert (answer.status, answer.data["model"]) == (200, "small-mlx")
+                assert (answer.status, answer.data["model"]) == (200, name)
                 assert drafts.known["small-mlx"].drafts_with == draft
                 [load] = (await berth.state())["loads"]
                 assert load["draft"] == draft

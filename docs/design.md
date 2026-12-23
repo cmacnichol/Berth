@@ -80,7 +80,7 @@ flowchart TD
 | Task | An engine profile setting: `chat` (the default), `embeddings` or `rerank`, set in Berth. A request to an endpoint of another task gets `400` with the reason | `llama-server` needs a different start option for each (see "What `llama-server` does"), and the catalog's inventory does not say what a model is for |
 | Context length | What one request gets. Berth works out the total the engine needs from it and the parallel requests. Each engine that has the setting gives a default and a maximum in the host config, and a profile above the maximum is refused | Raising the parallel requests must not shrink anyone's context, and an engine left to choose may take the model's full length and far more memory than estimated |
 | Endpoints | Chat, completions and responses pass through; embeddings and rerank too. Anthropic's `/v1/messages` is not in the first release: the LLM gateway converts it. Chat normally comes through the LLM gateway; embeddings and rerank may come straight to Berth | Some gateways have no embeddings or rerank route |
-| The `model` field | Replaced in the request with the name the engine knows; the rest of the body and the whole response are forwarded as they are. The request's `Content-Type` is always `application/json`. `llama-server` is started with `--alias`, so that it does not report its file path as the model's name | An engine such as oMLX answers only to its own names for a model |
+| The `model` field | Replaced in the request with the name the engine knows, and in the answer with the name the client asked for ("The model's name in an answer"); every other byte of both is forwarded as it is. The request's `Content-Type` is always `application/json`. `llama-server` is started with `--alias`, so that it does not report its file path as the model's name | An engine such as oMLX answers only to its own names for a model, and some clients treat another name in the answer than the one they sent as an error |
 | Keys | Inference keys and a separate admin key, read from files and checked from step 1. The admin key guards the management API and UI on the client address. The catalog uses neither: it has its own token on the hook listener | Direct clients exist from the first release |
 | Hooks | A generic HTTP contract ([hook-contract.md](hook-contract.md)), used only with the catalog model source. ModelHarbor's host agent is the only implementation built | Berth is usable alone and testable without a catalog |
 | Who answers the hooks | The catalog's agent on the same host, over loopback | No network dependency for a local decision; nothing new connects in to the catalog service |
@@ -252,7 +252,7 @@ All of this is in [plan.md](plan.md) as unverified.
 
 ## Transport
 
-Chosen on 2026-12-22 (issue 3): **`aiohttp` for both the server and the calls to engines**. The code is `src/berth/forward.py` and `src/berth/model_field.py`.
+Chosen on 2026-12-22 (issue 3): **`aiohttp` for both the server and the calls to engines**. The code is `src/berth/forward.py`, `src/berth/model_field.py` for the request and `src/berth/answer_model.py` for the answer.
 
 Three pairs ran the same checks against a fake engine on plain sockets, on Windows 11 with Python 3.12.13, all in one process. Versions: aiohttp 3.14.5, httpx 0.29.0, Starlette 1.11.2, uvicorn 0.58.0 with httptools. Other servers and clients were not tried. The times are from one run and only show the order of size.
 
@@ -278,11 +278,24 @@ What the code relies on, because aiohttp's defaults differ:
 - **No total timeout** (the default is 5 minutes); only connecting is limited. An engine that hangs holds the request until the client leaves.
 - **No connection limit** (the default is 100) and **no reuse of engine connections**: `llama-server` closes an idle one after 5 s, and a request sent on a closing connection cannot safely be sent again.
 - **Requests up to 128 MB** (the default is 1 MB, too small for images).
-- **Answers are not decompressed**, and redirects are not followed.
+- **Answers are not decompressed**, and redirects are not followed. The engine is asked for `Accept-Encoding: identity`, whatever the client sent, because Berth has to read the answer.
 - **The `model` value is replaced in place**, and every other byte of the body stays. A body with two top-level `model` fields gets `400`: Berth and the engine might read different ones. A compressed request is forwarded decompressed.
+- **An answer that is cut off** closes the client's connection after what has come was sent, and without the end a whole answer has.
 - **`Authorization` and `X-Api-Key` are not forwarded**: they can hold Berth's inference key, and `llama-server` reads both.
 
 `uv run pytest` checks this against the fake engine, except the total timeout, redirects and connection reuse. `tests/test_real_llama_server.py` repeats the main ones with a real engine when `BERTH_TEST_LLAMA_SERVER` and `BERTH_TEST_CHAT_MODEL` are set to the program and a GGUF chat model.
+
+### The model's name in an answer
+
+Decided by the owner and built on 2026-12-23 (issue 47). What a client gets is in [http-api.md](http-api.md); this is how and why.
+
+- **Seen with a real `llama-server`** on 2026-12-23, on Windows, CPU only, with LM Studio's llama.cpp 2.27.1 runtime: chat, completions and responses, streamed and not, all had the client's name, where the engine gave its own.
+- **Always, without a setting.** A client has no use for the engine's name, so a setting to turn this off, the option not chosen, would only be one more thing to get wrong. Which model answered is in the header `Berth-Alias` instead.
+- **Found by a JSON scan and replaced in place**, as in the request. Text the model wrote can look like the field, so searching for the characters would change answers. All values of the field are replaced, whatever they are, also `null`. An answer or event that is not one JSON object is passed on as it came. Text in it that is not valid UTF-8 is no reason to leave the name.
+- **A streamed answer** is held for one event at most: from its first `data` line to the empty line that completes it. Comments and other lines go out at once, unless they come inside a held event, because the order must stay. What is left when the stream ends without an empty line is treated as an event and passed on; when the engine cuts the stream off, it is passed on as it came.
+- **An answer that is not streamed** is held until it is complete, except the spaces that oMLX sends early. Only then is it known to be JSON, and its length. Passing it on in pieces would need no memory, but could have changed the name in something that then turns out not to be JSON. Berth keeps the bytes once, and builds no objects from them. Scanning 44 MB of embeddings took 0.2 s on Windows, during which Berth does nothing else. Its status goes out with the first byte that does, so without early spaces it waits for the whole answer too.
+- **The first output of a stream** is still found in what the engine sent, not in what Berth passes on, so the place of a dropped request is freed as before.
+- **`Berth-Alias` is the alias the load was given**, because a workload can point to another one by the time the answer comes. Aliases have only letters, digits and `._:/@-` today. Should that change, everything but visible ASCII, and `%`, is percent-encoded as UTF-8, so that an alias can neither break an answer nor add a header.
 
 ## How Berth answers
 

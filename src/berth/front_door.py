@@ -186,6 +186,8 @@ class FrontDoor:
                     model.replace(body, place.model),
                     place.url,
                     self._session,
+                    model.name,
+                    place.alias,
                     streaming,
                     place.headers,
                 )

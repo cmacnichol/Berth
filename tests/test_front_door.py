@@ -188,6 +188,129 @@ async def test_each_endpoint_reaches_the_load_with_only_the_model_changed(
         assert received.headers["x-client"] == "yes"
 
 
+# With NAME where the engine puts its name for the model. The other ones are not Berth's to change.
+ANSWERS = {
+    CHAT: b'{"choices":[{"message":{"content":"\\"model\\":\\"coder\\""}}],"model":"NAME"}',
+    "/v1/completions": b'{"model": "NAME","choices":[{"text":"hi","model":"coder"}]}',
+    "/v1/responses": b'{"id":"r","model":"NAME","output":[{"model":"coder"}],"tools":[]}',
+    "/v1/embeddings": b'{"data":[{"embedding":[0.10,-2e-3]}],"model":"NAME","object":"list"}',
+    "/v1/rerank": b'{"model":"NAME","results":[{"index":0,"relevance_score":1.0}]}',
+}
+EVENTS = {
+    CHAT: b'data: {"model":"NAME","choices":[{"delta":{"text":"\\"model\\":\\"coder\\""}}]}\n\n'
+    b"data: [DONE]\n\n",
+    "/v1/completions": b'data: {"choices":[{"text":"hi"}],"model":"NAME"}\n\n',
+    "/v1/responses": b"event: response.created\n"
+    b'data: {"type":"response.created","response":{"id":"r","model":"NAME"}}\n\n'
+    b"event: response.output_text.delta\n"
+    b'data: {"type":"response.output_text.delta","delta":"{\\"model\\":\\"coder\\"}"}\n\n',
+}
+
+
+@pytest.mark.parametrize("name", ["coding", "coder"], ids=["workload", "alias"])
+@pytest.mark.parametrize("path", INFERENCE_PATHS)
+@run_async
+async def test_the_answer_has_the_name_the_client_asked_for(
+    files: Files, path: str, name: str
+) -> None:
+    task = {"profile": {"task": INFERENCE_PATHS[path]}}
+    files.store["workloads"]["coding"] |= task
+    files.store["model_defaults"]["coder"] = task
+
+    async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+        if b"stream" in engine.received[-1].body:
+            events = EVENTS[path].replace(b"NAME", b"coder")
+            writer.write(STREAM_HEAD + chunk(events) + LAST_CHUNK)
+        else:
+            body = ANSWERS[path].replace(b"NAME", b"coder")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+        await writer.drain()
+
+    async with door(files, FakeEngine(script)) as berth:
+        for stream, sent in ((b"", ANSWERS), (b',"stream":true', EVENTS)):
+            if path in sent:
+                url = f"http://127.0.0.1:{berth.port}{path}"
+                asked = b'{"model":"%s"%s}' % (name.encode(), stream)
+                async with berth.session.post(url, data=asked, headers=USER) as answer:
+                    assert answer.headers["Berth-Alias"] == "coder"
+                    assert await answer.read() == sent[path].replace(b"NAME", name.encode())
+
+
+@run_async
+async def test_names_that_share_a_load_each_get_their_own_at_the_same_time(files: Files) -> None:
+    names = ["coding", "other", "coder"]
+    files.store["workloads"]["other"] = {"alias": "coder"}
+    files.store["model_defaults"]["coder"] = {"profile": {"parallel": 3}}
+    event = b'data: {"model":"coder"}\n\n'
+
+    async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+        writer.write(STREAM_HEAD + chunk(event))
+        await writer.drain()
+        await engine.go_on.wait()
+        writer.write(chunk(event) + LAST_CHUNK)
+        await writer.drain()
+
+    engine = FakeEngine(script)
+    async with door(files, engine) as berth:
+
+        async def ask(name: str) -> bytes:
+            url = f"http://127.0.0.1:{berth.port}{CHAT}"
+            data = json.dumps({"model": name})
+            async with berth.session.post(url, data=data, headers=USER) as answer:
+                assert answer.headers["Berth-Alias"] == "coder"
+                return await answer.read()
+
+        asking = [asyncio.create_task(ask(name)) for name in names]
+        async with asyncio.timeout(5):
+            while len(engine.received) < 3:
+                await asyncio.sleep(0.01)
+        [load] = (await berth.state())["loads"]
+        assert load["in_flight"] == 3
+        engine.go_on.set()
+        assert await asyncio.gather(*asking) == [
+            event.replace(b"coder", name.encode()) * 2 for name in names
+        ]
+
+
+@run_async
+async def test_the_alias_is_the_one_that_answered_and_not_the_workloads_new_one(
+    files: Files,
+) -> None:
+    files.add_file("second.gguf", 1_000_000)
+    files.store["models"]["second"] = {
+        "format": "gguf",
+        "files": {"model": files.path("second.gguf")},
+    }
+
+    async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+        if len(engine.received) == 1:
+            await engine.go_on.wait()
+        body = b'{"error":{"message":"no"},"model":"x"}'
+        writer.write(b"HTTP/1.1 500 Oops\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+        await writer.drain()
+
+    engine = FakeEngine(script)
+    async with door(files, engine) as berth:
+        first = asyncio.create_task(ask_coding(berth))
+        await asyncio.wait_for(engine.got_request.wait(), 5)
+        version = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data["version"]
+        url = f"/api/v1/workloads/coding?version={version}&confirm=true"
+        assert (await berth.call("PUT", url, b'{"alias":"second"}', OPERATOR)).status == 200
+        assert await ask_coding(berth) == (500, "second", "coding")
+        engine.go_on.set()
+        assert await first == (500, "coder", "coding")
+        # Berth's own errors name none.
+        for name, path in (("nobody", CHAT), ("coding", "/v1/rerank")):
+            assert "Berth-Alias" not in (await berth.chat(name, path)).headers
+
+
+async def ask_coding(berth: Door) -> tuple[int, str, str]:
+    url = f"http://127.0.0.1:{berth.port}{CHAT}"
+    async with berth.session.post(url, data=b'{"model":"coding"}', headers=USER) as answer:
+        model = json.loads(await answer.read())["model"]
+        return answer.status, answer.headers["Berth-Alias"], model
+
+
 @run_async
 async def test_the_first_byte_arrives_while_the_engine_is_answering(files: Files) -> None:
     engine = FakeEngine(stream)
