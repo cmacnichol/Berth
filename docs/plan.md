@@ -44,7 +44,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 ## Open questions
 
 - Where step 5 keeps the LLM gateway's admin key, and whether the sync belongs in Berth once several hosts offer the same workload name.
-- How ModelHarbor describes more than one serving tier, one per inference host (its issue 134). Needed before a second host uses it.
+- How ModelHarbor describes more than one serving tier, one per inference host (its issue 134). Needed before a second host uses it. ModelHarbor closed that issue as not planned on 2026-12-23, because no second inference host is planned.
 - Measured memory in place of the declared estimate.
 - Whether a workload may name a second artifact to fall back to while the first is made ready.
 - LM Studio and other engines.
@@ -54,6 +54,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 | Date | Change |
 |---|---|
 | 2026-12-23 | Every answer from an engine names the model the client asked for, and the header `Berth-Alias` the alias of the load that answered (issue 47). The owner decided both, without a setting: [design.md](design.md), "The model's name in an answer". Engines are asked not to compress. |
+| 2026-12-23 | The [hook contract](hook-contract.md), "Protecting files in use", gives the whole order for removing or replacing a file, with the release and the second reading of state, and says what is accepted (issue 48). Berth's code is unchanged. A test shows that a release with nothing loaded holds while the catalog is away, also after a restart of Berth. |
 | 2026-12-23 | ModelHarbor protects files that are about to change (its issue 276): it withholds `ready` while a removal or replacement runs, and sends a release before the first file changes. The owner allowed that release for automatic changes too: [design.md](design.md), the row "Release". Berth's code and the hook contract are unchanged. Run with `berth serve` on Windows: [design.md](design.md), "The catalog source". |
 | 2026-12-23 | Three changes for Berth are on ModelHarbor's main branch: its reader tells loads apart by `id` (its issue 273), its agent leaves the rescan of an oMLX behind Berth to Berth (part of its issue 242), and it no longer offers MLX builds that oMLX cannot find (first step of its issue 268). The first was checked with `berth serve` on Windows: [design.md](design.md), "The catalog source". None has run on the inference host yet. |
 | 2026-12-22 | State and release built (issue 8), on `hooks_listen`. Settled in the [hook contract](hook-contract.md): a load is shown until its files are closed, a release unloads all loads or none, state waits for an open question to prepare, a workload that cannot be served is listed with the draft it names, and the order in which the catalog has to remove or replace a file. The reasons are in [design.md](design.md), "The catalog source". After a release, the inventory's paths are in doubt. A hook token that is also one of Berth's own keys is not taken into use while Berth runs either. |
