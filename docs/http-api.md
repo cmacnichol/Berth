@@ -36,7 +36,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 
 | Endpoint | What it does |
 |---|---|
-| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
+| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
 | `GET state` | Memory used in each part of the budget, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |

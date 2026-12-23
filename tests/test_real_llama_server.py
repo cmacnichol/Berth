@@ -28,10 +28,11 @@ from fake_engine import LAST_CHUNK, post, read_head
 from serving import run_async, serving
 from test_serve import USER, Berth
 
+from berth.command_template import split_command
 from berth.forward import is_ready, new_engine_session
 from berth.instance import EngineError
 from berth.launcher import OneModelLauncher
-from berth.llama_server import build_command, check_command, split_command
+from berth.llama_server import build_command, check_command
 from berth.load_runner import LoadRunner
 from berth.processes import FILE_NAME, Started
 from berth.profile import ALL_SETTINGS, EngineProfile, Layer, resolve_profile

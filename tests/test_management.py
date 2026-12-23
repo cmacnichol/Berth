@@ -180,7 +180,8 @@ async def test_host_name_and_api_version(files: Files) -> None:
         assert host["default_engine"] == {"gguf": "llama", "mlx": "omlx"}
         [llama, omlx] = host["engines"]
         assert llama["context_length"] == {"default": 4096, "max": 32768}
-        assert set(llama) == {"name", "formats", "settings", "context_length"}
+        assert set(llama) == {"name", "formats", "settings", "tasks", "context_length"}
+        assert llama["tasks"] == ["chat", "embeddings", "rerank"]
         assert (omlx["formats"], omlx["context_length"]) == (["mlx"], None)
         assert host["max_parallel"] == 256
         # They are what a name gets that states nothing.

@@ -431,7 +431,11 @@ class _Resolver:
         if profile is not None:
             layers.insert(0, Layer(f"workload {name}", profile))
         effective, reasons = resolve_profile(
-            layers, engine=engine_name, allowed=engine.settings, context=engine.context
+            layers,
+            engine=engine_name,
+            allowed=engine.settings,
+            context=engine.context,
+            tasks=engine.tasks,
         )
         if effective is None:
             raise _CannotServe(*reasons)

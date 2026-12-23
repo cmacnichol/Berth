@@ -108,6 +108,7 @@ class Management:
                 "name": name,
                 "formats": engine.formats,
                 "settings": engine.settings,
+                "tasks": engine.tasks,
                 "context_length": {"default": engine.context.default, "max": engine.context.max}
                 if engine.context is not None
                 else None,
