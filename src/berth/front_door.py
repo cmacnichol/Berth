@@ -7,6 +7,7 @@ only its `model` field is read.
 
 import asyncio
 import logging
+import math
 import traceback
 from collections.abc import Awaitable, Callable
 
@@ -14,6 +15,7 @@ import aiohttp
 from aiohttp import web
 
 from berth.answers import ENGINE, INVALID, SERVER, UNAVAILABLE, error, sentence
+from berth.catalog import Catalog
 from berth.entries import Entries
 from berth.forward import MAX_REQUEST_BYTES, forward, new_app
 from berth.keys import Access, KeyRing
@@ -46,14 +48,19 @@ INFERENCE_PATHS: dict[str, Task] = {
 MODELS_PATH = "/v1/models"
 
 RETRY_AFTER_S = 10
-"""How long to wait before asking again. The catalog will give a better number for a copy."""
+"""How long to wait before asking again, unless the catalog has said how long for a copy."""
 
 _READING = ("GET", "HEAD")
 
 
 class FrontDoor:
     def __init__(
-        self, entries: Entries, loads: LoadRunner, keys: KeyRing, session: aiohttp.ClientSession
+        self,
+        entries: Entries,
+        loads: LoadRunner,
+        keys: KeyRing,
+        session: aiohttp.ClientSession,
+        catalog: Catalog | None = None,
     ) -> None:
         self._entries = entries
         self._loads = loads
@@ -61,7 +68,7 @@ class FrontDoor:
         self._session = session
         config = entries.checked.config
         self._sessions = Sessions(config, keys) if config.ui else None
-        self._management = Management(entries, loads, self._sessions).routes()
+        self._management = Management(entries, loads, self._sessions, catalog).routes()
         self._operator = {handler for _, _, handler in self._management}
         self._pages = {path: page.show for path, page in pages().items()} if config.ui else {}
         self._active = 0
@@ -187,7 +194,7 @@ class FrontDoor:
     async def _list_models(self, request: web.Request) -> web.Response:
         """Every workload and alias, also those that cannot be served, which are not ready."""
         checked = self._entries.checked
-        file, names = checked.file, checked.names
+        workloads, names = checked.file.workloads, checked.names
         state = self._loads.state()
         phases: dict[str, Phase] = {}
         for load in state.loads:
@@ -202,14 +209,15 @@ class FrontDoor:
                 "created": 0,  # The field is required. Berth does not know.
                 "owned_by": "berth",
                 "berth": {
-                    "kind": "workload" if name in file.workloads else "alias",
+                    "kind": "workload" if name in workloads else "alias",
                     "task": names[name].profile.task if name in names else None,
                     "ready": name in names and name not in state.rejected,
                     "load": phases.get(name, "unloaded"),
                 },
             }
-            # A workload hides an alias of the same name.
-            for name in dict.fromkeys([*file.workloads, *file.models])
+            # A workload hides an alias of the same name. One that the catalog no longer lists is
+            # still served while it is loaded.
+            for name in dict.fromkeys([*workloads, *checked.models, *names])
         ]
         return web.json_response({"object": "list", "data": models})
 
@@ -222,6 +230,8 @@ def _refusal(refused: RequestRefused) -> web.Response:
             return error(404, sentence(reason), INVALID, "model_not_found")
         case HoldExpired():
             message = f"The model is not ready yet: {reason}. Try again later."
+            if refused.retry_after_s is not None:
+                retry = {"Retry-After": str(math.ceil(refused.retry_after_s))}
             return error(503, message, UNAVAILABLE, "model_not_ready", retry)
         case ShuttingDown():
             return error(503, "Berth is stopping.", UNAVAILABLE, "shutting_down", retry)

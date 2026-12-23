@@ -4,6 +4,7 @@ Reading it opens this one file and nothing else.
 """
 
 import ipaddress
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -346,7 +347,30 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
                 f"{config.memory.budget_gb:g} GB",
             )
         )
-    return found + _port_conflicts(config)
+    return found + _file_conflicts(config) + _port_conflicts(config)
+
+
+def _file_conflicts(config: HostConfig) -> list[tuple[str, str]]:
+    """Berth writes the inventory cache, so it may not be a file that something else needs."""
+    if config.catalog is None:
+        return []
+    cache = config.catalog.inventory_cache
+    taken = [
+        config.keys.inference_file,
+        config.keys.admin_file,
+        config.catalog.token_file,
+        # Berth's own files. Their names are fixed in the modules that write them.
+        config.data_dir / "workloads.json",
+        config.data_dir / "instances.json",
+    ]
+    taken += [
+        engine.admin_key_file
+        for engine in config.engines.values()
+        if isinstance(engine, OmlxEngine) and engine.admin_key_file is not None
+    ]
+    if any(os.path.normcase(cache) == os.path.normcase(path) for path in taken):
+        return [("catalog.inventory_cache", "must be a file of its own; Berth writes it")]
+    return []
 
 
 def _port_conflicts(config: HostConfig) -> list[tuple[str, str]]:

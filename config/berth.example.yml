@@ -23,7 +23,7 @@ data_dir: /usr/local/var/berth   # holds workloads.json: models, defaults, workl
 ui: true                         # the web UI on the client address; needs the admin key
 
 models:
-  source: local                  # local: models registered in Berth. catalog: not built yet
+  source: local                  # local: models registered in Berth. catalog: those of the section below
   folders:                       # local only: Berth lists names and sizes here and nowhere else
     - /opt/models
   default_engine:                # when neither the workload nor the model names an engine
@@ -32,7 +32,7 @@ models:
 
 catalog:                         # used only with source: catalog
   url: http://127.0.0.1:8770     # the catalog's agent on this host (ModelHarbor: ready_listen in agent.yml)
-  token_file: /usr/local/etc/berth/catalog.token   # the one token both directions use
+  token_file: /usr/local/etc/berth/catalog.token   # the one token both directions use; not one of Berth's keys
   inventory_poll_s: 30
   inventory_cache: /usr/local/var/berth/inventory.json
 

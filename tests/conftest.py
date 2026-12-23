@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 import yaml
+from fake_catalog import FakeCatalog
 
 from berth.resolve import Checked, check
 
@@ -115,6 +116,31 @@ class Files:
     def check(self) -> Checked:
         return check(self.write())
 
+    def use_catalog(self, catalog: FakeCatalog) -> None:
+        """The catalog source, with the same two models. The files stay where they are, but Berth
+        is not told of any folder."""
+        (self.root / "hook.token").write_text("hook-token\n", encoding="utf-8")
+        self.host["models"] = {
+            "source": "catalog",
+            "default_engine": self.host["models"]["default_engine"],
+        }
+        self.host["hooks_listen"] = "127.0.0.1:8767"
+        self.host["catalog"] = {
+            "url": f"http://127.0.0.1:{catalog.port or 8770}",
+            "token_file": str(self.root / "hook.token"),
+            "inventory_poll_s": 30,
+            "inventory_cache": str(self.cache),
+        }
+        self.store["models"] = {}
+
+    @property
+    def cache(self) -> Path:
+        return self.root / "data" / "inventory.json"
+
+    def cache_inventory(self, catalog: FakeCatalog) -> None:
+        """As an earlier Berth has left it."""
+        self.cache.write_text(json.dumps(catalog.inventory()), encoding="utf-8")
+
     def add_draft(self, *aliases: str) -> None:
         self.store["models"]["coder"]["drafts"] = {
             alias: self.path("draft.gguf") for alias in aliases
@@ -128,6 +154,16 @@ class Files:
 @pytest.fixture
 def files(tmp_path: Path) -> Files:
     return Files(tmp_path)
+
+
+@pytest.fixture
+def catalog(files: Files) -> FakeCatalog:
+    """Has the files of `files.models` on its serving tier, and the config of `files` uses it."""
+    fake = FakeCatalog(files.models)
+    fake.put("coder", "coder.gguf")
+    fake.put("small", "small-mlx", format="mlx", bytes=500_000, engines=["omlx"])
+    files.use_catalog(fake)
+    return fake
 
 
 @pytest.fixture

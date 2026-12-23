@@ -27,6 +27,7 @@ from berth.instance import EngineError
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
 from berth.resolve import Resolved
+from berth.serve import catalog_of
 
 CHAT = "/v1/chat/completions"
 STATE = "/api/v1/state"
@@ -105,14 +106,17 @@ async def door(files: Files, engine: FakeEngine) -> AsyncIterator[Door]:
     (files.root / "admin.key").write_text("admin-key\n")
     checked = files.check()
     launcher = Launcher(engine)
+    keys = KeyRing(checked.config.keys, "berth.yml")
     async with (
         engine.running(),
         new_engine_session() as session,
-        LoadRunner(checked.config, checked.names, checked.rejected, launcher) as loads,
+        catalog_of(checked.config, session, keys, "berth.yml") as catalog,
+        LoadRunner(checked.config, checked.names, checked.rejected, launcher, catalog) as loads,
     ):
-        entries = Entries(checked, loads.set_names)
-        keys = KeyRing(checked.config.keys, "berth.yml")
-        app = FrontDoor(entries, loads, keys, session).app()
+        entries = Entries(checked, loads.set_names, loads.names_with_a_load)
+        if catalog is not None:
+            catalog.watch(entries.use_inventory)
+        app = FrontDoor(entries, loads, keys, session, catalog).app()
         runner = new_runner(app, shutdown_timeout=1)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", 0).start()

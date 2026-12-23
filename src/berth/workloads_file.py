@@ -113,10 +113,14 @@ def version_of(file: WorkloadsFile) -> str:
 
 
 def write_workloads_file(path: Path, file: WorkloadsFile) -> None:
+    replace_file(path, json.dumps(written(file), indent=2) + "\n")
+
+
+def replace_file(path: Path, text: str) -> None:
     """Replaces the file in one step, so that a crash leaves the old one or the new one."""
-    new = path.with_suffix(".new")
+    new = path.with_name(path.name + ".new")
     with new.open("w", encoding="utf-8", newline="\n") as out:
-        out.write(json.dumps(written(file), indent=2) + "\n")
+        out.write(text)
         out.flush()
         os.fsync(out.fileno())
     for wait_s in (0.05, 0.2, 0.5, None):

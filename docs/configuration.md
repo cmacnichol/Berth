@@ -68,12 +68,13 @@ A changed file is read only when the service is removed and installed again. oML
 | `memory.budget_gb` | Required | What loaded models may use together, engine pools included. Above 0 |
 | `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash; do not edit them. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
-| `models.source` | `local` | `local` or `catalog`. **`catalog` is refused until build step 4** |
+| `models.source` | `local` | `local` or `catalog`, see "The catalog source" |
 | `models.folders` | None | The only folders Berth looks for model files in. Required with `source: local` |
 | `models.default_engine` | None | An engine name for each format: `gguf`, `mlx` |
 | `catalog.url` | Required | Loopback URL of the catalog's agent. The `catalog` section is needed only with `source: catalog` |
-| `catalog.token_file`, `catalog.inventory_cache` | Required | Paths |
-| `catalog.inventory_poll_s` | `30` | Above 0 |
+| `catalog.token_file` | Required | A file with the token of the hooks and nothing else, see "The catalog source" |
+| `catalog.inventory_cache` | Required | Where Berth keeps the last inventory. A file of its own, in a folder that exists |
+| `catalog.inventory_poll_s` | `30` | How often Berth asks for the inventory. Above 0 |
 | `engines` | Required | One or more engines, each under a name of your choice: letters, digits, `.`, `_`, `-` |
 
 No two of the listen addresses, engine ports, engine endpoints and the catalog's URL may use the same port.
@@ -85,6 +86,17 @@ UTF-8 text with one key per line. Empty lines and lines that start with `#` are 
 - `inference_file` holds the keys of clients, `admin_file` those of the operator. A key that is in both gives no operator access, and Berth does not start with it.
 - Changes count within a second, without a restart. To take a key back, remove its line; an empty file lets nobody in.
 - While a file is missing or cannot be read, the keys read last stay valid, because it may be about to be replaced. A line that is no key is ignored. Berth logs both once, without the key or the path.
+
+### The catalog source
+
+With `source: catalog` the models come from the catalog's agent on this host. Berth asks it for the inventory at the start, every `inventory_poll_s` and after a prepare, and has it make a model's files ready before each load ([hook-contract.md](hook-contract.md)).
+
+- **The token** is the one the catalog's agent has for its hooks, and none of Berth's own keys. Berth reads the file for each question, so a new token counts at once. It goes only to `catalog.url`; a redirect is not followed.
+- **The last usable inventory** is in `inventory_cache`, and Berth starts with it when the catalog is down. Delete it only to forget the catalog's models. Without it and without the catalog, no name can be served.
+- **`models.folders`** is not used, and neither are the models in `workloads.json`. Both may stay for a change back.
+- **Changing the source** keeps every workload and model default. They are matched by alias: one whose alias the other source does not have is unavailable, with the reason, until it does or is pointed elsewhere. An alias that both have can stand for different models, so look through the workloads after a change. It takes a restart.
+- **`berth check`** uses the last inventory and asks the catalog nothing, so before the first `berth serve` it reports that there is none. A model of the catalog's that cannot be served is printed as a `note` and is no problem; a workload that points to it is one.
+- For oMLX, the catalog's MLX models have to be inside one of oMLX's model folders, by the same path: Berth compares the path from prepare with oMLX's as text and follows no link.
 
 ### Engines
 
@@ -110,7 +122,7 @@ Berth attaches to an oMLX that the service manager keeps running. Of its setting
 | In oMLX | Set to | Otherwise |
 |---|---|---|
 | Listen address | Loopback | Clients can reach it without Berth, and each request can load a model |
-| Model folder | One of `models.folders`, or a folder inside one | A model is found by its path, so Berth would not find it |
+| Model folder | One of `models.folders`, or a folder inside one. With the catalog source, the catalog's serving tier | A model is found by its path, so Berth would not find it |
 | Idle timeout, for all and per model | Off | oMLX unloads models that Berth keeps. Shown as a problem |
 | Pinned models | None. Use `resident` in Berth | oMLX loads them without Berth. Shown as a problem |
 | Single model mode | Off | Each load unloads the others. Shown as a problem |
@@ -126,7 +138,7 @@ For drafting, oMLX also has to be **0.8.8 or newer**, and the draft has to be in
 
 The problems are in the web UI's State page, in `GET state` and in the log. Berth looks at the settings once a minute.
 
-A model folder that is put there while oMLX runs is found only by a rescan, which unloads everything. Berth asks for one when a request needs it and oMLX has nothing in memory; otherwise the request fails with that reason, and unloading its models lets the next one through.
+A model folder that is put there while oMLX runs is found only by a rescan, which unloads everything. Berth asks for one when a request needs it and oMLX has nothing in memory; otherwise the request fails with that reason, and unloading its models lets the next one through. For a model the catalog has put there, Berth unloads the others itself: idle ones at once, busy ones once their answers are done. It never does that to a `resident` one: then the request fails until that is unloaded by hand.
 
 ### The command template
 
@@ -190,7 +202,7 @@ An ordinary smaller model as a draft needs that second argument, and Berth learn
 | `workloads.<name>` | `alias` (required), `engine` and `profile` |
 
 - An alias or workload name has up to 128 letters, digits, `.`, `_`, `:`, `/`, `@` and `-`, and starts with a letter or digit.
-- A workload may not have the name of a registered model.
+- A workload may not have the name of a registered model. When a model of the catalog's gets the name of a workload, the workload keeps it, and the model cannot be asked for by its alias.
 - Every path must be inside a model folder as it is written, and still be inside one once links are followed. For a model folder that is itself a link, its real location counts too. Berth reads names and sizes there and opens no file.
 - In the Hugging Face cache a model's files are links from `snapshots/` into `blobs/`, so the model folder is the repository's folder, `models--<owner>--<name>`, not the snapshot.
 - An MLX folder needs a `config.json` and a `.safetensors` file, and may not contain a link to another folder.
@@ -203,11 +215,11 @@ An ordinary smaller model as a draft needs that second argument, and Berth learn
 | `context_length` | The engine's | Tokens one request gets, prompt and answer together. Up to the engine's maximum. `llama-server` only |
 | `parallel` | `1` | Requests at once, 1 to 256 |
 | `drafting` | `false` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX" |
-| `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. Allowed where `drafting` is |
+| `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts it lists for the engine's type count for that, or for no type. Allowed where `drafting` is |
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |
 | `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
 | `resident` | `false` | Loaded at start and kept |
-| `memory_gb` | Estimated | The size of the whole load, draft included. Not below the size of its files |
+| `memory_gb` | Estimated | The size of the whole load, draft included. Not below the size of its files. Required when the catalog does not know that size |
 
 ### Which value applies
 
@@ -217,7 +229,7 @@ An ordinary smaller model as a draft needs that second argument, and Berth learn
 
 ### Memory
 
-A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
+A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
 
 - Resident loads must fit together: in their pool on `omlx`, otherwise in the budget less all pools.
 - Any other load must fit in what the resident ones leave.

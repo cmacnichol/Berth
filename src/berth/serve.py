@@ -14,13 +14,15 @@ import sys
 from collections.abc import Callable, Iterator
 from types import FrameType
 
+import aiohttp
 from aiohttp import web
 
+from berth.catalog import Catalog
 from berth.engines import Engines
 from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
 from berth.front_door import FrontDoor
-from berth.host_config import Address
+from berth.host_config import Address, HostConfig
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
 from berth.problems import ConfigError, Problem, place
@@ -68,9 +70,13 @@ async def run(
         async with (
             new_engine_session() as session,
             Engines(config, session, file) as engines,
-            LoadRunner(config, checked.names, checked.rejected, engines) as loads,
+            catalog_of(config, session, keys, file) as catalog,
+            LoadRunner(config, checked.names, checked.rejected, engines, catalog) as loads,
         ):
-            door = FrontDoor(Entries(checked, loads.set_names), loads, keys, session)
+            entries = Entries(checked, loads.set_names, loads.names_with_a_load)
+            if catalog is not None:
+                catalog.watch(entries.use_inventory)
+            door = FrontDoor(entries, loads, keys, session, catalog)
             runner = new_runner(door.app(), shutdown_timeout=CUT_OFF_S)
             await runner.setup()
             try:
@@ -87,6 +93,15 @@ async def run(
             finally:
                 await runner.cleanup()
     log.info("stopped")
+
+
+def catalog_of(
+    config: HostConfig, session: aiohttp.ClientSession, keys: KeyRing, file: str
+) -> contextlib.AbstractAsyncContextManager[Catalog | None]:
+    """The catalog with the catalog source. With the local one Berth never talks to one."""
+    if config.models.source != "catalog" or config.catalog is None:
+        return contextlib.nullcontext()
+    return Catalog(config.catalog, session, keys, file)
 
 
 def _take(listen: Address, file: str) -> socket.socket:

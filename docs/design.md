@@ -1,6 +1,6 @@
 # Design
 
-Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Built so far is the front door with the local model source, `llama-server` and oMLX, the management API and the web UI: see "Transport", "How Berth answers", "How loads are scheduled", "Engine instances", "Engines that manage themselves", "How the management API works" and "How the web UI works". [plan.md](plan.md) holds the build order.
+Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Built so far is the front door with both model sources, `llama-server` and oMLX, the management API and the web UI, but not the hooks the catalog calls: see "The catalog source", "Transport", "How Berth answers", "How loads are scheduled", "Engine instances", "Engines that manage themselves", "How the management API works" and "How the web UI works". [plan.md](plan.md) holds the build order.
 
 ## Why Berth exists
 
@@ -38,7 +38,7 @@ Berth works the same with and without a catalog; only the **model source** chang
 
 1. A request arrives with a `model` name. Berth reads that field and nothing else. When it forwards the request it puts the name the engine knows in that field, and changes nothing else.
 2. **Loaded**: the request is forwarded and the answer streamed back unbuffered. No hook is called.
-3. **Not loaded, files on the serving tier**: Berth resolves the name to an artifact, engine and engine profile, calls prepare (it answers at once with the paths), evicts idle models if the budget needs it, loads the model and forwards the request. When the catalog does not answer, Berth uses the paths in its last inventory instead.
+3. **Not loaded, files on the serving tier**: Berth resolves the name to an artifact, engine and engine profile, calls prepare (it answers at once with the paths), evicts idle models if the budget needs it, loads the model and forwards the request. When the catalog does not answer, Berth uses the paths in its last inventory instead ("The catalog source").
 4. **Files not on the serving tier**: prepare starts the copy and reports progress. Berth holds the request up to the hold limit.
 5. **Hold limit passed**: `503` with `Retry-After` and an OpenAI-style error saying the model is being made ready. The copy or load carries on, and a later request finds it done. A load may therefore take longer than the hold limit: the engine's start timeout is separate.
 6. **Refused**: the catalog will not make the model ready. The client gets an error with the catalog's reason.
@@ -120,7 +120,7 @@ A multi-model engine such as oMLX has behaviour of its own that overlaps with Be
 | The engine is away: no answer, or it refuses Berth's key | Requests are held up to the hold limit, and nothing is loaded, unloaded or evicted there. When it is back with its models gone, they are loaded again for the requests that wait and for resident marks | It was most likely started again by the service manager, which takes seconds |
 | A load that fails because the engine goes away meanwhile | `502`, and no other try before the next request | A model that crashes the engine must not do so again and again |
 | Its own settings | Read, and shown as a problem in state, in the UI and once in the log. **Berth changes none of them but a model's four draft settings** ("Drafting on oMLX" below) | They belong to whoever installs the engine. What they have to be is in [configuration.md](configuration.md), "Setting up oMLX" |
-| Rescans | Only when the engine does not list a model, or remembers that its load failed, and only while nothing is in memory there. Otherwise the request fails and says so | A rescan unloads every model. The catalog's own rescan has to follow the same rule in step 4: through Berth, or while state shows nothing loaded in that engine |
+| Rescans | Only when the engine does not list a model, or remembers that its load failed, and only while nothing is in memory there. For a model of the catalog's that the engine does not list, Berth empties the engine: idle models go at once, busy ones are drained after `drain_after_s`, and nothing else is loaded there before the new one. When a resident model is there, the request fails and says so, as it does in every other case. When the engine did not find the model even so, it is not emptied again for the same files | The catalog can put a model there at any time, and the first request for it should not need the user. A rescan unloads every model. Without the last rule, each request for a model in a folder the engine does not look in would unload all others for nothing. The catalog's own rescan has to follow the same rule: through Berth, or while state shows nothing loaded in that engine |
 | What the engine says about an error | Not shown and not logged. Berth gives a reason of its own | It can hold paths |
 | Its key | From a file or an environment variable, read again at every look. Added to each request that is forwarded | The engine wants a key for inference too |
 | Stopping Berth | Its models are unloaded, for up to 10 s. The engine's process is left alone. What is left after a crash, or was still loading, is unloaded at the next start | The pool is Berth's to fill |
@@ -257,9 +257,9 @@ Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and e
 |---|---|---|
 | Unknown name | `404` | What OpenAI clients expect |
 | A model that can never fit, or cannot be served for another reason | `503` with the reason and no `Retry-After`. It is listed under `rejected` in state, and in `/v1/models` with `ready: false` | Trying again does not help until the configuration changes. A name that vanished from the list would look like a typing error |
-| The catalog refuses (step 4) | The same `503`, with the catalog's reason | The same meaning for the client |
+| The catalog refuses | The same `503`, with the catalog's reason | The same meaning for the client |
 | The engine fails to start, or dies while loaded | `502` for the requests that wait. The load is forgotten and the next request tries again | No restart loop |
-| `Retry-After` | 10 s after the hold limit and while Berth stops. The catalog's number when a copy is running (step 4) | |
+| `Retry-After` | 10 s after the hold limit and while Berth stops. The catalog's number when a copy is running | |
 | `/v1/models` | The OpenAI list plus one object, `berth`, for each name | A client that does not know the object ignores it |
 | Operator endpoints | Under `/api/v1/`, apart from the clients' `/v1/`. An unload names a load by its `id`, not a model | The management API (step 2) goes there too. One name can have two loads at once |
 | Which key opens what | An inference key opens the clients' endpoints and the admin key the operator's, never both. A key in both files opens only the clients' | A key pasted into the wrong file must not give operator access |
@@ -293,6 +293,27 @@ On a multi-model engine (issue 10), which holds a model once:
 - **A load of a model that is in memory with other load settings** has that one unloaded first, whatever room there is, and starts when it is gone. An idle one goes at once, a busy one is drained after `drain_after_s`, and one that is resident or loading is waited for. When it also needs more room, nothing is unloaded before all of it can be had.
 - **Two aliases of the same files** are one model to the engine, also when one path goes through a link or differs in upper and lower case on a file system that ignores that, so they take turns too.
 - **While the engine is away**, its loads keep their memory counted, and neither idle time nor an unload by hand has an effect before it is back.
+
+## The catalog source
+
+Built on 2026-12-22 (issue 7), without the hooks the catalog calls (issue 8). `src/berth/catalog.py` asks the catalog, `src/berth/inventory.py` reads its inventory and keeps the last one on disk, and `resolve.py`, `loads.py` and `entries.py` have the rules. What goes over the wire is in the [hook contract](hook-contract.md), the settings in [configuration.md](configuration.md), "The catalog source".
+
+| Question | Choice | Why |
+|---|---|---|
+| When Berth asks for files | For every load, when the load begins and before it waits for room. Until the answer it has the phase `preparing`, takes no memory, and nothing is evicted or drained for it | A copy can take an hour, or be refused. A model that answers must not go for that |
+| Who shares one question | All requests for one load, and nobody else. Berth stops asking when nobody waits any more; the catalog copies on | Which files are needed depends on the load settings, through the draft |
+| A load that is waiting for room when its alias moves | Prepared again | The path may now lead to files of another size |
+| How large a load is | The inventory's bytes of the model, what it always needs and the draft in use, times the overhead factor. Prepare gives no sizes, so when it names other revisions than the inventory, Berth gets the inventory first | Berth looks at none of the catalog's files |
+| How the paths are checked | As text: absolute, on this host, without `..`, and a kind of path the format can have. They go to the engine as an argument of their own, never through a shell | The catalog has verified the file, and a look at it would tell Berth nothing it could do better |
+| When the catalog does not answer | The load uses the inventory's paths, when it has one for every role. If the catalog has said that it copies files for this load, Berth waits for it until the hold ends | An update replaces files in place, so the path in the inventory could lead to half a file |
+| Which inventory is used | The latest that can be used whole. One with which the resident models do not fit together is not used and not kept, and the reason is shown; an edit that solves it takes it into use | Berth could not start again with it |
+| When a loaded model leaves the inventory, or its next revision could not be served | It goes on answering, with the reason shown. The name is withdrawn when the load is gone | A request for a loaded model does not depend on the catalog |
+| The only draft | Written into an entry when that is saved, as with registered models. The drafts that count are those listed for the engine's type. When the draft is no longer listed later, the entry is unavailable and stays as it is, even when another one is listed | A draft the user did not choose must not come in without a word, and neither must a plain load |
+| A refusal | Goes to every request that waits. The next request asks again. For a resident model, Berth asks again when the inventory says something new about it | A refusal can pass, but asking on a timer would not make it pass |
+| Reload by hand | The old load goes first, then the catalog is asked | An update that needs the old files gone could never finish otherwise. If the catalog then refuses, the model is not loaded |
+| A model that prepare has just put on disk, for oMLX | Berth unloads what oMLX has, except a resident model, and has it look at its folders again ("Engines that manage themselves", "Rescans") | Decided by the owner on 2026-12-22 |
+
+**Seen with ModelHarbor's own code** (its `origin/main` at 87a807c, service, listener and copy worker on temporary data, on Windows, with a fake `llama-server`): inventory, a copy with its progress, a load with a projector and with a draft, a refusal with its reason, an alias that moves while loaded, and warm and cold requests with the agent gone. Not tried: a real host agent on macOS, large files, and oMLX with ModelHarbor.
 
 ## What `llama-server` does
 
@@ -390,7 +411,7 @@ Built on 2026-12-22 (issue 16). `src/berth/management.py` has the endpoints, `sr
 | Sessions | Random, kept in memory, tied to the admin key they began with | A key that is taken back ends them. After a restart the user signs in again |
 | The cross-site check | `Origin` must be Berth's own address for every request with a session that changes something. The cookie is also `HttpOnly` and `SameSite=Strict` | Other services under the same domain count as the same site, so `SameSite` alone does not stop them |
 
-**Not tried for real.** The warning about two workloads that switch one oMLX model, and the refusal when the other load is resident, were seen in the UI and with requests, with a fake oMLX. Reload for a newer catalog revision has only been tested with a changed path; step 4 has to supply the revisions.
+**Not tried for real.** The warning about two workloads that switch one oMLX model, and the refusal when the other load is resident, were seen in the UI and with requests, with a fake oMLX. Reload for a newer catalog revision has been tested with a fake catalog.
 
 ### How the web UI works
 

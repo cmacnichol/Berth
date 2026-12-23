@@ -11,7 +11,7 @@ import errno
 import json
 import logging
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,7 +20,14 @@ from urllib.parse import quote
 import aiohttp
 
 from berth.host_config import OmlxEngine
-from berth.instance import EngineChanged, EngineError, EngineInstance, EngineStatus
+from berth.instance import (
+    EngineChanged,
+    EngineError,
+    EngineInstance,
+    EngineStatus,
+    NeedsEmptyEngine,
+)
+from berth.keys import BadKey, key_in_file, one_key
 from berth.omlx_drafts import (
     OFF,
     DraftSettings,
@@ -92,6 +99,9 @@ class Omlx:
         self.start_timeout_s = engine.start_timeout_s
         self.starting = asyncio.Lock()
         """oMLX loads one model at a time, so a start waits here and its time does not run."""
+        self.not_found: set[Hashable] = set()
+        """The files of loads that oMLX did not find even with a rescan. Its models are not
+        unloaded for another one."""
         self._engine = engine
         self._session = session
         self._models: dict[str, OmlxModel] = {}
@@ -435,21 +445,13 @@ class Omlx:
 
     def _read_key(self) -> str | None:
         """Gives what is wrong, and then leaves the key as it was: a file may be being replaced."""
-        if self._engine.admin_key_env is not None:
-            text = os.environ.get(self._engine.admin_key_env, "")
-        elif self._engine.admin_key_file is not None:
-            try:
-                text = self._engine.admin_key_file.read_text(encoding="utf-8-sig")
-            except (OSError, UnicodeDecodeError):
-                return "its key file cannot be read"
-        else:
-            return None
-        key = text.strip()
-        if not key:
-            return "it holds no key"
-        if not (key.isascii() and key.isprintable() and " " not in key):
-            return "it must hold one key and nothing else, without spaces or special characters"
-        self._key = key
+        try:
+            if self._engine.admin_key_env is not None:
+                self._key = one_key(os.environ.get(self._engine.admin_key_env, ""))
+            elif self._engine.admin_key_file is not None:
+                self._key = key_in_file(self._engine.admin_key_file)
+        except BadKey as problem:
+            return str(problem)
         return None
 
 
@@ -501,11 +503,14 @@ class OmlxModel:
                     reason = f"it was not ready after {self._engine.start_timeout_s:g} s"
                 else:
                     reason = str(error)
-                raise EngineError(reason) from None
+                kind = NeedsEmptyEngine if isinstance(error, NeedsEmptyEngine) else EngineError
+                raise kind(reason) from None
             self.ready_at = _now()
             self._engine.check_settings_soon()
 
     async def _start(self) -> None:
+        load = self._load
+        files = (load.model, load.draft, tuple(sorted(load.revisions.items())))
         rescanned = False
         while True:
             if self.stopping:
@@ -513,15 +518,21 @@ class OmlxModel:
             known, draft = await self._engine.find(self._load)
             if known is None or (draft is None and self._load.draft is not None):
                 what, which = ("it", "this model") if known is None else ("its draft",) * 2
-                if rescanned or not await self._engine.rescan():
-                    raise EngineError(
-                        f"the engine does not find {what} in its model folders"
-                        if rescanned
-                        else f"the engine does not know {which} yet, and can look for new ones "
-                        "only while it has none in memory"
-                    )
-                rescanned = True
-                continue
+                if not rescanned:
+                    rescanned = await self._engine.rescan()
+                    if rescanned:
+                        continue
+                elif load.revisions:
+                    self._engine.not_found.add(files)
+                if rescanned or files in self._engine.not_found:
+                    raise EngineError(f"the engine does not find {what} in its model folders")
+                # The catalog may have put it there a moment ago, so it is worth unloading others.
+                kind = NeedsEmptyEngine if load.revisions else EngineError
+                raise kind(
+                    f"the engine does not know {which} yet, and can look for new ones only while "
+                    "it has none in memory"
+                )
+            self._engine.not_found.discard(files)
             self._check_task(known)
             self.draft_settings = needed(known, draft)
             self._name = known.id

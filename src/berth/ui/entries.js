@@ -3,7 +3,7 @@
 import { call, entryPath, Refused } from "./api.js";
 import { ask, h, list, show } from "./dom.js";
 import { chooseFile } from "./files.js";
-import { count, SECTIONS, served, SETTINGS } from "./words.js";
+import { count, SECTIONS, served, SETTINGS, size } from "./words.js";
 
 // --- Sending an edit ---
 
@@ -248,7 +248,7 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
     if (!allowed(setting)) return `${name ?? "This engine"} does not allow this. Leave it out to save.`;
     const most = setting === "context_length" && engine?.context_length?.max;
     if (setting === "drafting" && !Object.keys(model?.drafts ?? {}).length) {
-      return "This model has no draft registered.";
+      return "This model has no draft.";
     }
     return SETTINGS[setting].hint + (most ? ` Up to ${most}.` : "");
   };
@@ -414,7 +414,7 @@ export function workloadsPage(context) {
                     "workloads",
                     "workload",
                     name,
-                    "Clients that ask for it get an error from then on. The model stays registered.",
+                    "Clients that ask for it get an error from then on. The model itself stays.",
                   ),
                 ),
               ),
@@ -457,7 +457,7 @@ export function workloadPage(context, name, alias) {
         },
         h("option", { value: "" }, "Choose a model"),
         chosen.alias && !known.includes(chosen.alias)
-          ? h("option", { value: chosen.alias }, `${chosen.alias} (not registered)`)
+          ? h("option", { value: chosen.alias }, `${chosen.alias} (${missing(host)})`)
           : null,
         known.map((each) => h("option", { value: each }, each)),
       ),
@@ -495,12 +495,34 @@ export function workloadPage(context, name, alias) {
 
 // --- Models ---
 
+const fromCatalog = (host) => host.model_source === "catalog";
+const missing = (host) => (fromCatalog(host) ? "not in the catalog" : "not registered");
+
+const filesOf = (one) =>
+  one.files
+    ? h("p", { class: "path" }, one.files.model)
+    : h(
+        "p",
+        null,
+        `${one.size_bytes ? size(one.size_bytes) : "Size not known"}, `,
+        one.on_serving_tier
+          ? "on the serving tier"
+          : "not on the serving tier, so the next request waits for a copy",
+      );
+
 export function modelsPage(context) {
   const { models, model_defaults: defaults, workloads } = context.store.entries;
+  const catalog = fromCatalog(context.store.host);
   const stray = Object.entries(defaults).filter(([alias]) => !models[alias]);
   return [
-    heading("Models", "#/models/new", "Register a model"),
-    h("p", { class: "lead" }, "Model files you have put in the model folders. Berth only reads their names and sizes."),
+    catalog ? h("h1", { tabindex: "-1" }, "Models") : heading("Models", "#/models/new", "Register a model"),
+    h(
+      "p",
+      { class: "lead" },
+      catalog
+        ? "The catalog's models. Their aliases and files are managed there."
+        : "Model files you have put in the model folders. Berth only reads their names and sizes.",
+    ),
     Object.keys(models).length
       ? h(
           "ul",
@@ -517,14 +539,14 @@ export function modelsPage(context) {
                 " ",
                 h("span", { class: "kind" }, one.format),
               ),
-              h("p", { class: "path" }, one.files.model),
+              filesOf(one),
               one.served && h("p", { class: "hint" }, `${one.served.engine}, ${served(one.served)}`),
               reasonsOf(one),
               h("p", { class: "hint" }, users.length ? `Used by ${users.join(", ")}` : "No workload uses it"),
               h(
                 "p",
                 { class: "actions" },
-                h("a", { class: "button", href: editing("models", alias), "aria-label": `Edit ${alias}` }, "Edit"),
+                h("a", { class: "button", href: editing("models", alias), "aria-label": `${catalog ? "Model default of" : "Edit"} ${alias}` }, catalog ? "Model default" : "Edit"),
                 h(
                   "a",
                   {
@@ -534,7 +556,7 @@ export function modelsPage(context) {
                   },
                   "New workload",
                 ),
-                deleteButton(alias, () =>
+                !catalog && deleteButton(alias, () =>
                   remove(
                     context,
                     "models",
@@ -547,7 +569,13 @@ export function modelsPage(context) {
             );
           }),
         )
-      : h("p", { class: "empty" }, "No model is registered. Put its files in a model folder first."),
+      : h(
+          "p",
+          { class: "empty" },
+          catalog
+            ? "The catalog lists no models."
+            : "No model is registered. Put its files in a model folder first.",
+        ),
     stray.length > 0 && [
       h("h2", null, "Defaults without a model"),
       h(
@@ -563,7 +591,7 @@ export function modelsPage(context) {
               "p",
               { class: "actions" },
               deleteButton(`the default of ${alias}`, () =>
-                remove(context, "model-defaults", "the default of", alias, "Registering a model with this alias would use it again."),
+                remove(context, "model-defaults", "the default of", alias, "A model with this alias would use it again."),
               ),
             ),
           ),
@@ -576,7 +604,9 @@ export function modelsPage(context) {
 export function modelPage(context, alias) {
   const { entries } = context.store;
   const one = alias === null ? null : entries.models[alias];
-  if (alias !== null && !one) return gone("model", alias, "models");
+  const catalog = fromCatalog(context.store.host);
+  if ((alias !== null || catalog) && !one) return gone("model", alias ?? "that", "models");
+  if (catalog) return catalogModelPage(context, alias, one);
   const chosen = {
     alias: alias ?? "",
     format: one?.format ?? "gguf",
@@ -727,6 +757,29 @@ export function modelPage(context, alias) {
       reopen: context.reopen,
     }),
     one && defaultForm(context, alias, one),
+  ];
+}
+
+function catalogModelPage(context, alias, one) {
+  const drafts = Object.entries(one.drafts);
+  return [
+    h("h1", { tabindex: "-1" }, alias),
+    now(one),
+    filesOf(one),
+    h("p", { class: "hint" }, `${one.format}, revision ${one.revision}`),
+    ...Object.entries(one.dependencies).map(([role, needed]) =>
+      h("p", { class: "hint" }, `Always loaded with ${needed.alias} (${role}).`),
+    ),
+    h(
+      "p",
+      { class: "hint" },
+      drafts.length
+        ? `Drafts: ${drafts
+            .map(([name, draft]) => (draft.engines.length ? `${name} (${draft.engines.join(", ")})` : name))
+            .join(", ")}`
+        : "The catalog has matched no draft to it.",
+    ),
+    defaultForm(context, alias, one),
   ];
 }
 

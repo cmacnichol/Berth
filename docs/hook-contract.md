@@ -1,6 +1,6 @@
 # Hook contract (draft, version 1)
 
-How Berth and a catalog talk. This is a draft: field names may change until build step 4 in [plan.md](plan.md) is done, and nothing here is implemented in Berth. A catalog is optional: with the local model source, none of this is used.
+How Berth and a catalog talk. **Inventory and prepare are built in Berth; state and release are not** (issue 8), and their field names may change until build step 4 in [plan.md](plan.md) is done. A catalog is optional: with the local model source, none of this is used.
 
 The split: **the catalog says which models exist and where their files are; Berth says how they are served.** Workloads, engine choice and engine profiles are Berth's and never come from the catalog.
 
@@ -12,14 +12,16 @@ The split: **the catalog says which models exist and where their files are; Bert
 - One shared token, read from a file by each side and sent as `Authorization: Bearer <token>`. It is not one of Berth's inference keys or its admin key.
 - Every hook names a model by its catalog **alias**. An alias names the artifact's current revision; Berth does not choose revisions. The names clients use (workloads) appear only in state.
 - An alias can move to a newer revision while the older one is still loaded. So every artifact in an inventory or prepare answer also carries a **revision**: a string the catalog makes that names that exact artifact and never changes or gets reused. Berth does not interpret it. It keeps the revisions of the files a load uses and reports them in state.
-- **No answer.** Only the statuses listed for a hook, with the body shown there, are answers. For inventory that is `200`. Anything else counts as the catalog not answering: no connection, a timeout, a body Berth cannot read, or any other status. The catalog's agent sends `502` while it cannot reach its own service. A `400`, `401`, `403`, `404` or `415` also counts, but points to a wrong token, setup or version, so Berth logs the status and shows it to the operator. Log neither the token nor the body.
+- **No answer.** Only the statuses listed for a hook, with the body shown there, are answers. For inventory that is `200`. Anything else counts as the catalog not answering: no connection, a timeout, a body Berth cannot read, or any other status. The catalog's agent sends `502` while it cannot reach its own service. A `400`, `401`, `403`, `404`, `415` or `422` also counts, but points to a wrong token, setup or version, so Berth logs the status and shows it to the operator. Log neither the token nor the body.
 - **Engine types** have the same names on both sides: `llama-server`, `omlx`, `splash` and `lm-studio`. These are types, not the names Berth's host config gives its engines, which appear in state. Berth ignores a type it does not know.
+- Neither side follows a redirect. Fields that a side does not know are ignored.
+- **Roles** are `model`, `mmproj` (a projector) and `draft`. The catalog may list a dependency with another role. Berth cannot give that to an engine, so it does not serve the model.
 
 ## Inventory (Berth asks the catalog)
 
 `GET /v1/inventory`
 
-Polled on a timer and after every prepare. Berth writes the last answer to disk and uses it when the catalog does not answer.
+Polled on a timer and after a prepare. Berth writes the last answer it could use to disk and uses it when the catalog does not answer. An answer is used whole or not at all: with a required field missing in one entry, Berth keeps the inventory it had.
 
 ```json
 {
@@ -47,17 +49,18 @@ Polled on a timer and after every prepare. Berth writes the last answer to disk 
 ```
 
 - A model is listed when its artifact has a verified copy the catalog can bring to the serving tier. Retired, removed and superseded artifacts are not listed. The catalog does not filter by engine: it does not know which engines the host has.
+- `format` can be any word. Berth serves `gguf` and `mlx`, and shows a model of another format as unavailable.
 - `engines` is a hint: the engine types (see "Transport") the catalog expects the artifact to work with. It may be empty, which means unknown. Berth chooses the engine and checks `format` against its host config.
 - `dependencies` lists what the model always needs, such as an `mmproj`, each with `alias`, `revision`, `role` and `bytes`.
 - `drafts` lists every draft the catalog has matched to this exact artifact, with the engine types each works with. It may be empty. Listing a draft does not turn drafting on: the engine profile in Berth does. A draft bundled in the model's own files is listed with the model's own alias and revision.
 - `on_serving_tier` means the model and all its `dependencies` have verified copies on the serving tier. `files` is present when it is true and gives one path per role: `model` is the first shard of a split GGUF or the folder of an MLX model. Each draft has its own `on_serving_tier` and, when that is true, `file`.
-- `bytes` counts each file once: the model's `bytes` leave out a bundled draft or projector that is listed separately. Berth adds up the parts a load uses.
+- `bytes` counts each file once: the model's `bytes` leave out a bundled draft or projector that is listed separately. Berth adds up the parts a load uses, and knows a load's size from nowhere else. `0` means unknown: Berth then needs a stated size.
 
 ## Prepare (Berth asks the catalog)
 
 `POST /v1/prepare` with `{ "alias": "coder-large", "draft": "coder-draft", "request_id": "..." }`
 
-`draft` is the alias of one listed draft, or `null` when the engine profile has drafting off. The catalog makes the model, its dependencies and that draft ready.
+The body has exactly these three fields. `draft` is the alias of one listed draft, or `null` when the engine profile has drafting off. `request_id` is the same for each question about one load; the catalog needs it only for its log. The catalog makes the model, its dependencies and that draft ready.
 
 Berth calls it for each load, before anything is evicted, and calls it again while the answer is `preparing` and the request is inside the hold. Calls that need the same copy join the work already running. A prepare without a draft does not wait for a draft copy.
 
@@ -65,11 +68,15 @@ Berth calls it for each load, before anything is evicted, and calls it again whi
 |---|---|
 | `200` `{ "state": "ready", "files": { "model": "/opt/ai/models/...", "draft": "/opt/ai/models/..." }, "revisions": { "model": "coder-large@3f2a9c1", "draft": "coder-draft@b81e04d" } }` | Every required role has a verified serving-tier path. `draft` is present only when one was asked for. `revisions` has the same roles as `files` and names the artifact each path holds. Berth loads from these paths |
 | `202` `{ "state": "preparing", "done_bytes": 1, "total_bytes": 2, "retry_after_s": 5 }` | A copy is running. Berth asks again while the request is inside the hold |
-| `409` `{ "state": "refused", "reason": "..." }` | The catalog cannot make a required file ready. Reasons include an unknown or retired artifact, an approval still pending, insufficient room, or a draft that does not match the model. Berth answers the client with the reason |
+| `409` `{ "state": "refused", "reason": "..." }` | The catalog cannot make a required file ready. Reasons include an unknown or retired artifact, an approval still pending, insufficient room, or a draft that does not match the model. Berth answers the client with the reason, on one line and with folders left out |
 
-A `409` without `"state": "refused"` is no answer, not a refusal.
+A `409` without `"state": "refused"` is no answer, not a refusal. A refusal stands for the requests that wait. The next request asks again, because a refusal can pass, such as an approval that is still pending.
 
-When the catalog does not answer (see "Transport"), Berth may use cached inventory paths only if they cover every role the load needs. The load then has the revisions from that same inventory, not from a later one.
+**Paths** in either answer have to be absolute paths on this host without `..`: a `.gguf` file for a GGUF model, a projector or a GGUF draft, a folder for MLX. Berth looks at the text only and never at the file. An answer with another path is no answer.
+
+**When `revisions` differ from the inventory's**, the alias has moved since. Berth asks for the inventory again, because only that has the sizes, and loads once both name the same revisions.
+
+When the catalog does not answer (see "Transport"), Berth may use cached inventory paths only if they cover every role the load needs. The load then has the revisions from that same inventory, not from a later one. It does not use them when the catalog has said `preparing` for this load since: a file that is being replaced has the same path as before.
 
 ### Which draft
 

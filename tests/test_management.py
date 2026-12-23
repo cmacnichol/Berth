@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import socket
 from pathlib import Path
 from typing import Any
@@ -297,7 +298,7 @@ async def test_the_version_outlives_a_restart(files: Files) -> None:
         ("workloads/new", {}, 400, "alias: is required"),
         ("workloads/new", [], 400, "must be a group"),
         ("workloads/-new", {"alias": "coder"}, 400, "starts with a letter or digit"),
-        ("model-defaults/gone", {}, 422, "no registered model with this alias"),
+        ("model-defaults/gone", {}, 422, "no registered model with the alias gone"),
         ("model-defaults/coder", {"engine": "gone"}, 422, "there is no engine gone"),
         ("models/coding", "coder.gguf", 422, "a workload has the same name"),
         ("models/new", "gone.gguf", 422, "gone.gguf not found"),
@@ -801,9 +802,11 @@ async def test_no_answer_holds_a_command_an_address_or_a_key(
     assert "saved workloads.new" in caplog.text
     keys = files.host["keys"]
     for private in (
-        *("inference-key", "admin-key", "fake engine", "--port", url, "127.0.0.1:8001", "9100"),
+        *("inference-key", "admin-key", "fake engine", "--port", url, "127.0.0.1:8001"),
         *(json.dumps(path)[1:-1] for path in (*keys.values(), str(files.root / "omlx.key"))),
         FAKE_COMMAND,
     ):
         assert private not in text
+    # An engine's port, and not the same digits by chance inside an id or a version.
+    assert not re.search(r"(?<![0-9a-f])9100(?![0-9a-f])", text)
     assert files.root.name not in "\n".join(record.getMessage() for record in caplog.records)

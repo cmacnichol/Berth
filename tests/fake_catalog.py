@@ -1,0 +1,211 @@
+"""A catalog without models: the two hooks as ModelHarbor's agent answers them (its `origin/main` at
+87a807c, `agent/listener.py`, `api/agent.py` and `catalog/serving.py`). Tests change what it has and
+how it fails."""
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from aiohttp import web
+
+TOKEN = "hook-token"
+GENERATED = "2026-12-22T10:00:{:02}+00:00"
+
+
+@dataclass
+class Artifact:
+    alias: str
+    path: str
+    """Below the serving tier's root."""
+    format: str = "gguf"
+    bytes: int = 1_000_000
+    commit: str = "a" * 40
+    on_tier: bool = True
+    engines: list[str] = field(default_factory=lambda: ["llama-server"])
+    needs: list[tuple[str, str]] = field(default_factory=list)
+    """The role and alias of what it always needs."""
+    drafts: list[str] = field(default_factory=list)
+    refusal: str | None = None
+    """Why prepare cannot make it ready, though it may be listed."""
+    copied: int = 0
+
+    @property
+    def revision(self) -> str:
+        return f"{self.alias}@{self.commit}"
+
+
+class FakeCatalog:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.port = 0
+        self.artifacts: dict[str, Artifact] = {}
+        self.listed: set[str] = set()
+        """The others are only a draft or a projector of one."""
+        self.asked: list[str] = []
+        """`inventory` and `prepare <alias> <draft>`, in the order they came."""
+        self.bodies: list[dict[str, Any]] = []
+        self.headers: list[dict[str, str]] = []
+        self.service_is_down = False
+        self.answers: dict[str, web.Response | None] = {}
+        """By hook, an answer it gives instead of its own. None is no answer at all."""
+        self.retry_after_s: float = 5
+        self._made = 0
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def put(self, alias: str, path: str, *, listed: bool = True, **more: Any) -> Artifact:
+        artifact = self.artifacts[alias] = Artifact(alias, path, **more)
+        if listed:
+            self.listed.add(alias)
+        return artifact
+
+    def prepared(self) -> list[str]:
+        return [one for one in self.asked if one != "inventory"]
+
+    def file(self, artifact: Artifact) -> str:
+        return str(self.root / artifact.path)
+
+    @asynccontextmanager
+    async def running(self) -> AsyncIterator["FakeCatalog"]:
+        """One life of the agent's process. The next one is on the same port."""
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", self._answer)
+        runner = web.AppRunner(app, handler_cancellation=True, shutdown_timeout=0.05)
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", self.port).start()
+        self.port = runner.addresses[0][1]
+        try:
+            yield self
+        finally:
+            await runner.cleanup()
+
+    # The listener.
+
+    async def _answer(self, request: web.Request) -> web.Response:
+        self.headers.append(dict(request.headers))
+        if request.headers.get("Host", "").rpartition(":")[0] not in ("127.0.0.1", "[::1]"):
+            return _error(403, "only callers on this machine, by a loopback address")
+        hook = {("GET", "/v1/inventory"): "inventory", ("POST", "/v1/prepare"): "prepare"}.get(
+            (request.method, request.path)
+        )
+        if hook is None:
+            return _error(404, "only /ready is served here")
+        raw = await request.read()
+        if hook == "inventory":
+            self.asked.append(hook)
+        if hook in self.answers and (hook == "inventory" or self.answers[hook] is None):
+            return await self._instead(hook)
+        if request.headers.get("Authorization") != f"Bearer {TOKEN}":
+            return _error(401, "Berth hook token required")
+        if hook == "inventory":
+            if self.service_is_down:
+                return _error(502, "catalog is not reachable")
+            return _json(200, self.inventory())
+        if request.content_type != "application/json":
+            return _error(415, "the body must be application/json")
+        try:
+            body = json.loads(raw) if 0 < len(raw) <= 1024 else None
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or set(body) != {"alias", "draft", "request_id"}:
+            return _error(400, "invalid Berth hook request")
+        self.bodies.append(body)
+        self.asked.append(f"prepare {body['alias']} {body['draft']}")
+        if hook in self.answers:
+            return await self._instead(hook)
+        if self.service_is_down:
+            return _error(502, "catalog is not reachable")
+        return _json(*self.prepare(body["alias"], body["draft"]))
+
+    async def _instead(self, hook: str) -> web.Response:
+        answer = self.answers[hook]
+        if answer is None:
+            await asyncio.sleep(60)
+            raise AssertionError("nobody gave up waiting")
+        # A response can be sent once only.
+        return web.Response(status=answer.status, body=answer.body, headers=answer.headers)
+
+    # The service.
+
+    def inventory(self) -> dict[str, Any]:
+        self._made += 1
+        return {
+            "host": "ai-01",
+            "generated_at": GENERATED.format(self._made % 60),
+            "models": [self._model(self.artifacts[alias]) for alias in sorted(self.listed)],
+        }
+
+    def _model(self, one: Artifact) -> dict[str, Any]:
+        needs = [(role, self.artifacts[alias]) for role, alias in one.needs]
+        ready = one.on_tier and all(needed.on_tier for _, needed in needs)
+        files = {"model": self.file(one)} | {role: self.file(needed) for role, needed in needs}
+        return {
+            "alias": one.alias,
+            "revision": one.revision,
+            "bytes": one.bytes,
+            "format": one.format,
+            "engines": one.engines,
+            "on_serving_tier": ready,
+            **({"files": files} if ready else {}),
+            "dependencies": [
+                {
+                    "alias": needed.alias,
+                    "revision": needed.revision,
+                    "bytes": needed.bytes,
+                    "role": role,
+                }
+                for role, needed in needs
+            ],
+            "drafts": [
+                {
+                    "alias": draft.alias,
+                    "revision": draft.revision,
+                    "engines": draft.engines,
+                    "bytes": draft.bytes,
+                    "on_serving_tier": draft.on_tier,
+                    **({"file": self.file(draft)} if draft.on_tier else {}),
+                }
+                for draft in (self.artifacts[alias] for alias in one.drafts)
+            ],
+        }
+
+    def prepare(self, alias: str, draft: str | None) -> tuple[int, dict[str, Any]]:
+        one = self.artifacts.get(alias)
+        if one is None:
+            return 409, {"state": "refused", "reason": f"unknown alias '{alias}'"}
+        if draft is not None and draft not in one.drafts:
+            reason = f"'{draft}' is not a draft that matches {alias}"
+            return 409, {"state": "refused", "reason": reason}
+        parts = {"model": one} | {role: self.artifacts[needed] for role, needed in one.needs}
+        if draft is not None:
+            parts["draft"] = self.artifacts[draft]
+        for part in parts.values():
+            if part.refusal is not None:
+                return 409, {"state": "refused", "reason": part.refusal}
+        if not all(part.on_tier for part in parts.values()):
+            done = sum(part.bytes if part.on_tier else part.copied for part in parts.values())
+            return 202, {
+                "state": "preparing",
+                "done_bytes": done,
+                "total_bytes": sum(part.bytes for part in parts.values()),
+                "retry_after_s": self.retry_after_s,
+            }
+        return 200, {
+            "state": "ready",
+            "files": {role: self.file(part) for role, part in parts.items()},
+            "revisions": {role: part.revision for role, part in parts.items()},
+        }
+
+
+def _json(status: int, body: dict[str, Any]) -> web.Response:
+    return web.json_response(body, status=status, headers={"Connection": "close"})
+
+
+def _error(status: int, text: str) -> web.Response:
+    return _json(status, {"error": text})

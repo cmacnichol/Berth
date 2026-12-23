@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from conftest import Files
+from fake_catalog import FakeCatalog
 
 from berth.host_config import read_host_config
 from berth.launcher import STOP_TIMEOUT_S
@@ -125,19 +126,19 @@ def test_catalog_source_needs_its_settings(files: Files) -> None:
     assert "hooks_listen: is required" in message
 
 
-def test_catalog_source_parses_and_is_refused_until_it_is_built(files: Files) -> None:
-    files.host["models"]["source"] = "catalog"
-    files.host["hooks_listen"] = "127.0.0.1:8767"
-    files.host["catalog"] = {
-        "url": "http://127.0.0.1:8770",
-        "token_file": str(files.root / "admin.key"),
-        "inventory_cache": str(files.root / "data" / "inventory.json"),
-    }
+def test_catalog_source_parses(files: Files, catalog: FakeCatalog) -> None:
+    del files.host["catalog"]["inventory_poll_s"]
     config = read_host_config(files.write())
     assert config.catalog is not None
     assert config.catalog.inventory_poll_s == 30
-    with pytest.raises(ConfigError, match="not built yet"):
-        check(files.config_path)
+
+
+@pytest.mark.parametrize(
+    "url", ["http://192.0.2.9:8770", "http://catalog.example.lan", "http://127.0.0.1:8770/v1"]
+)
+def test_the_catalog_is_on_this_host(files: Files, catalog: FakeCatalog, url: str) -> None:
+    files.host["catalog"]["url"] = url
+    assert "catalog.url: must be" in errors(files)
 
 
 @pytest.mark.parametrize(

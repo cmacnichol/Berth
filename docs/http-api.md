@@ -1,6 +1,6 @@
 # HTTP API
 
-What Berth answers on the `listen` address of the host config. The reasons are in [design.md](design.md), "How Berth answers". The hooks the catalog uses are separate and not built yet ([hook-contract.md](hook-contract.md)).
+What Berth answers on the `listen` address of the host config. The reasons are in [design.md](design.md), "How Berth answers". The hooks between Berth and the catalog are separate ([hook-contract.md](hook-contract.md)).
 
 Every request needs `Authorization: Bearer <key>`, or for the management API a browser session (see "Browser sessions"). There are two kinds of key, and neither opens the other's part ([configuration.md](configuration.md), "Key files").
 
@@ -24,20 +24,20 @@ The `model` field names a workload or an alias. Berth replaces it with the name 
 | `kind` | `workload` or `alias` |
 | `task` | `chat`, `embeddings` or `rerank`; `null` when the name cannot be served |
 | `ready` | Whether the name can be served. When it is `false`, a request gets the reason |
-| `load` | `unloaded`, `waiting` (for room in memory), `loading`, `loaded` or `unloading` |
+| `load` | `unloaded`, `preparing` (the catalog makes its files ready), `waiting` (for room in memory), `loading`, `loaded` or `unloading` |
 
 ## With the admin key: the management API
 
-All of it is under `/api/v1/`. Paths of model files appear here and nowhere else; engine commands, engine addresses, keys and key file paths appear nowhere.
+All of it is under `/api/v1/`. Paths of registered model files appear here and nowhere else, those of the catalog's nowhere; engine commands, engine addresses, keys and key file paths appear nowhere.
 
 | Endpoint | What it does |
 |---|---|
 | `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
-| `GET state` | Memory used in each part of the budget, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. `engines`, below. Also the host name, `api_version` and the entries' `version` |
+| `GET state` | Memory used in each part of the budget, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
 | `POST loads/<id>/cancel` | Takes back an unload or reload that is still waiting |
-| `GET entries` | Every registered model, model default and workload, and the `version` an edit needs. Looks at the model files again first, so a file that has come back counts from then on |
+| `GET entries` | Every model, model default and workload, and the `version` an edit needs. Looks at the model files again first, so a file that has come back counts from then on |
 | `PUT models/<alias>`, `PUT model-defaults/<alias>`, `PUT workloads/<name>` | Creates or replaces one entry. The body is the entry as in [`workloads.json`](configuration.md#models-and-workloads-file) |
 | `DELETE` on the same paths | Deletes one entry |
 | `GET export` | All entries, in the form of `workloads.json`. This is the backup |
@@ -58,6 +58,16 @@ A load's `context_length` is what its profile asks for one request, or `null` wh
 | `waits_for` | What keeps Berth from loading anything there now, or `null`: the engine does not answer or does not accept the key, or it has a model in memory that Berth did not load |
 | `problems` | Settings of the engine that act beside Berth ([configuration.md](configuration.md), "Setting up oMLX") |
 
+`catalog` in state is `null` with the local model source. With the catalog:
+
+| Field | Value |
+|---|---|
+| `answers` | Whether the last question got an answer. When not, Berth goes on with what it has |
+| `problem` | Why not, or `null` |
+| `inventory_at` | When the catalog made the inventory in use, or `null` when there is none |
+
+For a load of the catalog's, `revisions` names the exact revision of each file it was given, by role, and `dependencies` the alias of each file its model always needs. They stay as they are when the alias moves. While its phase is `preparing`, the load has `preparing` with `done_bytes`, `total_bytes` and `problem`, each `null` when not known. It takes no memory yet.
+
 ### Entries
 
 | Field | Of | Value |
@@ -66,9 +76,11 @@ A load's `context_length` is what its profile asks for one request, or `null` wh
 | `served` | Models, workloads | What a request gets, with every default filled in, and the memory it counts for. `size_stated` says whether that is `memory_gb` or an estimate. `null` when the name cannot be served |
 | `switches_with` | Workloads | Workloads that need the same model with other load settings, or under another alias, on a multi-model engine, so that each request would switch it |
 
-A name can have both `reasons` and `served`: its files were there and are missing now. It answers while it is loaded.
+A name can have both `reasons` and `served`: its files were there and are missing now, or the catalog no longer has a model for it that can be served. It answers while it is loaded.
 
-`problems` lists what is wrong with the host itself, such as a missing model folder.
+With the catalog, `models` holds its models, and each has `revision`, `size_bytes`, `on_serving_tier`, `engines`, `dependencies` and `drafts` in place of the files. They are not Berth's to change: `PUT` and `DELETE` on a model, and `GET files`, get `409` with `code: models_from_catalog`. Registered models stay in `workloads.json`, and in an export and import.
+
+`problems` lists what is wrong with the host itself, such as a missing model folder, and why Berth does not use the catalog's latest inventory or cannot keep it on disk.
 
 ### Edits
 
@@ -79,6 +91,7 @@ Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, an
 | `400` | `version_required` | There is no `version` |
 | `400` | `invalid_entry` | The body or the name has the wrong form. `reasons` lists what is wrong |
 | `404` | `entry_not_found` | There is nothing with this name to delete |
+| `409` | `models_from_catalog` | The models come from the catalog |
 | `409` | `stale_version` | Something was edited since. `entries` holds the current ones |
 | `409` | `confirm_needed` | The edit affects more than its own entry, and nothing is saved yet. Send it again with `&confirm=true` to go ahead. `unavailable` lists names that could no longer be served, with the reasons; `switches_with` as above; `replaces` what an import would remove or change |
 | `422` | `cannot_be_served` | The entry cannot run on this host, or the resident models would not fit together. `reasons` says why |
@@ -115,8 +128,8 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 | `413` | None | The request is above 128 MB, after decompression |
 | `502` | `load_failed` | The engine did not start, could not load the model, ended, or no longer has the model in memory. The next request tries again |
 | `502` | None | The engine did not answer a request that was forwarded to it |
-| `503` | `model_not_ready` | The hold limit passed. The message says what the request waited for, such as an engine that does not answer. With `Retry-After: 10`. The load goes on |
-| `503` | `model_unavailable` | The name cannot be served, or can never fit. No `Retry-After`: trying again is no use |
+| `503` | `model_not_ready` | The hold limit passed. The message says what the request waited for, such as an engine that does not answer or a copy with its progress. With `Retry-After: 10`, or the catalog's number while it copies. A load goes on, and so does a copy |
+| `503` | `model_unavailable` | The name cannot be served, can never fit, or the catalog refuses to make its files ready, with its reason. No `Retry-After`: trying again is no use |
 | `503` | `shutting_down` | Berth is stopping. With `Retry-After: 10` |
 
 When the engine ends in the middle of an answer, Berth cuts the connection, so that the answer does not look complete.
