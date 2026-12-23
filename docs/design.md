@@ -1,6 +1,6 @@
 # Design
 
-Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Built so far is the front door with both model sources, `llama-server` and oMLX, the management API and the web UI, but not the hooks the catalog calls: see "The catalog source", "Transport", "How Berth answers", "How loads are scheduled", "Engine instances", "Engines that manage themselves", "How the management API works" and "How the web UI works". [plan.md](plan.md) holds the build order.
+Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Built so far is the front door with both model sources, `llama-server` and oMLX, the management API, the web UI and all four hooks: see "The catalog source", "Transport", "How Berth answers", "How loads are scheduled", "Engine instances", "Engines that manage themselves", "How the management API works" and "How the web UI works". [plan.md](plan.md) holds the build order.
 
 ## Why Berth exists
 
@@ -120,7 +120,7 @@ A multi-model engine such as oMLX has behaviour of its own that overlaps with Be
 | The engine is away: no answer, or it refuses Berth's key | Requests are held up to the hold limit, and nothing is loaded, unloaded or evicted there. When it is back with its models gone, they are loaded again for the requests that wait and for resident marks | It was most likely started again by the service manager, which takes seconds |
 | A load that fails because the engine goes away meanwhile | `502`, and no other try before the next request | A model that crashes the engine must not do so again and again |
 | Its own settings | Read, and shown as a problem in state, in the UI and once in the log. **Berth changes none of them but a model's four draft settings** ("Drafting on oMLX" below) | They belong to whoever installs the engine. What they have to be is in [configuration.md](configuration.md), "Setting up oMLX" |
-| Rescans | Only when the engine does not list a model, or remembers that its load failed, and only while nothing is in memory there. For a model of the catalog's that the engine does not list, Berth unloads what is there first: see "Emptying oMLX for a new model". Otherwise the request fails and says so | A rescan unloads every model. The catalog's own rescan has to follow the same rule: through Berth, or while state shows nothing loaded in that engine |
+| Rescans | Only when the engine does not list a model, or remembers that its load failed, and only while nothing is in memory there. For a model of the catalog's that the engine does not list, Berth unloads what is there first: see "Emptying oMLX for a new model". Otherwise the request fails and says so | A rescan unloads every model. **Berth alone has an oMLX behind it rescan**: the owner decided on 2026-12-22 that ModelHarbor never does (its [issue 242](https://github.com/cmacnichol/ModelHarbor/issues/242)). Until ModelHarbor has built that, its agent still rescans an idle oMLX by itself, and a load that Berth starts at that moment is lost |
 | What the engine says about an error | Not shown and not logged. Berth gives a reason of its own | It can hold paths |
 | Its key | From a file or an environment variable, read again at every look. Added to each request that is forwarded | The engine wants a key for inference too |
 | Stopping Berth | Its models are unloaded, for up to 10 s. The engine's process is left alone. What is left after a crash, or was still loading, is unloaded at the next start | The pool is Berth's to fill |
@@ -322,7 +322,7 @@ On a multi-model engine (issue 10), which holds a model once:
 
 ## The catalog source
 
-Built on 2026-12-22 (issue 7), without the hooks the catalog calls (issue 8). `src/berth/catalog.py` asks the catalog, `src/berth/inventory.py` reads its inventory and keeps the last one on disk, and `resolve.py`, `loads.py` and `entries.py` have the rules. What goes over the wire is in the [hook contract](hook-contract.md), the settings in [configuration.md](configuration.md), "The catalog source".
+Built on 2026-12-22 (issues 7 and 8). `src/berth/catalog.py` asks the catalog, `src/berth/hooks.py` answers it, `src/berth/inventory.py` reads its inventory and keeps the last one on disk, and `resolve.py`, `loads.py` and `entries.py` have the rules. What goes over the wire is in the [hook contract](hook-contract.md), the settings in [configuration.md](configuration.md), "The catalog source".
 
 | Question | Choice | Why |
 |---|---|---|
@@ -339,14 +339,31 @@ Built on 2026-12-22 (issue 7), without the hooks the catalog calls (issue 8). `s
 | Reload by hand | The old load goes first, then the catalog is asked | An update that needs the old files gone could never finish otherwise. If the catalog then refuses, the model is not loaded |
 | A model that prepare has just put on disk, for oMLX | Berth unloads what oMLX has, except a resident model, and has it look at its folders again ("Emptying oMLX for a new model") | Decided by the owner on 2026-12-22 |
 
+For the hooks the catalog calls:
+
+| Question | Choice | Why |
+|---|---|---|
+| How a load is kept from opening a file that the catalog has just found unused | State waits, at most 3 s, for every question to prepare that is open, and shows the load that comes of it. The catalog has to stop saying "ready" before it reads state. Rejected: showing a load that is still being prepared, because an update that waits for the old files would then wait for itself; asking prepare a second time once the load is shown, which is as safe and costs a call for every load | The answer "ready" can be on its way while the catalog reads state. With this, no timing matters: `tests/test_releasing.py` begins a removal at every moment of a load |
+| Until when a load is shown | Until its engine instance is gone or its multi-model engine says that the model is | The files are open until then |
+| Models of an engine that is away | Shown as loaded, and not released | Protecting too much delays an update. Protecting too little breaks a load |
+| A release that some of the loads do not allow | Unloads none | The catalog cannot go on with one left, and loading the others again costs time for nothing |
+| How long a release waits | 3 s, then the answer is "still being unloaded" and the unloading goes on | The catalog asks again anyway, and a call that waits for a slow engine could time out on its side |
+| Paths in the inventory after a release | In doubt until prepare says "ready", wherever the inventory lists the alias, also as a draft that nothing uses | The catalog has just said that it will replace or remove these files, and could go away in the middle |
+| While Berth stops | The catalog gets no answer from the first moment | Without an answer it changes nothing |
+| Where they listen | On an address of their own, with only these two paths, taken before anything is loaded | A mistake in one listener opens nothing on the other |
+
 What this does not cover, all while the catalog does not answer:
 
-- **An update Berth has not heard of.** It hears of one only from a prepare or an inventory. When the catalog begins to replace a file and goes away before Berth asks for that model, the inventory still looks right, and Berth loads what is there. Only the catalog could close this, for example by taking a file out of the inventory before it replaces it.
+- **An update Berth has not heard of.** It hears of one only from a prepare or an inventory. When the catalog begins to replace a file and goes away before Berth asks for that model, the inventory still looks right, and Berth loads what is there. Only the catalog can close this, by taking a file out of the inventory before it touches it and going on once Berth has that inventory. ModelHarbor's [issue 276](https://github.com/cmacnichol/ModelHarbor/issues/276) holds this gap and the options, gap 1 there.
 - **A refusal** puts nothing in doubt, though its reason can be an update that failed halfway. Most refusals say nothing about the files, and doubting them would stop a good model during an outage.
 - **A doubt that cannot be written to disk** still holds while Berth runs, and is lost when it restarts. Berth logs an error when that happens.
 - "Copying" does not say which file. So a draft that is being copied also puts its model in doubt, until the next prepare of either load says "ready".
 
-**Seen with ModelHarbor's own code** (its `origin/main` at 87a807c, service, listener and copy worker on temporary data, on Windows, with a fake `llama-server`): inventory, a copy with its progress, a load with a projector and with a draft, a refusal with its reason, an alias that moves while loaded, and warm and cold requests with the agent gone. Not tried: a real host agent on macOS, large files, and oMLX with ModelHarbor.
+And while the catalog does answer, **a "ready" for files that are being removed**, gap 2 of the same issue. Berth's part is done: a "ready" it was given before the catalog reads state shows there as a load, so the catalog can stop before it touches a file. A "ready" given after that reading Berth cannot tell from any other. Only ModelHarbor can withhold it, for every job that removes or replaces a copy, before it reads state. Release does not help, because a request after it asks prepare again.
+
+And at any time, **models in oMLX that are not Berth's loads**: state does not show one whose load failed while oMLX went on loading it, or one that an earlier Berth left there after a crash. Berth unloads both when it next looks and nobody uses them. ModelHarbor's agent also reads oMLX itself, and its check before a removal stops at a model it finds there, when oMLX is among its engines and answers.
+
+**Seen with ModelHarbor's own code** (its `origin/main` at 87a807c, service, listener and copy worker on temporary data, on Windows, with a fake `llama-server`): inventory, a copy with its progress, a load with a projector and with a draft, a refusal with its reason, an alias that moves while loaded, and warm and cold requests with the agent gone. Then, with `berth serve` between its listener and its state adapter: it reads workloads, a load and its draft; its check before a removal refuses for a workload, a load and a draft, passes after a release, and refuses when Berth has stopped. Two loads of one alias read as busy without end (its issue 273), and prepare says "ready" while a removal of the same files runs. Not tried: a real host agent on macOS, large files, and oMLX with ModelHarbor.
 
 ## What `llama-server` does
 

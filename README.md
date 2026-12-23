@@ -54,9 +54,9 @@ A request for a loaded model calls no hook, so a loaded model keeps answering wh
 
 **Alone**: you put model files on disk, register them in Berth and create workloads, in its web UI or through the management API.
 
-**With a catalog**: the catalog supplies the models, and Berth still owns the workloads. Berth asks it two things over a small HTTP contract: which models exist (**inventory**), and to make one model's files ready (**prepare**). The catalog reads Berth's **state** and may ask it to **release** a model. The contract is in [docs/hook-contract.md](docs/hook-contract.md). State and release are not built yet, and their field names may change.
+**With a catalog**: the catalog supplies the models, and Berth still owns the workloads. Berth asks it two things over a small HTTP contract: which models exist (**inventory**), and to make one model's files ready (**prepare**). The catalog reads Berth's **state** and may ask it to **release** a model. The contract is in [docs/hook-contract.md](docs/hook-contract.md).
 
-[ModelHarbor](https://github.com/cmacnichol/ModelHarbor) is the catalog Berth is built against. Its inventory and prepare work with Berth; its reading of state still has to follow the current contract.
+[ModelHarbor](https://github.com/cmacnichol/ModelHarbor) is the catalog Berth is built against. Its inventory and prepare work with Berth. What it still has to change before the two are used together for real is in [docs/plan.md](docs/plan.md), build step 4.
 
 ## Configuration
 

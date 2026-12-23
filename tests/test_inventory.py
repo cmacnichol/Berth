@@ -92,6 +92,24 @@ def test_what_is_no_inventory(data: bytes) -> None:
         read_inventory(data)
 
 
+def test_where_an_alias_has_a_path(catalog: FakeCatalog) -> None:
+    """As a model, as what one needs and as a draft, chosen or not."""
+    coder = catalog.artifacts["coder"]
+    for alias in ("eyes", "quick", "slow"):
+        catalog.put(alias, f"{alias}.gguf", listed=False)
+    catalog.artifacts["slow"].on_tier = False
+    coder.needs, coder.drafts = [("mmproj", "eyes")], ["quick", "slow"]
+
+    def with_a_path() -> set[str]:
+        inventory = read_inventory(json.dumps(catalog.inventory()).encode())
+        aliases = ("coder", "eyes", "quick", "slow", "nobody")
+        return {each for alias in aliases for each in inventory.revisions_with_a_path(alias)}
+
+    assert with_a_path() == {coder.revision, *(f"{one}@{'a' * 40}" for one in ("eyes", "quick"))}
+    coder.on_tier = False
+    assert with_a_path() == {f"quick@{'a' * 40}"}
+
+
 def test_a_path_on_another_computer_is_refused(catalog: FakeCatalog) -> None:
     answer = catalog.inventory()
     answer["models"][0]["files"]["model"] = "//server/share/coder.gguf"

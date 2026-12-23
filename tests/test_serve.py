@@ -12,9 +12,10 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import aiohttp
 import pytest
 from conftest import Files
-from fake_catalog import FakeCatalog
+from fake_catalog import TOKEN, FakeCatalog
 from serving import run_async
 from test_launcher import Host, free_ports
 
@@ -40,12 +41,18 @@ class Berth:
         (files.root / "admin.key").write_text("admin-key\n")
         del files.store["workloads"]["chat"]
         del files.store["models"]["small"]
+        self.hooks_port = free_ports(1)
         self.session: Any = None
 
     async def call(
-        self, method: str, path: str, body: Any = None, headers: dict[str, str] = USER
+        self,
+        method: str,
+        path: str,
+        body: Any = None,
+        headers: dict[str, str] = USER,
+        port: int | None = None,
     ) -> tuple[int, Any]:
-        url = f"http://127.0.0.1:{self.port}{path}"
+        url = f"http://127.0.0.1:{port or self.port}{path}"
         data = json.dumps(body).encode()
         async with self.session.request(method, url, data=data, headers=headers) as answer:
             return answer.status, json.loads(await answer.read())
@@ -62,6 +69,15 @@ class Berth:
             assert answer.status == 200
             assert await answer.content.readuntil(b"\n\n") == b"data: 0\n\n"
             yield answer
+
+    def use_catalog(self, catalog: FakeCatalog) -> None:
+        self.files.use_catalog(catalog)
+        self.files.host["hooks_listen"] = f"127.0.0.1:{self.hooks_port}"
+
+    async def hook(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
+        """The catalog calls."""
+        headers = {"Authorization": f"Bearer {TOKEN}"}
+        return await self.call(method, path, body, headers, self.hooks_port)
 
     async def loads(self) -> list[dict[str, Any]]:
         return (await self.call("GET", "/api/v1/state", headers=OPERATOR))[1]["loads"]
@@ -271,7 +287,7 @@ async def test_a_first_start_with_the_catalog_and_one_without_it(
     catalog.put("coder", "coder.gguf", on_tier=False, copied=1)
     catalog.retry_after_s = 0
     async with catalog.running():
-        files.use_catalog(catalog)
+        berth.use_catalog(catalog)
         async with berth.running():
             async with asyncio.timeout(10):
                 while not (await berth.call("GET", "/v1/models"))[1]["data"][0]["berth"]["ready"]:
@@ -302,9 +318,67 @@ async def test_a_first_start_with_the_catalog_and_one_without_it(
 
 @run_async
 async def test_a_token_that_cannot_be_used_stops_the_start(files: Files, berth: Berth) -> None:
-    files.use_catalog(FakeCatalog(files.models))
+    berth.use_catalog(FakeCatalog(files.models))
     (files.root / "hook.token").write_text("two words")
     async with berth.running() as task:
         pass
     with pytest.raises(ConfigError, match="catalog.token_file: it must hold one key"):
         task.result()
+
+
+@run_async
+async def test_the_catalog_sees_and_releases_a_real_process(files: Files, berth: Berth) -> None:
+    """Over a restart, and until Berth stops: from then on it gets no answer."""
+    catalog = FakeCatalog(files.models)
+    catalog.put("coder", "coder.gguf")
+    seen = []
+    async with catalog.running():
+        berth.use_catalog(catalog)
+        for _ in range(2):
+            berth.stop = Stop()
+            async with berth.running() as task:
+                async with asyncio.timeout(10):
+                    while (await berth.chat())[0] != 200:  # until it has the inventory
+                        await asyncio.sleep(0.02)
+                status, state = await berth.hook("GET", "/v1/state")
+                assert status == 200
+                [workload], [load] = state["workloads"], state["loaded"]
+                assert (workload["alias"], load["revision"]) == ("coder", "coder@" + "a" * 40)
+                seen.append(load["id"])
+
+                assert len(berth.engine.engines()) == 1
+                body = {"alias": "coder"}
+                assert await berth.hook("POST", "/v1/release", body) == (200, {"state": "released"})
+                assert berth.engine.engines() == []
+                assert (await berth.hook("GET", "/v1/state"))[1]["loaded"] == []
+
+                assert (await berth.chat())[0] == 200
+                async with berth.stream() as answer:
+                    status, state = await berth.hook("POST", "/v1/release", body)
+                    assert (status, state["reason"]) == (409, "coder has a request in flight")
+                    berth.stop.ask()
+                    await asyncio.sleep(0.2)
+                    socket.create_server(("127.0.0.1", berth.hooks_port)).close()  # it is free
+                    assert not task.done()  # while the answer goes on
+                    assert (await answer.content.read()).endswith(b"data: [DONE]\n\n")
+                await asyncio.wait({task})
+    assert len(set(seen)) == 2
+
+
+@run_async
+async def test_the_address_for_the_catalog_is_taken_first(files: Files, berth: Berth) -> None:
+    berth.use_catalog(FakeCatalog(files.models))
+    with socket.create_server(("127.0.0.1", berth.hooks_port)):
+        async with berth.running() as task:
+            pass
+        with pytest.raises(ConfigError, match="berth.yml: hooks_listen: Berth cannot listen there"):
+            task.result()
+    assert not berth.engine.file.exists()  # nothing was started
+
+
+@run_async
+async def test_with_the_local_source_nothing_listens_for_a_catalog(berth: Berth) -> None:
+    berth.files.host["hooks_listen"] = f"127.0.0.1:{berth.hooks_port}"
+    async with berth.running():
+        with pytest.raises(aiohttp.ClientConnectionError):
+            await berth.hook("GET", "/v1/state")

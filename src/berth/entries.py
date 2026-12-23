@@ -175,6 +175,12 @@ class Entries:
 
         await _to_the_end(change(), self._running)
 
+    def revisions_with_a_path(self, alias: str) -> list[str]:
+        """Of this alias's files, in the inventory in use and in one that an edit could still take
+        into use. That of the one in use is last."""
+        inventories = [one for one in (self._offered, self.checked.inventory) if one is not None]
+        return [each for one in inventories for each in one.revisions_with_a_path(alias)]
+
     async def _look_again(self) -> None:
         with_a_load = self._with_a_load()
         try:

@@ -9,7 +9,7 @@ it and a restart of Berth, since the inventory on disk does too.
 import asyncio
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from pathlib import Path
 from typing import Self
@@ -26,7 +26,8 @@ FILE_NAME = "catalog-doubts.json"
 
 
 class Doubts:
-    """By alias, the revision in the inventory that prepare has contradicted.
+    """By alias, the revision in the inventory that prepare has contradicted, or whose files the
+    catalog has had released.
 
     Only prepare saying "ready" with that same revision takes a doubt away. The alias's next
     revision in the inventory is another matter, and not in doubt.
@@ -88,6 +89,13 @@ class Doubts:
             self._revisions.update(other)
         self._save_soon()
 
+    def expect_change(self, alias: str, revisions: Iterable[str]) -> None:
+        """The catalog is about to replace or remove this alias's files, and may stop answering
+        before it has. `revisions` are those the inventory has a path for."""
+        for revision in revisions:
+            self._revisions[alias] = revision
+        self._save_soon()
+
     async def close(self) -> None:
         if self._saving is not None:
             await self._saving
@@ -117,10 +125,7 @@ class Doubts:
 
 def _parts(load: Resolved) -> Iterator[tuple[str, str, str]]:
     """Role, alias and revision of each file the load uses."""
-    aliases = {MODEL: load.alias, **load.dependencies}
-    if load.draft is not None:
-        aliases[DRAFT] = load.draft.alias
-    for role, alias in aliases.items():
+    for role, alias in load.aliases.items():
         if role in load.revisions:
             yield role, alias, load.revisions[role]
 

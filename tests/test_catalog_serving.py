@@ -4,7 +4,7 @@ catalog that answers as ModelHarbor's agent does, and one fake engine."""
 import asyncio
 import json
 import logging
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from typing import Any
 
 import pytest
@@ -21,11 +21,6 @@ from berth import load_runner as load_runner_module
 @pytest.fixture(autouse=True)
 def quick(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(load_runner_module, "RETRY_S", 0.05)
-
-
-@pytest.fixture
-def stack() -> AsyncExitStack:
-    return AsyncExitStack()
 
 
 async def start(stack: AsyncExitStack, files: Files, catalog: FakeCatalog, **settings: Any) -> Door:
@@ -53,7 +48,8 @@ async def until_cached(files: Files, catalog: FakeCatalog) -> bytes:
     revisions = {catalog.artifacts[alias].revision for alias in catalog.listed}
     async with asyncio.timeout(5):
         while True:
-            if files.cache.is_file():
+            # On Windows it cannot be opened in the moment it is being replaced.
+            with suppress(FileNotFoundError, PermissionError):
                 data = files.cache.read_bytes()
                 if {one["revision"] for one in json.loads(data)["models"]} == revisions:
                     return data

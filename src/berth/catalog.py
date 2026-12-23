@@ -1,4 +1,5 @@
-"""Asks the catalog which models there are (inventory) and to make one's files ready (prepare).
+"""Asks the catalog which models there are (inventory) and to make one's files ready (prepare). The
+other two hooks, which the catalog calls, are in `berth.hooks`.
 
 What the two hooks take and answer is in docs/hook-contract.md. Anything but the answers listed
 there means that the catalog does not answer. The token goes only to the loopback address in the
@@ -28,7 +29,7 @@ from berth.inventory import (
     Word,
     read_inventory,
 )
-from berth.keys import BadKey, KeyRing, key_in_file
+from berth.keys import BadKey, KeyRing, is_key, key_in_file
 from berth.problems import ConfigError, Problem, place
 from berth.resolve import Resolved
 from berth.workloads_file import parse
@@ -130,13 +131,9 @@ class Catalog:
         self._problem: str | None = "it has not answered yet"
         self._logged: dict[str, str] = {}
         """By hook: the problem that is in the log already."""
+        self._keys = keys
         self._token = ""
-        problem = self._read_token()
-        if problem is None and any(
-            keys.allows(access, f"Bearer {self._token}") for access in ("inference", "admin")
-        ):
-            problem = "this is also one of Berth's own keys; the catalog's token is another"
-        if problem is not None:
+        if (problem := self._read_token()) is not None:
             raise ConfigError([Problem(place(file, "catalog", "token_file"), problem)])
 
     async def __aenter__(self) -> Self:
@@ -217,6 +214,13 @@ class Catalog:
             self._soon.set()  # it has changed, or the last one was wrong about this model
         return answer
 
+    # The hooks the catalog calls, which are in `berth.hooks`.
+
+    def is_calling(self, authorization: str | None) -> bool:
+        """Whether this `Authorization` header holds the token that is in the file now."""
+        self._keep_token_current()
+        return is_key(authorization, self._token) and not self._is_own_key(authorization)
+
     # Calls.
 
     async def _call(
@@ -227,12 +231,7 @@ class Catalog:
         longest: int,
         body: Mapping[str, Any] | None = None,
     ) -> tuple[int, bytes]:
-        problem = self._read_token()
-        if problem is None:
-            self._logged.pop("token", None)
-        elif self._logged.get("token") != problem:
-            self._logged["token"] = problem
-            log.warning("catalog.token_file: %s; Berth goes on with the token it had", problem)
+        self._keep_token_current()
         try:
             async with (
                 asyncio.timeout(limit_s),
@@ -257,14 +256,28 @@ class Catalog:
         except (aiohttp.ClientError, ValueError):
             raise NoAnswer(NO_ANSWER) from None
 
+    def _keep_token_current(self) -> None:
+        problem = self._read_token()
+        if problem is None:
+            self._logged.pop("token", None)
+        elif self._logged.get("token") != problem:
+            self._logged["token"] = problem
+            log.warning("catalog.token_file: %s; Berth goes on with the token it had", problem)
+
     def _read_token(self) -> str | None:
         """Gives what is wrong, and then leaves the token as it was: the file may be being
         replaced."""
         try:
-            self._token = key_in_file(self._config.token_file)
+            token = key_in_file(self._config.token_file)
         except BadKey as problem:
             return str(problem)
+        if self._is_own_key(f"Bearer {token}"):
+            return "this is also one of Berth's own keys; the catalog's token is another"
+        self._token = token
         return None
+
+    def _is_own_key(self, authorization: str | None) -> bool:
+        return any([self._keys.allows(each, authorization) for each in ("inference", "admin")])
 
     def _note(self, hook: str, problem: str | None) -> None:
         if problem is None:

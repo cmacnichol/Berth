@@ -5,8 +5,9 @@ import asyncio
 import gzip
 import json
 import logging
+import socket
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,6 +25,7 @@ from berth.doubts import FILE_NAME, Doubts
 from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
 from berth.front_door import INFERENCE_PATHS, FrontDoor
+from berth.hooks import Hooks
 from berth.instance import EngineError
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
@@ -69,12 +71,19 @@ class Launcher(FakeLauncher):
 class Door:
     def __init__(self, port: int, launcher: Launcher, loads: LoadRunner) -> None:
         self.port, self.launcher, self.loads = port, launcher, loads
+        self.hooks_port = 0
+        """Where the catalog calls, with the catalog source."""
         self.session = new_engine_session()
 
     async def call(
-        self, method: str, path: str, body: bytes = b"", headers: dict[str, str] = USER
+        self,
+        method: str,
+        path: str,
+        body: bytes = b"",
+        headers: dict[str, str] = USER,
+        port: int | None = None,
     ) -> Answer:
-        url = f"http://127.0.0.1:{self.port}{path}"
+        url = f"http://127.0.0.1:{port or self.port}{path}"
         async with self.session.request(method, url, data=body, headers=headers) as answer:
             data = await answer.read()
             assert answer.content_type == "application/json"
@@ -116,6 +125,7 @@ async def door(files: Files, engine: FakeEngine) -> AsyncIterator[Door]:
         LoadRunner(
             checked.config, checked.names, checked.rejected, launcher, catalog, doubts
         ) as loads,
+        AsyncExitStack() as stack,
     ):
         entries = Entries(checked, loads.set_names, loads.names_with_a_load)
         if catalog is not None:
@@ -125,6 +135,10 @@ async def door(files: Files, engine: FakeEngine) -> AsyncIterator[Door]:
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", 0).start()
         opened = Door(runner.addresses[0][1], launcher, loads)
+        if catalog is not None:
+            address = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
+            opened.hooks_port = address.getsockname()[1]
+            await stack.enter_async_context(Hooks(entries, loads, catalog).listening(address))
         try:
             yield opened
         finally:

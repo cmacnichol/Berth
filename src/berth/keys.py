@@ -119,6 +119,12 @@ def one_key(text: str) -> str:
     return key
 
 
+def is_key(authorization: str | None, key: str) -> bool:
+    """Whether this `Authorization` header holds this key."""
+    given = _given(authorization)
+    return given is not None and hmac.compare_digest(given, _digest(key.encode()))
+
+
 def key_in_file(path: Path) -> str:
     """Raises BadKey."""
     try:
