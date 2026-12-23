@@ -62,3 +62,19 @@ engines:
     context_length: { default: 16384, max: 131072 }   # for one request; Berth works out {total_context}
     start_timeout_s: 300         # may exceed hold_s: the client gets 503 and the load carries on
     # Berth adds the arguments for task, gpu_layers, a projector and a draft after the command.
+
+  # Remove the first "# " of each line below to serve MLX models with mlx-serve too. It works with
+  # source: local only. A workload or model default has to name it, or default_engine.mlx.
+  # mlx-serve:
+  #   type: mlx-serve              # one-model: Berth starts one instance per loaded model
+  #   command: >-
+  #     /usr/local/bin/mlx-serve --host 127.0.0.1 --port {port}
+  #     --model {model} --ctx-size {context_length}
+  #     --log-file off --prefix-cache-mem 2GB
+  #   ports: 9120-9139
+  #   formats: [mlx]
+  #   overhead_factor: 1.2         # a guess, not measured
+  #   overhead_gb: 4               # a guess: 2 for the prefix cache above, 2 for the rest. Not measured for chat
+  #   settings: [task, context_length, parallel, idle_unload_s, resident, memory_gb]   # task: chat only
+  #   context_length: { default: 16384, max: 131072 }   # for one request, whatever parallel is
+  #   start_timeout_s: 300         # the first start of a model after an update of mlx-serve takes longer

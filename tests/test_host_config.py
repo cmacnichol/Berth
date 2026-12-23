@@ -7,7 +7,7 @@ import pytest
 from conftest import Files
 from fake_catalog import FakeCatalog
 
-from berth.host_config import HostConfig, read_host_config
+from berth.host_config import HostConfig, MlxServeEngine, read_host_config
 from berth.launcher import STOP_TIMEOUT_S
 from berth.memory import load_size
 from berth.problems import ConfigError
@@ -94,7 +94,11 @@ def test_all_client_facing_settings(files: Files) -> None:
         ("models.default_engine", {"onnx": "llama"}, "default_engine.onnx: input should be 'gguf'"),
         ("engines", {}, "engines: dictionary should have at least 1 item"),
         ("engines.llama.type", None, "engines.llama: type is required"),
-        ("engines.llama.type", "splash", "engines.llama: type must be llama-server or omlx"),
+        (
+            "engines.llama.type",
+            "splash",
+            "engines.llama: type must be llama-server, mlx-serve or",
+        ),
         ("engines.llama.ports", "9119-9100", "engines.llama.ports: must be a range of ports"),
         ("engines.llama.ports", "8000-8100", "engines.llama.ports: uses a port that listen"),
         ("engines.llama.overhead_factor", 0.9, "overhead_factor: input should be greater than"),
@@ -221,8 +225,12 @@ def test_missing_and_binary_files(tmp_path: Path) -> None:
 
 @pytest.fixture
 def example(tmp_path: Path) -> HostConfig:
+    return read_example(EXAMPLE, tmp_path)
+
+
+def read_example(file: Path, tmp_path: Path) -> HostConfig:
     # Its paths are those of the inference host; Windows does not call them absolute.
-    text = EXAMPLE.read_text(encoding="utf-8")
+    text = file.read_text(encoding="utf-8")
     text = re.sub(r": (/[^\s#]+)", lambda found: f": {tmp_path.as_posix()}{found[1]}", text)
     text = text.replace("- /opt/models", f"- {tmp_path.as_posix()}/opt/models")
     path = tmp_path / "berth.yml"
@@ -233,6 +241,19 @@ def example(tmp_path: Path) -> HostConfig:
 def test_the_example_config_is_valid(example: HostConfig) -> None:
     assert list(example.engines) == ["omlx", "llama-server"]
     assert example.engines["llama-server"].command[0] == "/usr/local/bin/llama-server"
+
+
+def test_the_mlx_serve_engine_in_the_example_is_valid_too(tmp_path: Path) -> None:
+    before, _, block = EXAMPLE.read_text(encoding="utf-8").partition("  # mlx-serve:\n")
+    lines = ["mlx-serve:", *(line.removeprefix("  # ") for line in block.splitlines())]
+    whole = tmp_path / "whole.yml"
+    whole.write_text(before + "".join(f"  {line}\n" for line in lines), encoding="utf-8")
+    engine = read_example(whole, tmp_path).engines["mlx-serve"]
+    assert isinstance(engine, MlxServeEngine)
+    assert engine.settings == list(engine.known_settings)
+    # The one load that was measured: docs/design.md, "What `mlx-serve` does".
+    size = load_size(gb_to_bytes(1.2), engine.overhead_factor, engine.overhead_gb, None).size
+    assert size >= gb_to_bytes(4.9)
 
 
 @pytest.mark.parametrize(

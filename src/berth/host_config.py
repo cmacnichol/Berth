@@ -6,6 +6,7 @@ Reading it opens this one file and nothing else.
 import ipaddress
 import os
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Self
@@ -14,9 +15,17 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import BeforeValidator, Field, StringConstraints, ValidationError, model_validator
 
-from berth import llama_server
+from berth import llama_server, mlx_serve
+from berth.command_template import split_command
 from berth.problems import ConfigError, Problem, from_validation
-from berth.profile import ALL_SETTINGS, ContextLimits, EngineSetting, Strict
+from berth.profile import (
+    ALL_SETTINGS,
+    ALL_TASKS,
+    ContextLimits,
+    EngineSetting,
+    Strict,
+    Task,
+)
 
 ModelFormat = Literal["gguf", "mlx"]
 
@@ -132,10 +141,15 @@ def _loopback_origin(value: Any) -> str:
     return origin
 
 
-def _command(value: Any) -> tuple[str, ...]:
-    command = llama_server.split_command(_text(value))
-    llama_server.check_command(command)
-    return command
+def _command(check: Callable[[Sequence[str]], None]) -> BeforeValidator:
+    """A command template that passes the checks of its engine type."""
+
+    def read(value: Any) -> tuple[str, ...]:
+        command = split_command(_text(value))
+        check(command)
+        return command
+
+    return BeforeValidator(read)
 
 
 AbsolutePath = Annotated[Path, BeforeValidator(_absolute_path)]
@@ -195,6 +209,8 @@ class _EngineBase(Strict):
 
     kind: ClassVar[str]
     known_settings: ClassVar[tuple[EngineSetting, ...]]
+    tasks: ClassVar[tuple[Task, ...]] = ALL_TASKS
+    """What Berth can use this engine type for."""
     parallel_is_load_setting: ClassVar[bool] = False
     """Whether the engine is given the parallel requests when it loads a model. Otherwise only Berth
     applies the limit, and names that differ in it share one load."""
@@ -230,7 +246,7 @@ class OneModelEngine(_EngineBase):
 
 class LlamaServerEngine(OneModelEngine):
     type: Literal["llama-server"]
-    command: Annotated[tuple[str, ...], BeforeValidator(_command)]
+    command: Annotated[tuple[str, ...], _command(llama_server.check_command)]
 
     known_settings: ClassVar = ALL_SETTINGS
     parallel_is_load_setting: ClassVar[bool] = True
@@ -238,6 +254,23 @@ class LlamaServerEngine(OneModelEngine):
     @property
     def listen_host(self) -> str:
         return llama_server.listen_host(self.command)
+
+
+class MlxServeEngine(OneModelEngine):
+    """Berth runs one process per model, not the one that serves a folder of them."""
+
+    type: Literal["mlx-serve"]
+    formats: Annotated[list[Literal["mlx"]], Field(min_length=1)]
+    command: Annotated[tuple[str, ...], _command(mlx_serve.check_command)]
+
+    known_settings: ClassVar = tuple(
+        name for name in ALL_SETTINGS if name not in ("drafting", "gpu_layers")
+    )
+    tasks: ClassVar = ("chat",)
+
+    @property
+    def listen_host(self) -> str:
+        return mlx_serve.listen_host(self.command)
 
 
 class OmlxEngine(_EngineBase):
@@ -269,7 +302,7 @@ class OmlxEngine(_EngineBase):
         return None
 
 
-Engine = Annotated[LlamaServerEngine | OmlxEngine, Field(discriminator="type")]
+Engine = Annotated[LlamaServerEngine | MlxServeEngine | OmlxEngine, Field(discriminator="type")]
 
 
 class HostConfig(Strict):
@@ -350,6 +383,11 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
             found.append(("catalog", "is required with source: catalog"))
         if config.hooks_listen is None:
             found.append(("hooks_listen", "is required with source: catalog"))
+        found += [
+            (f"engines.{name}", "an mlx-serve engine cannot serve the catalog's models yet")
+            for name, engine in config.engines.items()
+            if isinstance(engine, MlxServeEngine)
+        ]
 
     for model_format, name in config.models.default_engine.items():
         where = f"models.default_engine.{model_format}"

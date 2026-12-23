@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from berth.llama_server import build_command, check_command, listen_host, split_command
+from berth.command_template import split_command
+from berth.llama_server import build_command, check_command, listen_host
 from berth.profile import EffectiveProfile
 
 TEMPLATE = split_command(
