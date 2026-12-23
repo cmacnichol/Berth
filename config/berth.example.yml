@@ -63,8 +63,8 @@ engines:
     start_timeout_s: 300         # may exceed hold_s: the client gets 503 and the load carries on
     # Berth adds the arguments for task, gpu_layers, a projector and a draft after the command.
 
-  # Remove the first "# " of each line below to serve MLX models with mlx-serve too. It works with
-  # source: local only. A workload or model default has to name it, or default_engine.mlx.
+  # Remove the first "# " of each line below to serve MLX models with mlx-serve too. A workload or
+  # model default has to name it, or default_engine.mlx.
   # mlx-serve:
   #   type: mlx-serve              # one-model: Berth starts one instance per loaded model
   #   command: >-
