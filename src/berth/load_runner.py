@@ -81,6 +81,8 @@ class Place:
     """The name the engine knows, for the request's `model` field."""
     headers: Mapping[str, str]
     """What the engine needs besides the client's headers: its own key. Never to be logged."""
+    alias: str
+    """Of the files the load was given, whatever the workload points to by now."""
     streaming: bool = False
     """Set this once a streamed answer has begun. If the client then leaves, the place is free at
     once. Until it is set, the engine is asked first."""
@@ -306,7 +308,10 @@ class LoadRunner:
             case Forward(request, load):
                 if not (waiter := self._waiters[request]).done():
                     engine = self._instances[load.id]
-                    waiter.set_result(Place(load.id, engine.url, engine.model, engine.headers))
+                    place = Place(
+                        load.id, engine.url, engine.model, engine.headers, load.given.alias
+                    )
+                    waiter.set_result(place)
             case Refuse(request, error):
                 if not (waiter := self._waiters[request]).done():
                     waiter.set_exception(error)

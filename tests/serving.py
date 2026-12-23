@@ -27,6 +27,7 @@ async def serving(
     engine_url: str,
     engine_model: str = "engine-name",
     streaming: Callable[[], None] = lambda: None,
+    alias: str = "the-alias",
 ) -> AsyncIterator[int]:
     """Serve on a free port and give the port."""
     async with new_engine_session() as session:
@@ -34,10 +35,11 @@ async def serving(
         async def handle(request: web.Request) -> web.StreamResponse:
             body = await request.read()
             try:
-                body = find_model(body).replace(body, engine_model)
+                model = find_model(body)
             except BadRequestBody as error:
                 return error_response(400, str(error), "invalid_request_error")
-            return await forward(request, body, engine_url, session, streaming)
+            body = model.replace(body, engine_model)
+            return await forward(request, body, engine_url, session, model.name, alias, streaming)
 
         app = new_app()
         app.router.add_post("/v1/{path:.*}", handle)

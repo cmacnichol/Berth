@@ -39,6 +39,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 - The LLM gateway's timeouts against the hold limit, and what it does with a `503` and `Retry-After` ([design.md](design.md), "What the LLM gateway does with Berth's answers").
 - That the settings Berth asks for do keep oMLX from acting beside it. That ModelHarbor leaves the rescan of an oMLX behind Berth to Berth, as the owner decided on 2026-12-22 (its issue 242): built there and tested with stand-in engines, not with a real oMLX ([design.md](design.md), "Engines that manage themselves").
 - Drafting on oMLX with a VLM MTP draft, and that `drafter_error` is as its source says when a draft is left out. How much memory a draft takes in long answers; a DFlash draft took no more than its files in short ones.
+- The client's model name in answers, and `Berth-Alias` (issue 47): run with a real `llama-server` on Windows, but not with oMLX. What oMLX puts in `model` is not recorded ([design.md](design.md), "The model's name in an answer").
 
 ## Open questions
 
@@ -52,6 +53,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2026-12-23 | Every answer from an engine names the model the client asked for, and the header `Berth-Alias` the alias of the load that answered (issue 47). The owner decided both, without a setting: [design.md](design.md), "The model's name in an answer". Engines are asked not to compress. |
 | 2026-12-23 | ModelHarbor protects files that are about to change (its issue 276): it withholds `ready` while a removal or replacement runs, and sends a release before the first file changes. The owner allowed that release for automatic changes too: [design.md](design.md), the row "Release". Berth's code and the hook contract are unchanged. Run with `berth serve` on Windows: [design.md](design.md), "The catalog source". |
 | 2026-12-23 | Three changes for Berth are on ModelHarbor's main branch: its reader tells loads apart by `id` (its issue 273), its agent leaves the rescan of an oMLX behind Berth to Berth (part of its issue 242), and it no longer offers MLX builds that oMLX cannot find (first step of its issue 268). The first was checked with `berth serve` on Windows: [design.md](design.md), "The catalog source". None has run on the inference host yet. |
 | 2026-12-22 | State and release built (issue 8), on `hooks_listen`. Settled in the [hook contract](hook-contract.md): a load is shown until its files are closed, a release unloads all loads or none, state waits for an open question to prepare, a workload that cannot be served is listed with the draft it names, and the order in which the catalog has to remove or replace a file. The reasons are in [design.md](design.md), "The catalog source". After a release, the inventory's paths are in doubt. A hook token that is also one of Berth's own keys is not taken into use while Berth runs either. |

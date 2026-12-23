@@ -336,7 +336,7 @@ async def test_all_of_berth(files: Files, caplog: pytest.LogCaptureFixture) -> N
 
         # Every endpoint, from a cold start.
         answer = await ask("coding", CHAT, **body("Say hello."))
-        assert answer["model"] == "coder"
+        assert answer["model"] == "coding"
         assert (await ask("coding", "/v1/completions", prompt="One, two,", max_tokens=5))["choices"]
         assert (await ask("coding", "/v1/responses", input="Hello.", max_output_tokens=5))["output"]
         if EMBEDDING_MODEL:

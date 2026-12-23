@@ -1,4 +1,4 @@
-"""Send a client's request to an engine and stream the answer back unbuffered.
+"""Send a client's request to an engine and pass the answer back, with the client's model name.
 
 aiohttp is both the server and the client. Why, and what was measured: docs/design.md,
 "Transport". Request and response bodies are never stored or logged here.
@@ -7,12 +7,17 @@ aiohttp is both the server and the client. Why, and what was measured: docs/desi
 import asyncio
 import logging
 import re
+import string
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from types import MappingProxyType
+from urllib.parse import quote
 
 import aiohttp
 from aiohttp import web
 from multidict import CIMultiDict, CIMultiDictProxy
+
+from berth.answer_model import Answer, StreamedAnswer, Untouched, WholeAnswer
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +40,8 @@ _HOP_BY_HOP = {
 # decompressed the body. `Authorization` holds Berth's own inference key, and `llama-server` also
 # reads a key from `X-Api-Key`, where some clients send theirs a second time. `Content-Type` is
 # replaced: Berth has read the body as JSON whatever the client called it, and oMLX refuses one that
-# is not marked as JSON and writes it, prompt included, to its log.
+# is not marked as JSON and writes it, prompt included, to its log. `Accept-Encoding` is replaced
+# too: Berth cannot read a compressed answer.
 _NOT_TO_ENGINE = {
     "host",
     "content-type",
@@ -44,7 +50,10 @@ _NOT_TO_ENGINE = {
     "content-encoding",
     "authorization",
     "x-api-key",
+    "accept-encoding",
 }
+
+ALIAS_HEADER = "Berth-Alias"
 
 
 # Events an engine sends while it still reads the prompt. `llama-server`: its progress, when the
@@ -119,6 +128,8 @@ async def forward(
     body: bytes,
     engine_url: str,
     session: aiohttp.ClientSession,
+    name: str,
+    alias: str,
     streaming: Callable[[], None] = lambda: None,
     engine_headers: Mapping[str, str] = MappingProxyType({}),
 ) -> web.StreamResponse:
@@ -127,6 +138,9 @@ async def forward(
     Nothing is sent to the client until the engine answers. If the client leaves, this is
     cancelled, which closes the connection to the engine.
 
+    The answer's `model` becomes `name`, the one the client asked for. `alias` is that of the load,
+    for the `Berth-Alias` header.
+
     `streaming` is called when the first output of a streamed answer has come. `llama-server` sends
     the status long before that, and pings and progress while it reads the prompt.
 
@@ -134,6 +148,7 @@ async def forward(
     """
     headers = _passed_on(request.headers, _NOT_TO_ENGINE)
     headers["Content-Type"] = "application/json"
+    headers["Accept-Encoding"] = "identity"
     headers.update(engine_headers)
     try:
         answer = await session.post(
@@ -151,29 +166,68 @@ async def forward(
         response = web.StreamResponse(
             status=answer.status,
             reason=answer.reason,
-            headers=_passed_on(answer.headers, frozenset()),
+            headers=_passed_on(answer.headers, {ALIAS_HEADER.lower()}),
         )
-        await response.prepare(request)
+        response.headers[ALIAS_HEADER] = _header_value(alias)
+        streamed = answer.content_type == "text/event-stream"
+        passing = _reader(answer, streamed, name)
+
+        async def begin() -> None:
+            """Send the status. How long the answer will be is known here only if it stays as it
+            is; one that is held until it is complete gets its length then."""
+            if not response.prepared:
+                if not passing.unchanged:
+                    response.content_length = None
+                await response.prepare(request)
+
+        if streamed or passing.unchanged:
+            await begin()
         try:
-            start = _Start() if answer.content_type == "text/event-stream" else None
+            start = _Start() if streamed else None
             async for data in answer.content.iter_any():
                 if start is not None and start.is_in(data):
                     streaming()
                     start = None
-                await response.write(data)
+                if ready := passing.feed(data):
+                    await begin()
+                    await response.write(ready)
         except (
             aiohttp.ClientPayloadError,
             aiohttp.ServerDisconnectedError,
             aiohttp.ClientOSError,
         ) as error:
-            # The status has gone out, so the only way to report a cut-off answer is to cut the
-            # connection. Ending normally would make it look complete.
+            # The status has mostly gone out, so the only way to report a cut-off answer is to cut
+            # the connection. Ending normally would make it look complete.
             log.warning("engine stopped in the middle of an answer: %s", type(error).__name__)
+            # A `Content-Length` of the engine's stays: then the client sees that too little came.
+            with suppress(ConnectionError):
+                if not response.prepared:
+                    await response.prepare(request)
+                if held := passing.held():
+                    await response.write(held)
             if request.transport is not None:
-                request.transport.abort()
+                # Not `abort`, which drops what was written a moment ago.
+                request.transport.close()
             raise ConnectionResetError("engine stopped in the middle of an answer") from None
-        await response.write_eof()
+        rest = passing.end()
+        if not response.prepared:
+            response.content_length = len(rest)
+            await response.prepare(request)
+        await response.write_eof(rest)
         return response
+
+
+def _reader(answer: aiohttp.ClientResponse, streamed: bool, name: str) -> Answer:
+    encodings = ",".join(answer.headers.getall("Content-Encoding", []))
+    if encodings.strip().lower() not in ("", "identity"):
+        return Untouched()  # Compressed, although Berth asked for it not to be.
+    return StreamedAnswer(name) if streamed else WholeAnswer(name)
+
+
+def _header_value(alias: str) -> str:
+    """Visible ASCII as it is, and the rest, `%` too, percent-encoded as UTF-8. The aliases Berth
+    accepts today need no encoding."""
+    return quote(alias, safe=string.punctuation.replace("%", ""), errors="replace")
 
 
 class _Start:

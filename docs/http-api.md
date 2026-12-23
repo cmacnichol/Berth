@@ -15,7 +15,11 @@ Every request needs `Authorization: Bearer <key>`, or for the management API a b
 | `POST /v1/rerank` | `rerank` |
 | `GET /v1/models` | |
 
-The `model` field names a workload or an alias. Berth replaces it with the name the engine knows and passes everything else on as it is, in both directions. No status is sent before the engine answers.
+The `model` field names a workload or an alias. Berth replaces it with the name the engine knows and passes the rest of the request on as it is. No status is sent before the engine answers.
+
+In the answer, `model` is the name from the request again, whatever the engine put there: at the top level, and directly inside `response` as in the events of `/v1/responses`. An answer without the field gets none, and everything else stays as the engine sent it. An answer that is not JSON, or that the engine compressed although Berth asks it not to, is passed on unchanged. `Content-Length` is left out when the length is not known in time.
+
+Every answer from an engine, an error too, has the header `Berth-Alias` with the alias of the load that answered, also when the request named that alias. Berth's own errors do not have it. A character outside visible ASCII, and `%`, would be percent-encoded; the aliases Berth accepts have none.
 
 `/v1/models` is the OpenAI list with every workload and alias. Each entry has a `berth` object:
 
@@ -118,7 +122,7 @@ For the web UI. They do not exist when `ui` is off.
 
 ## Errors
 
-Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", "type", "param", "code"}}`. An error from the engine is passed on unchanged. oMLX gives an answer that is not streamed and takes over 2 s the status `200` early, so an error after that is only in its body.
+Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", "type", "param", "code"}}`. An error from the engine is passed on like any answer, with its status. oMLX gives an answer that is not streamed and takes over 2 s the status `200` early, so an error after that is only in its body.
 
 | Status | `code` | When |
 |---|---|---|
