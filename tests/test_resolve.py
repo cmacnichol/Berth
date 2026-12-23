@@ -200,6 +200,58 @@ def test_memory_gb_covers_the_draft_and_has_no_overhead(files: Files) -> None:
 # --- Memory ---
 
 
+def test_overhead_gb_is_added_once_for_each_load(files: Files) -> None:
+    files.add_file("eyes.gguf", 300_001)
+    files.add_draft("fast")
+    files.store["models"]["coder"]["files"]["projector"] = files.path("eyes.gguf")
+    workload(files, drafting=True)
+    engines = files.host["engines"]
+
+    def sizes() -> list[int]:
+        names = files.check().names
+        assert not any(resolved.size.stated for resolved in names.values())
+        return [names[name].size.size for name in ("coder", "coding", "chat")]
+
+    without = [1_950_002, 2_250_002, 600_000]  # rounded up from 1_950_001.5 and 2_250_001.5
+    assert sizes() == without
+    engines["llama"]["overhead_gb"] = 0
+    assert sizes() == without
+    engines["llama"]["overhead_gb"] = 0.0007
+    assert sizes() == [2_650_002, 2_950_002, 600_000]  # nothing for the other engine
+    engines["omlx"]["overhead_gb"] = 0.001
+    assert sizes() == [2_650_002, 2_950_002, 1_600_000]
+
+
+def test_nothing_is_added_to_memory_gb(files: Files) -> None:
+    files.host["engines"]["llama"]["overhead_gb"] = 0.002
+    workload(files, memory_gb=0.001)
+    size = files.check().names["coding"].size
+    assert (size.size, size.stated) == (1_000_000, True)
+    workload(files, memory_gb=0.0009)  # it would be enough with the 0.002 GB
+    assert "memory_gb 0.0009 is below the size of the files, 0.001 GB" in reasons(files.check())
+
+
+def test_a_load_that_fits_only_without_overhead_gb(files: Files) -> None:
+    engine = files.host["engines"]["llama"]
+    engine["overhead_gb"] = 0.0045  # with the 0.0015 GB, all of the 0.006 GB beside the pool
+    assert "coding" in files.check().names
+    engine["overhead_gb"] = 0.0046
+    checked = files.check()
+    reason = "shared by coder, coding, needs 0.0061 GB and the resident models leave 0.006 GB"
+    assert reasons(checked).count(reason) == 2
+    assert set(checked.names) == {"chat", "small"}
+
+
+def test_resident_models_that_fit_only_without_overhead_gb(files: Files) -> None:
+    files.store["model_defaults"]["coder"] = {"profile": {"resident": True}}
+    workload(files, context_length=8192)
+    engine = files.host["engines"]["llama"]
+    engine["overhead_gb"] = 0.0015  # two loads of 0.003 GB
+    assert not files.check().problems
+    engine["overhead_gb"] = 0.0016
+    assert "the resident models need 0.0062 GB together and there is 0.006 GB" in fatal(files)
+
+
 def test_resident_models_that_do_not_fit_the_budget(files: Files) -> None:
     files.store["model_defaults"]["coder"] = {"profile": {"resident": True, "memory_gb": 0.004}}
     assert not files.check().problems  # one load, shared by the workload and the alias

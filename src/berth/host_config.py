@@ -190,6 +190,7 @@ class ContextLength(Strict):
 class _EngineBase(Strict):
     formats: Annotated[list[ModelFormat], Field(min_length=1)]
     overhead_factor: Annotated[float, Field(ge=1)]
+    overhead_gb: Annotated[float, Field(ge=0)] = 0
     settings: list[EngineSetting]
 
     kind: ClassVar[str]

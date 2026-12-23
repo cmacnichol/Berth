@@ -1184,3 +1184,14 @@ def test_the_checked_files_can_be_scheduled(files: Files) -> None:
     berth.serve("chat")
     assert berth.log == ["start coder", "start small"]
     assert set(berth.loads.state().rejected) == {"broken", "huge", "huge-model"}
+
+
+@pytest.mark.parametrize(("overhead_gb", "both"), [(0.0015, True), (0.0016, False)])
+def test_overhead_gb_counts_when_room_is_made(files: Files, overhead_gb: float, both: bool) -> None:
+    files.host["engines"]["llama"]["overhead_gb"] = overhead_gb
+    files.store["models"]["other"] = files.store["models"]["coder"]
+    checked = files.check()
+    berth = Host(*checked.names.values(), config=checked.config)
+    berth.serve("coder")
+    berth.serve("other")  # 0.003 GB each fill the 0.006 GB beside the pool
+    assert berth.log == ["start coder", *([] if both else ["stop coder"]), "start other"]
