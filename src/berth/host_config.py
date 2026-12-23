@@ -383,11 +383,6 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
             found.append(("catalog", "is required with source: catalog"))
         if config.hooks_listen is None:
             found.append(("hooks_listen", "is required with source: catalog"))
-        found += [
-            (f"engines.{name}", "an mlx-serve engine cannot serve the catalog's models yet")
-            for name, engine in config.engines.items()
-            if isinstance(engine, MlxServeEngine)
-        ]
 
     for model_format, name in config.models.default_engine.items():
         where = f"models.default_engine.{model_format}"

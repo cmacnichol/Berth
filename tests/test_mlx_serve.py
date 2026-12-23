@@ -16,7 +16,10 @@ from conftest import Files, reasons
 from fake_catalog import FakeCatalog
 from fake_omlx import FakeOmlx
 from serving import run_async
+from test_catalog_serving import again
 from test_front_door import CHAT, OPERATOR, USER, Door
+from test_hooks import RELEASED, refused, release
+from test_hooks import state as state_for_catalog
 from test_launcher import FAKE as FAKE_LLAMA_SERVER
 from test_launcher import free_ports
 from test_management import Manager
@@ -249,10 +252,21 @@ def test_a_task_the_model_default_sets_for_another_engine(files: Files) -> None:
     assert "cannot serve the task embeddings (default of model small)" in reasons(checked)
 
 
-def test_with_the_catalog_source_it_is_refused(files: Files, catalog: FakeCatalog) -> None:
+def test_a_model_of_the_catalog(files: Files, catalog: FakeCatalog) -> None:
+    """The catalog's `engines` is a hint, so a model it lists for oMLX only can be used here too."""
     add_engine(files)
-    with pytest.raises(ConfigError, match="engines.quick: an mlx-serve engine cannot serve the ca"):
-        read_host_config(files.write())
+    files.cache_inventory(catalog)
+    checked = files.check()
+    assert not checked.problems and not checked.rejected
+    chat = checked.names["chat"]
+    assert (chat.engine, chat.model) == ("quick", Path(files.path("small-mlx")))
+    assert catalog.artifacts["small"].engines == ["omlx"]
+
+    files.store["workloads"]["coding"]["engine"] = "quick"
+    files.store["workloads"]["chat"]["profile"] = {"drafting": True}
+    said = reasons(files.check())
+    assert "engine quick does not serve gguf" in said
+    assert "engine quick does not allow the setting drafting" in said
 
 
 # --- One engine instance ---
@@ -683,10 +697,116 @@ async def test_the_management_api_knows_what_it_can_do(files: Files, engines: Fa
             body = {"alias": "small", "engine": "quick", "profile": settings}
             return await manager.edit("PUT", "workloads/new", body)
 
-        for refused in ({"task": "embeddings"}, {"gpu_layers": 1}, {"drafting": True}):
-            answer = await save(refused)
+        for unknown in ({"task": "embeddings"}, {"gpu_layers": 1}, {"drafting": True}):
+            answer = await save(unknown)
             assert answer.status == 422, answer.data
         assert "drafting" in json.dumps(answer.data)
         saved = await save({"context_length": 1024, "parallel": 2})
         assert saved.status == 200, saved.data
         await chat(berth, "new")
+
+
+# --- With the catalog source ---
+
+
+@pytest.fixture
+def prepared(files: Files, engines: FakeOmlx) -> FakeCatalog:
+    """The catalog has `small` for `mlx-serve` and `other` for oMLX, neither on the tier yet."""
+    fake = FakeCatalog(files.models)
+    more = {"format": "mlx", "bytes": 1_000, "on_tier": False, "engines": ["omlx"]}
+    fake.put("small", "small-mlx", **more)
+    fake.put("other", "other-mlx", **more)
+    fake.retry_after_s = 0
+    files.use_catalog(fake)
+    files.cache_inventory(fake)
+    files.store["workloads"] = {"chat": {"alias": "small"}, "rest": {"alias": "other"}}
+    del files.store["model_defaults"]["coder"]
+    return fake
+
+
+@asynccontextmanager
+async def with_catalog(files: Files, omlx: FakeOmlx, catalog: FakeCatalog) -> AsyncIterator[Door]:
+    async with catalog.running(), omlx.running():
+        files.host["catalog"]["url"] = catalog.url
+        async with berth_with(files, omlx) as berth:
+            yield berth
+
+
+@run_async
+async def test_a_model_of_the_catalog_from_prepare_to_release(
+    files: Files, engines: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    async with with_catalog(files, engines, prepared) as berth:
+        asked = asyncio.create_task(chat(berth, "chat", wait=0.6))
+        await berth.until_loads_are("preparing")
+        assert (await state_for_catalog(berth))["loading"] == []
+        for one in prepared.artifacts.values():
+            one.on_tier = True
+        await berth.until_loads_are("loaded")
+        while in_flight(berth) != [1]:
+            await asyncio.sleep(0.01)
+        assert await release(berth, "small") == refused("small has a request in flight")
+        await asked
+
+        await chat(berth, "rest")
+        data = await state_for_catalog(berth)
+        assert {"name": "quick", "kind": "one-model", "reachable": True} in data["engines"]
+        [small] = [load for load in data["loaded"] if load["alias"] == "small"]
+        assert (small["engine"], small["names"]) == ("quick", ["small", "chat"])
+        assert small["revision"] == prepared.artifacts["small"].revision
+        assert {"name": "chat", "alias": "small", "draft": None, "engine": "quick"} in data[
+            "workloads"
+        ]
+
+        # The answer comes once the process, which had the files open, is gone.
+        assert running(files)
+        assert await release(berth, "small") == RELEASED
+        assert running(files) == []
+        assert await loaded(berth) == {"other": "omlx"}
+
+
+@run_async
+async def test_it_loads_from_the_last_inventory_while_the_catalog_is_down(
+    files: Files, engines: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    prepared.artifacts["small"].on_tier = True
+    files.cache_inventory(prepared)
+    prepared.service_is_down = True
+    async with with_catalog(files, engines, prepared) as berth:
+        await chat(berth, "chat")
+        assert await loaded(berth) == {"small": "quick"}
+
+
+@run_async
+async def test_a_resident_one_of_the_catalog_is_not_released(
+    files: Files, engines: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    prepared.artifacts["small"].on_tier = True
+    files.store["workloads"]["chat"]["profile"] = {"resident": True}
+    async with with_catalog(files, engines, prepared) as berth:
+        await berth.until_loads_are("loaded")
+        assert await release(berth, "small") == refused("small is resident")
+
+
+@run_async
+async def test_a_model_that_comes_later_unloads_nothing(
+    files: Files, engines: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    """The engine gets the path, so nothing has to look for new models first."""
+    for one in prepared.artifacts.values():
+        one.on_tier = True
+    more = {"format": "mlx", "bytes": 1_000, "engines": ["omlx"]}
+    async with with_catalog(files, engines, prepared) as berth:
+        first = await chat(berth, "chat")
+        before = {load["id"] for load in (await state_for_catalog(berth))["loaded"]}
+        for name in ("config.json", "model.safetensors"):
+            files.add_file(f"new/build-4bit/{name}", 1_000)
+        prepared.put("new", "new/build-4bit", **more)
+        await again(berth)
+        manager = Manager(berth)
+        body = {"alias": "new", "engine": "quick", "profile": {"memory_gb": 2}}
+        saved = await manager.edit("PUT", "workloads/later", body)
+        assert saved.status == 200, saved.data
+        await chat(berth, "later")
+        assert before < {load["id"] for load in (await state_for_catalog(berth))["loaded"]}
+        assert (await chat(berth, "chat"))["choices"] == first["choices"]  # the same process

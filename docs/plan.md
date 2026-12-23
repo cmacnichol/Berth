@@ -28,7 +28,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 - oMLX beyond one run of [omlx-check.md](omlx-check.md), with its drafting steps: rerank, a load that its memory guard stops, a model that needs the compatibility tokenizer, a load that fails, and a model folder that is a link. What was read and seen is in [design.md](design.md), "What oMLX does".
 - On macOS (issue 28): a start at boot. All was tested on Windows, except what issue 30 lists; on Linux (issue 29) only the configuration checks, the transport and the launcher, with the fake engines, and not `berth serve`.
 - A real oMLX whose model list fails, behind Berth, and that its rescan leaves the broken folder out (issue 43). The failure itself was seen on the inference host.
-- `mlx-serve` behind Berth. The whole of Berth has run with a fake on Windows only (issue 54). Its questions about running requests and the context were answered by a real one (issue 56). What was read and what was seen without Berth is in [design.md](design.md), "What `mlx-serve` does". Its `overhead_factor` and `overhead_gb` in the example are guesses that were enough for one small chat model.
+- `mlx-serve` behind Berth. The whole of Berth has run with a fake on Windows only, also with a fake catalog (issues 54 and 59). Its questions about running requests and the context were answered by a real one (issue 56). What was read and what was seen without Berth is in [design.md](design.md), "What `mlx-serve` does". Its `overhead_factor` and `overhead_gb` in the example are guesses that were enough for one small chat model.
 - Rerank with a real rerank model, on any platform.
 - The management API and web UI on Linux (issue 29), the UI in Safari itself (its engine was tried, with Playwright's WebKit) and with a screen reader, and signing in through a real reverse proxy with HTTPS. Forwarded headers were tested with made-up ones on Windows.
 - For step 3: two loads of one oMLX model that take turns, with a draft and without. `outdated` when a catalog revision changes. Both are built and have only run in tests ([design.md](design.md), "How the management API works").
@@ -48,12 +48,13 @@ Everything that touches an engine, a catalog or the inference host, except what 
 - How ModelHarbor describes more than one serving tier, one per inference host (its issue 134). Needed before a second host uses it. ModelHarbor closed that issue as not planned on 2026-12-23, because no second inference host is planned.
 - Measured memory in place of the declared estimate.
 - Whether a workload may name a second artifact to fall back to while the first is made ready.
-- LM Studio and other engines. For `mlx-serve`: embeddings (issue 57), drafts (58) and the catalog source (59).
+- LM Studio and other engines. For `mlx-serve`: embeddings (issue 57) and drafts (58).
 
 ## What changed
 
 | Date | Change |
 |---|---|
+| 2026-12-23 | `mlx-serve` serves the catalog's MLX models too, for chat and without drafts (issue 59): [design.md](design.md), "What `mlx-serve` does". The hook contract names the type. Tested with a fake engine and a fake catalog on Windows only. |
 | 2026-12-23 | A dropped request on `mlx-serve` gives its place back once the engine is done with it, and a context the engine cuts is reported (issue 56): [design.md](design.md), "What `mlx-serve` does", which now also has what was seen with chat and drafts (issue 55). The example has `--log-level warn`, because the engine otherwise prints the beginning of each prompt. |
 | 2026-12-23 | A new type of one-model engine, `mlx-serve` (issue 54), for registered MLX models and chat, beside `llama-server` and oMLX: [configuration.md](configuration.md), "The `mlx-serve` template", and [design.md](design.md), "What `mlx-serve` does". A dropped request can block a model there until Berth is restarted (issue 56). `GET host` has the `tasks` of each engine. A failed start no longer logs the path of Berth's data folder. Tested with a fake on Windows only. |
 | 2026-12-23 | While an oMLX does not answer, or refuses Berth's key, a model that was loaded there is `unknown` in state and in `/v1/models`, and the State page says why (issue 36): [http-api.md](http-api.md). What the catalog is told is unchanged. Tested with a fake oMLX on Windows only. |

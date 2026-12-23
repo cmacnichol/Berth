@@ -102,7 +102,7 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 
 | Setting | Engine type | Default | Value |
 |---|---|---|---|
-| `type` | All | Required | `llama-server` or `mlx-serve` (one-model engines), or `omlx` (a multi-model engine). `mlx-serve` works with `source: local` only |
+| `type` | All | Required | `llama-server` or `mlx-serve` (one-model engines), or `omlx` (a multi-model engine) |
 | `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve` only `mlx` |
 | `overhead_factor` | All | Required | Memory used for each byte of model file. 1 or more |
 | `overhead_gb` | All | `0` | Memory a load takes whatever its size, in GB. 0 or more. See "Memory" |
