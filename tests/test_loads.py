@@ -593,6 +593,29 @@ def test_a_model_that_is_still_there_goes_on_when_the_engine_is_back() -> None:
     assert berth.log == ["start a"]
 
 
+def test_only_what_was_loaded_is_reported_as_unknown_while_the_engine_is_away() -> None:
+    berth = attached(pooled("a", 1), pooled("b", 1), pooled("c", 1), model("g", 1))
+    for name in "abg":
+        berth.serve(name)
+    berth.loads.unload(berth.load("b").id)
+    berth.ask("c")
+
+    def seen() -> dict[str, tuple[str, str]]:
+        return {load.alias: (load.phase, load.reported) for load in berth.loads.state().loads}
+
+    before = seen()
+    assert before == {
+        "a": ("loaded", "loaded"),
+        "b": ("unloading", "unloading"),
+        "c": ("loading", "loading"),
+        "g": ("loaded", "loaded"),
+    }
+    engine_is(berth, AWAY)
+    assert seen() == before | {"a": ("loaded", "unknown")}
+    engine_is(berth, EngineStatus())
+    assert seen() == before
+
+
 def test_an_engine_that_was_started_again_loads_for_those_waiting_and_its_residents() -> None:
     berth = attached(pooled("a"), pooled("b", 1), pooled("r", 1, resident=True))
     berth.settle()

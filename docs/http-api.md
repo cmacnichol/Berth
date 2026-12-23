@@ -28,7 +28,7 @@ Every answer from an engine, an error too, has the header `Berth-Alias` with the
 | `kind` | `workload` or `alias` |
 | `task` | `chat`, `embeddings` or `rerank`; `null` when the name cannot be served |
 | `ready` | Whether the name can be served. When it is `false`, a request gets the reason |
-| `load` | `unloaded`, `preparing` (the catalog makes its files ready), `waiting` (for room in memory), `loading`, `loaded` or `unloading` |
+| `load` | `unloaded`, `preparing` (the catalog makes its files ready), `waiting` (for room in memory), `loading`, `loaded`, `unknown` or `unloading`. `unknown` means that Berth had loaded the model in an engine that it cannot use now, so it cannot tell whether the model is still in memory. Requests wait up to the hold limit |
 
 ## With the admin key: the management API
 
@@ -48,7 +48,9 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | `POST import` | Uses such a file **in place of** all entries. What it has that cannot be served is kept, with the reason |
 | `GET files?folder=<path>` | What one folder inside the model folders holds: name, path, `kind` (`folder`, `file` or `link`) and size. Without `folder`, the model folders. A `link` leads out of the model folders, or to nothing, and is not followed |
 
-For the three on a load: `404` when there is no such load, `409` when it cannot be done now, for example while the model is loading, or a reload while its engine can load nothing.
+For the three on a load: `404` when there is no such load, `409` when it cannot be done now, for example while the model is loading, or a reload while its engine can load nothing. An unload or reload of an `unknown` load is accepted, and carried out once Berth can use the engine again.
+
+A load's `phase` in state has the values of `load` above, except `unloaded`. While it is `unknown`, `waits_for` of its engine, below, says why, and its memory still counts as used. Once Berth can use the engine again, the load is `loaded` if the model is still there. If not, the load is gone, and the model is loaded again for requests that wait or when it is resident.
 
 In state, a load is `outdated` when its alias has moved to other files since it was loaded. It goes on answering, and a reload gives it the new files. Berth never reloads by itself. A file replaced under the same path is not noticed, and a changed link only at the next edit or start.
 

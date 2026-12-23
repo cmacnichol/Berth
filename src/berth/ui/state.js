@@ -9,6 +9,7 @@ const PHASES = {
   waiting: "Waiting to be loaded",
   loading: "Loading",
   loaded: "Loaded",
+  unknown: "Not known",
   unloading: "Unloading",
 };
 
@@ -33,7 +34,7 @@ export function statePage({ host, state, entries }, act) {
     state.memory.map((room) => quay(room, state)),
     h("h2", null, "Loads"),
     state.loads.length
-      ? h("ul", { class: "rows" }, state.loads.map((load) => loadRow(load, act)))
+      ? h("ul", { class: "rows" }, state.loads.map((load) => loadRow(load, state.engines, act)))
       : h(
           "p",
           { class: "empty" },
@@ -148,7 +149,7 @@ function quay(room, state) {
   );
 }
 
-function loadRow(load, act) {
+function loadRow(load, engines, act) {
   const id = (what) => `${what}-${load.id}`;
   const button = (what, label, look) =>
     h(
@@ -164,7 +165,9 @@ function loadRow(load, act) {
       label,
     );
   const byHand = load.draining === "unload" || load.draining === "reload";
-  const canAct = load.phase === "loaded" && !byHand;
+  // While its engine is away Berth takes these too, and carries them out once it is back.
+  const mayAct = ["loaded", "unknown"].includes(load.phase);
+  const canAct = mayAct && !byHand;
   return h(
     "li",
     null,
@@ -187,6 +190,7 @@ function loadRow(load, act) {
     ),
     load.preparing && h("p", { class: "attention" }, prepares(load.preparing)),
     load.waits_for && h("p", null, `Not loaded yet: ${load.waits_for}.`),
+    load.phase === "unknown" && h("p", { class: "attention" }, cannotTell(load, engines)),
     load.draining && h("p", { class: "attention" }, waitsFor(load)),
     load.context_cut_to &&
       h(
@@ -200,13 +204,13 @@ function loadRow(load, act) {
         { class: "attention" },
         `${load.alias} has moved to other files. This load still has the earlier ones.`,
       ),
-    (canAct || byHand) &&
+    mayAct &&
       h(
         "p",
         { class: "actions" },
         canAct && load.names.length > 0 && button("reload", "Reload", load.outdated ? "main" : ""),
         canAct && button("unload", "Unload", ""),
-        byHand && load.phase === "loaded" && button("cancel", `Cancel ${load.draining}`, ""),
+        byHand && button("cancel", `Cancel ${load.draining}`, ""),
       ),
   );
 }
@@ -219,16 +223,26 @@ function prepares({ done_bytes: done, total_bytes: total, problem }) {
   return `The catalog copies its files: ${size(done)} of ${size(total)}.`;
 }
 
+function cannotTell(load, engines) {
+  const engine = engines.find((one) => one.name === load.engine);
+  const then = load.draining ? "" : " An unload or reload waits until the engine is back.";
+  return `Berth had loaded it and cannot tell whether it is still in memory: ${engine.waits_for}.${then}`;
+}
+
 function waitsFor(load) {
   const what = {
     unload: "Unloads",
     reload: "Reloads",
     room: "Unloads for another model",
   }[load.draining];
-  if (load.phase !== "loaded" || !load.in_flight) return `${what} now.`;
-  return `${what} once ${count(load.in_flight, "running request")} ${
-    load.in_flight === 1 ? "has" : "have"
-  } ended. New requests queue.`;
+  const away = load.phase === "unknown";
+  if (!away && (load.phase !== "loaded" || !load.in_flight)) return `${what} now.`;
+  const waits = [
+    away && "the engine is back",
+    load.in_flight > 0 &&
+      `${count(load.in_flight, "running request")} ${load.in_flight === 1 ? "has" : "have"} ended`,
+  ];
+  return `${what} once ${waits.filter(Boolean).join(" and ")}. New requests queue.`;
 }
 
 export const actOn = (load, what) => call("POST", `loads/${load.id}/${what}`);

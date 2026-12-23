@@ -53,6 +53,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2026-12-23 | While an oMLX does not answer, or refuses Berth's key, a model that was loaded there is `unknown` in state and in `/v1/models`, and the State page says why (issue 36): [http-api.md](http-api.md). What the catalog is told is unchanged. Tested with a fake oMLX on Windows only. |
 | 2026-12-23 | Every answer from an engine names the model the client asked for, and the header `Berth-Alias` the alias of the load that answered (issue 47). The owner decided both, without a setting: [design.md](design.md), "The model's name in an answer". Engines are asked not to compress. |
 | 2026-12-23 | The [hook contract](hook-contract.md), "Protecting files in use", gives the whole order for removing or replacing a file, with the release and the second reading of state, and says what is accepted (issue 48). Berth's code is unchanged. A test shows that a release with nothing loaded holds while the catalog is away, also after a restart of Berth. |
 | 2026-12-23 | ModelHarbor protects files that are about to change (its issue 276): it withholds `ready` while a removal or replacement runs, and sends a release before the first file changes. The owner allowed that release for automatic changes too: [design.md](design.md), the row "Release". Berth's code and the hook contract are unchanged. Run with `berth serve` on Windows: [design.md](design.md), "The catalog source". |

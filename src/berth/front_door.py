@@ -199,12 +199,12 @@ class FrontDoor:
         checked = self._entries.checked
         workloads, names = checked.file.workloads, checked.names
         state = self._loads.state()
-        phases: dict[str, Phase] = {}
+        phases: dict[str, str] = {}
         for load in state.loads:
             for name in load.names:
                 # Beside one that is unloading, the next one may be loading already.
                 if name not in phases or load.phase is not Phase.UNLOADING:
-                    phases[name] = load.phase
+                    phases[name] = load.reported
         models = [
             {
                 "id": name,
