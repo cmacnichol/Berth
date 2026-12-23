@@ -70,7 +70,7 @@ In the first terminal:
 
 ```zsh
 B=http://127.0.0.1:18080 O=http://127.0.0.1:18001 U="Authorization: Bearer check-inference-key" A="Authorization: Bearer check-admin-key" K="Authorization: Bearer $(cat "$T/omlx.key")"
-ask() { curl -sN -w '\nfirst byte %{time_starttransfer} s, total %{time_total} s\n' $B/v1/chat/completions -H "$U" -H 'Content-Type: application/json' -d "{\"model\":\"$1\",\"stream\":${2:-true},\"max_tokens\":${3:-200},\"messages\":[{\"role\":\"user\",\"content\":\"Count from one to fifty in words.\"}]}"; }
+ask() { curl -sN -w '\nfirst byte %{time_starttransfer} s, total %{time_total} s\n' $B/v1/chat/completions -H "$U" -d "{\"model\":\"$1\",\"stream\":${2:-true},\"max_tokens\":${3:-200},\"messages\":[{\"role\":\"user\",\"content\":\"Count from one to fifty in words.\"}]}"; }
 state() { curl -s $B/api/v1/state -H "$A" | python3 -m json.tool; }
 inside() { curl -s $O/admin/api/activity -H "$K" | python3 -c 'import json,sys; [print({k: m[k] for k in ("id", "is_loading", "active_requests", "waiting_requests", "idle_seconds", "pinned", "ttl_remaining_seconds", "actual_size")}) for m in json.load(sys.stdin)["active_models"]["models"]]'; }
 leave() { python3 -c 'import json, sys, time; print(json.dumps({"model": sys.argv[1], "stream": True, "max_tokens": 50, "messages": [{"role": "user", "content": f"{time.time()} " + " ".join(f"Item {i} costs {i * 7919 % 1000}." for i in range(int(sys.argv[2]))) + " Which item costs most?"}]}))' "$1" "$2" | curl -sN -m "$3" $B/v1/chat/completions -H "$U" -H 'Content-Type: application/json' -d @-; }
