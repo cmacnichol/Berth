@@ -128,19 +128,29 @@ A model whose files are still being prepared is in neither. Each load's `depende
 The catalog's in-use guard covers every artifact in `workloads`, `loaded` and `loading`, with the drafts named there and the artifact's own dependencies. The catalog has no other record of workloads, so:
 
 - While Berth cannot be read, the catalog keeps its last report.
-- Before it removes or replaces a serving-tier file, the catalog reads state again. Before it removes an artifact altogether, it needs a report that is not stale. **Without a current answer it does not go ahead.**
+- Before it removes or replaces a serving-tier file, the catalog follows the order below. Before it removes an artifact altogether, it needs a report that is not stale. **Without a current answer it does not go ahead.**
 - A workload protects its alias's current artifact. An older revision is protected only while state lists that `revision` as loaded or loading, so a workload does not hold back updates of its model.
-- A load keeps its revision until it is unloaded, and answers requests until then. The next load gets the alias's current revision. An update that needs the older files gone waits for the unload, or asks for a release.
+- A load keeps its revision until it is unloaded, and answers requests until then. The next load gets the alias's current revision. An update that needs the older files gone waits for the unload or, when a user started it, may ask for a release.
 - A `revision` the catalog does not know protects every revision of that alias.
 - An artifact a workload points to cannot be removed. The user points the workload elsewhere in Berth first.
-- **Before that reading of state, the catalog stops saying `ready`** for a file it will remove or replace, and takes its path out of the inventory. Then no file is touched that Berth is about to open: a `ready` said before shows as a load in state, and none is said after. In the other order, Berth can be told `ready` between the reading and the removal.
-- A workload saved after that check finds its files gone at its next load. Prepare then brings them back or refuses with a reason.
+- A workload saved after the last reading of state finds its files gone at its next load. Prepare then brings them back or refuses with a reason.
+
+**The order for removing or replacing a serving-tier file**, whoever or whatever started the change:
+
+1. **Stop saying `ready`** for the file, and take its path out of the inventory, until the change is done or given up. A `ready` said before shows as a load in state, and none is said after. In the other order, Berth can be told `ready` between a reading of state and the change.
+2. **Read state.** Go no further while the file is in use by the rules above. One exception: when a user started the change and only loads are in the way, the release may be asked to unload them.
+3. **Ask for a release** of every alias whose files on the serving tier change. Without it, Berth can load a half-replaced file from the inventory it kept, if the catalog stops answering during the change. Go on only after a `200` for each.
+4. **Read state again**, because a load may have started since step 2. Go no further while the file is in use, without exception.
+5. **Change the files.**
+
+- For a change that no user started, the catalog sends the release only when the state from step 2 shows no load of the alias, of any revision and also not as a dependency or draft. Such a release is not meant to unload anything.
+- A load that starts after step 2 and is already idle at step 3 is unloaded all the same. That is accepted: a release does not know why it was sent, and the next request loads the model again once prepare says `ready`.
 
 ## Release (the catalog asks Berth)
 
 `POST /v1/release` with `{ "alias": "coder-large" }`
 
-Unloads every load of that alias, whatever its revision, including loads that use it as a dependency or as their draft. It takes an alias, not the name of a workload. Release does not change a workload, and it never drains a busy model.
+Unloads every load of that alias, whatever its revision, including loads that use it as a dependency or as their draft. It takes an alias, not the name of a workload. Release does not change a workload, and it never drains a busy model. When the catalog sends one is in "Protecting files in use".
 
 | Answer | Meaning |
 |---|---|

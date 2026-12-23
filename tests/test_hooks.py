@@ -375,6 +375,39 @@ async def test_a_released_draft_that_nothing_used_is_not_loaded_from_the_invento
             assert (await berth.chat("drafted")).status == 200
 
 
+@pytest.mark.parametrize("released", [False, True])
+@run_async
+async def test_a_release_with_nothing_loaded_holds_in_an_outage_and_after_a_restart(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack, released: bool
+) -> None:
+    """The catalog has it released, begins to change its files and goes away."""
+
+    async def is_served_only_without_the_release(berth: Door) -> None:
+        answer = await berth.chat()
+        if released:
+            assert answer.error == (503, "model_not_ready")
+        else:
+            assert answer.status == 200, answer.data
+        assert len(berth.launcher.instances) == (0 if released else 1)
+
+    async with stack:
+        berth = await start(stack, files, catalog, hold_s=0.5)
+        kept = await until_cached(files, catalog)
+        assert (await state(berth))["loaded"] == []
+        if released:
+            assert await release(berth, "coder") == RELEASED
+        catalog.service_is_down = True
+        await is_served_only_without_the_release(berth)
+    assert files.cache.read_bytes() == kept  # it still lists the path
+
+    async with AsyncExitStack() as later:
+        await later.enter_async_context(catalog.running())
+        berth = await later.enter_async_context(door(files, FakeEngine(echo)))
+        await is_served_only_without_the_release(berth)
+        catalog.service_is_down = False
+        assert (await berth.chat()).status == 200
+
+
 @run_async
 async def test_a_restart_has_new_ids_and_the_same_workloads(
     files: Files, catalog: FakeCatalog, stack: AsyncExitStack
