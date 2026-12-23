@@ -16,9 +16,9 @@ from typing import Literal, get_args
 from berth.host_config import (
     Engine,
     HostConfig,
-    LlamaServerEngine,
     ModelFormat,
     OmlxEngine,
+    OneModelEngine,
     read_host_config,
 )
 from berth.inventory import (
@@ -122,8 +122,7 @@ class Resolved:
             profile.context_length,
             self.draft.alias if self.draft is not None else None,
             profile.gpu_layers,
-            # On a multi-model engine Berth applies the parallel limit itself.
-            profile.parallel if isinstance(engine, LlamaServerEngine) else None,
+            profile.parallel if engine.parallel_is_load_setting else None,
         )
 
 
@@ -327,7 +326,7 @@ def _host_problems(config: HostConfig, file: str) -> list[Problem]:
                 Problem(place(file, "models", "folders", index), "there is no folder at this path")
             )
     for name, engine in config.engines.items():
-        if isinstance(engine, LlamaServerEngine) and shutil.which(engine.command[0]) is None:
+        if isinstance(engine, OneModelEngine) and shutil.which(engine.command[0]) is None:
             problems.append(
                 Problem(place(file, "engines", name, "command"), "its program was not found")
             )

@@ -2,17 +2,23 @@
 clock that jumps. tests/test_hooks.py has them over HTTP."""
 
 import asyncio
-from collections.abc import Sequence
+import errno
+import threading
+from collections.abc import Callable, Sequence
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
-from scheduling import FakeLauncher, listed, named, on_fake_clock
+from scheduling import FakeLauncher, catalog_host, listed, named, on_fake_clock
+from serving import run_async
 from test_load_runner import ask, leave, now
 from test_loads import AWAY as ENGINE_AWAY
 from test_loads import Host
 from test_preparing import AWAY, FakeSource, berth_with, on_omlx, pool_with, ready, running
 
+from berth import doubts as doubts_module
 from berth.catalog import Copying, Ready, Refused
+from berth.doubts import Doubts, NotKept
 from berth.instance import EngineError, EngineStatus
 from berth.load_runner import LoadRunner, NotKnownYet
 from berth.loads import HoldExpired, NotPossible
@@ -259,6 +265,150 @@ async def test_a_refused_release_puts_nothing_in_doubt() -> None:
         runner.unload(runner.state().loads[0].id)
         await asyncio.sleep(5)
         await ask(runner, "a")
+
+
+# --- What a release leaves on disk ---
+
+A = listed("a", cached=True)
+
+
+class Disk:
+    """Writes the doubts when it is allowed to, and keeps count."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.writes = 0
+        self.free = threading.Event()
+        self.free.set()
+        self.problem: OSError | None = None
+        self._write: Callable[[Path, str], None] = doubts_module.replace_file
+        monkeypatch.setattr(doubts_module, "replace_file", self._replace)
+
+    def _replace(self, path: Path, text: str) -> None:
+        self.writes += 1
+        assert self.free.wait(5)
+        if self.problem is not None:
+            raise self.problem
+        self._write(path, text)
+
+
+@pytest.fixture
+def disk(monkeypatch: pytest.MonkeyPatch) -> Disk:
+    return Disk(monkeypatch)
+
+
+def after_a_crash(path: Path) -> Doubts:
+    return Doubts.read(path)
+
+
+@run_async
+async def test_a_doubt_that_is_expected_is_on_disk_and_written_once(
+    tmp_path: Path, disk: Disk
+) -> None:
+    kept = tmp_path / "doubts.json"
+    doubts = Doubts.read(kept)
+    await doubts.expect_change("a", ["a@r1", "a@r2"], 3)
+    later = after_a_crash(kept)
+    assert later.about(A) and later.about(listed("a", revision="r2", cached=True))
+    for each in (doubts, later):
+        await each.expect_change("a", ["a@r2", "a@r1"], 0)
+        await each.expect_change("nobody", [], 0)
+    assert disk.writes == 1
+
+
+@run_async
+async def test_a_doubt_that_is_being_taken_off_the_disk_is_not_there(
+    tmp_path: Path, disk: Disk
+) -> None:
+    """Prepare has just ended it, and that is being written when the next release comes."""
+    kept = tmp_path / "doubts.json"
+    doubts = Doubts.read(kept)
+    await doubts.expect_change("a", ["a@r1"], 3)
+    disk.free.clear()
+    doubts.learn(A, ready(A))
+    await asyncio.sleep(0.05)
+    with pytest.raises(NotKept, match="still writing"):
+        await doubts.expect_change("a", ["a@r1"], 0.05)
+    disk.free.set()
+    await doubts.expect_change("a", ["a@r1"], 3)
+    assert after_a_crash(kept).about(A)
+
+
+@run_async
+async def test_a_doubt_that_prepare_ends_meanwhile_need_not_be_kept(
+    tmp_path: Path, disk: Disk
+) -> None:
+    doubts = Doubts.read(tmp_path / "doubts.json")
+    disk.free.clear()
+    expected = asyncio.create_task(doubts.expect_change("a", ["a@r1"], 3))
+    await asyncio.sleep(0.05)
+    doubts.learn(A, ready(A))  # which does not wait
+    disk.free.set()
+    await expected
+    await doubts.close()
+    assert not doubts.about(A) and not after_a_crash(tmp_path / "doubts.json").about(A)
+
+
+@run_async
+async def test_doubts_that_could_not_be_read(tmp_path: Path) -> None:
+    broken = tmp_path / "broken.json"
+    broken.write_text("{")
+    doubts = Doubts.read(broken)
+    await doubts.expect_change("a", ["a@r1"], 3)  # about everything, and so after a restart
+    assert after_a_crash(broken).about(A)
+    locked = tmp_path / "locked.json"
+    locked.mkdir()
+    doubts = Doubts.read(locked)
+    with pytest.raises(NotKept, match=r"^Berth cannot read locked.json in its data folder$"):
+        await doubts.expect_change("a", ["a@r1"], 3)
+
+
+@run_async
+async def test_a_release_waits_for_the_engine_and_the_disk_together(
+    tmp_path: Path, disk: Disk
+) -> None:
+    kept = tmp_path / "doubts.json"
+    launcher = FakeLauncher(start_s=0, stop_s=0.3)
+    source = FakeSource(ready(A))
+    source.takes_s = 0
+    runner = LoadRunner(catalog_host(), named(A), {}, launcher, source, Doubts.read(kept))
+    async with runner:
+        await ask(runner, "a", 0)
+        disk.free.clear()
+        begun = now()
+        with pytest.raises(NotPossible, match="still writing doubts.json in its data folder"):
+            await let_go(runner, "a", 0.6)
+        assert 0.5 < now() - begun < 0.85  # not 0.3 s and then 0.6 s more
+        assert runner.state().loads == []
+        asked = asyncio.create_task(let_go(runner, "a", 3))
+        await asyncio.sleep(0.05)
+        asked.cancel()  # the catalog leaves
+        disk.free.set()
+        await let_go(runner, "a", 3)
+        assert disk.writes == 1
+        assert after_a_crash(kept).about(A)
+
+
+@run_async
+async def test_a_release_that_cannot_be_written_is_refused_until_it_can(
+    tmp_path: Path, disk: Disk, caplog: pytest.LogCaptureFixture
+) -> None:
+    kept = tmp_path / "doubts.json"
+    disk.problem = OSError(errno.ENOSPC, "No space left on device", str(kept))
+    source = FakeSource(ready(A))
+    runner = LoadRunner(catalog_host(), named(A), {}, FakeLauncher(), source, Doubts.read(kept))
+    async with runner:
+        for _ in range(2):  # each time it is tried again
+            with pytest.raises(NotPossible) as stop:
+                await let_go(runner, "a", 3)
+        assert str(stop.value) == (
+            "Berth cannot write doubts.json in its data folder: No space left on device"
+        )
+        assert disk.writes == 2
+        await runner.release("nobody", 3, lambda _: [])  # nothing to keep
+        disk.problem = None
+        await let_go(runner, "a", 3)
+        assert after_a_crash(kept).about(A)
+    assert str(tmp_path) not in caplog.text
 
 
 # --- State and a "ready" that is on its way ---

@@ -9,7 +9,7 @@ import aiohttp
 
 from berth.host_config import HostConfig, OmlxEngine
 from berth.instance import EngineChanged, EngineInstance, EngineStatus, LoadsWait
-from berth.launcher import LlamaServerLauncher
+from berth.launcher import OneModelLauncher
 from berth.omlx import Omlx
 from berth.resolve import Resolved
 
@@ -22,7 +22,7 @@ class Engines:
     """
 
     def __init__(self, config: HostConfig, session: aiohttp.ClientSession, file: str) -> None:
-        self._llama_server = LlamaServerLauncher(config, session)
+        self._one_model = OneModelLauncher(config, session)
         self._attached = {
             name: Omlx(name, engine, session, file)
             for name, engine in config.engines.items()
@@ -30,7 +30,7 @@ class Engines:
         }
 
     async def __aenter__(self) -> Self:
-        await self._llama_server.__aenter__()
+        await self._one_model.__aenter__()
         return self
 
     async def __aexit__(
@@ -40,11 +40,11 @@ class Engines:
         trace: TracebackType | None,
     ) -> None:
         await asyncio.gather(*(engine.close() for engine in self._attached.values()))
-        await self._llama_server.__aexit__(kind, error, trace)
+        await self._one_model.__aexit__(kind, error, trace)
 
     def new_instance(self, load: Resolved) -> EngineInstance:
         attached = self._attached.get(load.engine)
-        return (attached or self._llama_server).new_instance(load)
+        return (attached or self._one_model).new_instance(load)
 
     async def look_for(self, load: Resolved, new_files: bool) -> None:
         if (attached := self._attached.get(load.engine)) is not None:

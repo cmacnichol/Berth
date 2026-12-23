@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from conftest import Files, reasons
 
+from berth.host_config import LlamaServerEngine
 from berth.model_files import FileProblem, ModelFolders
 from berth.problems import ConfigError
 from berth.profile import EffectiveProfile
@@ -49,6 +50,17 @@ def test_workloads_and_aliases_resolve(files: Files) -> None:
     chat = checked.names["chat"]
     assert (chat.engine, chat.profile.context_length) == ("omlx", None)
     assert chat.size.size == 600_000
+
+
+def test_whether_parallel_is_a_load_setting_is_up_to_the_engine_type(files: Files) -> None:
+    class LimitedByBerth(LlamaServerEngine):
+        parallel_is_load_setting = False
+
+    workload(files, parallel=2)
+    names = files.check().names
+    for kind, share in ((LlamaServerEngine, False), (LimitedByBerth, True)):
+        keys = [names[name].load_key(kind.model_construct()) for name in ("coder", "coding")]
+        assert (keys[0] == keys[1]) is share
 
 
 def test_engine_choice_order(files: Files) -> None:
