@@ -35,7 +35,7 @@ Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connec
 | `KeepAlive` | `SuccessfulExit` false | Berth is not started again after a crash. launchd does not end `llama-server` then; the new Berth does |
 | `UserName` | An account of its own that can read the key files and model folders and write `data_dir` and the log | Berth, and the engines it starts, run as root |
 
-These values were tried on macOS 27 with a LaunchAgent: a stop during an answer, a restart and a crash. As a LaunchDaemon, which starts at boot and which the example is meant for, it has not been run yet.
+`ExitTimeOut` and `KeepAlive` were tried on macOS 27 with a LaunchAgent: a stop during an answer, a restart and a crash. The example itself, a LaunchDaemon that starts at boot under its own account, has not been run yet.
 
 | To | Run |
 |---|---|

@@ -193,7 +193,7 @@ Not chosen:
 
 | Question | Seen |
 |---|---|
-| A body not marked as JSON | `422`, "Input should be a valid dictionary", and **oMLX logs the whole body, prompt included**, as a warning. `curl -d` sends `application/x-www-form-urlencoded`, for example. Berth therefore always sends `application/json`, whatever the client sent. By its source, oMLX logs the part it cannot use of **any** request it refuses with `422`, so a wrong message in a proper JSON body can still end up there (issue 33). `llama-server` does not look at the type |
+| A body not marked as JSON | `422`, "Input should be a valid dictionary", and **oMLX logs the whole body, prompt included**, as a warning. `curl -d` sends `application/x-www-form-urlencoded`, for example. Berth therefore always sends `application/json`, whatever the client sent. **A wrong message in a proper JSON body still ends up in oMLX's log**: it writes down the part it cannot use of any request it refuses with `422`, and Berth does not check requests (issue 33). `llama-server` does not look at the type |
 | Sizes | `actual_size` against Berth's estimate with an overhead factor of 1.15: 28.7 GB against 32.2 and 21.3 against 23.6 for the chat models, but **2.38 GB against 1.39** for the 0.6B embedding model |
 | Parallel requests | With 2 in Berth's profile: 2 active in oMLX and 1 queued in Berth, never more than 2 active |
 | Client leaves | Streamed: free in 0.3 s. Not streamed: oMLX stopped at once, and Berth freed the place about 1 s later. While a prompt of about 30,000 tokens was read, which took 10 s: active in oMLX all that time, stopped 0.2 s after the client left, and only then unloaded |
