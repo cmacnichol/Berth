@@ -47,6 +47,10 @@ class HoldExpired(RequestRefused):
         """When it is worth asking again, as far as the catalog has said."""
 
 
+class CannotLoadNow(RequestRefused):
+    """The engine can load nothing, and that can last longer than any hold."""
+
+
 class LoadFailed(RequestRefused):
     """The engine instance did not start, or ended. The next request tries again."""
 
@@ -126,8 +130,9 @@ class Load:
     may have been done with that one before."""
     last_used: float = 0
     look: Literal["no", "asked", "done"] = "no"
-    """Whether its multi-model engine has said if it knows the model. Only with the catalog source,
-    which can put a model there at any time, and before anything is unloaded for it."""
+    """Whether its multi-model engine has said if it knows the model. It is asked before anything
+    is unloaded for the load: a catalog can put a model there at any time, and an engine that
+    cannot say what it knows cannot load it."""
     new_files: bool = False
     """The catalog has just had to copy its files, and the engine has not been asked since."""
     needs_empty: bool = False
@@ -373,6 +378,8 @@ class Loads:
                 else:  # the files have changed since the catalog made them ready
                     self._prepare(load)
             elif load.phase in NOT_IN_MEMORY:
+                if _files(load.given) != _files(group.spec):
+                    load.look = "no"  # what the engine says of the old files is worth nothing
                 load.given = group.spec
             # An estimate made from other files says nothing about this load.
             if share.stated or _files(load.given) == _files(group.spec):
@@ -467,10 +474,13 @@ class Loads:
             self.failed(load, failure)
             load.group.wanted_since = None
 
-    def _look_again(self, engine: str) -> None:
-        """The engine may have looked at its folders: what waits there may be known now."""
+    def _look_again(self, engine: str, *, had_trouble: bool = False) -> None:
+        """The engine may have looked at its folders: a new model of the catalog's that waits there
+        may be known now. After trouble, what it said before is worth nothing for any load."""
         for load in self._loads.values():
-            if load.phase is Phase.WAITING and load.given.engine == engine:
+            if load.phase is not Phase.WAITING or load.given.engine != engine:
+                continue
+            if had_trouble or load.given.revisions:
                 load.look, load.needs_empty = "no", False
 
     def ready(self, load: Load, now: float, context_cut_to: int | None = None) -> None:
@@ -521,9 +531,12 @@ class Loads:
         else unloaded it, and loading it again at once could go on for ever.
         """
         was_away = self._status[engine].away is not None
+        had_trouble = _trouble(self._status[engine]) is not None
         self._status[engine] = status
-        if was_away and status.away is None:
-            self._look_again(engine)  # it has most likely looked at its folders when it started
+        if had_trouble and _trouble(status) is None:
+            # It has most likely looked at its folders when it started, or could not say before
+            # what it knows.
+            self._look_again(engine, had_trouble=True)
         for load in lost:
             if load.phase is not Phase.LOADED:
                 continue
@@ -534,6 +547,13 @@ class Loads:
             self._unload(load, now)
             if wanted:
                 load.group.wanted_since = now
+
+    def waits_in(self, engine: str) -> bool:
+        """Whether a load waits for room in this multi-model engine."""
+        return any(
+            load.phase is Phase.WAITING and load.given.engine == engine
+            for load in self._loads.values()
+        )
 
     def find(self, load_id: str) -> Load | None:
         return self._loads.get(load_id)
@@ -561,6 +581,8 @@ class Loads:
             raise NotPossible("this load is not in memory any more")
         if load.phase is not Phase.LOADED:
             raise NotPossible("this load is not ready yet")
+        if action == "reload" and (blocked := self._status_of(load).blocked) is not None:
+            raise NotPossible(f"it could not be loaded again now: {blocked}")
         load.by_hand = action
 
     # What the catalog asks for.
@@ -745,6 +767,8 @@ class Loads:
         if room is not None and _trouble(self._status[room]) is not None:
             for load in loads:
                 load.for_room = False
+            if self._status[room].refuses:
+                self._refuse_waiting(room)
             return
         free = self._rooms[room] - sum(load.size for load in loads)
         going = [
@@ -771,15 +795,16 @@ class Loads:
             start = load.group.waited_from
             if self._drain_after_s is not None and now >= start + self._drain_after_s:
                 load.group.overdue = True
-            if room is None or self._first_phase is not Phase.PREPARING:
+            if room is None:
                 load.look = "done"
             elif load.look == "no":
                 load.look = "asked"
                 self._actions.append(Look(load, load.new_files))
                 load.new_files = False
-        waiting = [load for load in waiting if load.look == "done"]
         # A resident load goes first: the others were only promised what it leaves.
         for load in sorted(waiting, key=lambda load: (not load.resident, load.group.waited_from)):
+            if load.look != "done":
+                break  # it keeps its turn, and the engine's answer comes soon
             group = load.group
             if load.needs_empty and any(
                 other.resident and other.by_hand is None and other.phase is not Phase.UNLOADING
@@ -840,6 +865,13 @@ class Loads:
                 break
         for load in others:
             load.for_room = load in drained
+
+    def _refuse_waiting(self, engine: str) -> None:
+        """A load that is wanted without a request, such as a resident one, goes on waiting."""
+        reason = self._status[engine].blocked
+        for load in self._loads.values():
+            if load.phase is Phase.WAITING and load.given.engine == engine:
+                self._refuse_queue(load.group, CannotLoadNow(reason))
 
     def _excludes(self, one: Load, other: Load) -> bool:
         """Whether both cannot be in memory together, whatever room there is."""

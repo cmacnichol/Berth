@@ -120,7 +120,8 @@ class LoadRunner:
         self._closed = False
 
     async def __aenter__(self) -> Self:
-        for engine, status in self._launcher.watch(self._engine_changed).items():
+        watched = self._launcher.watch(self._engine_changed, self._loads.waits_in)
+        for engine, status in watched.items():
             self._loads.engine_is(engine, status, (), self._now())
         self.set_names(*self._first_names)
         return self

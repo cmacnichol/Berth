@@ -35,6 +35,9 @@ class EngineStatus:
     """Why it cannot be used at all now. What it had loaded may still be there."""
     blocked: str | None = None
     """Why nothing new is loaded in it now. What is loaded goes on answering."""
+    refuses: bool = False
+    """`blocked` can last until a person does something, so requests for what is not loaded are
+    refused at once instead of held."""
     problems: tuple[str, ...] = ()
     """Its own settings that can act beside Berth, for the operator."""
 
@@ -109,19 +112,23 @@ class Launcher(Protocol):
     async def look_for(self, load: Resolved, new_files: bool) -> None:
         """Ask a multi-model engine whether it knows the model, before room is made for it.
 
+        When the engine cannot say what it knows, its status is `blocked` before this returns.
+
         Raises NeedsEmptyEngine when it can find it only with nothing in memory, and EngineError
         when it has looked for these files and not found them. `new_files` says that they have
         been put there since, so that it is worth looking again.
         """
         ...
 
-    def watch(self, changed: "EngineChanged") -> Mapping[str, EngineStatus]:
+    def watch(self, changed: "EngineChanged", waiting: "LoadsWait") -> Mapping[str, EngineStatus]:
         """Watch the multi-model engines from now on, and give what is known of each now.
 
         `changed` is called with the engine's name and new status, and with the instances whose
-        model has left its memory without Berth, both at once.
+        model has left its memory without Berth, both at once. `waiting` says whether a load waits
+        for room in the engine with this name.
         """
         ...
 
 
 EngineChanged = Callable[[str, EngineStatus, Sequence[EngineInstance]], None]
+LoadsWait = Callable[[str], bool]

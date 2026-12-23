@@ -108,7 +108,7 @@ function engineNotice(engine) {
         "p",
         { class: "hint" },
         engine.answers
-          ? "Berth unloads that model once nobody uses it. Until then, only loaded models answer."
+          ? "Until this is over, only loaded models answer. A model that Berth did not load is unloaded once nobody uses it."
           : "Requests for its models wait up to the hold limit.",
       ),
     ],

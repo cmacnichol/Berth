@@ -11,8 +11,9 @@ import errno
 import json
 import logging
 import os
-from collections.abc import Hashable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Hashable, Mapping, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -25,6 +26,7 @@ from berth.instance import (
     EngineError,
     EngineInstance,
     EngineStatus,
+    LoadsWait,
     NeedsEmptyEngine,
 )
 from berth.keys import BadKey, key_in_file, one_key
@@ -48,6 +50,9 @@ LOOK_EVERY_S = 2.0
 """How often oMLX is asked what it has in memory. It calls that endpoint cheap enough to poll."""
 LOOK_AWAY_EVERY_S = 1.0
 SETTINGS_EVERY_S = 60.0
+"""Also how often it is asked for the list of its models while no load needs that."""
+LIST_AGAIN_S = 10.0
+"""How soon it is asked again for a list that has failed. It logs each failure."""
 ANSWER_S = 10.0
 """How long it may take to answer anything but a load."""
 LIST_S = 30.0
@@ -75,6 +80,10 @@ class _NotRunning(_Away):
     """Nothing listens at its address, so none of its models is in memory."""
 
 
+class _NoAnswer(_Away):
+    """It could be reached, but this one answer did not come or cannot be used."""
+
+
 @dataclass(frozen=True)
 class _InMemory:
     id: str
@@ -97,8 +106,10 @@ class Omlx:
         self.name = name
         self.url = engine.endpoint
         self.start_timeout_s = engine.start_timeout_s
-        self.starting = asyncio.Lock()
-        """oMLX loads one model at a time, so a start waits here and its time does not run."""
+        self._one_at_a_time = asyncio.Lock()
+        """Held by a start, or by a rescan for a list that fails."""
+        self._starts = 0
+        """That hold the lock or wait for it."""
         self._wanted: set[Hashable] = set()
         """The files of loads that wait for a rescan. One rescan does for all of them."""
         self._not_found: set[Hashable] = set()
@@ -112,7 +123,21 @@ class Omlx:
         self._status = EngineStatus(away=f"engine {name} has not answered yet")
         self._changed: EngineChanged = lambda *_: None
         self._looking = asyncio.Lock()
-        self._watching: asyncio.Task[None] | None = None
+        self._watching: list[asyncio.Task[None]] = []
+        self._waiting: LoadsWait = lambda _: False
+        self._stranger = False
+        """It has a model in memory that Berth did not load."""
+        self._list_fails = False
+        """One broken model folder is enough for that. Nothing can be loaded then, while all else
+        goes on, so no other call shows it."""
+        self._list_read: float | None = None
+        self._rescans = 0
+        self._rescanned_in_vain = False
+        """The list has not worked since the last rescan, so another one is not worth it."""
+        self._rescanning = False
+        """The list fails, and what a rescan does for it is not known yet."""
+        self._mending: asyncio.Task[bool] | None = None
+        """The rescan for a list that fails. Whoever finds that it fails meanwhile waits for it."""
         self._settings_read: float | None = None
         self._settings_problems: list[str] = []
         self._model_problems: list[str] = []
@@ -132,15 +157,21 @@ class Omlx:
 
     # Watching.
 
-    def watch(self, changed: EngineChanged) -> EngineStatus:
-        self._changed = changed
-        self._watching = asyncio.create_task(self._watch())
+    def watch(self, changed: EngineChanged, waiting: LoadsWait) -> EngineStatus:
+        self._changed, self._waiting = changed, waiting
+        self._watching = [
+            asyncio.create_task(self._watch()),
+            asyncio.create_task(self._watch_list()),
+        ]
         return self._status
 
     async def close(self) -> None:
-        if self._watching is not None:
-            self._watching.cancel()
-            await asyncio.gather(self._watching, return_exceptions=True)
+        tasks: list[asyncio.Task[Any]] = [*self._watching]
+        if self._mending is not None:
+            tasks.append(self._mending)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _watch(self) -> None:
         while True:
@@ -151,6 +182,28 @@ class Omlx:
                 self._report(EngineStatus(away=f"engine {self.name} cannot be watched"))
             away = self._status.away is not None
             await asyncio.sleep(LOOK_AWAY_EVERY_S if away else LOOK_EVERY_S)
+
+    async def _watch_list(self) -> None:
+        """Apart from the other looks, because the list can take long.
+
+        While a load waits, the list is asked for as often as they look, so that no model is
+        unloaded or drained for a load that has become impossible since it began to wait.
+        """
+        while True:
+            await asyncio.sleep(LOOK_EVERY_S)
+            if self._list_fails:
+                every_s = LIST_AGAIN_S
+            else:
+                every_s = 0 if self._waiting(self.name) else SETTINGS_EVERY_S
+            due = self._list_read is None or _now() >= self._list_read + every_s
+            if self._status.away is not None or not due:
+                continue
+            try:
+                await self._list()
+            except _Away:
+                pass  # `_list` has reported it, or the next look does
+            except Exception as error:
+                log.error("engine %s: its list failed: %s", self.name, type(error).__name__)
 
     async def look(self) -> None:
         """Compare what oMLX has in memory with what Berth loaded, and report the difference.
@@ -192,11 +245,10 @@ class Omlx:
         for model in lost:
             self.release(model)
         strangers = [one for one in here if one.id not in before and one.id not in self._models]
-        blocked = None
-        if strangers:
-            blocked = f"engine {self.name} has a model in memory that Berth did not load"
+        self._stranger = bool(strangers)
         problems = self._problems(here, guard_from)
-        self._report(EngineStatus(blocked=blocked, problems=problems), lost)
+        status = EngineStatus(blocked=self._blocked(), refuses=self._refuses(), problems=problems)
+        self._report(status, lost)
 
         unloaded = False
         for one in strangers:
@@ -211,6 +263,19 @@ class Omlx:
                 unloaded = True
         return unloaded
 
+    def _blocked(self) -> str | None:
+        if self._list_fails:
+            return (
+                f"engine {self.name} cannot list its models; a model folder with missing files can "
+                "be the cause"
+            )
+        if self._stranger:
+            return f"engine {self.name} has a model in memory that Berth did not load"
+        return None
+
+    def _refuses(self) -> bool:
+        return self._list_fails and not self._rescanning
+
     def _report(self, status: EngineStatus, lost: Sequence[EngineInstance] = ()) -> None:
         before, self._status = self._status, status
         if status == before and not lost:
@@ -219,8 +284,10 @@ class Omlx:
             log.warning("%s; requests for its models wait", status.away)
         elif status.away is None and before.away is not None:
             log.info("engine %s answers", self.name)
-        if status.blocked is not None and before.blocked is None:
+        if status.blocked is not None and status.blocked != before.blocked:
             log.warning("%s; it loads nothing new until that is gone", status.blocked)
+        elif status.blocked is None and status.away is None and before.blocked is not None:
+            log.info("engine %s can load models again", self.name)
         for problem in status.problems:
             if problem not in self._logged:
                 self._logged.add(problem)
@@ -290,6 +357,16 @@ class Omlx:
 
     # What the models use.
 
+    @asynccontextmanager
+    async def starting(self) -> AsyncIterator[None]:
+        """oMLX loads one model at a time, so a start waits here and its time does not run."""
+        self._starts += 1
+        try:
+            async with self._one_at_a_time:
+                yield
+        finally:
+            self._starts -= 1
+
     def claim(self, name: str, model: "OmlxModel") -> None:
         if self._models.get(name, model) is not model:
             raise EngineError("another registered model has the same files and is in memory")
@@ -299,6 +376,8 @@ class Omlx:
         for name in [name for name, one in self._models.items() if one is model]:
             del self._models[name]
             self.check_settings_soon()
+            if self._list_fails:
+                self._list_read = None  # with nothing in memory now, a rescan may help
 
     def has(self, model: "OmlxModel") -> bool:
         return model in self._models.values()
@@ -320,14 +399,17 @@ class Omlx:
         return model, draft
 
     async def look_for(self, load: Resolved, new_files: bool) -> None:
-        """See `berth.instance.Launcher`. With nothing in memory, the start itself can rescan."""
+        """See `berth.instance.Launcher`. With nothing in memory, the start itself can rescan.
+
+        That the list fails is reported as the engine's status, before this returns.
+        """
         if new_files:
             self._wanted.discard(_files(load))
             self._not_found.discard(_files(load))
         try:
             missing = self.missing(load, *await self.find(load))
-            if missing is None or not (await self._in_memory())[0]:
-                return
+            if missing is None or not load.revisions or not (await self._in_memory())[0]:
+                return  # with the local source, nothing is unloaded only for a rescan
         except _Away:
             return  # the start says so, if it is still away then
         raise self.not_listed(load, missing)
@@ -359,6 +441,45 @@ class Omlx:
         return NeedsEmptyEngine(reason)
 
     async def _list(self) -> list[Listed]:
+        """What oMLX has in its model folders. When that fails, it may rescan them once, because a
+        broken folder is left out then. Only if that does not help, the failure is reported."""
+        rescans = self._rescans
+        try:
+            try:
+                models = await self._ask_list()
+            except _NoAnswer:
+                if not await self._rescan_for_list(rescans):
+                    raise
+                models = await self._ask_list()
+        except _NoAnswer:
+            self._list_is(fails=True)
+            raise _NoAnswer(self._blocked()) from None
+        self._list_is(fails=False)
+        return models
+
+    async def _rescan_for_list(self, rescans: int) -> bool:
+        """Whether there was a rescan since there were `rescans`, so that asking again is worth it.
+
+        None is asked for while a model is in memory or being loaded, and only one until the list
+        has worked again. It has a task of its own: oMLX goes on when the caller is cancelled, and
+        nothing may be loaded before it is done.
+        """
+        if self._mending is None or self._mending.done():
+            if self._rescans != rescans:
+                return True
+            if self._rescanned_in_vain or self._starts:
+                return False
+            self._mending = asyncio.create_task(self._rescan_alone())
+        return await asyncio.shield(self._mending)
+
+    async def _rescan_alone(self) -> bool:
+        """It never waits for a start: one whose own question for the list fails waits for this."""
+        if self._starts:
+            return False
+        async with self._one_at_a_time:
+            return await self.rescan()
+
+    async def _ask_list(self) -> list[Listed]:
         """The answer holds every setting of every model: only what `listed` takes is looked at."""
         status, answer = await self._call("GET", "/admin/api/models", LIST_S)
         if status != 200:
@@ -367,6 +488,17 @@ class Omlx:
             return [listed(one) for one in answer["models"] if one.get("model_path")]
         except (KeyError, TypeError, AttributeError):
             raise self._unclear() from None
+
+    def _list_is(self, *, fails: bool) -> None:
+        self._list_read = _now()
+        self._list_fails, self._rescanning = fails, False
+        if not fails:
+            self._rescanned_in_vain = False
+        self._report_list()
+
+    def _report_list(self) -> None:
+        if self._status.away is None:
+            self._report(replace(self._status, blocked=self._blocked(), refuses=self._refuses()))
 
     async def write_draft_settings(self, name: str, settings: DraftSettings) -> int:
         """Only for a model that Berth is about to load and that is not in memory: oMLX unloads
@@ -397,10 +529,14 @@ class Omlx:
             return False
         log.info("engine %s: asked to look at its model folders again", self.name)
         wanted = set(self._wanted)
+        self._rescanned_in_vain = True  # until the list works
+        self._rescanning = True
+        self._report_list()  # requests wait for this one
         if (await self._call("POST", "/admin/api/reload", None))[0] != 200:
             return False
         self._not_found |= wanted  # until they turn out to be listed now
         self._wanted -= wanted
+        self._rescans += 1
         return True
 
     async def unload(self, name: str) -> None:
@@ -477,7 +613,7 @@ class Omlx:
             kind = _NotRunning if error.os_error.errno in _REFUSED else _Away
             raise kind(f"engine {self.name} does not answer") from None
         except (aiohttp.ClientError, TimeoutError):
-            raise _Away(f"engine {self.name} does not answer") from None
+            raise _NoAnswer(f"engine {self.name} does not answer") from None
         if status in (401, 403):
             raise _Away(f"engine {self.name} does not accept the key Berth has for it")
         if status != 200:
@@ -487,8 +623,8 @@ class Omlx:
         except ValueError:
             raise self._unclear() from None
 
-    def _unclear(self) -> _Away:
-        return _Away(f"engine {self.name} gives an answer that Berth does not understand")
+    def _unclear(self) -> _NoAnswer:
+        return _NoAnswer(f"engine {self.name} gives an answer that Berth does not understand")
 
     def _read_key(self) -> str | None:
         """Gives what is wrong, and then leaves the key as it was: a file may be being replaced."""
@@ -543,7 +679,7 @@ class OmlxModel:
         if self._start_called:
             raise RuntimeError("an engine instance is started once")
         self._start_called = True
-        async with self._engine.starting:
+        async with self._engine.starting():
             try:
                 async with asyncio.timeout(self._engine.start_timeout_s):
                     await self._start()

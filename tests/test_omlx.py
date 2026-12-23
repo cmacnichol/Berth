@@ -25,18 +25,20 @@ from berth.engines import Engines
 from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
 from berth.front_door import FrontDoor
+from berth.instance import EngineError
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
 from berth.problems import ConfigError
 from berth.serve import Stop, catalog_of, run
 
 EMBED = "/v1/embeddings"
+NO_LIST = "engine omlx cannot list its models; a model folder with missing files can be the cause"
 
 
 @pytest.fixture(autouse=True)
 def quick(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("LOOK_EVERY_S", "LOOK_AWAY_EVERY_S", "RETRY_S"):
-        monkeypatch.setattr(omlx_module, name, 0.03)
+    for name in ("LOOK_EVERY_S", "LOOK_AWAY_EVERY_S", "LIST_AGAIN_S", "RETRY_S"):
+        monkeypatch.setattr(omlx_module, name, 0.03, raising=False)
     monkeypatch.setattr(load_runner_module, "ASK_EVERY_S", 0.05)
     monkeypatch.setattr(load_runner_module, "STOP_RETRY_S", 0.1)
     monkeypatch.setattr("berth.loads.SETTLE_S", 0.05)
@@ -879,6 +881,282 @@ async def test_an_old_answer_about_memory_does_not_make_a_new_load_look_gone(
         assert omlx.log == ["load small-mlx"]
 
 
+# --- Its list of models fails ---
+
+LIST_FAILS = "cannot list its models"
+
+
+@run_async
+async def test_no_model_is_unloaded_while_the_list_fails(
+    files: Files, omlx: FakeOmlx, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with both(files, omlx) as berth:
+        assert (await berth.chat("small")).status == 200
+        omlx.list_fails = True
+        for _ in range(2):  # refused at once, and not held for the 120 s
+            async with asyncio.timeout(5):
+                answer = await berth.chat("other")
+            assert answer.error == (503, "model_not_ready")
+            assert NO_LIST in answer.message
+            assert answer.headers["Retry-After"] == "10"
+        await until_engine(berth, answers=True, waits_for=NO_LIST)
+        assert (await berth.chat("small")).status == 200  # what is loaded goes on answering
+        await asyncio.sleep(0.2)
+        assert omlx.log == ["load small-mlx"]  # and no rescan, which would unload it
+
+        omlx.list_fails = False
+        await until_engine(berth, waits_for=None)
+        assert (await berth.chat("other")).status == 200
+        assert omlx.log == ["load small-mlx", "unload small-mlx", "load other-mlx"]
+    told = [one.getMessage() for one in caplog.records if LIST_FAILS in one.getMessage()]
+    assert len(told) == 1 and "a model folder with missing files" in told[0]
+
+
+@run_async
+async def test_the_list_breaks_while_a_load_waits_for_a_busy_model(
+    files: Files, omlx: FakeOmlx
+) -> None:
+    """Also when that model is being drained already: it takes new requests again."""
+    files.host["drain_after_s"] = 0.1
+    omlx.hold = True
+    async with both(files, omlx) as berth:
+        running = asyncio.create_task(berth.chat("small"))
+        await until(lambda: omlx.known["small-mlx"].active == 1)
+        waiting = asyncio.create_task(berth.chat("other"))
+        async with asyncio.timeout(5):
+            while (await berth.state())["loads"][0]["draining"] != "room":
+                await asyncio.sleep(0.01)
+        omlx.list_fails = True
+        assert (await waiting).error == (503, "model_not_ready")
+        await until_engine(berth, waits_for=NO_LIST)
+        omlx.hold = False
+        omlx.go_on.set()
+        assert (await running).status == 200
+        assert (await berth.chat("small")).status == 200
+        assert omlx.log == ["load small-mlx"]
+
+
+@run_async
+async def test_a_list_that_does_not_come_counts_as_failing(
+    files: Files, omlx: FakeOmlx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with both(files, omlx) as berth:
+        assert (await berth.chat("small")).status == 200
+        monkeypatch.setattr(omlx_module, "LIST_S", 0.05)
+        omlx.list_s = 0.5
+        assert (await berth.chat("other")).error == (503, "model_not_ready")
+        await until_engine(berth, answers=True, waits_for=NO_LIST)
+        assert omlx.log == ["load small-mlx"]
+        omlx.list_s = 0
+        await until_engine(berth, waits_for=None)
+        assert (await berth.chat("other")).status == 200
+
+
+@run_async
+async def test_a_failing_list_is_shown_before_anybody_asks_for_a_model(
+    files: Files, omlx: FakeOmlx
+) -> None:
+    omlx.list_fails = True
+    async with both(files, omlx) as berth:
+        await until_engine(berth, answers=True, waits_for=NO_LIST)
+        omlx.list_fails = False
+        await until_engine(berth, answers=True, waits_for=None)
+
+
+@run_async
+async def test_a_broken_folder_is_left_out_by_a_rescan(files: Files, omlx: FakeOmlx) -> None:
+    omlx.put(files.path("broken-mlx"))
+    omlx.lost_config.add("broken-mlx")
+    omlx.reload_s = 0.3
+    async with both(files, omlx) as berth:
+        # Both wait for the one rescan, whoever asked for it.
+        answers = await asyncio.gather(berth.chat("small"), berth.chat("chat"))
+        assert [answer.status for answer in answers] == [200, 200]
+        assert omlx.log == ["rescan", "load small-mlx"]
+        assert (await engine_of(berth))["waits_for"] is None
+
+        # Another folder breaks. There is no rescan before the loaded model has gone by itself.
+        omlx.put(files.path("broken-too"))
+        omlx.lost_config.add("broken-too")
+        assert (await berth.chat("other")).error == (503, "model_not_ready")
+        await asyncio.sleep(0.2)
+        assert omlx.log == ["rescan", "load small-mlx"]
+        [load] = (await berth.state())["loads"]
+        await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+        await until(lambda: omlx.log[2:] == ["unload small-mlx", "rescan"])
+        assert (await berth.chat("other")).status == 200  # it waited for the rescan
+
+
+@pytest.mark.parametrize("helps", [True, False], ids=["helps", "in vain"])
+@pytest.mark.parametrize("known", [False, True], ids=["new failure", "known failure"])
+@run_async
+async def test_many_requests_during_one_rescan(
+    files: Files, omlx: FakeOmlx, helps: bool, known: bool
+) -> None:
+    """For several models. They wait for it, also when it is known already that the list fails."""
+    files.host["memory"]["budget_gb"] = 10
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 7
+    add_model(files, "third")
+    files.store["model_defaults"]["third"] = {"profile": {"memory_gb": 2}}
+    omlx.put(files.path("third-mlx"))
+    omlx.reload_s = 0.6
+    names = ["small", "other", "third", "chat"]
+    async with both(files, omlx) as berth:
+        before = []
+        if known:
+            assert (await berth.chat("small")).status == 200
+            before = ["load small-mlx", "unload small-mlx"]
+        omlx.put(files.path("broken-mlx"))
+        omlx.lost_config.add("broken-mlx")
+        omlx.list_fails = not helps
+        if known:
+            assert (await berth.chat("other")).error == (503, "model_not_ready")
+            await asyncio.sleep(0.2)
+            assert omlx.log == before[:1]  # nothing is unloaded to make a rescan possible
+            [load] = (await berth.state())["loads"]
+            await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+            await until(lambda: "rescan" in omlx.log)
+        asked = [asyncio.create_task(berth.chat(name)) for name in names * 3]
+        await until(lambda: "rescan" in omlx.log)
+        asked += [asyncio.create_task(berth.chat(name)) for name in names * 3]
+        await asyncio.sleep(0.2)
+        assert not any(one.done() for one in asked)
+        answers = await asyncio.gather(*asked)
+        assert {answer.status for answer in answers} == ({200} if helps else {503})
+        if not helps:
+            assert (await berth.chat("small")).error == (503, "model_not_ready")
+            await asyncio.sleep(0.2)
+            assert omlx.log == [*before, "rescan"]
+        assert omlx.log.count("rescan") == 1
+
+
+@run_async
+async def test_a_rescan_that_does_not_help_the_list_is_not_repeated(
+    files: Files, omlx: FakeOmlx
+) -> None:
+    omlx.list_fails = True
+    async with both(files, omlx) as berth:
+        for _ in range(3):
+            assert (await berth.chat("small")).error == (503, "model_not_ready")
+            await asyncio.sleep(0.1)
+        assert omlx.log == ["rescan"]
+        omlx.list_fails = False
+        await until_engine(berth, waits_for=None)
+        omlx.list_fails = True  # this is another failure
+        assert (await berth.chat("small")).error == (503, "model_not_ready")
+        await asyncio.sleep(0.2)
+        assert omlx.log == ["rescan"] * 2
+
+
+@run_async
+async def test_nothing_is_loaded_during_a_rescan_whose_asker_has_left(
+    files: Files, omlx: FakeOmlx
+) -> None:
+    omlx.put(files.path("broken-mlx"))
+    omlx.lost_config.add("broken-mlx")
+    omlx.reload_s = 0.3
+    async with omlx.running(), new_engine_session() as session:
+        files.host["engines"]["omlx"]["endpoint"] = omlx.url
+        checked = files.check()
+        async with Engines(checked.config, session, "berth.yml") as engines:
+            asker = asyncio.create_task(engines.look_for(checked.names["small"], False))
+            await until(lambda: omlx.log == ["rescan"])
+            asker.cancel()
+            await engines.new_instance(checked.names["small"]).start()
+            assert omlx.log == ["rescan", "load small-mlx"]
+            assert omlx.in_memory() == ["small-mlx"]
+
+
+@run_async
+async def test_a_start_that_comes_just_before_the_rescan(
+    files: Files, omlx: FakeOmlx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither waits for the other: the start fails, and a later question has oMLX rescan."""
+    omlx.put(files.path("broken-mlx"))
+    omlx.lost_config.add("broken-mlx")
+    rescan_alone = omlx_module.Omlx._rescan_alone
+    starts: list[asyncio.Task[None]] = []
+
+    async def after_a_start(engine: omlx_module.Omlx) -> bool:
+        if not starts:
+            instance = engine.new_instance(checked.names["small"])
+            starts.append(asyncio.create_task(instance.start()))
+            await asyncio.sleep(0)
+        return await rescan_alone(engine)
+
+    monkeypatch.setattr(omlx_module.Omlx, "_rescan_alone", after_a_start)
+    async with omlx.running(), new_engine_session() as session:
+        files.host["engines"]["omlx"]["endpoint"] = omlx.url
+        checked = files.check()
+        async with Engines(checked.config, session, "berth.yml") as engines, asyncio.timeout(5):
+            await engines.look_for(checked.names["small"], False)
+            with pytest.raises(EngineError, match="cannot list its models"):
+                await starts[0]
+            assert omlx.log == []
+            await engines.look_for(checked.names["small"], False)
+            await engines.new_instance(checked.names["small"]).start()
+            assert omlx.log == ["rescan", "load small-mlx"]
+
+
+@run_async
+async def test_no_rescan_for_the_list_beside_a_model_berth_did_not_load(
+    files: Files, omlx: FakeOmlx
+) -> None:
+    omlx.list_fails = True
+    async with omlx.running():
+        await omlx.load_from_outside("other-mlx")
+        omlx.known["other-mlx"].active = 1
+        async with berth_with(files, omlx) as berth:
+            assert (await berth.chat("small")).error == (503, "model_not_ready")
+            await asyncio.sleep(0.2)
+            assert omlx.log == ["load other-mlx"]
+            omlx.known["other-mlx"].active = 0
+            await until(lambda: omlx.log[1:] == ["unload other-mlx", "rescan"])
+
+
+@run_async
+async def test_no_rescan_for_the_list_while_a_model_is_being_loaded(
+    files: Files, omlx: FakeOmlx
+) -> None:
+    omlx.load_s = 1
+    async with both(files, omlx) as berth:
+        loading = asyncio.create_task(berth.chat("small"))
+        await until(lambda: omlx.known["small-mlx"].loading)
+        omlx.list_fails = True
+        assert (await berth.chat("other")).error == (503, "model_not_ready")
+        await until_engine(berth, waits_for=NO_LIST)
+        assert "rescan" not in omlx.log
+        omlx.list_fails = False
+        assert (await loading).status == 200
+        assert omlx.log == ["load small-mlx"]
+
+
+@run_async
+async def test_a_resident_model_is_loaded_once_the_list_works(files: Files, omlx: FakeOmlx) -> None:
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 5
+    files.store["workloads"]["chat"]["profile"] = {"resident": True}
+    omlx.list_fails = True
+    async with both(files, omlx) as berth:
+        assert (await berth.chat("chat")).error == (503, "model_not_ready")
+        omlx.list_fails = False
+        await until(lambda: omlx.in_memory() == ["small-mlx"])
+
+
+@run_async
+async def test_no_reload_while_the_list_fails(files: Files, omlx: FakeOmlx) -> None:
+    """It would unload the model and not get it back."""
+    async with both(files, omlx) as berth:
+        await berth.chat("small")
+        omlx.list_fails = True
+        await until_engine(berth, waits_for=NO_LIST)
+        [load] = (await berth.state())["loads"]
+        path = f"/api/v1/loads/{load['id']}/reload"
+        answer = await berth.call("POST", path, headers=OPERATOR)
+        assert answer.status == 409 and LIST_FAILS in answer.message
+        assert (await berth.chat("small")).status == 200
+        assert omlx.log == ["load small-mlx"]
+
+
 # --- What others do to it ---
 
 
@@ -1319,3 +1597,21 @@ async def test_a_model_found_by_somebody_elses_rescan_is_loaded(
         assert (await berth.chat("other")).status == 200
         assert omlx.in_memory() == ["small-mlx", "other-mlx"]
         assert omlx.log.count("rescan") == 1
+
+
+@run_async
+async def test_a_failing_list_with_the_catalog_source(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    prepared.artifacts["other"].on_tier = True
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 3
+    async with all_three(files, omlx, prepared) as berth:
+        assert (await berth.chat("chat")).status == 200
+        omlx.list_fails = True
+        answer = await berth.chat("other")
+        assert answer.error == (503, "model_not_ready") and NO_LIST in answer.message
+        assert (await berth.chat("chat")).status == 200
+        assert omlx.log == ["load small-mlx"]
+        omlx.list_fails = False
+        await until_engine(berth, waits_for=None)
+        assert (await berth.chat("other")).status == 200

@@ -22,7 +22,7 @@ import psutil
 
 from berth.forward import is_ready
 from berth.host_config import HostConfig, LlamaServerEngine
-from berth.instance import EngineChanged, EngineError, EngineStatus
+from berth.instance import EngineChanged, EngineError, EngineStatus, LoadsWait
 from berth.llama_server import build_command, listen_host
 from berth.processes import (
     STOP_TIMEOUT_S,
@@ -83,7 +83,7 @@ class LlamaServerLauncher:
             raise ValueError(f"engine {load.engine} is not a llama-server engine")
         return LlamaServerInstance(self, engine, load)
 
-    def watch(self, changed: EngineChanged) -> Mapping[str, EngineStatus]:
+    def watch(self, changed: EngineChanged, waiting: LoadsWait) -> Mapping[str, EngineStatus]:
         return {}  # a one-model engine has no process of its own to watch
 
     def take_port(self, engine: LlamaServerEngine) -> int:
