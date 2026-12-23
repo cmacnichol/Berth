@@ -76,7 +76,7 @@ A `409` without `"state": "refused"` is no answer, not a refusal. A refusal stan
 
 **When `revisions` differ from the inventory's**, the alias has moved since. Berth asks for the inventory again, because only that has the sizes, and loads once both name the same revisions.
 
-When the catalog does not answer (see "Transport"), Berth may use cached inventory paths only if they cover every role the load needs. The load then has the revisions from that same inventory, not from a later one. It does not use them when the catalog has said `preparing` for this load since: a file that is being replaced has the same path as before.
+When the catalog does not answer (see "Transport"), Berth may use cached inventory paths only if they cover every role the load needs. The load then has the revisions from that same inventory, not from a later one. It does not use them once prepare has said something else about one of these files: `preparing`, or `ready` with another revision. A file that is being replaced, or has been, has the same path as before. That ends when prepare says `ready` with the inventory's revision, or when the inventory has another one, and Berth remembers it across loads and restarts.
 
 ### Which draft
 

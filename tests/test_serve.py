@@ -290,6 +290,14 @@ async def test_a_first_start_with_the_catalog_and_one_without_it(
     async with berth.running():
         assert (await berth.chat())[0] == 200
         assert (await berth.loads())[0]["revisions"] == {"model": "coder@" + "a" * 40}
+    # And one from paths that the catalog had contradicted.
+    (files.root / "data" / "catalog-doubts.json").write_text(
+        json.dumps({"coder": "coder@" + "a" * 40})
+    )
+    files.host["hold_s"] = 0.5
+    berth.stop = Stop()
+    async with berth.running():
+        assert (await berth.chat())[0] == 503
 
 
 @run_async

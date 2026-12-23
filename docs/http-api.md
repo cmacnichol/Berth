@@ -68,6 +68,8 @@ A load's `context_length` is what its profile asks for one request, or `null` wh
 
 For a load of the catalog's, `revisions` names the exact revision of each file it was given, by role, and `dependencies` the alias of each file its model always needs. They stay as they are when the alias moves. While its phase is `preparing`, the load has `preparing` with `done_bytes`, `total_bytes` and `problem`, each `null` when not known. It takes no memory yet.
 
+A load has `waits_for` while its phase is `waiting`, else `null`: what it waits for, such as room in memory, or that its engine can look for a new model only once the others there are unloaded. The loads that are drained for either have `draining` as `room`.
+
 ### Entries
 
 | Field | Of | Value |

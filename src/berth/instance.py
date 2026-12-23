@@ -106,6 +106,15 @@ class Launcher(Protocol):
         """An instance for this load, not started yet. Any of the names that share it will do."""
         ...
 
+    async def look_for(self, load: Resolved, new_files: bool) -> None:
+        """Ask a multi-model engine whether it knows the model, before room is made for it.
+
+        Raises NeedsEmptyEngine when it can find it only with nothing in memory, and EngineError
+        when it has looked for these files and not found them. `new_files` says that they have
+        been put there since, so that it is worth looking again.
+        """
+        ...
+
     def watch(self, changed: "EngineChanged") -> Mapping[str, EngineStatus]:
         """Watch the multi-model engines from now on, and give what is known of each now.
 

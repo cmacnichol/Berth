@@ -20,6 +20,7 @@ from serving import run_async
 from berth import keys as keys_module
 from berth import load_runner as load_runner_module
 from berth import loads as loads_module
+from berth.doubts import FILE_NAME, Doubts
 from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
 from berth.front_door import INFERENCE_PATHS, FrontDoor
@@ -107,11 +108,14 @@ async def door(files: Files, engine: FakeEngine) -> AsyncIterator[Door]:
     checked = files.check()
     launcher = Launcher(engine)
     keys = KeyRing(checked.config.keys, "berth.yml")
+    doubts = Doubts.read(checked.config.data_dir / FILE_NAME)
     async with (
         engine.running(),
         new_engine_session() as session,
         catalog_of(checked.config, session, keys, "berth.yml") as catalog,
-        LoadRunner(checked.config, checked.names, checked.rejected, launcher, catalog) as loads,
+        LoadRunner(
+            checked.config, checked.names, checked.rejected, launcher, catalog, doubts
+        ) as loads,
     ):
         entries = Entries(checked, loads.set_names, loads.names_with_a_load)
         if catalog is not None:

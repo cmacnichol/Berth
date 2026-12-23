@@ -124,6 +124,11 @@ class Load:
     answer and what was forwarded since. An answer that ends does not lower it, because the engine
     may have been done with that one before."""
     last_used: float = 0
+    look: Literal["no", "asked", "done"] = "no"
+    """Whether its multi-model engine has said if it knows the model. Only with the catalog source,
+    which can put a model there at any time, and before anything is unloaded for it."""
+    new_files: bool = False
+    """The catalog has just had to copy its files, and the engine has not been asked since."""
     needs_empty: bool = False
     """It can start only while its multi-model engine has nothing else in memory."""
     wanted_since: float | None = None
@@ -207,6 +212,15 @@ class Stop:
 
 
 @dataclass(frozen=True)
+class Look:
+    """Ask the multi-model engine whether it knows this load's model, and tell `Loads.looked`."""
+
+    load: Load
+    new_files: bool
+    """The catalog has had to copy its files since the last question."""
+
+
+@dataclass(frozen=True)
 class Forward:
     """The request has a place in this load."""
 
@@ -220,7 +234,7 @@ class Refuse:
     error: RequestRefused
 
 
-Action = Prepare | Drop | Start | Stop | Forward | Refuse
+Action = Prepare | Drop | Look | Start | Stop | Forward | Refuse
 
 
 # --- What state reports ---
@@ -239,6 +253,8 @@ class LoadState:
     """By role, of the files the engine was given. They stay when the alias moves."""
     phase: Phase
     preparation: Preparation | None
+    waits_for: str | None
+    """Why a load that waits has not been started yet."""
     size: int
     size_stated: bool
     context_length: int | None
@@ -412,10 +428,12 @@ class Loads:
     def preparing(self, load: Load, preparation: Preparation) -> None:
         load.preparation = preparation
 
-    def prepared(self, load: Load, given: Resolved) -> None:
-        """Its files are ready. `given` is the load as it was, with their paths."""
+    def prepared(self, load: Load, given: Resolved, new_files: bool = False) -> None:
+        """Its files are ready. `given` is the load as it was, with their paths. `new_files` when
+        the catalog has had to copy them for this."""
         if self._is_preparing(load):
             load.given = given
+            load.new_files = new_files
             load.phase = Phase.WAITING
             load.group.refused = False
 
@@ -432,16 +450,39 @@ class Loads:
     def _is_preparing(self, load: Load) -> bool:
         return load.id in self._loads and load.phase is Phase.PREPARING
 
+    def looked(
+        self, load: Load, given: Resolved, *, needs_empty: bool = False, failure: str | None = None
+    ) -> None:
+        """What the engine said about a load as it was `given`. `failure` is why it cannot start,
+        whatever else is unloaded."""
+        waits = load.id in self._loads and load.phase is Phase.WAITING and load.look == "asked"
+        if not waits or _files(given) != _files(load.given):
+            return
+        load.look = "done"
+        load.needs_empty = needs_empty
+        if failure is not None:
+            self.failed(load, failure)
+            load.group.wanted_since = None
+
+    def _look_again(self, engine: str) -> None:
+        """The engine may have looked at its folders: what waits there may be known now."""
+        for load in self._loads.values():
+            if load.phase is Phase.WAITING and load.given.engine == engine:
+                load.look, load.needs_empty = "no", False
+
     def ready(self, load: Load, now: float, context_cut_to: int | None = None) -> None:
         load.phase = Phase.LOADED
         load.context_cut_to = context_cut_to
         load.last_used = now
         load.first = set(load.group.queue)
         load.needs_empty = False
+        self._look_again(load.given.engine)
         load.group.failure = None
 
     def failed(self, load: Load, reason: str) -> None:
         """The instance did not start, and nothing of it is left."""
+        if load.phase is Phase.LOADING:
+            self._look_again(load.given.engine)
         del self._loads[load.id]
         load.group.load = None
         self._fail(load.group, reason)
@@ -478,6 +519,8 @@ class Loads:
         """
         was_away = self._status[engine].away is not None
         self._status[engine] = status
+        if was_away and status.away is None:
+            self._look_again(engine)  # it has most likely looked at its folders when it started
         for load in lost:
             if load.phase is not Phase.LOADED:
                 continue
@@ -563,7 +606,12 @@ class Loads:
 
     def state(self) -> State:
         return State(
-            loads=[_load_state(load) for load in self._loads.values()],
+            loads=[
+                _load_state(
+                    load, self._waiting_for(load.group) if load.phase is Phase.WAITING else None
+                )
+                for load in self._loads.values()
+            ],
             rooms=[
                 RoomState(room, capacity, sum(load.size for load in self._in_memory(room)))
                 for room, capacity in self._rooms.items()
@@ -622,7 +670,7 @@ class Loads:
         load.given = load.group.spec
         load.phase = Phase.PREPARING
         load.preparation = Preparation()
-        load.needs_empty = False
+        load.look, load.new_files, load.needs_empty = "no", False, False
         self._actions.append(Prepare(load))
 
     def _forward(self, group: Group, now: float) -> None:
@@ -651,7 +699,7 @@ class Loads:
         A multi-model engine holds a model once. A load that needs it with other load settings has
         to have the one in memory unloaded, whatever room there is, and starts when it is gone. The
         same goes for one that needs the engine empty and all that is in it. Its turn is not given
-        to a later load once anything is unloaded for it.
+        to a later load once anything is unloaded for it, or it has waited long enough for that.
         """
         loads = self._in_memory(room)
         if room is not None and _trouble(self._status[room]) is not None:
@@ -679,6 +727,17 @@ class Loads:
             for load in self._loads.values()
             if load.phase is Phase.WAITING and self._room(load.given) == room
         ]
+        for load in waiting:
+            start = load.group.waited_from
+            if self._drain_after_s is not None and now >= start + self._drain_after_s:
+                load.group.overdue = True
+            if room is None or self._first_phase is not Phase.PREPARING:
+                load.look = "done"
+            elif load.look == "no":
+                load.look = "asked"
+                self._actions.append(Look(load, load.new_files))
+                load.new_files = False
+        waiting = [load for load in waiting if load.look == "done"]
         # A resident load goes first: the others were only promised what it leaves.
         for load in sorted(waiting, key=lambda load: (not load.resident, load.group.waited_from)):
             group = load.group
@@ -689,8 +748,6 @@ class Loads:
                 self.failed(load, _RESIDENT_STAYS)
                 group.wanted_since = None
                 continue
-            if self._drain_after_s is not None and now >= group.waited_from + self._drain_after_s:
-                group.overdue = True
             same_model = [other for other in loads if self._excludes(other, load)]
             replaced = [
                 other
@@ -701,6 +758,8 @@ class Loads:
             ]
             in_use = [other for other in replaced if other not in idle]
             if any(other not in busy for other in in_use) or (in_use and not group.overdue):
+                if load.needs_empty and group.overdue:
+                    break  # else later ones could keep something loading there for ever
                 continue
             missing = load.size - available
             if missing > 0 or replaced:
@@ -869,7 +928,7 @@ def _trouble(status: EngineStatus) -> str | None:
     return status.away or status.blocked
 
 
-def _load_state(load: Load) -> LoadState:
+def _load_state(load: Load, waits_for: str | None) -> LoadState:
     group = load.group
     current = group.load is load
     return LoadState(
@@ -882,6 +941,7 @@ def _load_state(load: Load) -> LoadState:
         revisions=dict(load.given.revisions),
         phase=load.phase,
         preparation=load.preparation if load.phase is Phase.PREPARING else None,
+        waits_for=waits_for,
         size=load.size,
         size_stated=group.share.stated,
         context_length=load.given.profile.context_length,

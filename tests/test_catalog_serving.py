@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack
 from typing import Any
 
 import pytest
+from aiohttp import web
 from conftest import Files
 from fake_catalog import TOKEN, FakeCatalog
 from fake_engine import FakeEngine
@@ -168,6 +169,39 @@ async def test_a_restart_and_requests_while_the_catalog_is_away(
         assert not state["catalog"]["answers"]
         assert state["loads"][0]["revisions"] == {"model": "coder@" + "a" * 40}
     assert files.cache.read_bytes() == kept
+
+
+@pytest.mark.parametrize("change", ["moved", "copying"])
+@run_async
+async def test_a_file_the_catalog_was_replacing_is_not_loaded_after_a_restart(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack, change: str
+) -> None:
+    """The catalog goes away in the middle of an update that the inventory does not show yet."""
+    coder = catalog.artifacts["coder"]
+    async with stack:
+        berth = await start(stack, files, catalog, hold_s=0.5)
+        await until_cached(files, catalog)
+        before = catalog.inventory()
+        catalog.answers["inventory"] = web.Response(status=503)
+        if change == "moved":
+            coder.commit = "b" * 40
+        else:
+            coder.on_tier = False
+        assert (await berth.chat()).error == (503, "model_not_ready")
+        catalog.service_is_down = True
+        assert (await berth.chat()).error == (503, "model_not_ready")  # a load of its own
+        assert berth.launcher.instances == []
+    assert json.loads(files.cache.read_bytes())["models"] == before["models"]
+
+    async with AsyncExitStack() as later:
+        await later.enter_async_context(catalog.running())
+        berth = await later.enter_async_context(door(files, FakeEngine(echo)))
+        assert (await berth.chat()).error == (503, "model_not_ready")
+        assert berth.launcher.instances == []
+        catalog.service_is_down = False
+        catalog.answers.clear()
+        coder.on_tier = True
+        assert (await berth.chat()).status == 200
 
 
 @run_async

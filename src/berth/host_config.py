@@ -362,6 +362,7 @@ def _file_conflicts(config: HostConfig) -> list[tuple[str, str]]:
         # Berth's own files. Their names are fixed in the modules that write them.
         config.data_dir / "workloads.json",
         config.data_dir / "instances.json",
+        config.data_dir / "catalog-doubts.json",
     ]
     taken += [
         engine.admin_key_file

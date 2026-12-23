@@ -5,6 +5,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from scheduling import (
@@ -17,14 +18,16 @@ from scheduling import (
     on_fake_clock,
     without_files,
 )
+from serving import run_async
 from test_load_runner import ask, leave, now
 from test_loads import Host
 
 from berth.catalog import Copying, NoAnswer, Ready, Refused
-from berth.instance import EngineStatus
+from berth.doubts import Doubts
+from berth.instance import EngineError, EngineStatus
 from berth.load_runner import LoadRunner
-from berth.loads import HoldExpired, Preparation, Rejected
-from berth.resolve import Resolved
+from berth.loads import HoldExpired, LoadFailed, Preparation, Rejected, Request
+from berth.resolve import DraftFile, Resolved
 
 
 def berth_with(*models: Resolved, pool_gb: float | None = None, **changes: float) -> Host:
@@ -337,6 +340,187 @@ def test_the_hold_can_end_while_it_waits() -> None:
     assert berth.phases() == {"a": "loaded"}
 
 
+def with_unknown(*aliases: str, models: list[Resolved], pool_gb: float = 9) -> Host:
+    berth = berth_with(*models, pool_gb=pool_gb)
+    berth.unknown = set(aliases)
+    berth.loads.engine_is("omlx", EngineStatus(), (), 0)
+    return berth
+
+
+def ask_prepared(berth: Host, alias: str) -> Request:
+    request = berth.ask(alias)
+    berth.is_prepared(alias)
+    return request
+
+
+def test_no_model_is_lost_for_one_that_a_resident_model_keeps_out() -> None:
+    """There is no room for it either, and room is made only once it is known to help."""
+    berth = with_unknown("new", models=[on_omlx("a", 4), on_omlx("r", 4, resident=True)])
+    berth.rename(on_omlx("a", 4), on_omlx("r", 4, resident=True), on_omlx("new", 4))
+    berth.is_prepared("r")
+    berth.settle()
+    berth.serve_prepared("a")
+    request = ask_prepared(berth, "new")
+    assert "a resident model stays there" in str(berth.refused[request])
+    assert berth.phases() == {"r": "loaded", "a": "loaded"}
+    assert "start new" not in berth.log
+
+
+def test_no_model_is_lost_for_one_that_the_engine_has_looked_for_in_vain() -> None:
+    berth = with_unknown(models=[on_omlx("a", 6), on_omlx("gone", 6)])
+    berth.not_there = {"gone"}
+    berth.serve_prepared("a")
+    for _ in range(3):
+        request = ask_prepared(berth, "gone")
+        assert isinstance(berth.refused[request], LoadFailed)
+    assert berth.phases() == {"a": "loaded"}
+    assert berth.log.count("stop a") == 0
+
+
+def test_a_resident_model_that_is_not_there_is_not_tried_without_end() -> None:
+    berth = with_unknown(models=[])
+    berth.not_there = {"r"}
+    berth.rename(on_omlx("r", resident=True))
+    berth.is_prepared("r")
+    berth.wait(100)
+    assert berth.log == ["prepare r"]
+    assert berth.loads.state().failed == {"r": "it is not there"}
+
+
+def test_new_models_that_wait_together_share_one_empty_engine() -> None:
+    berth = with_unknown("n1", "n2", models=[on_omlx("a"), on_omlx("n1"), on_omlx("n2")])
+    berth.serve_prepared("a")
+    berth.answers_looks = False
+    first, second = ask_prepared(berth, "n1"), ask_prepared(berth, "n2")
+    for load in berth.looks[-2:]:
+        berth.loads.looked(load, load.given, needs_empty=True)
+    berth.answers_looks = True
+    berth.decide()
+    berth.loads.stopped(berth.stopping.pop())
+    berth.decide()
+    assert [load.given.alias for load in berth.starting] == ["n1"]
+    berth.unknown.clear()  # its start has had the engine look
+    berth.settle()
+    assert first in berth.placed and second in berth.placed
+    assert berth.phases() == {"n1": "loaded", "n2": "loaded"}
+    assert [entry for entry in berth.log if entry.startswith("stop")] == ["stop a"]
+
+
+def test_files_are_new_to_the_engine_only_once() -> None:
+    """Else a model that a shared rescan did not find would have the engine emptied again."""
+    berth = with_unknown("n1", "n2", models=[on_omlx("a"), on_omlx("n1"), on_omlx("n2")])
+    berth.serve_prepared("a")
+    berth.ask("n1")
+    request = berth.ask("n2")
+    for alias in ("n1", "n2"):
+        load = berth.preparing.pop(alias)
+        berth.loads.prepared(load, at_paths(load.given), new_files=True)
+    berth.decide()
+    berth.not_there = {"n2"}
+    berth.settle()
+    assert berth.log.count("new files of n2") == 1
+    assert request in berth.refused
+    assert berth.phases() == {"n1": "loaded"}
+
+
+def test_a_steady_stream_for_a_busy_model_does_not_keep_a_new_one_out() -> None:
+    berth = with_unknown("new", models=[on_omlx("a", parallel=2), on_omlx("new")])
+    running = [berth.serve_prepared("a", finish=False)]
+    new = ask_prepared(berth, "new")
+    streamed = []
+    for _ in range(40):  # always one more arrives before the last one ends
+        streamed.append(berth.ask("a"))
+        if running and running[0] in berth.placed:
+            berth.finish(running.pop(0))
+        running.append(streamed[-1])
+        berth.wait(1)
+    for request in running:
+        if request in berth.placed:
+            berth.finish(request)
+    berth.settle()
+    assert new in berth.placed
+    berth.finish(new)
+    berth.is_prepared("a")
+    berth.settle()
+    for request in streamed:
+        berth.finish(request)
+    assert not berth.refused
+    assert all(request in berth.placed for request in streamed)  # held, not cut off or refused
+
+
+def test_loads_that_come_later_do_not_keep_a_new_one_out() -> None:
+    """Else something could be loading there at every moment, which is never drained."""
+    models = [on_omlx(alias) for alias in ("a", "slow", "late", "new")]
+    berth = with_unknown("new", models=models)
+    running = berth.serve_prepared("a", finish=False)
+    new = ask_prepared(berth, "new")
+    berth.wait(20)
+    slow = ask_prepared(berth, "slow")
+    assert berth.phases()["slow"] == "loading"  # its turn is not lost before the usual time
+    berth.wait(11)
+    late = ask_prepared(berth, "late")
+    assert berth.phases()["late"] == "waiting"
+    berth.settle()
+    berth.finish(running, slow)
+    berth.settle()
+    assert new in berth.placed and late in berth.placed
+    assert berth.log.index("start new") < berth.log.index("start late")
+
+
+def test_time_stands_still_for_nobody_while_a_load_waits_for_an_empty_engine() -> None:
+    """A time that has passed must not be given as the next one: the timer would never rest."""
+    berth = with_unknown("new", models=[on_omlx("a"), on_omlx("late"), on_omlx("new")])
+    berth.serve_prepared("a", finish=False)
+    ask_prepared(berth, "new")
+    berth.wait(31)
+    ask_prepared(berth, "late")
+    berth.now += 31
+    berth.decide()
+    at = berth.loads.next_time()
+    assert at is not None and at > berth.now
+
+
+def test_the_engine_is_asked_again_when_it_is_back() -> None:
+    berth = with_unknown("new", models=[on_omlx("a"), on_omlx("new")])
+    berth.serve_prepared("a", finish=False)
+    request = ask_prepared(berth, "new")
+    berth.loads.engine_is("omlx", EngineStatus(away="it does not answer"), (), berth.now)
+    berth.decide()
+    berth.unknown.clear()  # it has looked at its folders when it started
+    berth.loads.engine_is("omlx", EngineStatus(), (), berth.now)
+    berth.decide()
+    berth.settle()
+    assert request in berth.placed
+    assert berth.phases() == {"a": "loaded", "new": "loaded"}
+
+
+def test_an_answer_about_other_files_is_not_used() -> None:
+    berth = with_unknown(models=[on_omlx("new")])
+    berth.answers_looks = False
+    ask_prepared(berth, "new")
+    [load] = berth.looks
+    given = load.given
+    moved = replace(on_omlx("new"), revisions={"model": "new@r2"})
+    berth.rename(moved)
+    berth.is_prepared("new")
+    berth.loads.looked(load, given, failure="it is not there")
+    berth.decide()
+    assert berth.phases() == {"new": "waiting"}
+    berth.loads.looked(load, load.given)
+    berth.decide()
+    assert berth.log[-1] == "start new"
+
+
+def test_state_says_what_a_load_waits_for() -> None:
+    berth = with_unknown("new", models=[on_omlx("a", 6), on_omlx("b", 6), on_omlx("new")])
+    berth.serve_prepared("a", finish=False)
+    ask_prepared(berth, "new")
+    assert "once its others are unloaded" in berth.load("new").waits_for
+    ask_prepared(berth, "b")
+    assert berth.load("b").waits_for == "the model is waiting for room in memory"
+    assert berth.load("a").waits_for is None
+
+
 def test_state_names_what_a_load_uses() -> None:
     berth = berth_with(
         replace(listed("a", draft="d"), dependencies={"mmproj": "eyes"}, projector=None)
@@ -501,6 +685,127 @@ async def test_a_file_that_was_being_replaced_is_not_loaded_from_the_inventory()
         assert launcher.instances == []
 
 
+OLD, NEW = listed("a", 4, cached=True), listed("a", 9, revision="r2", cached=True)
+"""One path: the catalog replaces files in place."""
+
+
+@pytest.mark.parametrize("answer", [ready(NEW), Copying(1, 4, 5)])
+@on_fake_clock
+async def test_paths_that_prepare_has_contradicted_are_not_used(answer: Ready | Copying) -> None:
+    launcher, source = FakeLauncher(), FakeSource(answer, AWAY)
+    async with running(launcher, source, OLD) as runner:
+        for _ in range(2):  # the second request has a load of its own
+            with pytest.raises(HoldExpired):
+                await ask(runner, "a")
+        assert launcher.instances == []
+
+
+@on_fake_clock
+async def test_the_next_revision_is_not_in_doubt() -> None:
+    launcher, source = FakeLauncher(), FakeSource(ready(NEW), AWAY)
+    async with running(launcher, source, OLD) as runner:
+        request = asyncio.create_task(ask(runner, "a"))
+        await asyncio.sleep(20)
+        assert launcher.instances == []
+        runner.set_names(named(NEW), {})
+        await request
+        [load] = runner.state().loads
+        assert (load.revisions, load.size) == ({"model": "a@r2"}, 9 * GB)
+
+
+@pytest.mark.parametrize("answer", [ready(NEW), Copying(1, 4, 5)])
+@on_fake_clock
+async def test_ready_with_the_same_revision_ends_the_doubt(answer: Ready | Copying) -> None:
+    launcher, source = FakeLauncher(), FakeSource(answer, ready(OLD), AWAY)
+    async with running(launcher, source, OLD) as runner:
+        await ask(runner, "a")
+        [load] = runner.state().loads
+        runner.unload(load.id)
+        await asyncio.sleep(10)
+        await ask(runner, "a")  # now without the catalog
+        assert len(launcher.instances) == 2
+
+
+@on_fake_clock
+async def test_a_doubt_holds_for_every_load_that_uses_the_file() -> None:
+    drafted = replace(listed("fast", 4, alias="a", draft="d", cached=True))
+    moved = replace(drafted, revisions=drafted.revisions | {"model": "a@r2"})
+    launcher = FakeLauncher()
+    source = FakeSource(Ready({}, moved.revisions), AWAY)
+    async with running(launcher, source, drafted, OLD, listed("b", 4, cached=True)) as runner:
+        for name in ("fast", "a"):
+            with pytest.raises(HoldExpired):
+                await ask(runner, name)
+        await ask(runner, "b")  # and for no other
+        assert len(launcher.instances) == 1
+
+
+def learned(load: Resolved, *answers: Ready | Copying) -> Doubts:
+    doubts = Doubts()
+    for answer in answers:
+        doubts.learn(load, answer)
+    return doubts
+
+
+def test_only_the_file_that_prepare_contradicts_is_in_doubt() -> None:
+    both = listed("a", draft="d", cached=True)
+    other_draft = Ready({}, both.revisions | {"draft": "d@r2"})
+    assert learned(both, other_draft).about(both)
+    assert not learned(both, other_draft).about(listed("a", cached=True))
+    one_more = Ready({}, both.revisions | {"mmproj": "eyes@r1"})
+    assert learned(both, one_more).about(listed("a", cached=True))
+    assert not learned(both, Ready({}, both.revisions)).about(both)
+
+
+def test_a_file_the_inventory_has_no_path_for_is_not_in_doubt_after_a_copy() -> None:
+    """It could not be used anyway, and once the inventory has its path it is there."""
+    whole = listed("a", draft="d", cached=True)
+    without_draft = replace(whole, draft=DraftFile("d", None), real_draft=None)
+    doubts = learned(without_draft, Copying(1, 4, 5))
+    assert doubts.about(listed("a", cached=True))  # the copy may be of either
+    doubts.learn(listed("a", cached=True), Ready({}, {"model": "a@r1"}))
+    assert not doubts.about(whole)
+
+
+def test_doubts_that_cannot_be_read_are_about_everything(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    kept = tmp_path / "catalog-doubts.json"
+    assert not Doubts.read(kept).about(OLD)
+    for text in ("{", "[]", '{"a": 1}'):
+        kept.write_text(text)
+        assert Doubts.read(kept).about(OLD)
+    assert "catalog-doubts.json" in caplog.text and str(tmp_path) not in caplog.text
+
+
+@run_async
+async def test_doubts_are_kept_on_disk_until_they_end(tmp_path: Path) -> None:
+    kept = tmp_path / "catalog-doubts.json"
+    doubts = Doubts.read(kept)
+    doubts.learn(OLD, ready(OLD))
+    await doubts.close()
+    assert not kept.exists()  # nothing to write
+    doubts.learn(OLD, ready(NEW))
+    doubts.learn(listed("b", cached=True), Copying(1, 4, 5))  # while the first is being written
+    await doubts.close()
+    again = Doubts.read(kept)
+    assert again.about(OLD) and again.about(listed("b", cached=True)) and not again.about(NEW)
+    again.learn(OLD, ready(OLD))
+    await again.close()
+    assert not Doubts.read(kept).about(OLD)
+
+
+@run_async
+async def test_doubts_that_cannot_be_written_still_count(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    doubts = Doubts(tmp_path / "gone" / "catalog-doubts.json")
+    doubts.learn(OLD, ready(NEW))
+    await doubts.close()
+    assert doubts.about(OLD)
+    assert "cannot be written" in caplog.text
+
+
 @on_fake_clock
 async def test_an_alias_that_has_just_moved_is_counted_with_its_new_size() -> None:
     launcher, old = FakeLauncher(), listed("a", 4)
@@ -591,3 +896,48 @@ async def test_stopping_ends_a_question_that_is_open() -> None:
     async with running(launcher, source, a):
         await asyncio.sleep(1)
     assert now() < 10
+
+
+def on_omlx_ready() -> tuple[FakeLauncher, Resolved, FakeSource]:
+    launcher, a = FakeLauncher(), on_omlx("a")
+    launcher.engines = {"omlx": EngineStatus()}
+    return launcher, a, FakeSource(Copying(1, 4, 5), ready(a))
+
+
+@asynccontextmanager
+async def running_omlx(
+    launcher: FakeLauncher, source: FakeSource, *models: Resolved
+) -> AsyncIterator[LoadRunner]:
+    config = catalog_host(pool_gb=9)
+    async with LoadRunner(config, named(*models), {}, launcher, source) as runner:
+        yield runner
+
+
+@on_fake_clock
+async def test_the_engine_is_asked_before_a_load_and_told_of_new_files() -> None:
+    launcher, a, source = on_omlx_ready()
+    async with running_omlx(launcher, source, a) as runner:
+        await ask(runner, "a")
+        await ask(runner, "a")
+        assert launcher.looked_for == [("a", True)]
+
+
+@on_fake_clock
+async def test_a_model_the_engine_does_not_find_is_not_started() -> None:
+    launcher, a, source = on_omlx_ready()
+    launcher.look_error = EngineError("it is not there")
+    async with running_omlx(launcher, source, a) as runner:
+        with pytest.raises(LoadFailed, match="it is not there"):
+            await ask(runner, "a")
+        with pytest.raises(LoadFailed):
+            await ask(runner, "a")
+        assert launcher.instances == []
+        assert launcher.looked_for == [("a", True), ("a", False)]
+
+
+@on_fake_clock
+async def test_a_question_to_the_engine_that_fails_holds_nothing_up() -> None:
+    launcher, a, source = on_omlx_ready()
+    launcher.look_error = RuntimeError("a mistake")
+    async with running_omlx(launcher, source, a) as runner:
+        await ask(runner, "a")

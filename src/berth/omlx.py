@@ -99,9 +99,12 @@ class Omlx:
         self.start_timeout_s = engine.start_timeout_s
         self.starting = asyncio.Lock()
         """oMLX loads one model at a time, so a start waits here and its time does not run."""
-        self.not_found: set[Hashable] = set()
-        """The files of loads that oMLX did not find even with a rescan. Its models are not
-        unloaded for another one."""
+        self._wanted: set[Hashable] = set()
+        """The files of loads that wait for a rescan. One rescan does for all of them."""
+        self._not_found: set[Hashable] = set()
+        """The files of loads that oMLX did not find with a rescan. Its models are not unloaded
+        for another one. It is always asked first, so a restart or somebody else's rescan that
+        finds them is enough."""
         self._engine = engine
         self._session = session
         self._models: dict[str, OmlxModel] = {}
@@ -316,6 +319,45 @@ class Omlx:
             draft = draft or paths.get(_plain(load.draft.path))
         return model, draft
 
+    async def look_for(self, load: Resolved, new_files: bool) -> None:
+        """See `berth.instance.Launcher`. With nothing in memory, the start itself can rescan."""
+        if new_files:
+            self._wanted.discard(_files(load))
+            self._not_found.discard(_files(load))
+        try:
+            missing = self.missing(load, *await self.find(load))
+            if missing is None or not (await self._in_memory())[0]:
+                return
+        except _Away:
+            return  # the start says so, if it is still away then
+        raise self.not_listed(load, missing)
+
+    def missing(self, load: Resolved, known: Listed | None, draft: Listed | None) -> str | None:
+        """What of the load oMLX does not list, for a message."""
+        if known is None:
+            return "the model"
+        if draft is None and load.draft is not None:
+            return "its draft"
+        self._wanted.discard(_files(load))
+        self._not_found.discard(_files(load))
+        return None
+
+    def not_listed(self, load: Resolved, missing: str, rescanned: bool = False) -> EngineError:
+        """Why a load cannot start, and whether it is worth unloading the others for it."""
+        files = _files(load)
+        if rescanned:
+            self._not_found.add(files)
+        if rescanned or files in self._not_found:
+            return EngineError(f"the engine does not find {missing} in its model folders")
+        reason = (
+            f"the engine does not know {missing} yet, and can look for new ones only while it has "
+            "none in memory"
+        )
+        if not load.revisions:
+            return EngineError(reason)
+        self._wanted.add(files)  # the catalog may have put it there a moment ago
+        return NeedsEmptyEngine(reason)
+
     async def _list(self) -> list[Listed]:
         """The answer holds every setting of every model: only what `listed` takes is looked at."""
         status, answer = await self._call("GET", "/admin/api/models", LIST_S)
@@ -354,7 +396,12 @@ class Omlx:
         if here:
             return False
         log.info("engine %s: asked to look at its model folders again", self.name)
-        return (await self._call("POST", "/admin/api/reload", None))[0] == 200
+        wanted = set(self._wanted)
+        if (await self._call("POST", "/admin/api/reload", None))[0] != 200:
+            return False
+        self._not_found |= wanted  # until they turn out to be listed now
+        self._wanted -= wanted
+        return True
 
     async def unload(self, name: str) -> None:
         """Returns when the model is out of memory, and raises EngineError when it may not be.
@@ -455,6 +502,12 @@ class Omlx:
         return None
 
 
+def _files(load: Resolved) -> Hashable:
+    """What has to change before oMLX may find a load that it did not find."""
+    draft = load.draft.path if load.draft is not None else None
+    return load.model, draft, tuple(sorted(load.revisions.items()))
+
+
 class OmlxModel:
     """One model inside oMLX. See `berth.instance.EngineInstance`."""
 
@@ -509,30 +562,17 @@ class OmlxModel:
             self._engine.check_settings_soon()
 
     async def _start(self) -> None:
-        load = self._load
-        files = (load.model, load.draft, tuple(sorted(load.revisions.items())))
         rescanned = False
         while True:
             if self.stopping:
                 raise EngineError("it was unloaded before it was ready")
             known, draft = await self._engine.find(self._load)
-            if known is None or (draft is None and self._load.draft is not None):
-                what, which = ("it", "this model") if known is None else ("its draft",) * 2
-                if not rescanned:
-                    rescanned = await self._engine.rescan()
-                    if rescanned:
-                        continue
-                elif load.revisions:
-                    self._engine.not_found.add(files)
-                if rescanned or files in self._engine.not_found:
-                    raise EngineError(f"the engine does not find {what} in its model folders")
-                # The catalog may have put it there a moment ago, so it is worth unloading others.
-                kind = NeedsEmptyEngine if load.revisions else EngineError
-                raise kind(
-                    f"the engine does not know {which} yet, and can look for new ones only while "
-                    "it has none in memory"
-                )
-            self._engine.not_found.discard(files)
+            missing = self._engine.missing(self._load, known, draft)
+            if known is None or missing is not None:
+                if not rescanned and await self._engine.rescan():
+                    rescanned = True
+                    continue
+                raise self._engine.not_listed(self._load, missing or "the model", rescanned)
             self._check_task(known)
             self.draft_settings = needed(known, draft)
             self._name = known.id
