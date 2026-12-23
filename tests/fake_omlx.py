@@ -152,6 +152,7 @@ class FakeOmlx:
                     "pinned": model.pinned,
                     "active_requests": model.active,
                     "waiting_requests": 0,
+                    "actual_size": 1_000 if model.loaded else 0,
                     "idle_seconds": idle,
                     "ttl_remaining_seconds": self.idle_timeout if timeout else None,
                 }

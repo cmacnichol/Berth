@@ -2,7 +2,7 @@
 
 A check by hand that Berth works with a real oMLX. **It has not been run.** Until it has, everything Berth knows about oMLX comes from its source ([design.md](design.md), "What oMLX does") and its tests from a fake.
 
-**The owner approved it on 2026-12-22**, to be run directly on the Mac when the macOS testing is done ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). The approval covers the check as this page describes it: a second, separate oMLX, not the installed one. Any change to the inference host itself, such as its services, firewall, installed engines or LLM gateway, still needs an approval of its own.
+**The owner approved it on 2026-12-22**, to be run directly on the Mac when the macOS testing is done ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). The approval covers the check as this page describes it: a second, separate oMLX, not the installed one. The step "Client leaves while the prompt is read" was added afterwards, and the owner approved it too, on the same day. Any change to the inference host itself, such as its services, firewall, installed engines or LLM gateway, still needs an approval of its own.
 
 The check starts a second oMLX of its own, on another port and with its own data folder, and does not touch the installed service. That matters: Berth unloads every model it did not load itself, so it must never be pointed at an oMLX that others still use.
 
@@ -73,6 +73,8 @@ B=http://127.0.0.1:18080 O=http://127.0.0.1:18001 U="Authorization: Bearer check
 ask() { curl -sN -w '\nfirst byte %{time_starttransfer} s, total %{time_total} s\n' $B/v1/chat/completions -H "$U" -d "{\"model\":\"$1\",\"stream\":${2:-true},\"max_tokens\":${3:-200},\"messages\":[{\"role\":\"user\",\"content\":\"Count from one to fifty in words.\"}]}"; }
 state() { curl -s $B/api/v1/state -H "$A" | python3 -m json.tool; }
 inside() { curl -s $O/admin/api/activity -H "$K" | python3 -c 'import json,sys; [print({k: m[k] for k in ("id", "is_loading", "active_requests", "waiting_requests", "idle_seconds", "pinned", "ttl_remaining_seconds", "actual_size")}) for m in json.load(sys.stdin)["active_models"]["models"]]'; }
+leave() { python3 -c 'import json, sys, time; print(json.dumps({"model": sys.argv[1], "stream": True, "max_tokens": 50, "messages": [{"role": "user", "content": f"{time.time()} " + " ".join(f"Item {i} costs {i * 7919 % 1000}." for i in range(int(sys.argv[2]))) + " Which item costs most?"}]}))' "$1" "$2" | curl -sN -m "$3" $B/v1/chat/completions -H "$U" -d @-; }
+follow() { for i in $(seq 30); do date +%T; inside; state | grep -E '"(alias|phase|in_flight)"'; sleep 0.5; done; }
 ```
 
 ## 2. Check
@@ -91,6 +93,7 @@ Write down each result with the oMLX and macOS versions; they are wanted for the
 | Guarded unload | `ask second true 800 &`, then at once `ask first; wait` | The answer from `second` is complete. Only then is it unloaded, and `first` loads |
 | Client leaves, streamed | `ask first true 2000`, stopped with Ctrl-C after a few lines, then `inside` | No active request within 2 seconds |
 | Client leaves, not streamed | The same with `ask first false 2000` | Note how long the request stays active. Berth keeps its place until then: `in_flight` in `state` |
+| Client leaves while the prompt is read | `ask first`, so that it is loaded. `leave first 4000 60` sends a long prompt, a new one each time because oMLX keeps what it has read. Raise 4000 until the first text takes over 5 s. Then `leave first 4000 2; ask second \| tail -3 & follow; wait`: the client leaves after 2 s, before any text, and a request for `second` wants its room | While `inside` shows the request in `first` as active, `state` has it `in_flight` too and `first` stays loaded. Only then is `first` unloaded, and `second` loads and answers. Note how long the request stayed active after the client had left. If text came within the 2 s, raise 4000 and repeat |
 | Unload from outside | `curl -s -X POST $O/admin/api/models/<first>/unload -H "$K"`, then `state`, then `ask first` | The load is gone from `state` within about 2 seconds, and the request loads it again |
 | Load from outside | With `first` loaded: `curl -s -X POST $O/admin/api/models/<second>/load -H "$K"` | Berth logs that it did not load it, and unloads it within a few seconds. `first` still answers. If both do not fit, oMLX may itself refuse or evict; note which |
 | Away | Stop the test oMLX with Ctrl-C, run `ask first &`, start oMLX again within a minute | Berth logs that the engine does not answer. The request waits, and is answered after the restart. Note how long oMLX takes to start |
