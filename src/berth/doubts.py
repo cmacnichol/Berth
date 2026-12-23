@@ -4,6 +4,8 @@ While the catalog does not answer, a load may use the paths of the last inventor
 replaces files in place, so once prepare has said something else than the inventory, the same path
 can hold half a file, or another revision of another size. That has to outlive the load that heard
 it and a restart of Berth, since the inventory on disk does too.
+
+A load does not wait for the disk. A release does, because the catalog changes the files after it.
 """
 
 import asyncio
@@ -25,8 +27,12 @@ FILE_NAME = "catalog-doubts.json"
 """In the data folder."""
 
 
+class NotKept(Exception):
+    """A doubt is not on disk, so it would not outlive Berth. The message says why."""
+
+
 class Doubts:
-    """By alias, the revision in the inventory that prepare has contradicted, or whose files the
+    """By alias, the revisions in an inventory that prepare has contradicted, or whose files the
     catalog has had released.
 
     Only prepare saying "ready" with that same revision takes a doubt away. The alias's next
@@ -36,9 +42,14 @@ class Doubts:
     def __init__(self, path: Path | None = None) -> None:
         """Without `path` they are only kept in memory."""
         self._path = path
-        self._revisions: dict[str, str] = {}
-        self._on_disk: dict[str, str] = {}
+        self._revisions: dict[str, frozenset[str]] = {}
+        """Without empty ones, so that it can be compared with the next."""
+        self._on_disk: dict[str, frozenset[str]] = {}
+        self._replacing_it: dict[str, frozenset[str]] | None = None
+        """What is being written. Until that is over, either of the two may be on disk."""
         self._unreadable = False
+        self._why_not_kept: str | None = None
+        """Why the last write failed, or why there will be none."""
         self._saving: asyncio.Task[None] | None = None
 
     @classmethod
@@ -47,14 +58,15 @@ class Doubts:
         doubts = cls(path)
         with suppress(FileNotFoundError):
             try:
-                kept = json.loads(path.read_bytes())
-                if not isinstance(kept, dict) or not all(isinstance(r, str) for r in kept.values()):
-                    raise ValueError
+                kept = _parse(path.read_bytes())
                 doubts._revisions, doubts._on_disk = kept, dict(kept)
             except FileNotFoundError:
                 raise
-            except (OSError, ValueError):
+            except (OSError, ValueError) as error:
                 doubts._unreadable = True
+                if isinstance(error, OSError):
+                    # Unlike a broken file, it may be readable at the next start.
+                    doubts._why_not_kept = f"Berth cannot read {path.name} in its data folder"
                 log.error(
                     "%s in the data folder cannot be read, so nothing is loaded while the catalog "
                     "does not answer; delete it while the catalog answers, and restart Berth",
@@ -65,7 +77,7 @@ class Doubts:
     def about(self, load: Resolved) -> bool:
         """Whether the inventory's paths for this load may be wrong."""
         return self._unreadable or any(
-            self._revisions.get(alias) == revision for _, alias, revision in _parts(load)
+            revision in self._revisions.get(alias, ()) for _, alias, revision in _parts(load)
         )
 
     def learn(self, load: Resolved, answer: Ready | Copying) -> None:
@@ -74,7 +86,7 @@ class Doubts:
             # It does not say which file. One without a path in the inventory cannot be misused.
             for role, alias, revision in _parts(load):
                 if _has_path(load, role):
-                    self._revisions[alias] = revision
+                    self._add(alias, revision)
         else:
             other = [
                 (alias, revision)
@@ -82,19 +94,56 @@ class Doubts:
                 if answer.revisions.get(role) != revision
             ]
             for _, alias, revision in _parts(load):
-                if (alias, revision) not in other and self._revisions.get(alias) == revision:
-                    del self._revisions[alias]
+                if (alias, revision) not in other:
+                    self._put(alias, self._revisions.get(alias, frozenset()) - {revision})
             if not other and answer.revisions != load.revisions:
                 other = [(load.alias, load.revisions[MODEL])]  # it now needs one more file
-            self._revisions.update(other)
+            for alias, revision in other:
+                self._add(alias, revision)
         self._save_soon()
 
-    def expect_change(self, alias: str, revisions: Iterable[str]) -> None:
+    async def expect_change(self, alias: str, revisions: Iterable[str], limit_s: float) -> None:
         """The catalog is about to replace or remove this alias's files, and may stop answering
-        before it has. `revisions` are those the inventory has a path for."""
-        for revision in revisions:
-            self._revisions[alias] = revision
+        before it has. `revisions` are all those an inventory has a path for, the one on disk
+        included.
+
+        Returns once this would outlive a crash of Berth. Raises NotKept when it cannot be written,
+        or not within `limit_s`. It counts from now on all the same, and the writing goes on.
+        """
+        expected = frozenset(revisions)
+        if not expected:
+            return
+        self._put(alias, expected)
         self._save_soon()
+        if self._path is None:
+            return
+        if self._unreadable:
+            if self._why_not_kept is not None:
+                raise NotKept(self._why_not_kept)
+            return  # A broken file puts everything in doubt after a restart too.
+        if self._saving is not None and not self._is_kept(alias, expected):
+            await asyncio.wait([self._saving], timeout=limit_s)
+        if not self._is_kept(alias, expected):
+            raise NotKept(
+                self._why_not_kept or f"Berth is still writing {self._path.name} in its data folder"
+            )
+
+    def _is_kept(self, alias: str, expected: frozenset[str]) -> bool:
+        """Prepare may have ended the doubt meanwhile. Then there is nothing to keep."""
+        still = expected & self._revisions.get(alias, frozenset())
+        either = [self._on_disk]
+        if self._replacing_it is not None:
+            either.append(self._replacing_it)
+        return all(still <= one.get(alias, frozenset()) for one in either)
+
+    def _add(self, alias: str, revision: str) -> None:
+        self._put(alias, self._revisions.get(alias, frozenset()) | {revision})
+
+    def _put(self, alias: str, revisions: frozenset[str]) -> None:
+        if revisions:
+            self._revisions[alias] = revisions
+        else:
+            self._revisions.pop(alias, None)
 
     async def close(self) -> None:
         if self._saving is not None:
@@ -105,22 +154,45 @@ class Doubts:
         if self._path is None or self._unreadable or self._revisions == self._on_disk:
             return
         if self._saving is None or self._saving.done():
+            self._why_not_kept = None
             self._saving = asyncio.create_task(self._save(self._path))
 
     async def _save(self, path: Path) -> None:
         while self._revisions != self._on_disk:
-            now = dict(self._revisions)
+            now = self._replacing_it = dict(self._revisions)
+            text = json.dumps({alias: sorted(each) for alias, each in now.items()}, indent=2)
             try:
-                await asyncio.to_thread(replace_file, path, json.dumps(now, indent=2) + "\n")
+                await asyncio.to_thread(replace_file, path, text + "\n")
             except OSError as error:
+                self._why_not_kept = (
+                    f"Berth cannot write {path.name} in its data folder: {error.strerror}"
+                )
                 return log.error(
                     "%s in the data folder cannot be written: %s; after a restart Berth may load "
                     "files that the catalog was replacing",
                     path.name,
                     error.strerror,
                 )
+            finally:
+                self._replacing_it = None
             self._on_disk = now
         return None
+
+
+def _parse(data: bytes) -> dict[str, frozenset[str]]:
+    """Raises ValueError."""
+    kept = json.loads(data)
+    if not isinstance(kept, dict):
+        raise ValueError
+    found = {}
+    for alias, revisions in kept.items():
+        if isinstance(revisions, str):
+            revisions = [revisions]  # until 2026-12-23 there was one for each alias
+        if not isinstance(revisions, list) or not all(isinstance(r, str) for r in revisions):
+            raise ValueError
+        if revisions:
+            found[alias] = frozenset(revisions)
+    return found
 
 
 def _parts(load: Resolved) -> Iterator[tuple[str, str, str]]:
