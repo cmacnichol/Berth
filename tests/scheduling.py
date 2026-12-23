@@ -142,6 +142,7 @@ class FakeInstance:
         self.url = f"http://127.0.0.1:{9100 + number}"
         self.model = load.alias
         self.headers: dict[str, str] = {}
+        self.context_cut_to: int | None = None
         self.state = "new"
         self.working_on = 0
         self.asked = 0

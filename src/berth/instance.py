@@ -74,6 +74,12 @@ class EngineInstance(Protocol):
         """What a request to this engine needs besides the client's own headers: its key."""
         ...
 
+    @property
+    def context_cut_to(self) -> int | None:
+        """Tokens one request really gets, when the engine gives less than the profile asks for.
+        None when it does not, or does not say. After `start`."""
+        ...
+
     async def wait_exited(self) -> str | None:
         """Wait until the process is gone.
 

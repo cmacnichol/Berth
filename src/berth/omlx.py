@@ -480,6 +480,10 @@ class OmlxModel:
     def headers(self) -> Mapping[str, str]:
         return self._engine.headers
 
+    @property
+    def context_cut_to(self) -> int | None:
+        return None  # no profile states a context length for oMLX
+
     async def start(self) -> None:
         if self._start_called:
             raise RuntimeError("an engine instance is started once")

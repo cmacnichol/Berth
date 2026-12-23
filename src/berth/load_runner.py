@@ -257,7 +257,7 @@ class LoadRunner:
             self._loads.failed(load, reason)
             self._step()
             return
-        self._loads.ready(load, self._now())
+        self._loads.ready(load, self._now(), instance.context_cut_to)
         self._step()
 
         reason = await instance.wait_exited()
