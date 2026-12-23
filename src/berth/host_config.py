@@ -192,7 +192,11 @@ class _EngineBase(Strict):
     overhead_factor: Annotated[float, Field(ge=1)]
     settings: list[EngineSetting]
 
+    kind: ClassVar[str]
     known_settings: ClassVar[tuple[EngineSetting, ...]]
+    parallel_is_load_setting: ClassVar[bool] = False
+    """Whether the engine is given the parallel requests when it loads a model. Otherwise only Berth
+    applies the limit, and names that differ in it share one load."""
 
     @model_validator(mode="after")
     def _settings_exist(self) -> Self:
@@ -202,21 +206,37 @@ class _EngineBase(Strict):
         return self
 
 
-class LlamaServerEngine(_EngineBase):
-    """A one-model engine: Berth starts one engine instance per load."""
+class OneModelEngine(_EngineBase):
+    """What every one-model engine has: Berth starts one engine instance per load."""
 
-    type: Literal["llama-server"]
-    command: Annotated[tuple[str, ...], BeforeValidator(_command)]
+    command: tuple[str, ...]
+    """The program and its arguments. Each engine type has placeholders and rules of its own."""
     ports: Annotated[PortRange, BeforeValidator(_port_range)]
     context_length: ContextLength
     start_timeout_s: Seconds = 300
 
     kind: ClassVar[str] = "one-model"
-    known_settings: ClassVar = ALL_SETTINGS
+
+    @property
+    def listen_host(self) -> str:
+        """The loopback address an engine instance listens on."""
+        raise NotImplementedError
 
     @property
     def context(self) -> ContextLimits | None:
         return ContextLimits(self.context_length.default, self.context_length.max)
+
+
+class LlamaServerEngine(OneModelEngine):
+    type: Literal["llama-server"]
+    command: Annotated[tuple[str, ...], BeforeValidator(_command)]
+
+    known_settings: ClassVar = ALL_SETTINGS
+    parallel_is_load_setting: ClassVar[bool] = True
+
+    @property
+    def listen_host(self) -> str:
+        return llama_server.listen_host(self.command)
 
 
 class OmlxEngine(_EngineBase):

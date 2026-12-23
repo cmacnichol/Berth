@@ -1,0 +1,110 @@
+"""What `berth.launcher` has to know about `llama-server`. See `berth.launcher.Program`.
+
+What the engine does is in docs/design.md, "What `llama-server` does". Its command line is in
+`berth.llama_server`.
+"""
+
+import asyncio
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+
+from berth.forward import is_ready
+from berth.host_config import LlamaServerEngine
+from berth.instance import EngineError
+from berth.llama_server import build_command
+from berth.resolve import Resolved
+
+# While it reads a prompt the engine answers only between batches: 4 s was seen on a CPU.
+_SLOTS_TIMEOUT_S = 30
+
+
+class LlamaServerPrograms:
+    def __init__(self, session: aiohttp.ClientSession) -> None:
+        self.session = session
+        self.simple_drafts: set[Path] = set()
+        """Drafts that are an ordinary model, as seen when they were first used."""
+
+    def new(self, engine: LlamaServerEngine, load: Resolved) -> "LlamaServerProgram":
+        return LlamaServerProgram(self, engine, load)
+
+
+class LlamaServerProgram:
+    """The engine has to be told when the draft is an ordinary model, and Berth does not look into
+    the file. So the engine tries first, and is started once more when it did not use the draft.
+    What a draft needed is remembered until Berth ends."""
+
+    def __init__(
+        self, programs: LlamaServerPrograms, engine: LlamaServerEngine, load: Resolved
+    ) -> None:
+        self._programs = programs
+        self._engine = engine
+        self._load = load
+        self._draft = load.draft.path if load.draft else None
+        self._simple_draft = self._draft in programs.simple_drafts
+
+    def arguments(self, port: int) -> list[str]:
+        load = self._load
+        return build_command(
+            self._engine.command,
+            port=port,
+            alias=load.alias,
+            model=load.model,
+            projector=load.projector,
+            draft=self._draft,
+            profile=load.profile,
+            simple_draft=self._simple_draft,
+        )
+
+    def environment(self) -> dict[str, str]:
+        """Berth's own, without what `llama-server` reads options from, an API key among them."""
+        return {name: value for name, value in os.environ.items() if not name.startswith("LLAMA_")}
+
+    async def is_ready(self, url: str) -> bool:
+        return await is_ready(url, self._programs.session)
+
+    async def running_requests(self, url: str) -> int:
+        slots = await self._slots(url)
+        if slots is None or not all("is_processing" in slot for slot in slots):
+            raise EngineError("the engine did not say which requests are running")
+        return sum(slot["is_processing"] is True for slot in slots)
+
+    async def uses_draft(self, url: str) -> bool:
+        """An engine that cannot use its draft says so in its output, and serves without it."""
+        slots = await self._slots(url)
+        if not slots or not all(isinstance(slot.get("speculative"), bool) for slot in slots):
+            raise EngineError("the engine does not say whether it uses the draft")
+        uses = all(slot["speculative"] for slot in slots)
+        if uses and self._simple_draft and self._draft is not None:
+            self._programs.simple_drafts.add(self._draft)
+        return uses
+
+    def try_draft_again(self) -> bool:
+        if self._simple_draft:
+            return False
+        self._simple_draft = True
+        return True
+
+    async def context_length(self, url: str) -> int | None:
+        """The engine cuts the context to the length the model was trained on, and says so only
+        here. Berth does not look into the file, so it cannot know before."""
+        given = [slot.get("n_ctx") for slot in await self._slots(url) or []]
+        lengths = [one for one in given if isinstance(one, int)]
+        return min(lengths) if lengths and len(lengths) == len(given) else None
+
+    async def _slots(self, url: str) -> list[dict[str, Any]] | None:
+        """What the engine says about its slots, or None. Never to be logged: a slot may hold
+        request text."""
+        try:
+            async with (
+                asyncio.timeout(_SLOTS_TIMEOUT_S),
+                self._programs.session.get(url + "/slots") as answer,
+            ):
+                slots = json.loads(await answer.read()) if answer.status == 200 else None
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            return None
+        whole = isinstance(slots, list) and all(isinstance(slot, dict) for slot in slots)
+        return slots if whole else None
