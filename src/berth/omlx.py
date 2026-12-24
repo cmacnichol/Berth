@@ -148,7 +148,12 @@ class Omlx:
         self._session = session
         self._models: dict[str, OmlxModel] = {}
         """By oMLX's name: the models Berth loads, has loaded or unloads."""
-        self._status = EngineStatus(away=f"engine {name} has not answered yet")
+        self.may_have_others = True
+        """It has a model in memory that Berth did not load, or may have one: Berth has not seen
+        yet what is there since it started, or since a load of its own failed."""
+        self._status = EngineStatus(
+            away=f"engine {name} has not answered yet", may_have_others=self.may_have_others
+        )
         self._changed: EngineChanged = lambda *_: None
         self._looking = asyncio.Lock()
         self._watching: list[asyncio.Task[None]] = []
@@ -220,7 +225,12 @@ class Omlx:
                 await self.look()
             except Exception as error:
                 log.error("engine %s cannot be watched: %s", self.name, where(error))
-                self._report(EngineStatus(away=f"engine {self.name} cannot be watched"))
+                self._report(
+                    EngineStatus(
+                        away=f"engine {self.name} cannot be watched",
+                        may_have_others=self.may_have_others,
+                    )
+                )
             away = self._status.away is not None
             await asyncio.sleep(LOOK_AWAY_EVERY_S if away else LOOK_EVERY_S)
 
@@ -271,7 +281,15 @@ class Omlx:
         except _Away as away:
             self._settings_read = None
             self.memory, self._sizes = EngineMemory(), {}
-            self._report(EngineStatus(away=str(away), problems=self._problems([], None)))
+            if isinstance(away, _NotRunning):
+                self.may_have_others = False
+            self._report(
+                EngineStatus(
+                    away=str(away),
+                    problems=self._problems([], None),
+                    may_have_others=self.may_have_others,
+                )
+            )
             return False
 
         names = {model.id for model in here}
@@ -287,11 +305,16 @@ class Omlx:
         for model in lost:
             self.release(model)
         strangers = [one for one in here if one.id not in before and one.id not in self._models]
-        self._stranger = bool(strangers)
+        self._stranger = self.may_have_others = bool(strangers)
         self.memory = EngineMemory(used, {one.id: one.size for one in strangers})
         self._sizes, self._looked_at = {one.id: one.size for one in here}, asked
         problems = self._problems(here, guard_from)
-        status = EngineStatus(blocked=self._blocked(), refuses=self._refuses(), problems=problems)
+        status = EngineStatus(
+            blocked=self._blocked(),
+            refuses=self._refuses(),
+            problems=problems,
+            may_have_others=self.may_have_others,
+        )
         self._report(status, lost)
 
         unloaded = False
@@ -355,10 +378,12 @@ class Omlx:
             for model in here
             if model.times_out and not self._settings_problems
         ]
-        if guard_from is not None and guard_from < gb_to_bytes(self._engine.memory_pool_gb):
+        pool, most = self._engine.memory_pool_gb, self._engine.memory_max_gb
+        if guard_from is not None and guard_from < gb_to_bytes(pool or most or 0):
+            setting, lower = ("memory_pool_gb", "pool") if pool else ("memory_max_gb", "maximum")
             found.append(
-                "oMLX's memory guard acts before memory_pool_gb is full, so it can unload models "
-                "Berth has loaded; raise its limit or lower the pool"
+                f"oMLX's memory guard acts before {setting} is full, so it can unload models "
+                f"Berth has loaded; raise its limit or lower the {lower}"
             )
         return tuple(found)
 
@@ -782,6 +807,7 @@ class OmlxModel:
         self._load = load
         self._name: str | None = None
         self._start_called = False
+        self._load_asked_for = False
         self._has_asked_for_settings = False
         self._ended: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
 
@@ -814,6 +840,8 @@ class OmlxModel:
                 # oMLX may have the model all the same, or still be loading it. This look reports
                 # that before the memory counts as free.
                 self._engine.release(self)
+                if self._load_asked_for:
+                    self._engine.may_have_others = True
                 await self._engine.look()
                 if isinstance(error, TimeoutError):
                     reason = f"it was not ready after {self._engine.start_timeout_s:g} s"
@@ -847,6 +875,7 @@ class OmlxModel:
                 await asyncio.sleep(RETRY_S)
                 continue
 
+            self._load_asked_for = True
             status = await self._engine.load(known.id)
             if status in (200, 409):
                 known, draft = await self._engine.find(self._load)

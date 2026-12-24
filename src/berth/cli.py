@@ -6,7 +6,7 @@ from pathlib import Path
 
 from berth import __version__, logs
 from berth.problems import ConfigError, Problem
-from berth.resolve import Checked, check
+from berth.resolve import Checked, check, memory_limits, memory_maxima
 from berth.serve import serve
 from berth.units import show_gb
 
@@ -42,6 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     _print_problems(checked.problems)
     for note in checked.notes:
         print(f"note: {note}")
+    _print_shared_budget(checked)
     _print_names(checked)
     return 1 if checked.problems else 0
 
@@ -59,6 +60,23 @@ def _serve(checked: Checked, file: str) -> int:
 def _print_problems(problems: tuple[Problem, ...] | list[Problem]) -> None:
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
+
+
+def _print_shared_budget(checked: Checked) -> None:
+    """How the budget is used when a multi-model engine shares it. Nothing when none does."""
+    maxima = memory_maxima(checked.config)
+    if not maxima:
+        return
+    [budget, *others] = memory_limits(checked.config)
+    engines = [
+        f"{name} (at most {show_gb(maxima[name])})" if name in maxima else name
+        for name in checked.config.engines
+        if name in budget.engines
+    ]
+    print(f"{budget.name}: {show_gb(budget.capacity)}, shared by {', '.join(engines)}")
+    for pool in others:
+        if pool.engine not in maxima:
+            print(f"{pool.name}: {show_gb(pool.capacity)}")
 
 
 def _print_names(checked: Checked) -> None:

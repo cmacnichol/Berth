@@ -32,8 +32,10 @@ def host(
     budget_gb: float = 10,
     pool_gb: float | None = None,
     keep_free_gb: float | None = None,
+    max_gb: float | None = None,
     **changes: Any,
 ) -> HostConfig:
+    """With an oMLX when it has a pool, or shares the budget up to `max_gb`."""
     engines: dict[str, Any] = {
         "llama": {
             "type": "llama-server",
@@ -46,15 +48,8 @@ def host(
             "context_length": {"default": 4096, "max": 32768},
         }
     }
-    if pool_gb is not None:
-        engines["omlx"] = {
-            "type": "omlx",
-            "endpoint": "http://127.0.0.1:8001",
-            "formats": ["mlx"],
-            "memory_pool_gb": pool_gb,
-            "overhead_factor": 1,
-            "settings": [],
-        }
+    if pool_gb is not None or max_gb is not None:
+        engines["omlx"] = an_omlx(8001, memory_pool_gb=pool_gb, memory_max_gb=max_gb)
     return HostConfig.model_validate(
         {
             "listen": "127.0.0.1:8080",
@@ -66,6 +61,16 @@ def host(
         }
         | changes
     )
+
+
+def an_omlx(port: int, **memory: float | None) -> dict[str, Any]:
+    return {
+        "type": "omlx",
+        "endpoint": f"http://127.0.0.1:{port}",
+        "formats": ["mlx"],
+        "overhead_factor": 1,
+        "settings": [],
+    } | memory
 
 
 def model(

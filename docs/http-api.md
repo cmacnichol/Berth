@@ -75,13 +75,23 @@ In state, a load is `outdated` when its alias has moved to other files since it 
 
 A load's `context_length` is what its profile asks for one request, or `null` where the engine has no such setting. `context_cut_to` is what the engine gives when that is less, else `null`: `llama-server` and `mlx-serve` cut it to the length the model was made for. It is known once the model is loaded; `served` of an entry shows what is asked for.
 
-`memory` in state has each part of the budget: one for each oMLX, with its name as `engine`, and one with `null` for what the pools leave.
+`memory` in state has each part of the budget: one for each oMLX with a pool, with its name as `engine`, and one with `null` for what the pools leave. The loads of an oMLX that shares the budget are in that one.
 
 | Field | Value |
 |---|---|
 | `capacity_bytes` | How large the part is |
 | `used_bytes` | What Berth has **reserved** in it: the sum of `size_bytes` of the loads that are loading, loaded, unknown or unloading. What fits in the budget is decided by this alone |
-| `measured_bytes` | What is really in memory, or `null` when that is not known. For an oMLX, its whole process with its caches, at the last look. Otherwise the sum over the loads, and `null` when one of them could not be measured |
+| `measured_bytes` | What is really in memory, or `null` when that is not known. For an oMLX, its whole process with its caches, at the last look. Otherwise the sum over the loads, with the whole process of each oMLX that shares the budget in place of its loads, and `null` when one of them could not be measured |
+
+`memory_maxima` in state lists each oMLX that shares the budget (`memory_max_gb`), and is empty when none does. They are no further parts of the budget:
+
+| Field | Value |
+|---|---|
+| `engine` | Its name |
+| `max_bytes` | The most its loads may take |
+| `used_bytes` | What is reserved for them. It is in the `null` part too |
+| `measured_bytes` | Its whole process with its caches, at the last look, or `null` |
+| `counts_in_full` | Whether Berth cannot know now what it has in memory, so that the whole maximum is kept from other engines ([configuration.md](configuration.md), "Sharing the budget with oMLX") |
 
 A load has `measured` beside `size_bytes`: `null` when it is not known, else `bytes` and `when`. With `now` it was measured for this answer. With `load`, which is what oMLX gives, it is from when the model was loaded, and what it has taken since is not in it. Both can be too low: [design.md](design.md), "Measured memory". With `memory.keep_free_gb` they have a part in whether a load is held back and what is unloaded for it, and in nothing else.
 
