@@ -201,7 +201,7 @@ Built on 2026-12-23 (issue 77): state and the State page show what the models ta
 | Question | Choice | Why |
 |---|---|---|
 | A one-model engine | Berth reads the memory of the engine instance's process, and of those it started, each time state is asked for, and for "Free memory" below | It is Berth's child, so nothing has to be asked of the engine. Nobody needs it, nothing is measured |
-| On macOS | The larger of the resident size and the physical footprint | The footprint has GPU buffers but not the pages of a mapped model file, and `llama-server` maps its files unless told otherwise. The resident size has those pages, but not all GPU buffers. The sum would count much twice. So with a mapped file and a large context **the number can be too low** |
+| On macOS | The larger of the resident size and the physical footprint | The footprint has GPU buffers but not the pages of a mapped model file, and `llama-server` maps its files unless told otherwise. The resident size has those pages, but not all GPU buffers. The sum would count much twice. With a mapped file and a large context the number could be too low, but was not with any of the three engines, below |
 | Elsewhere | The resident size | Memory on a separate graphics card is not in it |
 | A model in oMLX | `actual_size` of `/admin/api/activity`, which Berth asks for every 2 s anyway | There is no other number for one model. By its source (0.8.8) it is how much the process grew **during the load**, or an estimate of oMLX's when it did not grow. It stays as it is while the context grows, so state says that it is from then |
 | The oMLX pool or maximum | `memory_pressure.current_bytes` of the same answer: the whole process now | It has what `actual_size` leaves out: context, caches, and what oMLX takes without a model. It can be above the pool or maximum, which limits what Berth loads, not what oMLX takes. For a shared budget it goes into the budget's number in place of the loads |
@@ -235,14 +235,33 @@ Not in `EngineStatus`: a change of that has the loads decided anew, and these nu
 - It was the same with and without a mapped model file (`--load-mode none`): the pages of a mapped file count here too.
 - For so small a model the estimate was too low even with a short context, and for the long one the engine took more than three times as much.
 
+**Seen on macOS 27.2.1 on Apple silicon on the same day**, with a small chat model as a GGUF file of 0.81 GB and as MLX files of 1.00 GB. Each engine ran alone behind a Berth of its own, beside the models the host serves. Homebrew's `llama-server` (b13368) had all layers on the GPU and `--cache-ram 0`, `mlx-serve` was 26.12.6 with a prefix cache of 2 GB, and oMLX 0.8.8. Sizes in GB:
+
+| Engine | Requests × context | Reserved | After a short prompt | After a prompt of about 4800 tokens | Resident size and footprint, at the end |
+|---|---|---|---|---|---|
+| `llama-server`, mapped file | 1 × 512 | 0.97 | 1.06 | | 1.06 and 0.20 |
+| | 2 × 8192 | 0.97 | 1.29 | 1.35 | 1.35 and 0.48 |
+| | 2 × 65536 | 0.97 | 2.70 | 2.76 | 2.76 and 1.90 |
+| `llama-server`, not mapped | 1 × 512 | 0.97 | 1.34 | | 1.34 and 1.27 |
+| | 2 × 8192 | 0.97 | 1.56 | 1.62 | 1.62 and 1.55 |
+| `mlx-serve` | 2 × 8192 | 5.23 | 0.93 | 1.01 | 0.55 and 1.01 |
+| oMLX, the model | 2 requests | 2.37 | 1.51 | 1.51 | |
+| oMLX, its whole process | | | 1.81 | 1.86 | 2.02 and 1.99 |
+
+- For the two one-model engines the number is the larger of what `ps` and `footprint` say, the same to three decimals each time. Activity Monitor's "Memory" is the footprint, so **it shows far less than Berth for a `llama-server` with a mapped file**. Berth's number is the right one there: the file is in memory too.
+- **It was not too low with a mapped file and a long context.** The resident size of `llama-server` had the file and its GPU buffers: a little more than the footprint and the mapped pages together. That of `mlx-serve` has only a part of its GPU buffers, so both numbers are needed. An engine that maps its file and whose GPU buffers are not in the resident size would still be shown too low. None of these does.
+- What oMLX says of its process was 0.14 GB below the footprint. By its source it leaves out graphics memory that it has let go of and the system has not taken back, which was 128 MB. Without a model in memory the two were nearly the same.
+- oMLX's number for the model was 1.51 while its process had grown by 1.73 after the first answer. It stayed the same after the long prompt, as expected.
+- The estimate for `llama-server` was too low every time, and by almost two thirds with the longest context (issue 11). For `mlx-serve` its fixed part was far more than this model had after its answers. While it worked it took more: up to about 2.4 GB.
+
 ### Free memory
 
 Built on 2026-12-24. The owner decided that low free memory holds a load back, and does not only show, and that idle models are unloaded for a load that has waited long enough. The estimates are guesses, and the budget knows nothing of other programs, so several engines side by side could together take more than the host has. How it behaves is in [configuration.md](configuration.md), "Free memory".
 
 | Question | Choice | Why |
 |---|---|---|
-| Is it on | Only when the host config has `keep_free_gb`. The number is always shown | On a host with a separate graphics card the system's number says nothing about where the models are. And on macOS the number is not checked yet ([plan.md](plan.md)) |
-| What is free | `available` of psutil. On macOS that is free plus inactive memory. File pages that the system calls active are not in it, although it could drop them, so **the number can be too low** | There is no better number without reading each system's own |
+| Is it on | Only when the host config has `keep_free_gb`. The number is always shown | On a host with a separate graphics card the system's number says nothing about where the models are. And on macOS it can be too low by the size of a model file, below |
+| What is free | `available` of psutil. On macOS that is free plus inactive memory. File pages that the system calls active are not in it, although it could drop them, so **the number can be too low**. Seen on 2026-12-24: after a `llama-server` with a mapped file had ended, it stayed 0.75 GB lower for the three minutes it was watched, with a file of 0.81 GB. It rose again when the same file was loaded without mapping | There is no better number without reading each system's own |
 | What a load may use of it | Free memory, less `keep_free_gb`, less what each load in memory may still take: its reserved size less its measured one, never below 0. For oMLX, the reserved size of all its loads less its whole process | A load that has just started has taken nothing yet, so several could start in the same free memory. One that takes more than its estimate counts as what it takes, because that is no longer free |
 | When a measured size is too low | The load is taken to have more to come than it has, so others wait longer than they need to | The safe side |
 | When a size is not known | A loaded model is taken to have what is reserved for it, one that is loading to have nothing | The same |
