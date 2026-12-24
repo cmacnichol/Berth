@@ -235,6 +235,11 @@ def test_the_size_is_that_of_every_part_the_load_uses(files: Files, catalog: Fak
     files.host["engines"]["llama"]["overhead_gb"] = 0.001  # once, not for each part
     assert cached(files, catalog).names["coding"].size.size == 1_500_000 * 1.5 + 1_000_000
 
+    engine = files.host["engines"]["llama"]
+    engine["command"] = engine["command"].replace("--cache-ram 0", "--cache-ram 1")
+    size = cached(files, catalog).names["coding"].size.size
+    assert size == 1_500_000 * 1.5 + 1_000_000 + 1_048_576
+
 
 def test_a_model_of_unknown_size_needs_a_stated_one(files: Files, catalog: FakeCatalog) -> None:
     catalog.artifacts["coder"].bytes = 0

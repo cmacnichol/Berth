@@ -63,7 +63,8 @@ class Host:
     def behaves(self, how: str) -> None:
         self.engine["command"] = (
             f'"{sys.executable}" "{FAKE}" {how} --port {{port}} --model {{model}} '
-            "--alias {alias} --fit off --ctx-size {total_context} --parallel {parallel}"
+            "--alias {alias} --fit off --cache-ram 0 --ctx-size {total_context} "
+            "--parallel {parallel}"
         )
 
     @property

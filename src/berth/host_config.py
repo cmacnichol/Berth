@@ -223,6 +223,11 @@ class _EngineBase(Strict):
     """Whether the engine is given the parallel requests when it loads a model. Otherwise only Berth
     applies the limit, and names that differ in it share one load."""
 
+    def cache_bytes(self, task: Task) -> int:
+        """Memory that `command` lets the engine take for a cache, on top of the model, for each
+        load of this task. 0 where Berth reads none from it: `overhead_gb` has to cover that."""
+        return 0
+
     @model_validator(mode="after")
     def _settings_exist(self) -> Self:
         unknown = [name for name in self.settings if name not in self.known_settings]
@@ -263,6 +268,9 @@ class LlamaServerEngine(OneModelEngine):
     @property
     def listen_host(self) -> str:
         return llama_server.listen_host(self.command)
+
+    def cache_bytes(self, task: Task) -> int:
+        return llama_server.prompt_cache_bytes(self.command, task)
 
 
 class MlxServeEngine(OneModelEngine):

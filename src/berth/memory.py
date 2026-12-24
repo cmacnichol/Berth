@@ -15,14 +15,20 @@ class Size:
 
 
 def load_size(
-    file_bytes: int, overhead_factor: float, overhead_gb: float, memory_gb: float | None
+    file_bytes: int,
+    overhead_factor: float,
+    overhead_gb: float,
+    memory_gb: float | None,
+    cache_bytes: int = 0,
 ) -> Size:
-    """`file_bytes` are those of all files of the load, so `overhead_gb` counts once.
+    """`file_bytes` are those of all files of the load, so `overhead_gb` counts once, as do
+    `cache_bytes`, what the engine's command lets a cache of its own take. `memory_gb` is the whole
+    load, that cache included.
 
     Raises ValueError when `memory_gb` is below the size of the files."""
     if memory_gb is None:
         estimate = math.ceil(file_bytes * overhead_factor) + gb_to_bytes(overhead_gb)
-        return Size(estimate, stated=False)
+        return Size(estimate + cache_bytes, stated=False)
     stated = gb_to_bytes(memory_gb)
     if stated < file_bytes:
         raise ValueError(

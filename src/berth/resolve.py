@@ -506,7 +506,11 @@ class _Resolver:
             raise _CannotServe(*reasons, *missing)
         try:
             size = load_size(
-                sum(files.values()), engine.overhead_factor, engine.overhead_gb, profile.memory_gb
+                sum(files.values()),
+                engine.overhead_factor,
+                engine.overhead_gb,
+                profile.memory_gb,
+                engine.cache_bytes(profile.task),
             )
             return size, missing
         except ValueError as error:
@@ -548,6 +552,7 @@ def _of_the_catalog(
             engine.overhead_factor,
             engine.overhead_gb,
             profile.memory_gb,
+            engine.cache_bytes(profile.task),
         )
     except ValueError as error:
         raise _CannotServe(str(error)) from None

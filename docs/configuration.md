@@ -178,6 +178,7 @@ Berth splits `command` into arguments itself, without a shell. Quotes group word
 
 - It must contain `{port}`, `{model}`, `{alias}`, `{total_context}` and `{parallel}`.
 - It must contain `--fit off`.
+- It must contain `--cache-ram` (or `-cram`) once, with a whole number of MiB, 0 or more. See "The prompt cache of `llama-server`" below.
 - `--host`, when given, must be a loopback address.
 - These are refused, in every spelling `llama-server` accepts: `--api-key` and `--api-key-file` (the engine would refuse Berth's requests), `--kv-unified` (the context would not be split per request), `--no-slots` (Berth asks which requests are running), `--log-file` and `--log-prompts-dir` (they would write parts of requests to disk), and every option that names a draft or a kind of drafting, such as `--model-draft`, `--hf-repo-draft` and `--spec-type` (the profile's `drafting` decides).
 
@@ -193,9 +194,23 @@ Berth splits `command` into arguments itself, without a shell. Quotes group word
 | Projector | `--mmproj <path>` |
 | Draft, with `drafting` on | `--model-draft <path>`, and `--spec-type draft-simple` when the engine does not use the draft without it |
 
-For embeddings and rerank, `llama-server` has to read one input in a single batch, so both batch sizes are what one request gets. A large batch takes more memory: give such a model the context length its inputs need, not the engine's default.
+For embeddings and rerank, `llama-server` has to read one input in a single batch, so both batch sizes are what one request gets. A large batch takes more memory: give such a model the context length its inputs need, not the engine's default. Berth also adds `--cache-ram 0` for these two tasks, which overrides the template's: they have no use for the prompt cache, and older versions of `llama-server` fill it all the same.
 
 An ordinary smaller model as a draft needs that second argument, and Berth learns it by starting the engine without it first. The first load with such a draft after each start of Berth therefore takes about twice as long.
+
+##### The prompt cache of `llama-server`
+
+`llama-server` keeps a copy of earlier conversations in memory, so that a client that comes back to one does not wait for its whole prompt again. The cache starts empty and grows to `--cache-ram`, for each engine instance. Without the option that is 8192 MiB, so Berth requires it, and **adds its value to the size of each chat load by itself**. Do not put it into `overhead_gb` as well.
+
+- `0` turns it off. The last conversation of each parallel request is still kept, in the context itself.
+- `-1`, no limit, is refused.
+- A conversation that is larger than the limit is not kept at all, and a long one can take several GB. The example has 4096, a guess.
+- It is a number of MiB: 4096 counts as 4.3 GB.
+- A `memory_gb` in a profile has to cover the cache too, because nothing is added to it.
+
+It needs a `llama-server` from 2025-10-09 or later. Before 2026-07-07 the limit is not strict: one conversation is kept however large it is.
+
+**Context checkpoints are not counted.** For models with a sliding window, and recurrent or hybrid ones, `llama-server` also keeps up to 32 checkpoints for each parallel request, which `--cache-ram` does not limit. Their size depends on the model, and they can take more than the cache: 2.9 GB was seen after eight short turns of one conversation. For such a model, limit their number with `--ctx-checkpoints` in the template, or state a `memory_gb` that covers them. The State page shows what a load really takes.
 
 #### The `mlx-serve` template
 
@@ -302,7 +317,7 @@ Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default thi
 
 ### Memory
 
-A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
+A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. A chat load on `llama-server` also counts the `--cache-ram` of the engine's `command`. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
 
 - Resident loads must fit together: in their pool on `omlx`, otherwise in the budget less all pools.
 - Any other load must fit in what the resident ones leave.

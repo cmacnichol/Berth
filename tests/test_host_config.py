@@ -163,6 +163,7 @@ def test_the_catalog_is_on_this_host(files: Files, catalog: FakeCatalog, url: st
         (" --port {port}", "", "must contain {port}"),
         ("{alias}", "{name}", "has an unknown placeholder"),
         (" --fit off", "", "must contain --fit off"),
+        (" --cache-ram 0", "", "must contain --cache-ram once"),
         ("--host 127.0.0.1", "--host 0.0.0.0", "must give --host a loopback address"),
         ("--host 127.0.0.1", "--host=127.0.0.1,192.0.2.20", "must give --host a loopback"),
         ("--fit off", "--fit off --api-key hunter2", "must not contain --api-key"),
@@ -244,7 +245,9 @@ def read_example(file: Path, tmp_path: Path) -> HostConfig:
 
 def test_the_example_config_is_valid(example: HostConfig) -> None:
     assert list(example.engines) == ["omlx", "llama-server"]
-    assert example.engines["llama-server"].command[0] == "/usr/local/bin/llama-server"
+    llama = example.engines["llama-server"]
+    assert llama.command[0] == "/usr/local/bin/llama-server"
+    assert llama.cache_bytes("chat") == 4096 * 1024 * 1024
 
 
 def commented_engine(name: str, tmp_path: Path) -> MlxServeEngine:

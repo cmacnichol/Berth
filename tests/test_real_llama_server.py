@@ -68,7 +68,7 @@ async def llama_server(log: Path) -> AsyncIterator[tuple[str, aiohttp.ClientSess
         port = free.getsockname()[1]
     template = (
         "llama-server --host 127.0.0.1 --port {port} --model {model} --alias {alias} --fit off "
-        "--ctx-size {total_context} --parallel {parallel}"
+        "--cache-ram 0 --ctx-size {total_context} --parallel {parallel}"
     )
     # The program is put in after splitting, because its path may hold spaces.
     command = (PROGRAM, *split_command(template)[1:])
@@ -296,7 +296,7 @@ def use_real_models(berth: Berth) -> None:
     engine = files.host["engines"]["llama"]
     engine["command"] = (
         f'"{PROGRAM}" --host 127.0.0.1 --port {{port}} --model {{model}} --alias {{alias}} '
-        "--fit off --ctx-size {total_context} --parallel {parallel}"
+        "--fit off --cache-ram 0 --ctx-size {total_context} --parallel {parallel}"
     )
     engine["start_timeout_s"] = 300
     berth.engine.use(ports=3)

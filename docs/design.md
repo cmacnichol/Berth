@@ -84,7 +84,7 @@ flowchart TD
 | Keys | Inference keys and a separate admin key, read from files and checked from step 1. The admin key guards the management API and UI on the client address. The catalog uses neither: it has its own token on the hook listener | Direct clients exist from the first release |
 | Hooks | A generic HTTP contract ([hook-contract.md](hook-contract.md)), used only with the catalog model source. ModelHarbor's host agent is the only implementation built | Berth is usable alone and testable without a catalog |
 | Who answers the hooks | The catalog's agent on the same host, over loopback | No network dependency for a local decision; nothing new connects in to the catalog service |
-| Memory | A declared budget. A load's size = the file bytes of the artifact and its dependencies, from the inventory, × the engine's overhead factor, + a fixed amount for the load that the engine may have (see "The fixed part of a load's size"). The factor stands in for context memory until it is measured. An engine profile may state `memory_gb` instead, which replaces the estimate for the whole load, draft included, with no overhead added. A value below the size of the files is refused. The management API and UI show whether a size is stated or estimated. `llama-server` is started with `--fit off`: by default it changes unset options to fit the memory it finds, which would hide a wrong budget. A multi-model engine gets a fixed pool: it is part of the budget, reserved whether or not it is full, and that engine's models are evicted only against each other. What the models really take is shown beside it and not used (see "Measured memory"); it may replace the estimate later | Simple, predictable, and the catalog already knows the sizes |
+| Memory | A declared budget. A load's size = the file bytes of the artifact and its dependencies, from the inventory, × the engine's overhead factor, + a fixed amount for the load that the engine may have (see "The fixed part of a load's size"), + the prompt cache of a chat load on `llama-server` (see "The prompt cache of `llama-server`"). The factor stands in for context memory until it is measured. An engine profile may state `memory_gb` instead, which replaces the estimate for the whole load, draft included, with no overhead added. A value below the size of the files is refused. The management API and UI show whether a size is stated or estimated. `llama-server` is started with `--fit off`: by default it changes unset options to fit the memory it finds, which would hide a wrong budget. A multi-model engine gets a fixed pool: it is part of the budget, reserved whether or not it is full, and that engine's models are evicted only against each other. What the models really take is shown beside it and not used (see "Measured memory"); it may replace the estimate later | Simple, predictable, and the catalog already knows the sizes |
 | Eviction | Least recently used idle model first. Never a resident model. Never a model with a request in flight: the new request waits inside the hold | An answer in progress is never cut off |
 | Waiting for a busy model | When a request has waited 30 s for room that only busy models can give, Berth **drains** one that would make room, least recently used first: new requests for it queue, the running ones finish, it is unloaded and the waiting model loads. A model that has just loaded first answers every request that was queued when it became ready: it cannot be drained before the last of them is forwarded. A resident model is never drained for room. The 30 s is set in the host config | Otherwise steady traffic to one model would keep another out for good, or two busy models would swap without answering much |
 | Resident | Loaded when Berth starts and when the mark is set, without waiting for a request. The mark is refused when the resident models together would not fit the budget or their pool. If the load at start fails, the reason is shown and the next request tries again; while the catalog is still copying the files, Berth waits for them. What the resident models take is not available to others, so the UI lists the workloads a new mark would make unavailable and asks before saving it. Unloading by hand is allowed and lasts until the next request or a restart. When the alias has moved to a newer revision, the UI says so and offers **Reload**; Berth never reloads by itself | The point of the mark is that the first request does not wait |
@@ -124,6 +124,45 @@ What a load takes above its files does not grow with them here, so an amount fit
 - **The value rests on four models, one version of oMLX and one host.** It is 0 unless the host config sets it. Nothing was measured for `llama-server`, so the example leaves it out there.
 
 Not chosen: **a factor per task**. The one embedding model measured is also the only small one, so nothing shows that the task makes the difference, and a factor that covers it, about 2, would be far too high for a large one. **Measured memory** in place of the estimate stays open (issue 11).
+
+### The prompt cache of `llama-server`
+
+Decided by the owner on 2026-12-23: the host config's command must limit this cache with `--cache-ram`, and Berth adds that limit to the estimate of each chat load. The rules are in [configuration.md](configuration.md), "The prompt cache of `llama-server`".
+
+**Why.** Without the option each engine instance may take 8 GiB that Berth did not count. With both rules the limit and the count are one number and cannot differ. The whole limit is counted from the start, although the cache grows with use: the memory has to be there when it does.
+
+- **It breaks existing host configs**: Berth does not start until the option is in the command. It was not in real use on the inference host yet.
+- Not chosen: **documenting it only**, with an `overhead_gb` that covers it, as for `mlx-serve`. A config without the option would stay under-counted. **Requiring it without counting it**: the operator would have to keep two numbers in step. **Counting 8 GiB when it is missing**: models would stop fitting, without the config saying why.
+- **Embeddings and rerank get `--cache-ram 0`** from Berth. The cache is of no use to them, and before 2026-10-15 they fill it.
+- **Context checkpoints are not counted.** `--ctx-checkpoints` limits their number, not their size, which depends on the model, and Berth does not look into the file.
+
+**Read** on 2026-12-23 in llama.cpp's source (commit 1d113fe07, and the commits named):
+
+| Question | Answer |
+|---|---|
+| Since when | d00cbea63c, 2025-10-09, with 8192 MiB as the default |
+| Is the limit strict? | Since 6c487e2f7, 2026-07-07. Older entries make room before a new one is stored, and one above the limit is not stored. Before, one entry always stayed, whatever its size |
+| What fills it | A slot's conversation is copied when a request with another prompt takes the slot. With `--cache-idle-slots`, on by default, every idle slot is copied when a request starts. That fills it sooner and adds nothing above the limit |
+| Embeddings and rerank | They filled it for nothing until 2639a3b4e, 2026-10-15 |
+| Checkpoints | Up to 32 for each slot (`--ctx-checkpoints`), only for models with a sliding window and recurrent or hybrid ones. Those of a stored conversation count towards the limit. Those of a slot do not |
+| macOS | Memory of entries that were removed stayed with the process until llama.cpp's pull request 34106, 2026-12-08. An older build can go above the limit there |
+
+**Measured** on the same day on Windows 11 with LM Studio's ROCm build of llama.cpp b12973, without Berth and with the model on the graphics card. The numbers are how much the private memory of the process had grown since it was ready, in MiB:
+
+| Run | After each request |
+|---|---|
+| Ten different prompts of 4000 tokens, one slot, the default limit | 158, 393, 629, 864, 1099, 1334, 1569, 1819, 2054, 2289 |
+| The same with `--cache-ram 1024` | 159, 394, 629, 864, then 1099 to the end |
+| Six of them with `--cache-ram 0` | 160 each time |
+| Six of them with `--cache-ram 100`, less than one prompt takes | 157, then 158 |
+| Two slots, each with a prompt of its own, repeated | 157, 394, then 630 to the end |
+| The same with `--no-cache-idle-slots` | 158, 161, then 162 to the end |
+| A model with a sliding window (gemma2, 9B), `--cache-ram 0`, one conversation that grows from 500 to 1900 tokens | 168, 364, 625, 953, 1346, 1806, 2331, 2922 |
+| The same with `--ctx-checkpoints 0` as well | 80, 82, 84, 85, 85, 85, 86, 86 |
+
+Also seen there: of a `--cache-ram` that is given twice the last counts, and `tests/test_real_llama_server.py` passes with the option in the command.
+
+Not measured: macOS, a cache that reaches 8 GiB, one with a draft, and embeddings with a model that would fill it. The one at hand has no context to store.
 
 ### Measured memory
 
