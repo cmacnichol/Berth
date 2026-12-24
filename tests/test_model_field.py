@@ -48,3 +48,32 @@ def test_unusable_bodies_are_refused_without_quoting_them(body: bytes, reason: s
 
 def test_a_number_too_long_to_convert_is_skipped() -> None:
     assert find_model(b'{"n":' + b"9" * 10_000 + b',"model":"m"}').name == "m"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"model":"m","lora_path":"/etc/hosts"}',
+        b'{"lora_paths" : ["/etc/hosts"],"model":"m"}',
+        b'{"model":"m","lora_path":null}',
+        b'{"model":"m","a":{"lora_paths":[]}}',
+        b'{"model":"m","a":[1,[{"b":{"lora_path":"x"}}]]}',
+        b'{"model":"m","lora_\\u0070ath":"/etc/hosts"}',
+        # The engine searches the text, and finds the name here too.
+        b'{"model":"m","x\\"lora_paths":["/etc/hosts"]}',
+        b'{"model":"m","a":{"x\\"lora_path":"/etc/hosts"}}',
+    ],
+)
+def test_a_request_for_images_that_names_adapters(body: bytes) -> None:
+    with pytest.raises(BadRequestBody, match="names adapter files") as refused:
+        find_model(body, adapters=False)
+    assert "etc" not in str(refused.value)
+    assert find_model(body).name == "m"
+
+
+def test_a_prompt_may_mention_adapters() -> None:
+    body = (
+        b'{"model":"m","prompt":"\\"lora_path\\": \\"/a\\", lora_paths","tags":["lora_path"],'
+        b'"my_lora_path":1,"lora_scale":2}'
+    )
+    assert find_model(body, adapters=False).name == "m"

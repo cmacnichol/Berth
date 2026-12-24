@@ -249,8 +249,8 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
 
   const hint = (setting) => {
     if (!allowed(setting)) return `${name ?? "This engine"} does not allow this. Leave it out to save.`;
-    const task = values.task || fallback?.profile?.task;
-    if (setting === "task" && task && !engine.tasks.includes(task)) {
+    const task = values.task || fallback?.profile?.task || host.setting_defaults.task;
+    if (setting === "task" && !engine.tasks.includes(task)) {
       return `${name} cannot serve ${task}. Choose ${engine.tasks.join(" or ")} to save.`;
     }
     const most = setting === "context_length" && engine?.context_length?.max;
@@ -681,7 +681,7 @@ export function modelPage(context, alias) {
       pathField("m-model", mlx ? "Model folder" : "Model file", chosen, "model", redraw, {
         required: true,
         folders: mlx,
-        hint: mlx ? "The folder with config.json." : "For a split model, the first part.",
+        hint: mlx ? "The folder with config.json, or with transformer and vae for some image models." : "For a split model, the first part.",
       }),
       (!mlx || chosen.projector) &&
         pathField("m-projector", "Projector", chosen, "projector", redraw, {

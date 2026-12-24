@@ -20,7 +20,7 @@ from berth.command_template import split_command
 from berth.problems import ConfigError, Problem, from_validation
 from berth.profile import (
     ALL_SETTINGS,
-    ALL_TASKS,
+    TEXT_TASKS,
     ContextLimits,
     EngineSetting,
     Strict,
@@ -152,6 +152,14 @@ def _command(check: Callable[[Sequence[str]], None]) -> BeforeValidator:
     return BeforeValidator(read)
 
 
+def _chat_or_images(value: Any) -> tuple[Task, ...]:
+    if value not in (["chat"], ["images"]):
+        raise ValueError(
+            "must be [chat] or [images]. For both, give two engines: they need different settings"
+        )
+    return tuple(value)
+
+
 AbsolutePath = Annotated[Path, BeforeValidator(_absolute_path)]
 Seconds = Annotated[float, Field(gt=0)]
 Gigabytes = Annotated[float, Field(gt=0)]
@@ -206,11 +214,11 @@ class _EngineBase(Strict):
     overhead_factor: Annotated[float, Field(ge=1)]
     overhead_gb: Annotated[float, Field(ge=0)] = 0
     settings: list[EngineSetting]
+    # Each engine type also has `tasks`, what Berth can use the engine for: a fixed list, or a
+    # setting.
 
     kind: ClassVar[str]
     known_settings: ClassVar[tuple[EngineSetting, ...]]
-    tasks: ClassVar[tuple[Task, ...]] = ALL_TASKS
-    """What Berth can use this engine type for."""
     parallel_is_load_setting: ClassVar[bool] = False
     """Whether the engine is given the parallel requests when it loads a model. Otherwise only Berth
     applies the limit, and names that differ in it share one load."""
@@ -249,6 +257,7 @@ class LlamaServerEngine(OneModelEngine):
     command: Annotated[tuple[str, ...], _command(llama_server.check_command)]
 
     known_settings: ClassVar = ALL_SETTINGS
+    tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
     parallel_is_load_setting: ClassVar[bool] = True
 
     @property
@@ -262,11 +271,17 @@ class MlxServeEngine(OneModelEngine):
     type: Literal["mlx-serve"]
     formats: Annotated[list[Literal["mlx"]], Field(min_length=1)]
     command: Annotated[tuple[str, ...], _command(mlx_serve.check_command)]
+    context_length: ContextLength | None = None
+    """One for chat needs it, and one for images has none."""
+    tasks: Annotated[tuple[Task, ...], BeforeValidator(_chat_or_images)] = ("chat",)
 
     known_settings: ClassVar = tuple(
         name for name in ALL_SETTINGS if name not in ("drafting", "gpu_layers")
     )
-    tasks: ClassVar = ("chat",)
+
+    @property
+    def context(self) -> ContextLimits | None:
+        return super().context if self.context_length is not None else None
 
     @property
     def listen_host(self) -> str:
@@ -290,6 +305,7 @@ class OmlxEngine(_EngineBase):
     known_settings: ClassVar = tuple(
         name for name in ALL_SETTINGS if name not in ("context_length", "gpu_layers")
     )
+    tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
 
     @model_validator(mode="after")
     def _one_key(self) -> Self:
@@ -391,6 +407,9 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
             found.append((where, f"there is no engine {name} in engines"))
         elif model_format not in engine.formats:
             found.append((where, f"engine {name} does not serve {model_format}"))
+    for name, engine in config.engines.items():
+        if isinstance(engine, MlxServeEngine):
+            found += [(f"engines.{name}.{at}", why) for at, why in _task_conflicts(engine)]
 
     pools = sum(e.memory_pool_gb for e in config.engines.values() if isinstance(e, OmlxEngine))
     if pools > config.memory.budget_gb:
@@ -402,6 +421,27 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
             )
         )
     return found + _file_conflicts(config) + _port_conflicts(config)
+
+
+def _task_conflicts(engine: MlxServeEngine) -> list[tuple[str, str]]:
+    """What the engine has and its task does not, or the other way round."""
+    found = []
+    [task] = engine.tasks
+    try:
+        mlx_serve.check_task(engine.command, task)
+    except ValueError as problem:
+        found.append(("command", str(problem)))
+    if task != "images":
+        if engine.context_length is None:
+            found.append(("context_length", "is required for an engine for chat"))
+        return found
+    if engine.context_length is not None:
+        found.append(("context_length", "is not for an engine for images, which has no context"))
+    if useless := [name for name in engine.settings if name in ("context_length", "parallel")]:
+        found.append(("settings", f"an engine for images has no {' and no '.join(useless)}"))
+    if "task" not in engine.settings:
+        found.append(("settings", "must contain task: without it nothing can ask for images"))
+    return found
 
 
 def _file_conflicts(config: HostConfig) -> list[tuple[str, str]]:

@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-Task = Literal["chat", "embeddings", "rerank"]
+Task = Literal["chat", "embeddings", "rerank", "images"]
 
 EngineSetting = Literal[
     "task",
@@ -28,6 +28,7 @@ EngineSetting = Literal[
 Name = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$", max_length=128)]
 
 ALL_TASKS: tuple[Task, ...] = get_args(Task)
+TEXT_TASKS: tuple[Task, ...] = ("chat", "embeddings", "rerank")
 ALL_SETTINGS: tuple[EngineSetting, ...] = get_args(EngineSetting)
 
 MAX_PARALLEL = 256  # llama.cpp's LLAMA_MAX_SEQ

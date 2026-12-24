@@ -49,7 +49,7 @@ Polled on a timer and after a prepare. Berth writes the last answer it could use
 ```
 
 - A model is listed when its artifact has a verified copy the catalog can bring to the serving tier. Retired, removed and superseded artifacts are not listed. The catalog does not filter by engine: it does not know which engines the host has.
-- `format` can be any word. Berth serves `gguf` and `mlx`, and shows a model of another format as unavailable.
+- `format` can be any word. Berth serves `gguf` and `mlx`, and shows a model of another format as unavailable. A model that makes images is an `mlx` model like any other, in every hook. Its folder may have a `config.json` only in subfolders, or none: `mlx-serve` takes both.
 - `engines` is a hint: the engine types (see "Transport") the catalog expects the artifact to work with. It may be empty, which means unknown. Berth chooses the engine and checks `format` against its host config.
 - `dependencies` lists what the model always needs, such as an `mmproj`, each with `alias`, `revision`, `role` and `bytes`.
 - `drafts` lists every draft the catalog has matched to this exact artifact, with the engine types each works with. It may be empty. Listing a draft does not turn drafting on: the engine profile in Berth does. A draft bundled in the model's own files is listed with the model's own alias and revision.

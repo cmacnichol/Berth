@@ -111,7 +111,9 @@ class MlxServeProgram:
 
     async def context_length(self, url: str) -> int | None:
         """The engine cuts a context above the model's own. `n_ctx` is what it gives; its
-        `ctx_size` stays what it was asked for."""
+        `ctx_size` stays what it was asked for. A load for images has none to ask about."""
+        if self._load.profile.context_length is None:
+            return None
         given = (await self._ask(url + "/props")).get("default_generation_settings")
         length = given.get("n_ctx") if isinstance(given, dict) else None
         return length if type(length) is int and length > 0 else None

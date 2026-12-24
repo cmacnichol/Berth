@@ -78,3 +78,18 @@ engines:
   #   settings: [task, context_length, parallel, idle_unload_s, resident, memory_gb]   # task: chat only
   #   context_length: { default: 16384, max: 131072 }   # for one request, whatever parallel is
   #   start_timeout_s: 300         # the first start of a model after an update of mlx-serve takes longer
+
+  # The same for a second mlx-serve engine, which makes images. A workload has to name it and set
+  # task: images.
+  # mlx-serve-images:
+  #   type: mlx-serve
+  #   tasks: [images]              # [chat] when left out. Never both
+  #   command: >-                  # an engine for images has no context length
+  #     /usr/local/bin/mlx-serve --host 127.0.0.1 --port {port} --model {model}
+  #     --no-w8a8 --log-file off --log-level warn
+  #   ports: 9140-9149
+  #   formats: [mlx]
+  #   overhead_factor: 1.2         # a guess, not measured
+  #   overhead_gb: 8               # a guess, for pictures of up to about 1024x1024. More for larger ones
+  #   settings: [task, idle_unload_s, resident, memory_gb]
+  #   start_timeout_s: 300

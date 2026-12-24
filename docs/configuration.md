@@ -106,10 +106,11 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 | `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve` only `mlx` |
 | `overhead_factor` | All | Required | Memory used for each byte of model file. 1 or more |
 | `overhead_gb` | All | `0` | Memory a load takes whatever its size, in GB. 0 or more. See "Memory" |
-| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `drafting` and `gpu_layers` |
+| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `drafting` and `gpu_layers`. An engine for images has no `context_length` and `parallel` either, and needs `task` |
+| `tasks` | `mlx-serve` | `[chat]` | `[chat]` or `[images]`: what the engine is for. For both, give two engines. See "An `mlx-serve` engine for images" |
 | `command` | One-model | Required | The command template, below |
 | `ports` | One-model | Required | Range for its engine instances, such as `9100-9119` |
-| `context_length.default`, `context_length.max` | One-model | Required | Tokens for one request |
+| `context_length.default`, `context_length.max` | One-model | Required | Tokens for one request. Not on an engine for images |
 | `start_timeout_s` | All | `300` | How long a load may take. Above 0. May be longer than `hold_s` |
 | `endpoint` | `omlx` | Required | Loopback URL |
 | `admin_key_file` | `omlx` | None | A file with oMLX's main key and nothing else. Used for its admin endpoints and for every request forwarded to it. Read again while Berth runs |
@@ -174,7 +175,7 @@ An ordinary smaller model as a draft needs that second argument, and Berth learn
 
 #### The `mlx-serve` template
 
-- It must contain `{port}`, `{model}` and `{context_length}`, the tokens for one request, and no other placeholder. `mlx-serve` does not divide its context among parallel requests, and Berth itself limits those.
+- It must contain `{port}`, `{model}` and `{context_length}`, the tokens for one request, and no other placeholder. On an engine for images `{context_length}` is refused. `mlx-serve` does not divide its context among parallel requests, and Berth itself limits those.
 - It must contain `--host` with `localhost` or a loopback IPv4 address: without it, `mlx-serve` listens on every address.
 - It must contain `--log-file off` (or `none`): otherwise it writes a log file.
 - Each option is written `--name value`. `mlx-serve` does not know `--name=value`.
@@ -201,6 +202,17 @@ Give it `--log-level warn`. Otherwise it writes the beginning of each prompt to 
 The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which Berth makes for its own account only and never empties. Put nothing there: `mlx-serve` would read settings, plugins and cloud providers from it. Of Berth's environment it gets only `PATH`, `TMPDIR`, `USER`, `LOGNAME`, `LANG`, `LC_…`, `TZ` and what Windows needs, so an `MLX_SERVE_…` or `HF_…` variable has no effect.
 
 Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default this cache takes 2 GB, or more on some models with a long context, on top of the model.
+
+#### An `mlx-serve` engine for images
+
+`tasks: [images]` makes it an engine that makes and changes pictures. It is an entry of its own in `engines`, beside one for chat if there is one, because the two need different settings. The [example host config](../config/berth.example.yml) has one.
+
+- It has no `context_length`, and `context_length`, `parallel` and `drafting` are not among its `settings`.
+- A workload has to name the engine and set `task: images`, itself or through its model's default. The default task is `chat`, which this engine refuses.
+- It makes one picture at a time. Further requests for the same load wait in Berth.
+- `overhead_gb` has to cover the largest picture you want: a picture takes memory on top of the model, more for a larger one and for each picture an edit starts from. The engine refuses one it has no room for.
+- `--no-w8a8` keeps the weights in memory as they are in the files. Without it, `mlx-serve` can turn on a faster way by itself on recent Macs, with which a 4-bit model takes more memory than its files.
+
 
 ## Models and workloads file
 
@@ -242,15 +254,15 @@ Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default thi
 - A workload may not have the name of a registered model. When a model of the catalog's gets the name of a workload, the workload keeps it, and the model cannot be asked for by its alias.
 - Every path must be inside a model folder as it is written, and still be inside one once links are followed. For a model folder that is itself a link, its real location counts too. Berth reads names and sizes there and opens no file.
 - In the Hugging Face cache a model's files are links from `snapshots/` into `blobs/`, so the model folder is the repository's folder, `models--<owner>--<name>`, not the snapshot.
-- An MLX folder needs a `config.json` and a `.safetensors` file, and may not contain a link to another folder.
+- An MLX folder needs a `config.json` and a `.safetensors` file, and may not contain a link to another folder. Without a `config.json` it is taken for an image model when its folders `transformer` and `vae` each hold a `.safetensors` file.
 
 ### Engine profile settings
 
 | Setting | Default | Value |
 |---|---|---|
-| `task` | `chat` | `chat`, `embeddings` or `rerank`. On `mlx-serve` only `chat` |
-| `context_length` | The engine's | Tokens one request gets, prompt and answer together. Up to the engine's maximum. One-model engines only |
-| `parallel` | `1` | Requests at once, 1 to 256. |
+| `task` | `chat` | `chat`, `embeddings`, `rerank` or `images`. On `mlx-serve` only the one in the engine's `tasks`, and `images` nowhere else |
+| `context_length` | The engine's | Tokens one request gets, prompt and answer together. Up to the engine's maximum. One-model engines only, and not for images |
+| `parallel` | `1` | Requests at once, 1 to 256. Not for images, which are made one at a time |
 | `drafting` | `false` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX". Not on `mlx-serve` |
 | `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts it lists for the engine's type count for that, or for no type. Allowed where `drafting` is |
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |

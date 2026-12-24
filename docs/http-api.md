@@ -13,6 +13,8 @@ Every request needs `Authorization: Bearer <key>`, or for the management API a b
 | `POST /v1/responses` | `chat` |
 | `POST /v1/embeddings` | `embeddings` |
 | `POST /v1/rerank` | `rerank` |
+| `POST /v1/images/generations` | `images` |
+| `POST /v1/images/edits` | `images` |
 | `GET /v1/models` | |
 
 The `model` field names a workload or an alias. Berth replaces it with the name the engine knows and passes the rest of the request on as it is. No status is sent before the engine answers.
@@ -26,9 +28,26 @@ Every answer from an engine, an error too, has the header `Berth-Alias` with the
 | Field | Value |
 |---|---|
 | `kind` | `workload` or `alias` |
-| `task` | `chat`, `embeddings` or `rerank`; `null` when the name cannot be served |
+| `task` | `chat`, `embeddings`, `rerank` or `images`; `null` when the name cannot be served |
 | `ready` | Whether the name can be served. When it is `false`, a request gets the reason |
 | `load` | `unloaded`, `preparing` (the catalog makes its files ready), `waiting` (for room in memory), `loading`, `loaded`, `unknown` or `unloading`. `unknown` means that Berth had loaded the model in an engine that it cannot use now, so it cannot tell whether the model is still in memory. Requests wait up to the hold limit |
+
+### Images
+
+Berth passes requests and answers on, so what a request may ask is up to the engine. `mlx-serve` is the only one that makes images. The table is what its source says (26.12.6), and was not seen in a run.
+
+| | OpenAI | `mlx-serve` |
+|---|---|---|
+| The picture | A link or base64 | One PNG as base64, in `data[0].b64_json`. No `usage`, and `created` is `0` |
+| `n`, `response_format`, `output_format` for generating | Followed | Ignored |
+| `stream: true` for generating | Events such as `image_generation.partial_image` | Events of its own with the `type` `progress`, `complete` or `error`, and no partial pictures |
+| Changing a picture | The edits endpoint | That, or JSON on the generations endpoint with `mode: "edit"`, the picture as base64 in `image` and more of them in `ref_images`. The model has to be able to |
+| `mask`, `stream`, `n` above 1, `response_format: url`, or another `output_format` than `png` in an edit form | Followed | `400` from the engine |
+| Settings of its own | | Such as `steps`, `seed`, `guidance_scale` and `negative_prompt` |
+
+**The edits endpoint takes a multipart form only**, as OpenAI's does. Berth reads the part `model`, replaces its value and passes on every other byte. It takes forms as the usual clients write them, and refuses any that the engine might read differently, for example with text before the first part.
+
+**Berth refuses requests that name adapter files**, because the engine would open any file on the host that a client names. In JSON these are `lora_path` and `lora_paths`, at any depth; in a form also `lora_scale` and `lora_scales`. A prompt may contain the words.
 
 ## With the admin key: the management API
 
@@ -128,7 +147,8 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 
 | Status | `code` | When |
 |---|---|---|
-| `400` | None | The body is not a JSON object with one `model` name, or cannot be decompressed |
+| `400` | None | The body is not a JSON object with one `model` name, or cannot be decompressed. On the edits endpoint: it is not a form with one part `model` that Berth can read for certain |
+| `400` | None | A request for images names adapter files |
 | `400` | `wrong_task` | The model is for another task than the endpoint |
 | `401` | `invalid_api_key` | No key or session, or one that does not open this endpoint |
 | `404` | `model_not_found` | No workload or alias has this name |

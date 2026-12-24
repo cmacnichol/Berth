@@ -27,18 +27,21 @@ def split_command(text: str) -> tuple[str, ...]:
         raise ValueError("has a quote that is not closed") from None
 
 
-def check_placeholders(command: Sequence[str], known: Sequence[str]) -> None:
-    """Raise ValueError unless the command starts with a program and uses each placeholder of the
-    engine type, and no other."""
+def check_placeholders(
+    command: Sequence[str], required: Sequence[str], optional: Sequence[str] = ()
+) -> None:
+    """Raise ValueError unless the command starts with a program and uses each required placeholder
+    of the engine type, and none that the type does not know."""
     if not command:
         raise ValueError("is empty")
     if _PLACEHOLDER.search(command[0]):
         raise ValueError("must start with the program, not a placeholder")
     used = placeholders(command)
+    known = (*required, *optional)
     if any(name not in known for name in used):
         names = ", ".join(f"{{{name}}}" for name in known)
         raise ValueError(f"has an unknown placeholder; the known ones are {names}")
-    missing = [f"{{{name}}}" for name in known if name not in used]
+    missing = [f"{{{name}}}" for name in required if name not in used]
     if missing:
         raise ValueError(f"must contain {', '.join(missing)}")
 
