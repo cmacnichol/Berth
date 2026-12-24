@@ -71,6 +71,8 @@ def _print_names(checked: Checked) -> None:
         details.append(f"parallel {profile.parallel}")
         if resolved.draft is not None:
             details.append(f"draft {resolved.draft.alias}")
+        if profile.options:
+            details.append(f"options {' '.join(name for name, _ in profile.options)}")
         if profile.resident:
             details.append("resident")
         source = "stated" if resolved.size.stated else "estimated"

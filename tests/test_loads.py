@@ -183,6 +183,7 @@ def test_names_that_agree_share_one_load_and_one_start() -> None:
         {"context_length": 8192},
         {"parallel": 2},
         {"gpu_layers": 10},
+        {"options": (("threads", "4"),)},
         {"task": "embeddings"},
         {"draft": "d"},
     ],

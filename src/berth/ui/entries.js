@@ -164,8 +164,48 @@ const field = (id, label, control, hint) =>
     hint && h("p", { class: "hint", id: `${id}-hint` }, hint),
   );
 
+// Engine options as text, one on each line. Text that would be read as something else is quoted.
+function optionLines(options) {
+  const written = (value) => {
+    if (typeof value !== "string") return String(value);
+    const same = optionValue(value) === value && value.trim() === value && !/[\r\n]/.test(value);
+    return same && value !== "" ? value : JSON.stringify(value);
+  };
+  return Object.entries(options)
+    .map(([name, value]) => (value === true ? name : `${name} = ${written(value)}`))
+    .join("\n");
+}
+
+function optionValue(text) {
+  if (text === "true" || text === "false") return text === "true";
+  if (text.startsWith('"')) {
+    try {
+      const inner = JSON.parse(text);
+      if (typeof inner === "string") return inner;
+    } catch {
+      // Not quoted text, so it is taken as it is.
+    }
+  }
+  // Only a number that comes out as it was written: 1.0 or a long one stays text.
+  return text !== "" && String(Number(text)) === text && Number.isFinite(Number(text)) ? Number(text) : text;
+}
+
+// Also takes what a command line has: `--cache-ram 4096`.
+function asOptions(text) {
+  const options = new Map();
+  for (const line of text.split("\n").map((one) => one.trim()).filter(Boolean)) {
+    const [, name, separator, value] = /^(?:--)?([^\s=]+)(\s*=\s*|\s+)?(.*)$/.exec(line) ?? [];
+    if (!name) throw new Error(`Engine options: ${line} has no name.`);
+    if (options.has(name)) throw new Error(`Engine options: ${name} is there twice.`);
+    options.set(name, separator === undefined ? true : optionValue(value));
+  }
+  return Object.fromEntries(options);
+}
+
 const asText = (profile = {}) =>
-  Object.fromEntries(Object.entries(profile).map(([name, value]) => [name, String(value)]));
+  Object.fromEntries(
+    Object.entries(profile).map(([name, value]) => [name, name === "options" ? optionLines(value) : String(value)]),
+  );
 
 function asProfile(values) {
   const profile = {};
@@ -173,12 +213,14 @@ function asProfile(values) {
     if (text === "") continue;
     if (name === "drafting" || name === "resident") profile[name] = text === "true";
     else if (name === "task" || name === "draft") profile[name] = text;
+    else if (name === "options") profile[name] = asOptions(text);
     else profile[name] = text.trim() === "" || Number.isNaN(Number(text)) ? text : Number(text);
   }
   return profile;
 }
 
 const plain = (setting, value) => {
+  if (setting === "options") return optionLines(value).replaceAll("\n", ", ");
   if (typeof value !== "boolean") return String(value);
   if (setting === "resident") return value ? "yes" : "no";
   return value ? "on" : "off";
@@ -238,6 +280,9 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
     if (setting === "gpu_layers") {
       return h("input", { ...shared, type: "text", placeholder: inherited(setting), autocomplete: "off" });
     }
+    if (setting === "options") {
+      return h("textarea", { ...shared, rows: 4, spellcheck: "false", autocapitalize: "off", autocomplete: "off" });
+    }
     const limits = {
       context_length: { min: 1, max: engine?.context_length?.max, step: 1 },
       parallel: { min: 1, max: host.max_parallel, step: 1 },
@@ -257,7 +302,12 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
     if (setting === "drafting" && !Object.keys(model?.drafts ?? {}).length) {
       return "This model has no draft.";
     }
-    return SETTINGS[setting].hint + (most ? ` Up to ${most}.` : "");
+    const also = setting === "options" && fallback?.profile?.options;
+    return (
+      SETTINGS[setting].hint +
+      (most ? ` Up to ${most}.` : "") +
+      (also ? ` Added to those of the model default: ${plain(setting, also)}.` : "")
+    );
   };
 
   return [

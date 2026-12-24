@@ -122,6 +122,23 @@ async def test_from_empty_to_a_workload_that_moves_while_an_answer_runs(empty: F
 
 
 @run_async
+async def test_options_are_kept_as_they_were_given(files: Files) -> None:
+    given = {"threads": 4, "temp": 0.5, "swa-full": True, "mlock": False, "cache-type-k": "q8_0"}
+    async with door(files, FakeEngine(echo)) as berth:
+        manager = Manager(berth)
+        body = {"alias": "coder", "profile": {"options": given}}
+        assert (await manager.edit("PUT", "workloads/new", body)).status == 200
+        shown = (await manager.entries())["workloads"]["new"]
+        assert shown["profile"] == {"options": given}
+        assert shown["served"]["options"] == {
+            "cache-type-k": "q8_0",
+            "swa-full": True,
+            "temp": "0.5",
+            "threads": "4",
+        }
+
+
+@run_async
 async def test_what_the_entries_show(files: Files) -> None:
     files.store["model_defaults"]["coder"] = {"profile": {"context_length": 8192}}
     files.store["workloads"]["coding"]["profile"] = {"parallel": 2, "memory_gb": 0.003}
@@ -146,6 +163,7 @@ async def test_what_the_entries_show(files: Files) -> None:
                 "gpu_layers": None,
                 "idle_unload_s": 900,
                 "resident": False,
+                "options": {},
                 "size_bytes": 3_000_000,
                 "size_stated": True,
             },
@@ -298,6 +316,18 @@ async def test_the_version_outlives_a_restart(files: Files) -> None:
             "does not allow the setting gpu_layers",
         ),
         ("workloads/new", {"alias": "coder", "profile": {"memory_gb": 5}}, 422, "needs 5 GB"),
+        (
+            "workloads/new",
+            {"alias": "coder", "profile": {"options": {"tools": "all"}}},
+            422,
+            "options.tools (workload new): is not allowed: it lets a model run commands",
+        ),
+        (
+            "workloads/new",
+            {"alias": "coder", "profile": {"options": {"mlock": "--tools"}}},
+            400,
+            "options: mlock: may not start with -",
+        ),
         (
             "workloads/new",
             {"alias": "coder", "profile": {"memory_gb": 5, "resident": True}},

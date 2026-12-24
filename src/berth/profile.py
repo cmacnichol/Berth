@@ -3,7 +3,8 @@
 Pure: nothing here reads a file or starts anything.
 """
 
-from collections.abc import Sequence
+import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, get_args
 
@@ -20,6 +21,7 @@ EngineSetting = Literal[
     "idle_unload_s",
     "resident",
     "memory_gb",
+    "options",
 ]
 """What an engine's `settings` list in the host config may name. `drafting` also allows `draft`."""
 
@@ -61,6 +63,43 @@ def _gpu_layers(value: Any) -> int | Literal["all"] | None:
 GpuLayers = Annotated[Any, BeforeValidator(_gpu_layers)]
 
 
+_OPTION_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+_LIKE_AN_OPTION = re.compile(r"-(?![0-9.])")
+_MAX_OPTION_VALUE = 8192
+_MAX_NUMBER = 1e18
+
+Option = str | int | float | bool
+
+
+def _options(value: Any) -> dict[str, Option] | None:
+    """What holds for every engine. Which options an engine takes is up to its type.
+
+    A value may not look like an option: after an option that takes no value the engine would read
+    it as one, so `{"mlock": "--tools"}` would get past a check of the names. No message repeats a
+    value."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError("must be a group of options, each with its value")
+    for name, given in value.items():
+        if not isinstance(name, str) or not _OPTION_NAME.fullmatch(name):
+            raise ValueError(
+                "a name must be that of a long option, without the -- before it and with - for _, "
+                "such as cache-ram"
+            )
+        if isinstance(given, str):
+            if len(given) > _MAX_OPTION_VALUE or "\0" in given:
+                raise ValueError(f"{name}: must be text of up to {_MAX_OPTION_VALUE} characters")
+            if _LIKE_AN_OPTION.match(given):
+                raise ValueError(f"{name}: may not start with -, unless it is a number")
+        elif not isinstance(given, int | float) or not abs(given) < _MAX_NUMBER:
+            raise ValueError(f"{name}: must be text, a number, true or false")
+    return value or None
+
+
+Options = Annotated[Any, BeforeValidator(_options)]
+
+
 class EngineProfile(Strict):
     """Settings as written in a workload or a model default. None means left out."""
 
@@ -73,6 +112,9 @@ class EngineProfile(Strict):
     idle_unload_s: Annotated[int, Field(ge=1)] | None = None
     resident: bool | None = None
     memory_gb: Annotated[float, Field(gt=0)] | None = None
+    options: Options = None
+    """Options of the engine's own by their long name. True gives one that takes no value, and false
+    leaves out one that the model default has."""
 
 
 @dataclass(frozen=True)
@@ -89,6 +131,8 @@ class EffectiveProfile:
     idle_unload_s: int
     resident: bool
     memory_gb: float | None
+    options: tuple[tuple[str, str | None], ...] = ()
+    """By name, each with its argument as text, or None for one without."""
 
 
 @dataclass(frozen=True)
@@ -105,6 +149,10 @@ class Layer:
     profile: EngineProfile
 
 
+def _as_text(value: Option) -> str | None:
+    return None if value is True else str(value)
+
+
 def resolve_profile(
     layers: Sequence[Layer],
     *,
@@ -112,8 +160,10 @@ def resolve_profile(
     allowed: Sequence[EngineSetting],
     context: ContextLimits | None,
     tasks: Sequence[Task] = ALL_TASKS,
+    option_problem: Callable[[str, str | None], str | None] = lambda name, text: None,
 ) -> tuple[EffectiveProfile | None, list[str]]:
-    """The profile that applies, taking each setting from the first layer that has it.
+    """The profile that applies, taking each setting from the first layer that has it, and of
+    `options` each option. `option_problem` says why the engine is not given an option.
 
     Returns None and the reasons when the engine cannot be given the result.
     """
@@ -132,6 +182,15 @@ def resolve_profile(
             reasons.append(
                 f"engine {engine} does not allow the setting {setting} ({origins[setting]})"
             )
+    options: dict[str, tuple[Option, str]] = {}
+    for layer in layers:
+        for name, value in (layer.profile.options or {}).items():
+            options.setdefault(name, (value, layer.origin))
+    given = {name: _as_text(value) for name, (value, _) in options.items() if value is not False}
+    if "options" in allowed:
+        for name, text in given.items():
+            if (problem := option_problem(name, text)) is not None:
+                reasons.append(f"options.{name} ({options[name][1]}): {problem}")
     task = values.get("task", DEFAULT_TASK)
     if task not in tasks:
         origin = origins.get("task", "the default")
@@ -160,6 +219,7 @@ def resolve_profile(
             idle_unload_s=values.get("idle_unload_s", DEFAULT_IDLE_UNLOAD_S),
             resident=values.get("resident", False),
             memory_gb=values.get("memory_gb"),
+            options=tuple(sorted(given.items(), key=lambda one: one[0])),
         ),
         [],
     )

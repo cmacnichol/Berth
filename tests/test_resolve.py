@@ -87,6 +87,61 @@ def test_settings_come_from_the_workload_then_the_model_then_the_host(files: Fil
     assert (coder.parallel, coder.resident, coder.gpu_layers) == (2, True, None)
 
 
+def test_each_option_comes_from_the_workload_then_the_model(files: Files) -> None:
+    inherited = {"threads": 4, "swa-full": True, "mlock": True, "temp": 1}
+    files.store["model_defaults"]["coder"] = {"profile": {"options": inherited}}
+    workload(files, options={"threads": 8, "mlock": False, "seed": -1})
+    names = files.check().names
+    assert names["coder"].profile.options == (
+        *(("mlock", None), ("swa-full", None)),
+        *(("temp", "1"), ("threads", "4")),
+    )
+    assert names["coding"].profile.options == (
+        *(("seed", "-1"), ("swa-full", None)),
+        *(("temp", "1"), ("threads", "8")),
+    )
+    workload(files, options={})  # as if it was left out
+    names = files.check().names
+    assert names["coding"].load_key(LlamaServerEngine.model_construct()) == names["coder"].load_key(
+        LlamaServerEngine.model_construct()
+    )
+
+
+def test_options_that_look_alike_are_not_one_load(files: Files) -> None:
+    keys = []
+    for value in (True, 1):  # equal in Python
+        workload(files, options={"flash-attn": value})
+        load = files.check().names["coding"]
+        keys.append(load.load_key(LlamaServerEngine.model_construct()))
+    assert keys[0] != keys[1]
+
+
+def test_options_an_engine_is_not_given(files: Files) -> None:
+    files.store["model_defaults"]["coder"] = {"profile": {"options": {"host": "192.0.2.1"}}}
+    workload(files, options={"tools": "all", "cache-ram": -1, "threads": 4})
+    said = reasons(files.check())
+    assert "options.host (default of model coder): is not allowed: it would let others" in said
+    assert "options.tools (workload coding): is not allowed: it lets a model run commands" in said
+    assert "options.cache-ram (workload coding): must be a whole number of MiB" in said
+    assert "threads" not in said and "192.0.2.1" not in said
+
+    workload(files, options={"host": False})  # leaves the inherited one out
+    assert "coding" in files.check().names
+    files.host["engines"]["llama"]["settings"].remove("options")
+    said = reasons(files.check())
+    assert "does not allow the setting options (workload coding)" in said
+
+
+def test_a_profiles_own_prompt_cache_counts(files: Files) -> None:
+    files.host["memory"]["budget_gb"] = 1
+    engine = files.host["engines"]["llama"]
+    engine["command"] = engine["command"].replace("--cache-ram 0", "--cache-ram 100")
+    workload(files, options={"cache-ram": 10})
+    names = files.check().names
+    assert names["coder"].size.size == 1_500_000 + 104_857_600
+    assert names["coding"].size.size == 1_500_000 + 10_485_760
+
+
 # --- Names that cannot be served: reported, and the others still resolve ---
 
 
@@ -335,6 +390,19 @@ def test_a_resident_load_keeps_out_the_models_other_load_on_a_multi_model_engine
         ({"memory_gb": 0}, "memory_gb: input should be greater than 0"),
         ({"task": "translate"}, "task: input should be 'chat', 'embeddings', 'rerank' or 'images'"),
         ({"args": "--host 0.0.0.0"}, "args: is not a known setting"),
+        ({"options": ["--threads"]}, "options: must be a group of options"),
+        *[
+            ({"options": {name: 1}}, "options: a name must be that of a long option")
+            for name in ("--threads", "-t", "cache_ram", "a b", "a=b", "A", "", "a\n", "a" * 65)
+        ],
+        *[
+            ({"options": {"mlock": value}}, "options: mlock: may not start with -")
+            for value in ("--tools", "-ag", "-", "--")
+        ],
+        *[
+            ({"options": {"mlock": value}}, "options: mlock: must be text")
+            for value in (None, [1], {"a": 1}, "a\0b", "a" * 8193, 10**400, -(10**18))
+        ],
     ],
 )
 def test_invalid_profile(files: Files, profile: dict, expected: str) -> None:

@@ -60,10 +60,10 @@ engines:
     ports: 9100-9119
     formats: [gguf]
     overhead_factor: 1.2         # Berth adds the prompt cache, --cache-ram in MiB, to each chat load by itself
-    settings: [task, context_length, parallel, drafting, gpu_layers, idle_unload_s, resident, memory_gb]
+    settings: [task, context_length, parallel, drafting, gpu_layers, idle_unload_s, resident, memory_gb, options]
     context_length: { default: 16384, max: 131072 }   # for one request; Berth works out {total_context}
     start_timeout_s: 300         # may exceed hold_s: the client gets 503 and the load carries on
-    # Berth adds the arguments for task, gpu_layers, a projector and a draft after the command.
+    # Berth adds the arguments for task, gpu_layers, a projector, a draft and options after the command.
 
   # Remove the first "# " of each line below to serve MLX models with mlx-serve too. A workload or
   # model default has to name it, or default_engine.mlx.

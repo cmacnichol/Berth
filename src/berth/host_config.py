@@ -22,6 +22,7 @@ from berth.profile import (
     ALL_SETTINGS,
     TEXT_TASKS,
     ContextLimits,
+    EffectiveProfile,
     EngineSetting,
     Strict,
     Task,
@@ -223,10 +224,15 @@ class _EngineBase(Strict):
     """Whether the engine is given the parallel requests when it loads a model. Otherwise only Berth
     applies the limit, and names that differ in it share one load."""
 
-    def cache_bytes(self, task: Task) -> int:
-        """Memory that `command` lets the engine take for a cache, on top of the model, for each
-        load of this task. 0 where Berth reads none from it: `overhead_gb` has to cover that."""
+    def cache_bytes(self, profile: EffectiveProfile) -> int:
+        """Memory that `command` and the profile let the engine take for a cache, on top of the
+        model. 0 where Berth does not know of one: `overhead_gb` has to cover that."""
         return 0
+
+    def option_problem(self, name: str, text: str | None) -> str | None:
+        """Why a profile may not give the engine this one of its own options, or None. Only asked
+        where `options` is a setting."""
+        return "is not known"
 
     @model_validator(mode="after")
     def _settings_exist(self) -> Self:
@@ -269,8 +275,11 @@ class LlamaServerEngine(OneModelEngine):
     def listen_host(self) -> str:
         return llama_server.listen_host(self.command)
 
-    def cache_bytes(self, task: Task) -> int:
-        return llama_server.prompt_cache_bytes(self.command, task)
+    def cache_bytes(self, profile: EffectiveProfile) -> int:
+        return llama_server.prompt_cache_bytes(self.command, profile)
+
+    def option_problem(self, name: str, text: str | None) -> str | None:
+        return llama_server.option_problem(name, text)
 
 
 class MlxServeEngine(OneModelEngine):
@@ -284,7 +293,7 @@ class MlxServeEngine(OneModelEngine):
     tasks: Annotated[tuple[Task, ...], BeforeValidator(_chat_or_images)] = ("chat",)
 
     known_settings: ClassVar = tuple(
-        name for name in ALL_SETTINGS if name not in ("drafting", "gpu_layers")
+        name for name in ALL_SETTINGS if name not in ("drafting", "gpu_layers", "options")
     )
 
     @property
@@ -311,7 +320,7 @@ class OmlxEngine(_EngineBase):
 
     kind: ClassVar[str] = "multi-model"
     known_settings: ClassVar = tuple(
-        name for name in ALL_SETTINGS if name not in ("context_length", "gpu_layers")
+        name for name in ALL_SETTINGS if name not in ("context_length", "gpu_layers", "options")
     )
     tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
 

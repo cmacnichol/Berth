@@ -53,7 +53,7 @@ Private. It provisions the inference host: accounts, service definitions, firewa
 - **Decisions there that bind Berth**:
   - One owner per process. This is why Berth attaches to a multi-model engine the service manager keeps running, and owns the instances of a one-model engine itself.
   - Its decision that the catalog owns workload assignments (ADR 0013) was reversed here on 2026-12-21 and has to be replaced there. The limits it sets still hold: the host config declares what is allowed.
-  - Operators cannot supply executable commands. This is why an engine profile holds only named settings and the command template is in the host config.
+  - Operators cannot supply executable commands. This is why the command template is in the host config, and why an engine profile may not give the options that run commands ([docs/configuration.md](docs/configuration.md), "Engine options").
   - Engine choice order: workload override, then model preference, then host default. Berth applies this order.
   - Inference must survive a catalog outage.
 - **What changes there for Berth**: its current choice of llama-swap as the front door is replaced, Berth takes llama-swap's planned client port and firewall rule, engines move to loopback, and the fixed `llama-server` service is retired. That decision is drafted but **not applied** (a copy may be in `local/`). Do not edit that repository without the owner's go-ahead.
@@ -74,10 +74,10 @@ Client → LLM gateway (another host; routing, client keys, cloud providers) →
 - **Berth never opens, writes, moves or deletes a model file.** It passes paths to an engine: the catalog's, or those of models the user registered. With the local model source it may list names and read sizes inside the model folders in the host config, and nowhere else.
 - **Berth runs without a catalog.** Nothing outside the catalog model source may need one.
 - **The UI uses only the management API**, and engine commands, addresses and key files are never shown or edited in either.
-- **No free-text engine arguments.** An engine profile holds only named settings from the fixed list for its engine kind; the command template lives in the host config.
+- **No free-text engine arguments.** An engine profile holds named settings from the fixed list for its engine kind, and for `llama-server` also `options`: engine options by name, each with one value, except those on the blocked list in `src/berth/llama_server.py`. Look at that list again with each new version of the engine. The command template lives in the host config.
 - **A request for a loaded model calls no hook.** The catalog being down must not stop a loaded model from answering.
 - **Never evict a model with a request in flight, or a resident model.**
-- **Request and response bodies are not stored or logged.** Only the `model` field of a request is read or changed. One exception: in a request for images Berth looks at every name, and refuses one that names adapter files ([docs/design.md](docs/design.md), "Images on `mlx-serve`").
+- **Berth does not store or log request and response bodies.** The engine does only when the operator gives it an option for that. Only the `model` field of a request is read or changed. One exception: in a request for images Berth looks at every name, and refuses one that names adapter files ([docs/design.md](docs/design.md), "Images on `mlx-serve`").
 - **Secrets** come from files or environment variables, never command-line arguments or committed files.
 - **Ask before changing a real inference host**: its services, firewall, engine configuration or LLM gateway. Reading state is fine. Build and test against a local `llama-server` or a fake engine first.
 - **Commit** only when the user asks.
