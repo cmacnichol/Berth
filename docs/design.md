@@ -487,13 +487,52 @@ What Berth makes of it:
 - **A `HOME` of its own**, one folder in Berth's data folder for all its instances. The account's own `~/.mlx-serve` could otherwise change the context, load a draft or a plugin, or send requests to a cloud provider. Berth makes the folder when it is missing and never empties it: with the options the template allows the engine keeps nothing there that it needs again, and Berth deletes no files that it did not write. Not chosen: a new folder for each start, which a crash would leave behind.
 - **A list of variables it gets**, where `llama-server` gets all but its own. Their names have no common prefix, and a program that lacks one fails where it is seen, while an option set by accident does not show.
 - **`--no-drafter` and `--no-plugins` are always passed** too. A draft that nobody asked for would be a second model in memory. Berth's estimate counts every file in the model's folder, also those of such a draft.
-- **Chat only, and no drafting**, until issues 57 and 58. Both are refused with the reason, also when a workload inherits them.
+- **Chat only, and no drafting**, until issues 57 and 58. Images are planned: see "Images on `mlx-serve`". Both are refused with the reason, also when a workload inherits them.
 - **A dropped request keeps its place until the engine is done with it** (issue 56). Berth asks for the engine's count and waits until it has made a new one, because the old one may miss a request that runs. Those in the engine's own queue count too. An engine that gives no count, or makes no new one within 10 s, is not taken for idle: the place stays taken and Berth asks again. With a real one the place was free 1 s after a client had left an answer, and 5 s after it had left while the prompt was read. Not chosen: to take the count at once and only wait longer before the first question, which depends on how often the engine counts.
 - **`--metrics` is always passed**, after the template, so that the template cannot leave it out.
 - **A context that the engine cuts** is one warning in the log and `context_cut_to` in state, as for `llama-server`.
 - **`--log-level warn` is in the example and not demanded.** Berth throws the output away once the engine is ready, and before that no client has sent anything.
 - **Stopping stays at 10 s** before Berth kills it. Berth lets the requests of an engine end first, except when it stops itself and they take too long. Nothing is lost then, because the engine writes nothing to disk.
 - **The catalog's MLX models need nothing of their own** (issue 59). The engine is given the path from prepare, so a new model needs no rescan and unloads nothing else, unlike on oMLX. ModelHarbor does not know the type yet and lists its MLX models for `omlx`. That is only a hint, so Berth serves them here when a workload, model default or `default_engine` names the engine. It has not run with ModelHarbor's own agent, and drafts are issue 58.
+
+### Images on `mlx-serve`
+
+**Decided by the owner on 2026-12-23. Not built, and nothing here has been run.** The tickets are issues 69 (a trial by hand), 70 (generating), 71 (OpenAI's edit endpoint), 72 (the catalog's models) and 73 (a real check).
+
+`mlx-serve` is the first engine for the task `images`: making pictures, from text or by changing a picture the client sends. The facts were read in the source and documentation of 26.12.6 on 2026-12-23:
+
+| Question | Answer |
+|---|---|
+| Endpoints | `POST /v1/images/generations` takes JSON. `POST /v1/images/edits` takes a multipart form only, and is turned into the same JSON inside the engine |
+| Editing | A generations request with `mode: "edit"`, the picture in `image` and more in `ref_images`, both as base64. The model has to be able to: FLUX.2 klein and Qwen-Image-2.1 are, when their files have what it takes |
+| Answer | One PNG, as `{"created":0,"data":[{"b64_json":...}]}`, with no `model`. No handling of `n`, `response_format` or `output_format` was found for generations. The edit form refuses `n` above 1, `response_format: url`, an `output_format` other than `png`, `mask` and `stream` |
+| Streaming | With `stream: true`, events of the types `progress`, `complete` and `error`. They are not OpenAI's |
+| Adapters | `lora_path` and `lora_paths` name files on the engine's disk. They are taken from clients on the same machine only, and every request that comes through Berth looks like one. The engine finds the two names by searching the text of the body, so also inside nested values |
+| Order | One image at a time. More wait in the engine, and its count of running requests has neither |
+| A client that leaves | Noticed before the job starts, between steps and after the last one. The job then ends without an answer, streamed or not |
+| Which models | It goes by `model_type` in `config.json`, by `model_index.json`, or for FLUX.2 by the names in `transformer/`. The FLUX.2 klein 4B 4-bit packs have no `config.json` anywhere |
+| Start | With `--model <folder>`, as for chat. Without the warm-up |
+| Memory | For Qwen-Image-2.1, its tests give a peak above the weights of 4.4 GiB at 1024×1024 and 11.85 GiB at 2048×2048. An edit takes more with each picture. A request it has no room for is refused |
+| `--w8a8` | On by itself with an M5-class GPU and 64 GB of memory. Faster and slightly lossy. A 4-bit model then takes more memory than its files |
+
+What Berth will make of it:
+
+| Question | Choice | Why |
+|---|---|---|
+| Who asks | Clients call Berth directly | The LLM gateway has no image endpoints |
+| Task | One, `images`, for generating and editing | One load does both |
+| First models | FLUX.2 klein 4B, then Qwen-Image-2.1 Turbo. Registered models first, the catalog's in a ticket of their own | |
+| Host config | An `mlx-serve` engine gets a setting `tasks`: `[chat]` unless given, or `[images]`. One for images has no context length, in its template or its settings, and does not offer `context_length`, `parallel` or `drafting`. A workload names that engine and `task: images`. Not chosen: one engine for both, with a context length that means nothing for images | The two need different overheads, and a setting that does nothing is refused |
+| One image at a time | Berth forwards one request per load, and the rest queue in Berth | In the engine's own queue Berth could not see them |
+| Requests and answers | Passed on as they are, `model` aside. The differences from OpenAI are documented. Not chosen: translating the events and fields, or refusing them | Berth stays out of what the engine can do, which changes with its versions |
+| Adapters | A request that has `lora_path` or `lora_paths` anywhere gets `400` from Berth. **This is the one exception to reading only `model`** | Any client with an inference key could otherwise learn which files exist on the host, and have them loaded. The model would also not answer as the one that is registered |
+| Memory | The estimate of today, with an `overhead_gb` of its own for the largest image the operator wants. Not chosen: an estimate per request | It needs no new rules. An image that is too large anyway is refused by the engine, whose error the client gets |
+| `--w8a8` | The operator's choice, in the template. The example has `--no-w8a8` until both are measured | The estimate starts from the size of the files |
+| Hold limit | The same as for every model. Looked at again after the trial | How long an image takes there is not known |
+| A dropped request | Its place is free at once, and Berth does not ask the engine | The engine's count leaves images out, and it stops by itself. At worst the next request waits in the engine for a moment, or an unload ends work that nobody waits for |
+| MLX folder check | A folder without `config.json` is also a model when its `transformer/` and `vae/` each hold a `.safetensors` file | Only names are looked at, as before |
+| OpenAI's edit endpoint | The form is passed on. Berth replaces the part `model` and refuses the parts that name adapters. Not chosen: turning it into JSON | The engine does that already |
+| Web UI | It sets up workloads for images and makes none | It uses the management API only |
 
 ## Engine instances
 

@@ -77,7 +77,7 @@ Client → LLM gateway (another host; routing, client keys, cloud providers) →
 - **No free-text engine arguments.** An engine profile holds only named settings from the fixed list for its engine kind; the command template lives in the host config.
 - **A request for a loaded model calls no hook.** The catalog being down must not stop a loaded model from answering.
 - **Never evict a model with a request in flight, or a resident model.**
-- **Request and response bodies are not stored or logged.** Only the `model` field of a request is read or changed.
+- **Request and response bodies are not stored or logged.** Only the `model` field of a request is read or changed. One exception, decided and not built yet: an image request that names adapter files is refused ([docs/design.md](docs/design.md), "Images on `mlx-serve`").
 - **Secrets** come from files or environment variables, never command-line arguments or committed files.
 - **Ask before changing a real inference host**: its services, firewall, engine configuration or LLM gateway. Reading state is fine. Build and test against a local `llama-server` or a fake engine first.
 - **Commit** only when the user asks.
