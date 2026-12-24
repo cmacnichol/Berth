@@ -26,7 +26,12 @@ MODELS = Path.cwd() / "models"
 """Never opened. The host config only takes absolute paths."""
 
 
-def host(budget_gb: float = 10, pool_gb: float | None = None, **changes: Any) -> HostConfig:
+def host(
+    budget_gb: float = 10,
+    pool_gb: float | None = None,
+    keep_free_gb: float | None = None,
+    **changes: Any,
+) -> HostConfig:
     engines: dict[str, Any] = {
         "llama": {
             "type": "llama-server",
@@ -52,7 +57,7 @@ def host(budget_gb: float = 10, pool_gb: float | None = None, **changes: Any) ->
         {
             "listen": "127.0.0.1:8080",
             "keys": {"inference_file": str(MODELS / "a"), "admin_file": str(MODELS / "b")},
-            "memory": {"budget_gb": budget_gb},
+            "memory": {"budget_gb": budget_gb, "keep_free_gb": keep_free_gb},
             "data_dir": str(MODELS),
             "models": {"folders": [str(MODELS)]},
             "engines": engines,

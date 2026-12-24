@@ -37,6 +37,20 @@ def load_size(
     return Size(stated, stated=True)
 
 
+@dataclass(frozen=True)
+class HostMemory:
+    """What the system and the engines said about memory at one moment. None, and a load or engine
+    that is not in here, is not known."""
+
+    total: int | None = None
+    available: int | None = None
+    """What the system can still give to programs, whoever uses the rest."""
+    loads: Mapping[str, int] = field(default_factory=dict)
+    """What the engine instance of a one-model engine has, by load ID."""
+    engines: Mapping[str, int] = field(default_factory=dict)
+    """What the whole process of a multi-model engine has, by engine."""
+
+
 @dataclass
 class SharedLoad:
     """One load as the names that share it describe it."""

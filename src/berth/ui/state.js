@@ -32,6 +32,7 @@ export function statePage({ host, state, entries }, act) {
     state.catalog && !state.catalog.answers && catalogNotice(state.catalog),
     state.engines.map(engineNotice),
     state.memory.map((room) => quay(room, state)),
+    hostMemory(state.host_memory),
     h("h2", null, "Loads"),
     state.loads.length
       ? h("ul", { class: "rows" }, state.loads.map((load) => loadRow(load, state.engines, act)))
@@ -162,6 +163,24 @@ function quay(room, state) {
           : `That is more than its pool. Raise memory_pool_gb in the host config, or have ${room.engine} keep less in its caches.`,
       ),
     h("div", { class: "water", "aria-hidden": "true" }, hulls), // The rows below say the same.
+  );
+}
+
+// The whole host, other programs included: what the budget cannot say.
+function hostMemory({ total_bytes: total, available_bytes: free, keep_free_bytes: keep }) {
+  if (free === null) {
+    return h("p", { class: "hint" }, "The system does not say how much memory of this host is free.");
+  }
+  const rule =
+    keep === null
+      ? " Berth goes by the budget alone."
+      : ` No model is loaded that would leave less than ${size(keep)}.`;
+  return h(
+    "p",
+    null,
+    h("strong", null, size(free)),
+    ` of ${size(total)} free on this host now.`,
+    h("span", { class: "hint" }, rule),
   );
 }
 

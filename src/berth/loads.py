@@ -6,8 +6,9 @@ answers what to do now. `berth.load_runner` carries that out. The rules and thei
 docs/design.md, "Decisions" and "How loads are scheduled".
 """
 
+import math
 import uuid
-from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -15,12 +16,19 @@ from typing import Literal
 
 from berth.host_config import HostConfig
 from berth.instance import EngineStatus
-from berth.memory import SharedLoad, loads_that_never_fit, residents_that_do_not_fit
+from berth.memory import (
+    HostMemory,
+    SharedLoad,
+    loads_that_never_fit,
+    residents_that_do_not_fit,
+)
 from berth.resolve import Resolved, memory_rooms, with_paths_of
-from berth.units import show_gb
+from berth.units import gb_to_bytes, show_gb
 
 SETTLE_S = 1.0
 """How long after its place was given a request is sure to have reached the engine."""
+MEASURE_EVERY_S = 2.0
+"""How often the host's memory is measured while a load waits for it."""
 
 # --- Why a request gets no answer. The text is for the client. ---
 
@@ -137,6 +145,12 @@ class Load:
     """The catalog has just had to copy its files, and the engine has not been asked since."""
     needs_empty: bool = False
     """It can start only while its multi-model engine has nothing else in memory."""
+    short_of_memory: str | None = None
+    """Why it is not started although the budget may have room: the host has too little free."""
+    told_short: bool = False
+    """That has been logged."""
+    claims_memory: bool = False
+    """Something was unloaded for it, and the host's free memory is kept for it until it starts."""
     wanted_since: float | None = None
     """Its group's when it was started, for when it has to wait again."""
     by_hand: ByHand | None = None
@@ -244,6 +258,20 @@ class Look:
 
 
 @dataclass(frozen=True)
+class Measure:
+    """Measure the host's memory and what the loads have of it, and tell `Loads.measured`. No load
+    is started before."""
+
+
+@dataclass(frozen=True)
+class Short:
+    """Only to be logged: the load waits because the host has too little free memory."""
+
+    load: Load
+    reason: str
+
+
+@dataclass(frozen=True)
 class Forward:
     """The request has a place in this load."""
 
@@ -257,7 +285,7 @@ class Refuse:
     error: RequestRefused
 
 
-Action = Prepare | Drop | Look | Start | Stop | Failed | Drain | Forward | Refuse
+Action = Prepare | Drop | Look | Measure | Short | Start | Stop | Failed | Drain | Forward | Refuse
 
 
 # --- What state reports ---
@@ -328,6 +356,17 @@ class State:
 # --- The scheduler ---
 
 
+@dataclass
+class _HostRoom:
+    """What the host's memory has for loads that wait, in one `decide`. Endless when the host
+    config does not ask for this, or the system does not say what is free."""
+
+    free: float = math.inf
+    """Now. Without what the loads in memory may still take of what is reserved for them."""
+    available: float = math.inf
+    """Once what is being unloaded is gone."""
+
+
 class Loads:
     def __init__(
         self, config: HostConfig, new_id: Callable[[], str] = lambda: uuid.uuid4().hex
@@ -339,6 +378,17 @@ class Loads:
         self._hold_s = config.hold_s
         # A request never waits longer than the hold, so at or above it nothing is ever drained.
         self._drain_after_s = config.drain_after_s if config.drain_after_s < config.hold_s else None
+        keep_free = config.memory.keep_free_gb
+        self._keep_free = None if keep_free is None else gb_to_bytes(keep_free)
+        self._host: HostMemory | None = None
+        """As last measured. None when it has to be measured before anything is decided by it."""
+        self._measured_at = 0.0
+        self._measured_loads: frozenset[str] = frozenset()
+        """The loads that were in memory then."""
+        self._measuring = False
+        self._measured_too_early = False
+        """A model has come or gone since the measurement that is under way was asked for."""
+        self._host_room = _HostRoom()
         self._first_phase = Phase.PREPARING if config.models.source == "catalog" else Phase.WAITING
         self._new_id = new_id
         self._names: dict[str, Group] = {}
@@ -514,12 +564,14 @@ class Loads:
         load.first = set(load.group.queue)
         load.needs_empty = False
         self._look_again(load.given.engine)
+        self._memory_changed()
         load.group.failure = None
 
     def failed(self, load: Load, reason: str) -> None:
         """The instance did not start, and nothing of it is left."""
         if load.phase is Phase.LOADING:
             self._look_again(load.given.engine)
+            self._memory_changed()
         del self._loads[load.id]
         load.group.load = None
         self._fail(load, reason)
@@ -532,6 +584,7 @@ class Loads:
         load.phase = Phase.WAITING
         load.needs_empty = True
         load.group.wanted_since = load.wanted_since
+        self._memory_changed()
         return None
 
     def exited(self, load: Load, reason: str, now: float) -> None:
@@ -543,6 +596,22 @@ class Loads:
     def stopped(self, load: Load) -> None:
         """The instance is gone and its memory is free."""
         del self._loads[load.id]
+        self._memory_changed()
+
+    def _memory_changed(self) -> None:
+        self._host = None
+        self._measured_too_early = self._measuring
+
+    def measured(self, host: HostMemory, now: float) -> None:
+        """The answer to `Measure`."""
+        self._measuring = False
+        if self._measured_too_early:
+            self._measured_too_early = False
+            return  # `decide` asks again
+        self._host, self._measured_at = host, now
+        self._measured_loads = frozenset(
+            load.id for load in self._loads.values() if load.phase not in NOT_IN_MEMORY
+        )
 
     def engine_is(
         self, engine: str, status: EngineStatus, lost: Iterable[Load], now: float
@@ -654,6 +723,10 @@ class Loads:
             self._expire_holds(group, now)
             self._renew(group, now)
             self._forward(group, now)
+        if self._has_to_measure(now):
+            self._measuring = True
+            self._actions.append(Measure())
+        self._host_room = self._room_on_host()
         for room in self._rooms:
             self._make_room(room, now)
         for group in self._groups.values():
@@ -673,12 +746,17 @@ class Loads:
             self._renew(group, now)
             if not group.names and not group.queue and group.load is None:
                 del self._groups[key]
+        if not self._somebody_needs_memory():
+            self._host = None  # the next load to wait gets a measurement of its own
         actions, self._actions = self._actions, []
         return actions
 
     def next_time(self) -> float | None:
         """When `decide` has something to do if nothing happens before."""
         times = []
+        if not self._measuring and self._somebody_needs_memory():
+            next_look = 0 if self._host is None else MEASURE_EVERY_S
+            times.append(self._measured_at + next_look)
         for group in self._groups.values():
             times += [request.deadline for request in group.queue[:1]]
             load = group.load
@@ -763,6 +841,7 @@ class Loads:
         load.phase = Phase.PREPARING
         load.preparation = Preparation()
         load.look, load.new_files, load.needs_empty = "no", False, False
+        load.short_of_memory, load.claims_memory = None, False
         self._actions.append(Prepare(load))
 
     def _forward(self, group: Group, now: float) -> None:
@@ -792,6 +871,10 @@ class Loads:
         to have the one in memory unloaded, whatever room there is, and starts when it is gone. The
         same goes for one that needs the engine empty and all that is in it. Its turn is not given
         to a later load once anything is unloaded for it, or it has waited long enough for that.
+
+        A load that the host has too little free memory for keeps no turn and no room, whatever idle
+        loads are unloaded: when it can start is not up to Berth. When unloading them is enough,
+        that is done once it has waited as long as for a drain. Nothing is drained for it.
         """
         loads = self._in_memory(room)
         if room is not None and _trouble(self._status[room]) is not None:
@@ -831,11 +914,14 @@ class Loads:
                 load.look = "asked"
                 self._actions.append(Look(load, load.new_files))
                 load.new_files = False
+        if waiting and self._measuring:
+            return  # what is free is known in a moment, and what is being drained goes on
         # A resident load goes first: the others were only promised what it leaves.
         for load in sorted(waiting, key=lambda load: (not load.resident, load.group.waited_from)):
             if load.look != "done":
                 break  # it keeps its turn, and the engine's answer comes soon
             group = load.group
+            load.short_of_memory = None
             if load.needs_empty and any(
                 other.resident and other.by_hand is None and other.phase is not Phase.UNLOADING
                 for other in loads
@@ -857,35 +943,55 @@ class Loads:
                     break  # else later ones could keep something loading there for ever
                 continue
             missing = load.size - available
+            evicted: list[Load] = []
             if missing > 0 or replaced:
                 others_idle = [victim for victim in idle if victim not in replaced]
                 more = missing - _total(replaced)
                 evicted = _least_recent(others_idle, more)
                 if not in_use and (evicted or more <= 0):
                     evicted += replaced
-                    for victim in evicted:
-                        idle.remove(victim)
-                        self._unload(victim, now, f"its room is needed for {load.given.alias}")
-                    available += _total(evicted)
+                    for_host = self._idle_for_host(load, evicted)
+                    if for_host is None:
+                        continue
                 elif group.overdue:
+                    evicted, for_host = [], []
                     # The idle ones are evicted once this is done, if it still takes them.
-                    more -= _total(others_idle)
                     chosen = _to_drain(
-                        [one for one in busy if one not in drained and one not in replaced], more
+                        [one for one in busy if one not in drained and one not in replaced],
+                        more - _total(others_idle),
                     )
-                    if chosen or more <= 0:
+                    if chosen or more <= _total(others_idle):
+                        later = _least_recent(others_idle, more - _total(chosen))
+                        if self._idle_for_host(load, [*chosen, *replaced, *later]) is None:
+                            continue
                         chosen += in_use
                     drained += chosen
                     available += _total(chosen)
                 else:
                     continue
+            else:
+                for_host = self._idle_for_host(load, ())
+                if for_host is None:
+                    continue
+            for victim in evicted:
+                self._unload(victim, now, f"its room is needed for {load.given.alias}")
+            for victim in for_host:
+                why = f"the host has too little free memory for {load.given.alias}"
+                self._unload(victim, now, why)
+            if evicted or for_host:
+                load.claims_memory = True
+                idle = [one for one in idle if one.phase is Phase.LOADED]
+                available += _total(one for one in [*evicted, *for_host] if one in loads)
             available -= load.size
             replaces_one = bool(same_model) or any(
                 other.phase is Phase.UNLOADING and other.group is group for other in loads
             )
-            if missing <= 0 and load.size <= free and not replaces_one:
+            fits_now = load.size <= min(free, self._host_room.free)
+            if missing <= 0 and fits_now and not replaces_one:
                 free -= load.size
+                self._host_room.free -= load.size
                 load.phase = Phase.LOADING
+                load.claims_memory = False
                 loads.append(load)  # for the next one, which may need the same model
                 load.wanted_since = group.wanted_since
                 group.wanted_since = group.short_since = None
@@ -897,6 +1003,91 @@ class Loads:
             if load in drained and not load.for_room:
                 self._actions.append(Drain(load))
             load.for_room = load in drained
+
+    # The host's memory. It keeps loads waiting, and in the end has idle ones unloaded for them.
+
+    def _somebody_needs_memory(self) -> bool:
+        return self._keep_free is not None and any(
+            load.phase is Phase.WAITING and _trouble(self._status_of(load)) is None
+            for load in self._loads.values()
+        )
+
+    def _has_to_measure(self, now: float) -> bool:
+        old = self._host is None or now >= self._measured_at + MEASURE_EVERY_S
+        return old and not self._measuring and self._somebody_needs_memory()
+
+    def _room_on_host(self) -> _HostRoom:
+        """What is free belongs in part to the loads in memory: they may still grow to the size
+        that is reserved for them, and one that is loading has hardly taken any yet."""
+        host = self._host
+        if self._keep_free is None or host is None or host.available is None:
+            return _HostRoom()
+        in_memory = [load for load in self._loads.values() if load.phase not in NOT_IN_MEMORY]
+        promised = 0
+        measured: dict[str, list[Load]] = {}
+        for load in in_memory:
+            if load.id not in self._measured_loads:
+                promised += load.size  # started since
+            elif load.given.engine in self._status:
+                measured.setdefault(load.given.engine, []).append(load)
+            elif load.phase is not Phase.UNLOADING:
+                promised += _still_to_take([load], host.loads.get(load.id))
+        for engine, loads in measured.items():
+            promised += _still_to_take(loads, host.engines.get(engine))
+        free = host.available - self._keep_free - promised
+        going = [
+            load
+            for load in in_memory
+            if load.phase is Phase.UNLOADING or (load.by_hand is not None and not load.resident)
+        ]
+        # Rooms are looked at in turn, so a later load of another engine could come first.
+        free -= _total(
+            load
+            for load in self._loads.values()
+            if load.claims_memory and _trouble(self._status_of(load)) is None
+        )
+        return _HostRoom(free, free + sum(self._gives_back(load) for load in going))
+
+    def _gives_back(self, load: Load) -> int:
+        """How much more there is for others once this load is gone: what it has, and what it could
+        still have taken."""
+        has = None if self._host is None else self._host.loads.get(load.id)
+        if has is None:
+            return load.size
+        return has if load.phase is Phase.UNLOADING else max(has, load.size)
+
+    def _idle_for_host(self, load: Load, gone: Collection[Load]) -> list[Load] | None:
+        """The idle loads, of any engine, to unload beside those in `gone` so that the host has
+        enough free memory for this load. It is then kept for it. None when the host has too little,
+        and unloading idle ones is not enough or not due yet: it may pass by itself."""
+        room = self._host_room
+        if load.claims_memory:
+            room.free += load.size
+            room.available += load.size
+        left = room.available + sum(self._gives_back(one) for one in gone)
+        chosen: list[Load] = []
+        if load.size > left and load.group.overdue:
+            idle = [
+                one
+                for one in sorted(self._loads.values(), key=lambda one: one.last_used)
+                if one.phase is Phase.LOADED
+                and not (one.resident or one.in_flight or one.draining or self._away(one))
+                and one not in gone
+            ]
+            chosen = _least_recent(idle, load.size - left, self._gives_back)
+            left += sum(self._gives_back(one) for one in chosen)
+        if load.size <= left:
+            room.available = left - load.size
+            return chosen
+        load.claims_memory = False
+        load.short_of_memory = (
+            f"the host has too little free memory: the model needs {show_gb(load.size)}, and "
+            f"{show_gb(max(0, int(left)))} is free for it"
+        )
+        if not load.told_short:
+            load.told_short = True
+            self._actions.append(Short(load, load.short_of_memory))
+        return None
 
     def _refuse_waiting(self, engine: str) -> None:
         """A load that is wanted without a request, such as a resident one, goes on waiting."""
@@ -936,6 +1127,8 @@ class Loads:
                 return "the model is still loading"
         if status.blocked is not None:
             return status.blocked
+        if load.short_of_memory is not None:
+            return load.short_of_memory
         if load.needs_empty:
             return "the engine can look for this new model only once its others are unloaded"
         if any(
@@ -984,21 +1177,34 @@ def _total(loads: Iterable[Load]) -> int:
     return sum(load.size for load in loads)
 
 
-def _least_recent(loads: Sequence[Load], room: int) -> list[Load]:
+def _still_to_take(loads: Sequence[Load], have: int | None) -> int:
+    """How much of the memory reserved for these loads they do not have yet. When nobody says what
+    they have, only those that are loading are taken not to have theirs."""
+    if have is None:
+        return _total(load for load in loads if load.phase is Phase.LOADING)
+    return max(0, _total(loads) - have)
+
+
+def _least_recent(
+    loads: Sequence[Load], room: float, gives: Callable[[Load], int] = lambda load: load.size
+) -> list[Load]:
     """The least recently used loads that make this much room together, or none if all do not.
 
     `loads` is in order of last use. One that turns out not to be needed is left out.
     """
     chosen: list[Load] = []
+    missing = room
     for load in loads:
-        if _total(chosen) >= room:
+        if missing <= 0:
             break
         chosen.append(load)
-    if _total(chosen) < room:
+        missing -= gives(load)
+    if missing > 0:
         return []
     for load in reversed(chosen):
-        if _total(chosen) - load.size >= room:
+        if missing + gives(load) <= 0:
             chosen.remove(load)
+            missing += gives(load)
     return chosen
 
 

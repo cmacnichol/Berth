@@ -42,6 +42,7 @@ from berth.profile import (
 )
 from berth.resolve import Checked, Resolved, Section, engines_by_default, switching
 from berth.sessions import Sessions
+from berth.units import gb_to_bytes
 from berth.workloads_file import (
     ModelDefault,
     RegisteredModel,
@@ -155,6 +156,7 @@ class Management:
     async def _show_state(self, request: web.Request) -> web.Response:
         measured = await self._loads.measure()  # first, so that all the rest is of one moment
         checked = self._entries.checked
+        keep = checked.config.memory.keep_free_gb
         state = self._loads.state()
         workloads = []
         for name, workload in checked.file.workloads.items():
@@ -182,6 +184,11 @@ class Management:
                     }
                     for room in state.rooms
                 ],
+                "host_memory": {
+                    "total_bytes": measured.host_total,
+                    "available_bytes": measured.host_available,
+                    "keep_free_bytes": gb_to_bytes(keep) if keep is not None else None,
+                },
                 "workloads": workloads,
                 "loads": [_load(load, measured.loads.get(load.id)) for load in state.loads],
                 "rejected": state.rejected,

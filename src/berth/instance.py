@@ -44,7 +44,8 @@ class EngineStatus:
 
 @dataclass(frozen=True)
 class Measured:
-    """What a load takes in memory. Only shown: no rule uses it."""
+    """What a load takes in memory. It is shown, and says how much of the memory reserved for the
+    load is still to come (`HostMemory`). It never replaces the reserved size."""
 
     size: int
     when: Literal["now", "load"]
@@ -53,9 +54,9 @@ class Measured:
 
 @dataclass(frozen=True)
 class EngineMemory:
-    """What a multi-model engine says about its memory. Only shown, and None is not known. It is
-    not in `EngineStatus` because it always moves, and each change of that has the loads decided
-    anew."""
+    """What a multi-model engine says about its memory, used as `Measured` is. None is not known.
+    It is not in `EngineStatus` because it always moves, and each change of that has the loads
+    decided anew."""
 
     used: int | None = None
     """Its whole process now, with its caches."""

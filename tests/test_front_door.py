@@ -585,6 +585,9 @@ async def test_state_and_unload(files: Files) -> None:
                 "measured_bytes": None,
             },
         ]
+        host_memory = state["host_memory"]
+        assert 0 < host_memory["available_bytes"] < host_memory["total_bytes"]  # of this machine
+        assert host_memory["keep_free_bytes"] is None
         assert state["engines"] == [
             {"name": "omlx", "answers": True, "waits_for": None, "problems": [], "others": []}
         ]
@@ -700,6 +703,22 @@ async def test_state_has_measured_memory_beside_what_is_reserved(files: Files) -
 
         berth.launcher.instances[1].measured = Measured(1_000_000, "now")
         assert (await berth.state())["memory"][0]["measured_bytes"] == 51_000_000
+
+
+@run_async
+async def test_a_load_is_held_back_while_the_host_would_not_keep_enough_free(files: Files) -> None:
+    files.host["memory"]["keep_free_gb"] = 1_000_000  # more than any host has
+    async with door(files, FakeEngine(echo)) as berth:
+        chat = asyncio.create_task(berth.chat())
+        [load] = await berth.until_loads_are("waiting")
+        async with asyncio.timeout(5):
+            while "too little free memory" not in (load["waits_for"] or ""):
+                [load] = (await berth.state())["loads"]
+        state = await berth.state()
+        assert state["host_memory"]["keep_free_bytes"] == 10**15
+        assert state["memory"][0]["used_bytes"] == 0
+        assert berth.launcher.instances == []
+        chat.cancel()
 
 
 @run_async

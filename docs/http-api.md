@@ -56,7 +56,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | Endpoint | What it does |
 |---|---|
 | `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
-| `GET state` | The memory reserved and measured in each part of the budget, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
+| `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
 | `POST loads/<id>/cancel` | Takes back an unload or reload that is still waiting |
@@ -80,10 +80,17 @@ A load's `context_length` is what its profile asks for one request, or `null` wh
 | Field | Value |
 |---|---|
 | `capacity_bytes` | How large the part is |
-| `used_bytes` | What Berth has **reserved** in it: the sum of `size_bytes` of the loads that are loading, loaded, unknown or unloading. Berth decides by this alone |
+| `used_bytes` | What Berth has **reserved** in it: the sum of `size_bytes` of the loads that are loading, loaded, unknown or unloading. What fits in the budget is decided by this alone |
 | `measured_bytes` | What is really in memory, or `null` when that is not known. For an oMLX, its whole process with its caches, at the last look. Otherwise the sum over the loads, and `null` when one of them could not be measured |
 
-A load has `measured` beside `size_bytes`: `null` when it is not known, else `bytes` and `when`. With `now` it was measured for this answer. With `load`, which is what oMLX gives, it is from when the model was loaded, and what it has taken since is not in it. Both can be too low: [design.md](design.md), "Measured memory". Nothing depends on a measured number.
+A load has `measured` beside `size_bytes`: `null` when it is not known, else `bytes` and `when`. With `now` it was measured for this answer. With `load`, which is what oMLX gives, it is from when the model was loaded, and what it has taken since is not in it. Both can be too low: [design.md](design.md), "Measured memory". With `memory.keep_free_gb` they have a part in whether a load is held back and what is unloaded for it, and in nothing else.
+
+`host_memory` in state is about the whole host, other programs included:
+
+| Field | Value |
+|---|---|
+| `total_bytes`, `available_bytes` | What it has, and what it can still give to programs. `null` when the system does not say |
+| `keep_free_bytes` | `memory.keep_free_gb` of the host config, or `null` without it: then no load is held back for free memory ([configuration.md](configuration.md), "Free memory") |
 
 `engines` in state lists the engines whose process is not Berth's (oMLX), each with its `name` and:
 
@@ -104,7 +111,7 @@ A load has `measured` beside `size_bytes`: `null` when it is not known, else `by
 
 For a load of the catalog's, `revisions` names the exact revision of each file it was given, by role, and `dependencies` the alias of each file its model always needs. They stay as they are when the alias moves. While its phase is `preparing`, the load has `preparing` with `done_bytes`, `total_bytes` and `problem`, each `null` when not known. It takes no memory yet.
 
-A load has `waits_for` while its phase is `waiting`, else `null`: what it waits for, such as room in memory, or that its engine can look for a new model only once the others there are unloaded. The loads that are drained for either have `draining` as `room`.
+A load has `waits_for` while its phase is `waiting`, else `null`: what it waits for, such as room in the budget, free memory on the host, or that its engine can look for a new model only once the others there are unloaded. The loads that are drained for either have `draining` as `room`.
 
 ### Entries
 
