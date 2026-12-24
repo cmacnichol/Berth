@@ -111,6 +111,17 @@ def test_the_form_has_every_setting_of_an_engine_profile() -> None:
     assert names == list(EngineProfile.model_fields)
 
 
+def test_a_form_that_is_redrawn_keeps_the_list_that_has_the_focus() -> None:
+    """A new list has forgotten the letters typed so far. Typing `small` then chose `markup`: each
+    letter chooses an option, which draws the form again."""
+    assert "const redraw = () => showFields(place, fields(redraw));" in SCRIPTS["entries.js"]
+    assert "show(place" not in SCRIPTS["entries.js"]
+    _, _, keeps = SCRIPTS["dom.js"].partition("export function showFields(")
+    keeps = keeps.partition("\n}")[0]
+    assert "if (child !== kept) child.remove()" in keeps
+    assert "replaceChildren" not in keeps
+
+
 def test_the_state_page_has_words_for_whatever_a_load_is_reported_as() -> None:
     _, _, phases = SCRIPTS["state.js"].partition("const PHASES = {")
     names = re.findall(r"^  (\w+): \"", phases.partition("\n};")[0], re.MULTILINE)

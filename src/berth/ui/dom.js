@@ -22,8 +22,24 @@ export function show(container, ...children) {
     ...children.flat(Infinity).filter((child) => child != null && child !== false),
   );
   if (!focused) return;
-  const next = document.getElementById(focused.id) ?? document.getElementById(focused.dataset.next);
+  const ids = [focused.id, focused.dataset.next].filter(Boolean);
+  const next = ids.map((id) => document.getElementById(id)).find(Boolean);
   (next ?? container.querySelector("h1"))?.focus({ preventScroll: true });
+}
+
+// As `show`, for the fields of a form. A list that has the focus stays, if it would come back the
+// same: a new one has forgotten what was typed so far to find an option, and takes the next letter
+// for another one.
+export function showFields(container, ...children) {
+  const fields = children.flat(Infinity).filter((child) => child != null && child !== false);
+  const focused = document.activeElement;
+  const kept =
+    focused?.tagName === "SELECT" && [...container.children].find((child) => child.contains(focused));
+  const at = kept ? fields.findIndex((field) => field.isEqualNode(kept)) : -1;
+  if (at < 0) return show(container, fields);
+  for (const child of [...container.childNodes]) if (child !== kept) child.remove();
+  kept.before(...fields.slice(0, at));
+  kept.after(...fields.slice(at + 1));
 }
 
 export function list(items) {
