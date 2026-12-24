@@ -1,6 +1,6 @@
 # Configuration
 
-What Berth reads: the **host config**, a YAML file installed with the host, and the **models and workloads file**, `workloads.json` in the data folder. This page is the reference for every setting. The reasons are in [design.md](design.md), and a full host config to copy is [berth.example.yml](../config/berth.example.yml).
+What Berth reads: the **host config**, a YAML file installed with the host, and the **models and workloads file**, `workloads.json` in the data folder. This page is the reference for every setting, and for installing Berth, running it as a service and backing it up. The reasons are in [design.md](design.md), and a full host config to copy is [berth.example.yml](../config/berth.example.yml).
 
 ## Commands
 
@@ -33,7 +33,7 @@ Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connec
 |---|---|---|
 | `ExitTimeOut` | Above 40, here 60 | launchd kills Berth too early. Without it a LaunchAgent on macOS 27 was given 5 s: the running answer was cut off, and `llama-server` ran on until the next start of Berth |
 | `KeepAlive` | `SuccessfulExit` false | Berth is not started again after a crash. launchd does not end `llama-server` then; the new Berth does |
-| `UserName` | An account of its own that can read the key files and model folders and write `data_dir` and the log | Berth, and the engines it starts, run as root |
+| `UserName` | An account of its own, see [Files and accounts](#files-and-accounts) | Berth, and the engines it starts, run as root |
 
 `ExitTimeOut` and `KeepAlive` were tried on macOS 27 with a LaunchAgent: a stop during an answer, a restart and a crash. The example itself, a LaunchDaemon that starts at boot under its own account, has not been run yet.
 
@@ -44,6 +44,155 @@ Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connec
 | Stop and remove | `sudo launchctl bootout system/com.example.berth`. It may return before Berth has stopped |
 
 A changed file is read only when the service is removed and installed again. oMLX keeps a service of its own.
+
+### As a service on Linux
+
+[berth.systemd.example.service](../config/berth.systemd.example.service) is a systemd unit to copy. What matters in it:
+
+| Setting | Value | Otherwise |
+|---|---|---|
+| `KillMode` | `mixed`: only Berth is asked to stop, and what is left once it has ended is killed | With the default, `control-group`, systemd stops the engines at the same moment as Berth, and running answers are cut off. With `process`, engines run on after a crash of Berth and keep their memory until it has started again |
+| `TimeoutStopSec` | Above 40, here 60 | The host's default counts. It is 90 unless somebody has changed it |
+| `Restart` | `on-failure` | Berth is not started again after a crash. A Berth that cannot start is tried again every `RestartSec` |
+| `OOMPolicy` | `continue` | When the kernel kills one engine because memory is short, systemd stops Berth and the other engines too, and starts Berth again |
+| `User` | An account of its own, see [Files and accounts](#files-and-accounts) | Berth, and the engines it starts, run as root |
+
+After a crash the engines are therefore gone before Berth starts again, and Berth finds nothing to clean up. Why this and not Berth's own cleanup: [design.md](design.md), "Engine instances".
+
+Tried on Ubuntu 24.04 with systemd 255, with the example as it is and a fake engine: `systemd-analyze verify`, a stop during an answer, a crash, an engine killed for lack of memory, and the other two values of `KillMode`. Not tried yet: a start at boot, and a real `llama-server` (issue 29).
+
+| To | Run |
+|---|---|
+| Check the file, once Berth is installed | `systemd-analyze verify /etc/systemd/system/berth.service`. It prints nothing when all is well |
+| Install and start | `sudo systemctl daemon-reload`, then `sudo systemctl enable --now berth` |
+| Restart | `sudo systemctl restart berth` |
+| Stop | `sudo systemctl stop berth`. It returns once Berth has stopped |
+| Remove | `sudo systemctl disable --now berth`, delete the file, then `sudo systemctl daemon-reload` |
+| Read the log | `journalctl -u berth` |
+
+### As a service on Windows
+
+There is no example yet. Berth is a console program and does not answer the Windows service manager, so it needs a service wrapper, a program that runs another one as a service. The wrapper has to:
+
+- **Run `berth.exe serve --config <path>` in a console**, under an account of its own ([Files and accounts](#files-and-accounts)).
+- **Ask Berth to stop with Ctrl-C or Ctrl-Break, once.** Ending the process or closing its console leaves the engine instances running until the next start of Berth. A program can turn Ctrl-C off for those it starts. Berth then does not notice it, and only Ctrl-Break is left.
+- **Wait more than 40 s**, such as 60, before it ends Berth. By their documentation WinSW waits 15 s and NSSM 1.5 s unless they are told otherwise.
+- **Start Berth again** when it ends with another exit code than `0`.
+
+Tried on Windows 11 without a service, with the installed `berth.exe` and a fake engine: Ctrl-C and Ctrl-Break sent to its console during an answer each let the answer end and stopped everything, with exit code `0`. With Ctrl-C turned off it went on running. After it was killed, the engine ran on, and the next start stopped it.
+
+**Unverified (issue 30)**: Berth behind any real wrapper, how that asks it to stop, and a start at boot. Also how long Windows waits when it shuts down itself. That may be less than 40 s, and then running answers are cut off.
+
+## Installing, updating and going back
+
+One package serves every OS, with the web UI in it. It is not on a package index: build it from this repository. Each build gets a folder of its own on the host, and a link, `current`, says which one the service runs. The one before stays there, so going back needs no build and no download.
+
+The commands are for bash and zsh, on Linux and macOS, with the paths of the examples. `<build>` stands for a name you choose for a build, such as its date and commit: the version number does not change with every commit. They were run on Ubuntu 24.04, not yet on macOS.
+
+### Build
+
+In the repository, on any machine with [uv](https://docs.astral.sh/uv/), at the commit you want:
+
+```sh
+uv build
+uv export --quiet --locked --no-dev --no-emit-project --output-file dist/requirements.txt
+```
+
+Copy `dist/berth-*.whl` and `dist/requirements.txt` to the host. The second file names the exact version and checksum of every package Berth needs, as it was tested. For the first install, copy the example host config and the service example too.
+
+### Install a build
+
+The host needs Python 3.12 or later, on Debian and Ubuntu with the package `python3-venv`, and has to reach a package index. Use a Python that Berth's account can run too, so not one in somebody's home folder.
+
+```sh
+build=/usr/local/berth/<build>
+sudo mkdir -p /usr/local/berth
+sudo python3 -m venv $build
+sudo $build/bin/pip install --require-hashes -r requirements.txt
+sudo $build/bin/pip install --no-deps berth-*.whl
+```
+
+**The first time only**, make an account without a login for Berth, on Linux with `sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin service-user`. Then make the link, the files and new keys. Run again, this would replace the keys and the workloads:
+
+```sh
+sudo ln -sfn $build /usr/local/berth/current
+sudo mkdir -p /usr/local/etc/berth
+sudo install -m 644 berth.example.yml /usr/local/etc/berth/berth.yml
+for file in inference.keys admin.key; do
+  sudo install -o root -g service-user -m 640 /dev/null /usr/local/etc/berth/$file
+  openssl rand -hex 32 | sudo tee /usr/local/etc/berth/$file > /dev/null
+done
+sudo install -d -o service-user -g service-user -m 700 /usr/local/var/berth
+echo '{ "version": 1 }' | sudo -u service-user tee /usr/local/var/berth/workloads.json > /dev/null
+```
+
+Set the host's own values in `berth.yml` and check it, as Berth's account, so that files this account cannot reach are found too:
+
+```sh
+sudo -u service-user /usr/local/berth/current/bin/berth check --config /usr/local/etc/berth/berth.yml
+```
+
+Then install the service: [on macOS](#as-a-service-on-macos) or [on Linux](#as-a-service-on-linux).
+
+### Update
+
+1. Read "What changed" in [plan.md](plan.md) since your build. It says when existing host configs need a change.
+2. Install the new build beside the old one, with the first block above.
+3. Check your files with it, while the old one goes on serving: `sudo -u service-user $build/bin/berth check --config /usr/local/etc/berth/berth.yml`.
+4. Keep both files as they are now, in the folder of the build they belong to: `sudo cp -p /usr/local/etc/berth/berth.yml /usr/local/var/berth/workloads.json /usr/local/berth/<former build>/`
+5. Change the host config if step 1 or 3 asks for it, switch with `sudo ln -sfn $build /usr/local/berth/current`, and restart the service. That unloads all models.
+
+Delete the folder of the build before once you no longer want to go back to it.
+
+### Go back
+
+1. Ask the former build whether it accepts the files of today: `sudo -u service-user /usr/local/berth/<former build>/bin/berth check --config /usr/local/etc/berth/berth.yml`. A Berth refuses a setting that it does not know.
+2. Stop the service.
+3. Only if it refused a file: put back the one you kept, with `sudo cp -p`. With `workloads.json`, every edit since the update is lost, so [export](#backup) first.
+4. Switch the link to the former build, and start the service.
+
+### On Windows
+
+The same, with `py -m venv <folder>` and `<folder>\Scripts\python -m pip install …`. In place of the link, give the service the path of the build's `Scripts\berth.exe`. Tried on Windows 11, without a service: installing, `berth check` and `berth serve`.
+
+## Files and accounts
+
+Berth needs an account of its own, without a login and without administrator rights. The engine instances it starts run under the same account.
+
+| File | Who writes it | What Berth's account may do |
+|---|---|---|
+| The builds and the service definition | The administrator | Read and run, not write |
+| Host config | The administrator | Read, **not write**: it names the programs that Berth runs |
+| Key files, oMLX's key and the catalog's token | The administrator | Read, not write. No other account needs to read them, except the catalog's agent its token |
+| `data_dir` | Berth | Everything. No other account needs any access |
+| `catalog.inventory_cache` | Berth | Write, also in its folder, because Berth replaces the file |
+| Model files | You, or the catalog | Read. Berth itself opens none, but the engine instances do |
+| Engine programs | The administrator | Run, not write |
+| The log | The service manager's journal, or on macOS the file in the service definition | Nothing with a journal. On macOS, write that file |
+
+## Backup
+
+Registered models, model defaults and workloads have their only record in Berth. An **export** has them all: "Export entries" on the web UI's Backup page, or `GET export` of the [management API](http-api.md). It holds no key and no model file. `workloads.json` in `data_dir` has the same content. Berth replaces that file in one step, so a copy of it is whole at any time, and a scheduled backup can take it without a key.
+
+What else to keep:
+
+- **The host config and the service definition**, wherever the host is set up from.
+- **The keys**, in a store for secrets and not beside the rest. Or make new ones after a loss, and give them to the clients.
+- **`omlx-settings.json`** in `data_dir`, if there is one. It is of use only with the same oMLX.
+
+Leave out everything else in `data_dir`, and the inventory. They say what was true at that moment. With the catalog source, let Berth start while the catalog answers after a restore.
+
+**To restore into an empty `data_dir`**: the export, or the copy, becomes `workloads.json` before Berth starts.
+
+```sh
+sudo install -d -o service-user -g service-user -m 700 /usr/local/var/berth
+sudo install -o service-user -g service-user -m 600 <export> /usr/local/var/berth/workloads.json
+sudo -u service-user /usr/local/berth/current/bin/berth check --config /usr/local/etc/berth/berth.yml
+```
+
+**Or into a Berth that runs**, started with an empty `workloads.json`: import the file on the Backup page, or with `POST import`.
+
+Both give the same entries. They name engines and paths, so the host config needs engines with the same names, and the model files have to be where they were. An entry that cannot be served is kept, and shown with the reason.
 
 ## The log
 

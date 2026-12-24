@@ -63,7 +63,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | `GET entries` | Every model, model default and workload, and the `version` an edit needs. Looks at the model files again first, so a file that has come back counts from then on |
 | `PUT models/<alias>`, `PUT model-defaults/<alias>`, `PUT workloads/<name>` | Creates or replaces one entry. The body is the entry as in [`workloads.json`](configuration.md#models-and-workloads-file) |
 | `DELETE` on the same paths | Deletes one entry |
-| `GET export` | All entries, in the form of `workloads.json`. This is the backup |
+| `GET export` | All entries, in the form of `workloads.json`. This is the backup: [configuration.md](configuration.md), "Backup" |
 | `POST import` | Uses such a file **in place of** all entries. What it has that cannot be served is kept, with the reason |
 | `GET files?folder=<path>` | What one folder inside the model folders holds: name, path, `kind` (`folder`, `file` or `link`) and size. Without `folder`, the model folders. A `link` leads out of the model folders, or to nothing, and is not followed |
 
