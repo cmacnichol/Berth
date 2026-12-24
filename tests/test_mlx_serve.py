@@ -86,7 +86,7 @@ def test_the_command_line() -> None:
     command = split_command(f"mlx-serve {OPTIONS} --prefix-cache-mem 2GB")
     check_command(command)
     model = Path("a folder") / "small --lora x"
-    assert build_command(command, port=9300, model=model, profile=profile()) == [
+    assert build_command(command, port=9300, model=model, draft=None, profile=profile()) == [
         *("mlx-serve", "--host", "127.0.0.1", "--port", "9300", "--model", str(model)),
         *("--ctx-size", "8192"),  # of one request, whatever `parallel` is
         *("--log-file", "off", "--prefix-cache-mem", "2GB"),
@@ -97,9 +97,11 @@ def test_the_command_line() -> None:
 def test_options_follow_everything_else() -> None:
     command = split_command(f"mlx-serve {OPTIONS}")
     model = Path("m")
-    plain = build_command(command, port=9300, model=model, profile=profile())
+    plain = build_command(command, port=9300, model=model, draft=None, profile=profile())
     options = (("kv-quant", 8), ("no-mtp", True))
-    given = build_command(command, port=9300, model=model, profile=profile(options=options))
+    given = build_command(
+        command, port=9300, model=model, draft=None, profile=profile(options=options)
+    )
     assert given == [*plain, "--kv-quant", "8", "--no-mtp"]
 
 
@@ -130,10 +132,10 @@ def test_any_other_option_is_the_engines_affair(name: str) -> None:
     assert option_problem(name, True) is None
 
 
-@pytest.mark.parametrize("changes", [{"task": "rerank"}, {"drafting": True}])
-def test_nothing_is_started_for_what_it_is_not_used_for(changes: dict[str, Any]) -> None:
-    with pytest.raises(ValueError, match="has no rerank, and is used without a draft"):
-        build_command(["mlx-serve"], port=1, model=Path("x"), profile=profile(**changes))
+def test_nothing_is_started_for_rerank() -> None:
+    wanted = profile(task="rerank")
+    with pytest.raises(ValueError, match="has no rerank"):
+        build_command(["mlx-serve"], port=1, model=Path("x"), draft=None, profile=wanted)
 
 
 @pytest.mark.parametrize(
@@ -254,7 +256,6 @@ def test_parallel_is_no_load_setting(files: Files) -> None:
     ("changes", "expected"),
     [
         ({"settings": ["gpu_layers"]}, "this engine type has no gpu_layers"),
-        ({"settings": ["drafting"]}, "this engine type has no drafting"),
         ({"formats": ["mlx", "gguf"]}, "engines.quick.formats[1]: input should be 'mlx'"),
         ({"command": f"mlx-serve {OPTIONS} --api-key hunter2"}, "quick.command: must not contain"),
         ({"context_length": None}, "engines.quick.context_length: is required"),

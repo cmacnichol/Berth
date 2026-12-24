@@ -584,7 +584,7 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 
 ## What `mlx-serve` does
 
-Built on 2026-12-23 (issue 54), for MLX models and chat, with the catalog's models since issue 59 and embeddings since issue 57: `src/berth/mlx_serve.py` has the command template and `src/berth/mlx_serve_program.py` the rest. **The whole of Berth has run with a fake only.** Its questions to the engine have been tried with a real one, from another machine. The facts below are from two places:
+Built on 2026-12-23 (issue 54), for MLX models and chat, with the catalog's models since issue 59, embeddings since issue 57 and drafts since issue 58: `src/berth/mlx_serve.py` has the command template and `src/berth/mlx_serve_program.py` the rest. **The whole of Berth has run with a fake only.** Its questions to the engine have been tried with a real one, from another machine. The facts below are from two places:
 
 - **Read** on 2026-12-23 in the documentation and source of [mlx-serve](https://github.com/ddalcu/mlx-serve) 26.12.6 (commit a00efdb).
 - **Seen** on the same day on a Mac without Berth, with 26.12.6, one small embedding model, one small chat model (files of 3.6 GB) and a draft for it (issue 55). Times are examples from a few runs.
@@ -604,6 +604,11 @@ Built on 2026-12-23 (issue 54), for MLX models and chat, with the catalog's mode
 | Drafts | With `--drafter`, a draft made for another model ended the start with exit code 1 | Seen |
 | | Some models bring a draft in the folder `drafter` inside their own, which is loaded by itself unless `--no-drafter` is given | Read |
 | | A Gemma assistant put there was not loaded | Seen |
+| | `--no-drafter` overrides `--drafter`, in any order. With `--drafter`, the model's folder is not searched | Read |
+| | For some models `--drafter` is skipped with a warning in the log, and the model is served without the draft | Read |
+| | `/props` has the kind of the loaded draft as `drafter` under `settings`: `none`, `dflash` or `assistant`. With `--engine ane` it is always `none` | Read |
+| | **Loaded is not used.** A DFlash draft is used by itself. A Gemma assistant is not when the model is a mixture of experts (`is_moe` in the `meta` of `/v1/models`), or when it has its own MTP in use (`mtp.default_on` under `settings` in `/props`). Then only a request with `enable_drafter`, or with `enable_mtp` off, uses it | Read |
+| | It also drafts with the model's own MTP and with repeated text (PLD), both on by default. Neither loads a second model | Read |
 | Context | `--ctx-size` is for one request, prompt and answer: two at once each got it whole. A longer prompt gets `400` | Seen |
 | | Above the model's own length it is cut. `/props` has the length in force as `n_ctx` under `default_generation_settings`; its `ctx_size` stays what was asked for | Seen |
 | The `model` field | Any name is answered, and the answer has the name that was sent | Seen |
@@ -631,8 +636,10 @@ What Berth makes of it:
 - **The parallel requests are no load setting**: the engine is not told, and names that differ in it share a load.
 - **A `HOME` of its own**, one folder in Berth's data folder for all its instances. The account's own `~/.mlx-serve` could otherwise change the context, load a draft or a plugin, or send requests to a cloud provider. Berth makes the folder when it is missing and never empties it: with the options the template allows the engine keeps nothing there that it needs again, and Berth deletes no files that it did not write. Not chosen: a new folder for each start, which a crash would leave behind.
 - **A list of variables it gets**, where `llama-server` gets all but its own. Their names have no common prefix, and a program that lacks one fails where it is seen, while an option set by accident does not show.
-- **`--no-drafter` and `--no-plugins` are always passed** too. A draft that nobody asked for would be a second model in memory. Berth's estimate counts every file in the model's folder, also those of such a draft.
-- **Chat, embeddings or images, and no drafting**, until issue 58. For images see "Images on `mlx-serve`". Rerank and drafting are refused with the reason, also when a workload inherits them.
+- **`--no-plugins` is always passed** too, and `--no-drafter` with every load that has no draft. A draft that nobody asked for would be a second model in memory. Berth's estimate counts every file in the model's folder, also those of such a draft.
+- **Chat, embeddings or images.** For images see "Images on `mlx-serve`". Rerank is refused with the reason, also when a workload inherits it.
+- **`drafting` is for a draft model only** (issue 58). MTP and PLD stay as the command template sets them: they load no second model, so there is nothing to count or to choose.
+- **A load fails when the engine does not use its draft**, as on the other engines, and never becomes a load without one. Berth asks once the engine is ready. A Gemma assistant that is loaded but left to each request to ask for counts as not used: it would take memory and make nothing faster. Not chosen: to serve such a load all the same, because the engine names a draft. Nor to put `enable_drafter` into the requests, of which Berth changes only the model's name.
 - **One engine for chat and embeddings** (issue 57). `tasks` has both unless the host config says otherwise, because they need the same settings. Not chosen: chat alone unless given, as before. Each host would have to change its config for what the other engine types do without. One of the two can still be given, such as an engine for embeddings alone with a smaller `overhead_gb`.
 - **The context length is what one input may use** for embeddings: Berth passes it as `--embedding-max-length`. Not chosen: leaving it to the model's own length. The setting would then do nothing, and a long input could take more memory than the operator allows.
 - **A dropped request for embeddings keeps its place until the engine has answered it.** The engine computes to the end for nobody, and its count says 0 meanwhile, so asking it would make a busy model look idle. Instead Berth leaves its own connection to the engine open when the client goes, waits for the answer and throws it away. An unload waits for it too; when Berth stops it does not. Not chosen: freeing the place at once, as for images, which stop by themselves. The next request would wait inside the engine, and the model could be evicted while it works. Nor a small request of Berth's own that waits behind the dropped one, which would rest on the engine's order.
@@ -641,7 +648,7 @@ What Berth makes of it:
 - **A context that the engine cuts** is one warning in the log and `context_cut_to` in state, as for `llama-server`.
 - **`--log-level warn` is in the example and not demanded.** Berth throws the output away once the engine is ready, and before that no client has sent anything.
 - **Stopping stays at 10 s** before Berth kills it. Berth lets the requests of an engine end first, except when it stops itself and they take too long. Nothing is lost then, because the engine writes nothing to disk.
-- **The catalog's MLX models need nothing of their own** (issue 59). The engine is given the path from prepare, so a new model needs no rescan and unloads nothing else, unlike on oMLX. ModelHarbor lists an MLX model for `omlx` unless it knows better or the user sets `mlx-serve` to Works. Berth serves it here when a workload, a model default or `default_engine` names the engine, or by that suggestion ("Which engine"). It has not run with ModelHarbor's own agent, and drafts are issue 58.
+- **The catalog's MLX models need nothing of their own** (issue 59). The engine is given the path from prepare, so a new model needs no rescan and unloads nothing else, unlike on oMLX. ModelHarbor lists an MLX model for `omlx` unless it knows better or the user sets `mlx-serve` to Works. Berth serves it here when a workload, a model default or `default_engine` names the engine, or by that suggestion ("Which engine"). It has not run with ModelHarbor's own agent, and drafts from the catalog are still open there.
 
 ### Images on `mlx-serve`
 
