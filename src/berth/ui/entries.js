@@ -1,7 +1,7 @@
 // Workloads, registered models, model defaults, export and import.
 
 import { call, entryPath, Refused } from "./api.js";
-import { ask, h, list, show } from "./dom.js";
+import { ask, h, list, show, showFields } from "./dom.js";
 import { chooseFile } from "./files.js";
 import { count, engineOf, SECTIONS, served, SETTINGS, size } from "./words.js";
 
@@ -377,7 +377,7 @@ function form({ context, section, key, what, name, fields, body, yes, submit, af
   const trouble = h("div");
   let busy = false;
 
-  const redraw = () => show(place, fields(redraw));
+  const redraw = () => showFields(place, fields(redraw));
   const tell = (panel) => {
     show(trouble, panel);
     panel.focus();
