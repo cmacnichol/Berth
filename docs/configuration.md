@@ -280,8 +280,8 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 | `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve` only `mlx` |
 | `overhead_factor` | All | Required | Memory used for each byte of model file. 1 or more |
 | `overhead_gb` | All | `0` | Memory a load takes whatever its size, in GB. 0 or more. See "Memory" |
-| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `drafting` and `gpu_layers`. An engine for images has no `context_length` and `parallel` either, and needs `task` |
-| `tasks` | `mlx-serve` | `[chat]` | `[chat]` or `[images]`: what the engine is for. For both, give two engines. See "An `mlx-serve` engine for images" |
+| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `drafting` and `gpu_layers`. An engine for images has no `context_length` and `parallel` either. One whose `tasks` leave out `chat` needs `task` |
+| `tasks` | `mlx-serve` | `[chat, embeddings]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`. Images need an engine of their own: see "An `mlx-serve` engine for images". `mlx-serve` has no rerank |
 | `command` | One-model | Required | The command template, below |
 | `ports` | One-model | Required | Range for its engine instances, such as `9100-9119` |
 | `context_length.default`, `context_length.max` | One-model | Required | Tokens for one request. Not on an engine for images |
@@ -387,6 +387,8 @@ It needs a `llama-server` from 2025-10-09 or later. Before 2026-07-07 the limit 
 
 After the template Berth adds `--no-drafter`, because `mlx-serve` otherwise loads some drafts it finds inside the model's folder, `--no-plugins`, and `--metrics`, which tells Berth what the engine is working on. The `options` of the profile come last, so they override the template.
 
+For `task: embeddings` Berth also adds `--embedding-max-length <context_length>`. **The context length is then what each input of a request may use**, not the whole request: a longer one gets `400` from the engine, and nothing is cut off. An input can never be longer than the model allows. When the profile asks for more, State shows the model's length as `context_cut_to`. Berth does not check that the model was made for embeddings.
+
 Give it `--log-level warn`. Otherwise it writes the beginning of each prompt to its output. Berth reads that output and throws it away.
 
 The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which Berth makes for its own account only and never empties. Put nothing there: `mlx-serve` would read settings, plugins and cloud providers from it. Of Berth's environment it gets only `PATH`, `TMPDIR`, `USER`, `LOGNAME`, `LANG`, `LC_…`, `TZ` and what Windows needs, so an `MLX_SERVE_…` or `HF_…` variable has no effect.
@@ -395,7 +397,7 @@ Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default thi
 
 #### An `mlx-serve` engine for images
 
-`tasks: [images]` makes it an engine that makes and changes pictures. It is an entry of its own in `engines`, beside one for chat if there is one, because the two need different settings. The [example host config](../config/berth.example.yml) has one.
+`tasks: [images]` makes it an engine that makes and changes pictures. It is an entry of its own in `engines`, beside one for chat and embeddings if there is one, because the two need different settings. The [example host config](../config/berth.example.yml) has one.
 
 - It has no `context_length`, and `context_length`, `parallel` and `drafting` are not among its `settings`.
 - A workload has to name the engine and set `task: images`, itself or through its model's default. The default task is `chat`, which this engine refuses.
@@ -450,8 +452,8 @@ Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default thi
 
 | Setting | Default | Value |
 |---|---|---|
-| `task` | `chat` | `chat`, `embeddings`, `rerank` or `images`. On `mlx-serve` only the one in the engine's `tasks`, and `images` nowhere else |
-| `context_length` | The engine's | Tokens one request gets, prompt and answer together. Up to the engine's maximum. One-model engines only, and not for images |
+| `task` | `chat` | `chat`, `embeddings`, `rerank` or `images`. On `mlx-serve` only those in the engine's `tasks`, which can never have `rerank`, and `images` nowhere else |
+| `context_length` | The engine's | Tokens one request gets, prompt and answer together. For embeddings on `mlx-serve`, tokens each input gets. Up to the engine's maximum. One-model engines only, and not for images |
 | `parallel` | `1` | Requests at once, 1 to 256. Not for images, which are made one at a time |
 | `drafting` | `false` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX". Not on `mlx-serve` |
 | `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts it lists for the engine's type count for that, or for no type. Allowed where `drafting` is |
@@ -500,7 +502,7 @@ Blocked for `mlx-serve`:
 | `dist…` | They run the model on two computers |
 | `model…` | Berth decides which files the engine loads |
 | `port`, `idle-evict-secs`, `strict-model-ids` | Berth sets or needs these itself |
-| `ctx-size` | Use the setting `context_length` |
+| `ctx-size`, `embedding-max-length` | Use the setting `context_length` |
 | `drafter`, `no-drafter` | Berth decides about drafts |
 | `api-key…`, `ablation-…` | They are, or need, a key |
 | `log-file` | It could overwrite any file of the account Berth runs as |

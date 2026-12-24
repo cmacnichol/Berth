@@ -9,6 +9,7 @@ import asyncio
 import logging
 from collections.abc import (
     AsyncIterator,
+    Awaitable,
     Callable,
     Coroutine,
     Iterable,
@@ -97,6 +98,9 @@ class Place:
     free_at_once: bool = False
     """Set this once a streamed answer has begun, and for images from the start. If the client then
     leaves, the place is free at once. Until it is set, the engine is asked first."""
+    goes_on: Awaitable[None] | None = None
+    """Set this when the client has left and the engine cannot say when it is done. It ends then,
+    and the place is taken until that."""
 
 
 @dataclass(frozen=True)
@@ -154,6 +158,8 @@ class LoadRunner:
         self._running: dict[str, asyncio.Task[None]] = {}
         """By load: starts the instance, then watches it."""
         self._asking: dict[str, asyncio.Task[None]] = {}
+        self._going_on: set[asyncio.Task[None]] = set()
+        """One for each request whose client has left and that the engine still works on unseen."""
         self._measuring: dict[str, asyncio.Task[None]] = {}
         """At most one, for all loads together."""
         self._stopping: dict[str, asyncio.Task[None]] = {}
@@ -177,7 +183,7 @@ class LoadRunner:
         if self._timer is not None:
             self._timer.cancel()
         kinds = (self._preparing, self._looking, self._running, self._asking, self._measuring)
-        tasks = [task for tasks in kinds for task in tasks.values()]
+        tasks = [*self._going_on, *(task for tasks in kinds for task in tasks.values())]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -227,7 +233,12 @@ class LoadRunner:
         try:
             yield place
         except BaseException:
-            self._leave(request, engine_may_work_on=not place.free_at_once)
+            if place.goes_on is not None:
+                task = asyncio.create_task(self._leave_after(request, place.goes_on))
+                self._going_on.add(task)
+                task.add_done_callback(self._going_on.discard)
+            else:
+                self._leave(request, engine_may_work_on=not place.free_at_once)
             raise
         self._leave(request)
 
@@ -342,6 +353,12 @@ class LoadRunner:
             asking = self._asking.get(load.id)
             if asking is None or asking.done():
                 self._spawn(self._asking, load.id, self._ask(load))
+
+    async def _leave_after(self, request: Request, done: Awaitable[None]) -> None:
+        try:
+            await done
+        finally:
+            self._leave(request)
 
     def _step(self, planned: float = 0) -> None:
         """Carry out what there is to do now, and come back when the next thing is due."""

@@ -263,6 +263,10 @@ class FrontDoor:
                 def streaming() -> None:
                     place.free_at_once = True
 
+                def left(answered: Awaitable[None]) -> None:
+                    place.goes_on = answered
+
+                unseen = checked.config.engines[place.engine].finishes_unseen(task)
                 return await forward(
                     request,
                     model.replace(body, place.model),
@@ -273,6 +277,7 @@ class FrontDoor:
                     streaming,
                     place.headers,
                     content_type,
+                    left if unseen else None,
                 )
         except RequestRefused as problem:
             if not isinstance(problem, UnknownName):  # which quotes the name

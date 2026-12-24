@@ -93,6 +93,8 @@ def test_a_suggested_engine_has_to_serve_the_task(
     files.store["workloads"]["search"] = {"alias": "small", "profile": {"task": "embeddings"}}
     assert chosen(files, catalog) == ("quick", "catalog")
     assert chosen(files, catalog, "draw") == ("pictures", "catalog")
+    assert chosen(files, catalog, "search") == ("quick", "catalog")
+    files.store["workloads"]["search"]["profile"] = {"task": "rerank"}
     assert chosen(files, catalog, "search") == ("omlx", "host")  # no mlx-serve does it
 
     files.cache_inventory(catalog)
@@ -100,7 +102,7 @@ def test_a_suggested_engine_has_to_serve_the_task(
     assert engines_by_default(checked, checked.models["small"]) == {
         "chat": ("quick", "catalog"),
         "images": ("pictures", "catalog"),
-        "embeddings": ("omlx", "host"),
+        "embeddings": ("quick", "catalog"),
         "rerank": ("omlx", "host"),
     }
     files.store["model_defaults"]["small"] = {"profile": {"task": "images"}}

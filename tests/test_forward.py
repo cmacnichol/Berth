@@ -1,6 +1,7 @@
 import asyncio
 import gzip
 import logging
+from collections.abc import Awaitable
 from contextlib import suppress
 
 import aiohttp
@@ -217,6 +218,54 @@ async def test_a_client_that_leaves_closes_the_engine_request(answering: bool) -
                 await answer.readuntil(b"data: 1\n\n")
             assert not engine.caller_left.is_set()
         await asyncio.wait_for(engine.caller_left.wait(), 5)
+
+
+@pytest.mark.parametrize("answer_comes", [True, False], ids=["it answers", "it breaks off"])
+@run_async
+async def test_a_request_that_stays_open_without_its_client(answer_comes: bool) -> None:
+    """For an engine that goes on and does not say so: its answer is what says that it is done."""
+
+    async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+        await engine.go_on.wait()
+        if answer_comes:  # not all of it: the work is done before the first byte
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{")
+            await writer.drain()
+            await engine.caller_left.wait()
+
+    left: asyncio.Queue[Awaitable[None]] = asyncio.Queue()
+    async with (
+        FakeEngine(script).running() as engine,
+        serving(engine.url, left=left.put_nowait) as port,
+    ):
+        async with post(port, CHAT, BODY):
+            await engine.got_request.wait()
+        done = asyncio.ensure_future(await asyncio.wait_for(left.get(), 5))
+        await asyncio.sleep(0.2)
+        assert not done.done()
+        assert not engine.caller_left.is_set()
+        engine.go_on.set()
+        await asyncio.wait_for(done, 5)
+        if answer_comes:
+            await asyncio.wait_for(engine.caller_left.wait(), 5)
+        assert left.empty()
+
+
+@run_async
+async def test_a_client_that_leaves_once_the_engine_has_answered() -> None:
+    async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+        writer.write(STREAM_HEAD + chunk(b"data: 1\n\n"))
+        await writer.drain()
+        await engine.go_on.wait()
+
+    left: list[Awaitable[None]] = []
+    async with (
+        FakeEngine(script).running() as engine,
+        serving(engine.url, left=left.append) as port,
+    ):
+        async with post(port, CHAT, BODY) as answer:
+            await answer.readuntil(b"data: 1\n\n")
+        await asyncio.wait_for(engine.caller_left.wait(), 5)
+        assert left == []
 
 
 COMPLETION = (
