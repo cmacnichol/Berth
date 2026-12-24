@@ -35,14 +35,20 @@ TESTS = Path(__file__).parent
 FAKE = TESTS / "fake_llama_server.py"
 
 
+_GIVEN: set[int] = set()
+"""What `free_ports` has given out. No engine need have started there yet."""
+
+
 def free_ports(count: int) -> int:
-    """The first of some free ports, outside the range systems hand out to connections."""
+    """The first of some free ports, outside the range systems hand out to connections. Free as
+    Berth means it: on Windows a probe of 0.0.0.0 alone does not see a program on 127.0.0.1."""
     while True:
         first = random.randrange(20000, 30000)
-        with contextlib.suppress(OSError):
-            for port in range(first, first + count):
-                with socket.socket() as probe:
-                    probe.bind(("0.0.0.0", port))
+        ports = range(first, first + count)
+        if _GIVEN.isdisjoint(ports) and all(
+            launcher_module._is_free("127.0.0.1", port) for port in ports
+        ):
+            _GIVEN.update(ports)
             return first
 
 
@@ -382,6 +388,28 @@ async def test_running_requests(host: Host) -> None:
         await instance.stop()
         with pytest.raises(EngineError, match="did not say"):
             await instance.running_requests()
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "0.0.0.0"])
+def test_these_tests_take_no_port_in_use(monkeypatch: pytest.MonkeyPatch, address: str) -> None:
+    with socket.socket() as other, socket.socket() as unused:
+        other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # as the fake engines do
+        other.bind((address, 0))
+        other.listen()
+        unused.bind(("127.0.0.1", 0))
+        taken, free = other.getsockname()[1], unused.getsockname()[1]
+        unused.close()
+        tries = iter([taken, free])
+        monkeypatch.setattr(random, "randrange", lambda *_: next(tries))
+        assert free_ports(1) == free
+
+
+def test_these_tests_take_no_port_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two engines of one host config cannot have the same port."""
+    monkeypatch.setattr(launcher_module, "_is_free", lambda address, port: True)
+    tries = iter([5, 5, 3, 7, 8])
+    monkeypatch.setattr(random, "randrange", lambda *_: next(tries))
+    assert [free_ports(3), free_ports(3)] == [5, 8]
 
 
 @pytest.mark.parametrize("address", ["127.0.0.1", "0.0.0.0"])
