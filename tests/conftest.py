@@ -20,7 +20,7 @@ from berth.resolve import Checked, check
 
 FAKE_COMMAND = (
     f'"{sys.executable}" "fake engine.py" --host 127.0.0.1 --port {{port}} --model {{model}} '
-    "--alias {alias} --fit off --ctx-size {total_context} --parallel {parallel}"
+    "--alias {alias} --fit off --cache-ram 0 --ctx-size {total_context} --parallel {parallel}"
 )
 ALL_LLAMA_SETTINGS = [
     "task",

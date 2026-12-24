@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from berth.command_template import check_placeholders, fill, is_loopback, option_values
-from berth.profile import EffectiveProfile
+from berth.profile import EffectiveProfile, Task
 
 PLACEHOLDERS = ("port", "model", "alias", "total_context", "parallel")
 
@@ -31,6 +31,8 @@ _REFUSED = {
 }
 
 _TASK_OPTIONS = {"chat": (), "embeddings": ("--embeddings",), "rerank": ("--rerank",)}
+_PROMPT_CACHE = ("--cache-ram", "-cram")
+_MIB = 1024 * 1024
 
 
 def check_command(command: Sequence[str]) -> None:
@@ -41,11 +43,24 @@ def check_command(command: Sequence[str]) -> None:
             "must contain --fit off once: otherwise llama-server changes unset options to fit "
             "the memory it finds"
         )
+    limits = option_values(command, *_PROMPT_CACHE)
+    if len(limits) != 1 or not (limits[0].isascii() and limits[0].isdigit()):
+        raise ValueError(
+            "must contain --cache-ram once, with the MiB that the prompt cache of one engine "
+            "instance may take, or 0 for none: Berth counts it for each chat load, and without it "
+            "llama-server takes up to 8192"
+        )
     if not all(is_loopback(host) for host in option_values(command, "--host")):
         raise ValueError("must give --host a loopback address, such as 127.0.0.1")
     for names, reason in _REFUSED.items():
         if option_values(command, *names):
             raise ValueError(f"must not contain {names[0]}: {reason}")
+
+
+def prompt_cache_bytes(command: Sequence[str], task: Task) -> int:
+    """What the prompt cache of one engine instance may take, for a template that passes
+    `check_command`. Only chat has one: see `build_command`."""
+    return int(option_values(command, *_PROMPT_CACHE)[0]) * _MIB if task == "chat" else 0
 
 
 def listen_host(command: Sequence[str]) -> str:
@@ -86,6 +101,9 @@ def build_command(
         # llama-server lowers --ubatch-size to --batch-size, which is 2048 unless given.
         batch = str(profile.context_length)
         arguments += ["--batch-size", batch, "--ubatch-size", batch]
+        # They never read the prompt cache, but fill it before llama.cpp's commit 2639a3b4e
+        # (2026-10-15). The last value given counts.
+        arguments += ["--cache-ram", "0"]
     if profile.gpu_layers is not None:
         arguments += ["--n-gpu-layers", str(profile.gpu_layers)]
     if projector is not None:

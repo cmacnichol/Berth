@@ -488,7 +488,7 @@ def engines(files: Files, cleaned: None, monkeypatch: pytest.MonkeyPatch) -> Fak
     llama |= {
         "ports": f"{first}-{first + 2}",
         "command": f'"{sys.executable}" "{FAKE_LLAMA_SERVER}" well --port {{port}} '
-        "--model {model} --alias {alias} --fit off --ctx-size {total_context} "
+        "--model {model} --alias {alias} --fit off --cache-ram 0 --ctx-size {total_context} "
         "--parallel {parallel}",
     }
     files.host["memory"]["budget_gb"] = 8

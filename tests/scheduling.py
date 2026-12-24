@@ -31,7 +31,7 @@ def host(budget_gb: float = 10, pool_gb: float | None = None, **changes: Any) ->
         "llama": {
             "type": "llama-server",
             "command": "llama-server --port {port} --model {model} --alias {alias} --fit off "
-            "--ctx-size {total_context} --parallel {parallel}",
+            "--cache-ram 0 --ctx-size {total_context} --parallel {parallel}",
             "ports": "9100-9119",
             "formats": ["gguf"],
             "overhead_factor": 1,

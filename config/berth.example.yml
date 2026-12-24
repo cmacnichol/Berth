@@ -56,10 +56,10 @@ engines:
     command: >-                  # split into arguments without a shell; quotes group words
       /usr/local/bin/llama-server --host 127.0.0.1 --port {port}
       --model {model} --alias {alias} --fit off
-      --ctx-size {total_context} --parallel {parallel}
+      --ctx-size {total_context} --parallel {parallel} --cache-ram 4096
     ports: 9100-9119
     formats: [gguf]
-    overhead_factor: 1.2
+    overhead_factor: 1.2         # Berth adds the prompt cache, --cache-ram in MiB, to each chat load by itself
     settings: [task, context_length, parallel, drafting, gpu_layers, idle_unload_s, resident, memory_gb]
     context_length: { default: 16384, max: 131072 }   # for one request; Berth works out {total_context}
     start_timeout_s: 300         # may exceed hold_s: the client gets 503 and the load carries on

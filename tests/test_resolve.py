@@ -222,6 +222,21 @@ def test_overhead_gb_is_added_once_for_each_load(files: Files) -> None:
     assert sizes() == [2_650_002, 2_950_002, 1_600_000]
 
 
+def test_the_prompt_cache_counts_for_each_chat_load_of_llama_server(files: Files) -> None:
+    files.host["memory"]["budget_gb"] = 1
+    engine = files.host["engines"]["llama"]
+    engine["command"] = engine["command"].replace("--cache-ram 0", "--cache-ram 100")
+    workload(files, parallel=3)  # a load of its own, with one cache whatever is in parallel
+    names = files.check().names
+    assert names["coder"].size.size == names["coding"].size.size == 1_500_000 + 104_857_600
+    assert names["chat"].size.size == 600_000  # on oMLX
+
+    workload(files, task="embeddings")
+    assert files.check().names["coding"].size.size == 1_500_000
+    workload(files, memory_gb=0.05)  # the whole load, as the operator states it
+    assert files.check().names["coding"].size.size == 50_000_000
+
+
 def test_nothing_is_added_to_memory_gb(files: Files) -> None:
     files.host["engines"]["llama"]["overhead_gb"] = 0.002
     workload(files, memory_gb=0.001)
