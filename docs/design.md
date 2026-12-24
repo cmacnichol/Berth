@@ -224,6 +224,17 @@ Not in `EngineStatus`: a change of that has the loads decided anew, and these nu
 - With a mapped file it is higher by up to 0.8 GB. Windows can take the pages of the file back, so not all of it is needed.
 - **The estimate was too low for the long context**, by up to two thirds, because it does not depend on the context. That is issue 11.
 
+**Seen on Linux on the same day**, with a real `llama-server` b13683 on the CPU, a chat model of 0.145 GB and `--cache-ram 0`. Sizes in GB. The reserved size was 0.174 each time:
+
+| Requests × context | After a short prompt | After a prompt of about 2900 tokens |
+|---|---|---|
+| 1 × 512 | 0.203 | |
+| 2 × 8192 | 0.570 | 0.586 |
+
+- The number is the resident size that `/proc` gives for the engine's process, the same to three decimals each time.
+- It was the same with and without a mapped model file (`--load-mode none`): the pages of a mapped file count here too.
+- For so small a model the estimate was too low even with a short context, and for the long one the engine took more than three times as much.
+
 ### Free memory
 
 Built on 2026-12-24. The owner decided that low free memory holds a load back, and does not only show, and that idle models are unloaded for a load that has waited long enough. The estimates are guesses, and the budget knows nothing of other programs, so several engines side by side could together take more than the host has. How it behaves is in [configuration.md](configuration.md), "Free memory".
@@ -588,7 +599,7 @@ ModelHarbor's agent still reads oMLX itself, and its check before a removal stop
 
 ## What `llama-server` does
 
-Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM Studio ships in its llama.cpp 2.27.1 runtime (it reports `b1-1a064ab`). That is LM Studio's own build. Seen again on 2026-12-22 on macOS 27.2 on Apple silicon with Homebrew's `llama-server` 1.2.0 (build 13368, `b13368-7b923e60a`), a chat model in two GGUF shards and a small embedding model: `tests/test_real_llama_server.py` passes, and the rows marked macOS were seen there.
+Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM Studio ships in its llama.cpp 2.27.1 runtime (it reports `b1-1a064ab`). That is LM Studio's own build. Seen again on 2026-12-22 on macOS 27.2 on Apple silicon with Homebrew's `llama-server` 1.2.0 (build 13368, `b13368-7b923e60a`), a chat model in two GGUF shards and a small embedding model: `tests/test_real_llama_server.py` passes, and the rows marked macOS were seen there. Seen again on 2026-12-24 on Ubuntu 24.04 with llama.cpp's own x64 build b13683, on a processor without SSSE3, SSE4 or AVX: the same tests pass, and the rows marked Linux were seen there.
 
 | Question | Seen |
 |---|---|
@@ -597,13 +608,14 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 | A port in use | It exits, but **on Windows it often starts all the same**: two instances then share one port. Berth checks the port itself |
 | Environment variables | `LLAMA_API_KEY` makes it refuse Berth's requests with `401`, and `LLAMA_ARG_…` sets any option. Berth starts it without any `LLAMA_` variable |
 | Spelling of options | `_` counts as `-` in a long option: `--kv_unified` works. `--name=value` is an error |
+| An option it does not know (Linux) | Ends the start with exit code 1, and its output names the option. **Options go away**: b13683 has no `--no-mmap` any more, but `--load-mode none` |
 | What it prints | At the default level, **parts of requests**: text of a request that is not valid JSON, and a grammar it cannot read |
 | A failed load | The process exits with a non-zero code. Health cannot tell this from "not started", so the process has to be watched too |
 | Is `--ctx-size` split across `--parallel`? | Yes: 4096 with 4 parallel gives each request 1024. Berth passes context length × parallel requests. Each share is rounded up to a multiple of 256 (1000 became 1024) |
 | When is it not split? | With `--kv-unified`, or when `--parallel` is left out (it then takes 4): every request may use the whole 4096, but all share it. Berth always passes `--parallel` |
 | Embeddings | Needs `--embeddings`. Without it a chat model answers `501`, and an embedding model crashed the process at start |
 | Rerank | Needs `--rerank`; without it `501`. Run with an embedding model only, so the scores were not checked |
-| Long inputs for either | One input must fit in `--ubatch-size`, 512 by default, or it gets `500`. Berth passes the context length as both `--batch-size` and `--ubatch-size` ([configuration.md](configuration.md)). Inputs over 2048 tokens have not been run: the only GGUF embedding model at hand was trained on 2048 |
+| Long inputs for either | One input must fit in `--ubatch-size`, 512 by default, or it gets `500`, with b13683 `400`. Berth passes the context length as both `--batch-size` and `--ubatch-size` ([configuration.md](configuration.md)). Inputs over 2048 tokens have not been run: the only GGUF embedding model at hand was trained on 2048 |
 | A context above the model's own (macOS) | **Taken without an error, and cut to the model's length**: `--ctx-size 8192` for a model trained on 2048 gives its slot 2048 in `GET /slots`. A longer input then gets `400` with `exceed_context_size_error`. Berth reads `n_ctx` there once the engine is ready; when it is below the profile's, it logs one warning and reports it as `context_cut_to` in state. An input above the whole context gets `500`, "increase the physical batch size" |
 | Endpoints | `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings` and `/v1/rerank` all answer |
 | Another task's request | An engine started for embeddings or rerank answers chat with `500`. Berth's own `400` is clearer |
@@ -611,6 +623,7 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 | A streamed answer | `200` is sent at once, before the prompt is processed. Then nothing, 13 s in one run, until the first token. A prompt that is too long still gets a `400`. `--sse-ping-interval` sends an empty comment line during the wait: seen at 1 s and 2 s, the default is 30 s. With `return_progress` in the request, `prompt_progress` events come during the wait too, and on `/v1/responses` the events `response.created` and `response.in_progress` with them |
 | Client leaves a streamed answer | The engine stops within a second |
 | `SIGTERM` (macOS) | Ends it in 0.2 s, also during an answer. The stream then ends with an error event, "server is shutting down" (`503`), and no `[DONE]`. Berth reports the load as failed with exit code 0, and the next request starts it again |
+| `SIGTERM` (Linux) | Ends it within 0.1 s, idle or during one or two answers, with the same end of the stream. **While it reads a prompt, only after the batch it is at**, 2048 tokens by default: up to 37 s on two slow processor cores, 5 s with `--batch-size 512` and 0.5 s with `128`. Berth kills it after 10 s, and nothing is lost |
 | A split model in the Hugging Face cache (macOS) | The shards in `snapshots/` are links into `blobs/`, named by their hash. Berth gives the engine the registered path, so it finds the second shard by name. The model folder has to hold both, as the repository's own folder `models--<owner>--<name>` does |
 | Client leaves an answer that is not streamed | **The engine does not notice and generates the whole answer**, also when called without Berth. Its slot stays busy until then |
 | `--model-draft` | Turns drafting on by itself only for a draft whose metadata says what kind it is, by its source MTP and DFlash. With an ordinary smaller model the engine loads it, does not use it and does not say so. That kind needs `--spec-type draft-simple` as well, which crashed the engine without a draft |

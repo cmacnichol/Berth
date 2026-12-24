@@ -110,7 +110,7 @@ Get-CimInstance Win32_Process -Filter "Name = 'llama-server.exe'" | Where-Object
 
 ## The same in zsh or bash
 
-For macOS and Linux. The steps and what to expect are as above. In bash, run on 2026-12-24 on Ubuntu 24.04 with a fake engine in place of `llama-server`, without the tests with a real one; the UI steps with Playwright in Firefox, which ran on Windows and reached Berth through an SSH tunnel. In zsh, run on 2026-12-22 on macOS 27.2 with Homebrew's `llama-server`; the UI steps also with Playwright, in Chromium, Firefox and WebKit. In Playwright's WebKit, Tab reached links and buttons only with Option held.
+For macOS and Linux. The steps and what to expect are as above. In bash, run on 2026-12-24 on Ubuntu 24.04 with llama.cpp's own build b13683; the UI steps with Playwright in Firefox, which ran on Windows and reached Berth through an SSH tunnel. A very small model may end its answer before the steps that need a running one: add `"ignore_eos":true` to the request. In zsh, run on 2026-12-22 on macOS 27.2 with Homebrew's `llama-server`; the UI steps also with Playwright, in Chromium, Firefox and WebKit. In Playwright's WebKit, Tab reached links and buttons only with Option held.
 
 ```zsh
 program=/opt/homebrew/bin/llama-server; model=/path/to/models/chat-model.gguf; folder=$(dirname "$model")

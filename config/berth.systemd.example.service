@@ -26,5 +26,9 @@ RestartSec=5
 # When the kernel kills an engine for lack of memory, Berth and the other engines go on.
 OOMPolicy=continue
 
+# No memory dump after a crash: it would hold keys and requests. 1 and not 0: with 0, a program that
+# the kernel hands the dump to, such as Ubuntu's apport, still writes it.
+LimitCORE=1
+
 [Install]
 WantedBy=multi-user.target
