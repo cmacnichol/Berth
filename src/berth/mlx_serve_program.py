@@ -56,7 +56,11 @@ class MlxServeProgram:
     def arguments(self, port: int) -> list[str]:
         load = self._load
         return build_command(
-            self._engine.command, port=port, model=load.model, profile=load.profile
+            self._engine.command,
+            port=port,
+            model=load.model,
+            draft=load.draft.path if load.draft else None,
+            profile=load.profile,
         )
 
     def environment(self) -> dict[str, str]:
@@ -105,7 +109,27 @@ class MlxServeProgram:
         return running + waiting, counted_at
 
     async def uses_draft(self, url: str) -> bool:
-        raise EngineError("Berth gives mlx-serve no draft yet")  # refused before any load
+        """The engine says which kind of draft it has loaded. It uses a DFlash draft then. It can
+        have a Gemma assistant in memory and leave it to each request to ask for it. That is no
+        load with a draft either."""
+        settings = (await self._ask(url + "/props")).get("settings")
+        settings = settings if isinstance(settings, dict) else {}
+        kind = settings.get("drafter")
+        if kind in ("none", "dflash"):
+            return kind == "dflash"
+        if kind == "assistant":
+            mtp = settings.get("mtp")
+            own_mtp = mtp.get("default_on") if isinstance(mtp, dict) else None
+            experts = (await self._about_model(url)).get("is_moe")
+            if own_mtp is True:
+                raise EngineError("the engine drafts with the model's own MTP, not with the draft")
+            if experts is True:
+                raise EngineError(
+                    "the engine does not use this kind of draft with a mixture-of-experts model"
+                )
+            if own_mtp is False and experts is False:
+                return True
+        raise EngineError("the engine does not say whether it uses the draft")
 
     def try_draft_again(self) -> bool:
         return False
@@ -117,18 +141,21 @@ class MlxServeProgram:
         if self._load.profile.context_length is None:
             return None
         if self._load.profile.task == "embeddings":
-            listed = (await self._ask(url + "/v1/models")).get("data")
-            about = [
-                one.get("meta")
-                for one in (listed if isinstance(listed, list) else [])
-                if isinstance(one, dict) and one.get("loaded") is True  # there is one at most
-            ]
-            given, name = about[0] if about else None, "embedding_max_length"
+            given, name = await self._about_model(url), "embedding_max_length"
         else:
             given = (await self._ask(url + "/props")).get("default_generation_settings")
             name = "n_ctx"
         length = given.get(name) if isinstance(given, dict) else None
         return length if type(length) is int and length > 0 else None
+
+    async def _about_model(self, url: str) -> dict[str, Any]:
+        """What its list of models says about the one it has loaded."""
+        listed = (await self._ask(url + "/v1/models")).get("data")
+        for one in listed if isinstance(listed, list) else []:
+            if isinstance(one, dict) and one.get("loaded") is True:  # there is one at most
+                about = one.get("meta")
+                return about if isinstance(about, dict) else {}
+        return {}
 
     async def _ask(self, url: str) -> dict[str, Any]:
         """What the engine says about itself, empty when it does not. Never to be logged."""

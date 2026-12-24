@@ -78,7 +78,7 @@ def test_the_command_line() -> None:
     check_command(command)
     model = Path("painter")
     wanted = profile(task="images", context_length=None, parallel=1)
-    assert build_command(command, port=9300, model=model, profile=wanted) == [
+    assert build_command(command, port=9300, model=model, draft=None, profile=wanted) == [
         *("mlx-serve", "--host", "127.0.0.1", "--port", "9300", "--model", "painter"),
         *("--log-file", "off", "--no-w8a8", "--no-drafter", "--no-plugins", "--metrics"),
     ]
@@ -113,9 +113,8 @@ def test_an_engine_for_images_beside_one_for_chat(files: Files) -> None:
         ),
         *(
             ({"settings": [*SETTINGS, name]}, f"an engine for images has no {name}")
-            for name in ("context_length", "parallel")
+            for name in ("context_length", "parallel", "drafting")
         ),
-        ({"settings": [*SETTINGS, "drafting"]}, "this engine type has no drafting"),
         ({"settings": ["memory_gb"]}, "engines.pictures.settings: must contain task"),
         ({"tasks": ["chat"]}, "engines.pictures.command: must contain {context_length}"),
         ({"tasks": ["chat"]}, "engines.pictures.context_length: is required"),

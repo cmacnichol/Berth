@@ -305,9 +305,7 @@ class MlxServeEngine(OneModelEngine):
     """One for images has none, and any other needs it."""
     tasks: Annotated[tuple[Task, ...], BeforeValidator(_mlx_serve_tasks)] = ("chat", "embeddings")
 
-    known_settings: ClassVar = tuple(
-        name for name in ALL_SETTINGS if name not in ("drafting", "gpu_layers")
-    )
+    known_settings: ClassVar = tuple(name for name in ALL_SETTINGS if name != "gpu_layers")
 
     @property
     def context(self) -> ContextLimits | None:
@@ -466,24 +464,30 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
     return found + _file_conflicts(config) + _port_conflicts(config)
 
 
+_NOT_FOR: dict[Task, tuple[EngineSetting, ...]] = {
+    "embeddings": ("drafting",),
+    "images": ("context_length", "parallel", "drafting"),
+}
+"""Settings that would do nothing on an engine for this task alone."""
+
+
 def _task_conflicts(engine: MlxServeEngine) -> list[tuple[str, str]]:
     """What the engine has and its task does not, or the other way round."""
     found = []
-    task = engine.tasks[0]  # When there are two, they need the same.
+    # One for chat and embeddings is as one for chat.
+    task = "chat" if "chat" in engine.tasks else engine.tasks[0]
     try:
         mlx_serve.check_task(engine.command, task)
     except ValueError as problem:
         found.append(("command", str(problem)))
-    if "chat" not in engine.tasks and "task" not in engine.settings:
+    if task != "chat" and "task" not in engine.settings:
         found.append(("settings", f"must contain task: without it nothing can ask for {task}"))
-    if task != "images":
-        if engine.context_length is None:
-            found.append(("context_length", f"is required for an engine for {task}"))
-        return found
-    if engine.context_length is not None:
+    if task != "images" and engine.context_length is None:
+        found.append(("context_length", f"is required for an engine for {task}"))
+    if task == "images" and engine.context_length is not None:
         found.append(("context_length", "is not for an engine for images, which has no context"))
-    if useless := [name for name in engine.settings if name in ("context_length", "parallel")]:
-        found.append(("settings", f"an engine for images has no {' and no '.join(useless)}"))
+    if useless := [name for name in engine.settings if name in _NOT_FOR.get(task, ())]:
+        found.append(("settings", f"an engine for {task} has no {' and no '.join(useless)}"))
     return found
 
 
