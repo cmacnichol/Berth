@@ -5,8 +5,8 @@ import json
 import logging
 import os
 import re
+import shutil
 import socket
-from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -592,7 +592,9 @@ async def test_a_default_that_turns_drafting_on_for_a_workload(files: Files) -> 
 
 
 @run_async
-async def test_an_export_imported_into_an_empty_berth(files: Files, tmp_path: Path) -> None:
+async def test_a_backup_restored_into_an_empty_data_folder(files: Files) -> None:
+    """In both ways that docs/configuration.md gives, "Backup"."""
+    data = files.root / "data"
     files.add_draft("fast")
     files.store["model_defaults"]["coder"] = {"engine": "llama", "profile": {"gpu_layers": "all"}}
     draft = {"drafting": True, "draft": "fast"}
@@ -602,6 +604,8 @@ async def test_an_export_imported_into_an_empty_berth(files: Files, tmp_path: Pa
         before = await Manager(berth).entries()
         exported = (await Manager(berth).call("GET", "export")).data
 
+    shutil.rmtree(data)
+    data.mkdir()
     files.store = {"version": 1}
     async with door(files, FakeEngine(echo)) as berth:
         manager = Manager(berth)
@@ -611,6 +615,12 @@ async def test_an_export_imported_into_an_empty_berth(files: Files, tmp_path: Pa
         assert (await berth.chat()).status == 200
         assert (await berth.chat("broken")).error == (503, "model_unavailable")
         assert on_disk(files) == exported
+
+    shutil.rmtree(data)
+    data.mkdir()
+    files.store = exported
+    async with door(files, FakeEngine(echo)) as berth:
+        assert await Manager(berth).entries() == before
 
 
 @run_async

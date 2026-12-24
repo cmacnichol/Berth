@@ -79,6 +79,8 @@ uv run berth serve --config config/berth.yml
 
 Point an OpenAI-compatible client at `http://<listen address>/v1`, with a key from the inference key file and a workload's name as the model. Ctrl-C lets running answers end, then stops the engines. The endpoints and errors, and the management API with the admin key, are in [docs/http-api.md](docs/http-api.md); [docs/smoke-test.md](docs/smoke-test.md) is a complete example with one local model.
 
+To install Berth on a host without this repository, run it as a service, update it and back it up, see [docs/configuration.md](docs/configuration.md), "Installing, updating and going back".
+
 ## Development
 
 Requires Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
@@ -106,7 +108,7 @@ Conventions and guardrails for contributors and coding agents are in [AGENTS.md]
 | Document | Holds |
 |---|---|
 | [docs/plan.md](docs/plan.md) | Build order, what is unverified, open questions |
-| [docs/configuration.md](docs/configuration.md) | The commands, both files and every setting |
+| [docs/configuration.md](docs/configuration.md) | The commands, both files and every setting, installing, running as a service, backup |
 | [docs/http-api.md](docs/http-api.md) | Endpoints, the model list, the management API and errors |
 | [docs/smoke-test.md](docs/smoke-test.md) | Checking a real model by hand |
 | [docs/omlx-check.md](docs/omlx-check.md) | Checking a real oMLX by hand |

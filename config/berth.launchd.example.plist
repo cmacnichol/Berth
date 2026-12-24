@@ -15,7 +15,7 @@
 
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/berth/venv/bin/berth</string>
+    <string>/usr/local/berth/current/bin/berth</string>
     <string>serve</string>
     <string>--config</string>
     <string>/usr/local/etc/berth/berth.yml</string>

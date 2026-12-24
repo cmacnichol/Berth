@@ -1,0 +1,30 @@
+# Berth as a systemd service. Copy it to /etc/systemd/system/berth.service, owned by root, and
+# replace the account and every path. No key belongs in here: the key files are named in the host
+# config. See docs/configuration.md, "As a service on Linux".
+
+[Unit]
+Description=Berth, front door for local inference engines
+# The address in `listen` has to be there when Berth starts.
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=service-user
+ExecStart=/usr/local/berth/current/bin/berth serve --config /usr/local/etc/berth/berth.yml
+
+# Only Berth is asked to stop, and it stops the engines once their answers are done. When Berth is
+# gone, also after a crash, systemd kills what is left of them.
+KillMode=mixed
+# Berth needs more than 40 s to stop. After this many, systemd kills it and the engines.
+TimeoutStopSec=60
+
+# Start it again after a crash, but not after it was asked to stop.
+Restart=on-failure
+RestartSec=5
+
+# When the kernel kills an engine for lack of memory, Berth and the other engines go on.
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

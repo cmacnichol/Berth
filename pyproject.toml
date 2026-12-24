@@ -17,6 +17,7 @@ berth = "berth.cli:main"
 
 [dependency-groups]
 dev = [
+    "hatchling>=1.27",
     "pytest>=8",
     "ruff>=0.8",
 ]
@@ -27,6 +28,19 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/berth"]
+
+[tool.hatch.build.targets.sdist]
+# By name: hatchling takes everything in the folder that .gitignore does not name, and a checkout
+# can hold other worktrees and private files. The readme and the licence come by themselves.
+only-include = [
+    "src/berth",
+    "tests",
+    "docs",
+    "config/berth.example.yml",
+    "config/berth.launchd.example.plist",
+    "config/berth.systemd.example.service",
+    "uv.lock",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
