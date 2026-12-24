@@ -89,7 +89,7 @@ def test_an_engine_for_images_beside_one_for_chat(files: Files) -> None:
     add_pictures(files)
     checked = files.check()
     assert not checked.problems
-    assert checked.config.engines["quick"].tasks == ("chat",)  # as before there was a choice
+    assert checked.config.engines["quick"].tasks == ("chat", "embeddings")
     for name in ("draw", "painter"):
         served = checked.names[name]
         assert (served.engine, served.profile.task) == ("pictures", "images")
@@ -100,8 +100,8 @@ def test_an_engine_for_images_beside_one_for_chat(files: Files) -> None:
     ("changes", "expected"),
     [
         *(
-            ({"tasks": tasks}, "engines.pictures.tasks: must be [chat] or [images]")
-            for tasks in (["chat", "images"], [], ["embeddings"], "images", None, ["images"] * 2)
+            ({"tasks": tasks}, "engines.pictures.tasks: must be chat, embeddings or both, or [im")
+            for tasks in (["chat", "images"], [], ["rerank"], "images", None, ["images"] * 2)
         ),
         (
             {"command": f"mlx-serve {OPTIONS} --ctx-size {{context_length}}"},

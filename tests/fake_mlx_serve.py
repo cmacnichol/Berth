@@ -19,9 +19,9 @@ READY_AT = time.monotonic() + 0.4
 # Some of its options. A name is matched exactly, and a value is the next argument.
 WITH_VALUE = {
     *("--model", "--host", "--port", "--ctx-size", "--log-file", "--log-level", "--timeout"),
-    *("--prefix-cache-mem", "--prefix-cache-disk", "--max-tokens"),
+    *("--prefix-cache-mem", "--prefix-cache-disk", "--max-tokens", "--embedding-max-length"),
 }
-# The longest context of the model.
+# The longest context of the model, and its longest input for an embedding.
 MODEL_MAX = 16384
 SWITCHES = {"--no-drafter", "--no-plugins", "--metrics", "--no-mtp", "--no-warmup-eager"}
 SWITCHES |= {"--w8a8", "--no-w8a8"}
@@ -111,6 +111,20 @@ class Images:
             self.most_at_once = max(self.most_at_once, self.now)
 
 
+class Embeddings:
+    """One request is worked on at a time, to its end, also when the client has left. They are in
+    no count of requests."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.done = 0
+
+
+def longest_input() -> int:
+    """`--ctx-size` does not matter for it."""
+    return min(int(OPTIONS.get("--embedding-max-length", MODEL_MAX)), MODEL_MAX)
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path not in ("/health", "/seen"):
@@ -126,6 +140,11 @@ class Handler(BaseHTTPRequestHandler):
             given = {"n_ctx": min(asked, MODEL_MAX)}
             settings = {"ctx_size": asked}
             self.answer(200, {"default_generation_settings": given, "settings": settings})
+        elif self.path == "/v1/models":
+            meta = {"context_length": 512, "embedding_max_length": longest_input()}
+            row = {"id": MODEL.name, "object": "model", "loaded": True, "meta": meta}
+            others = [{"id": "found", "object": "model", "loaded": False}]
+            self.answer(200, {"object": "list", "data": [*others, row]})
         elif self.path == "/seen":
             seen = {
                 "arguments": ARGUMENTS,
@@ -134,6 +153,7 @@ class Handler(BaseHTTPRequestHandler):
                 "asked": ASKED,
                 "images": IMAGES.received,
                 "most_images_at_once": IMAGES.most_at_once,
+                "embeddings_done": EMBEDDINGS.done,
             }
             self.answer(200, seen)
         else:
@@ -148,6 +168,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.make_image()
             finally:
                 IMAGES.change(-1)
+            return
+        if self.path == "/v1/embeddings":
+            self.embed()
             return
         REQUESTS.change(1)
         try:
@@ -179,6 +202,25 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(chunk({"content": str(number)}, model))
             time.sleep(0.1)
         self.wfile.write(chunk({}, model, "stop") + b"data: [DONE]\n\n")
+
+    def embed(self) -> None:
+        """A word is a token here. An input that is too long is refused before any work."""
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        texts = request["input"] if isinstance(request["input"], list) else [request["input"]]
+        for index, text in enumerate(texts):
+            if (tokens := len(text.split())) > longest_input():
+                why = f"Input at index {index} exceeds the maximum embedding input length: "
+                why += f"{tokens} tokens given, {longest_input()} allowed"
+                self.answer(400, {"error": {"message": why, "type": "invalid_request_error"}})
+                return
+        with EMBEDDINGS.lock:
+            time.sleep(request.get("wait", 0))
+            EMBEDDINGS.done += 1
+        data = [
+            {"object": "embedding", "embedding": [float(os.getpid())], "index": index}
+            for index in range(len(texts))
+        ]
+        self.answer(200, {"object": "list", "data": data, "model": request["model"]})
 
     def make_image(self) -> None:
         body = self.rfile.read(int(self.headers["Content-Length"]))
@@ -224,6 +266,7 @@ class Handler(BaseHTTPRequestHandler):
 OPTIONS = options()
 REQUESTS = Requests()
 IMAGES = Images()
+EMBEDDINGS = Embeddings()
 ASKED: list[str] = []
 """What it was asked about itself, other than whether it is ready."""
 HOME = Path(os.environ.get("HOME", "/tmp"))

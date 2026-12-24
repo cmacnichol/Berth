@@ -8,7 +8,7 @@ import asyncio
 import logging
 import re
 import string
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
 from types import MappingProxyType
 from urllib.parse import quote
@@ -134,6 +134,7 @@ async def forward(
     streaming: Callable[[], None] = lambda: None,
     engine_headers: Mapping[str, str] = MappingProxyType({}),
     content_type: str = "application/json",
+    left: Callable[[Awaitable[None]], None] | None = None,
 ) -> web.StreamResponse:
     """Forward `request` with `body` to the same path on the engine.
 
@@ -148,18 +149,23 @@ async def forward(
 
     `engine_headers` are added to the client's: the engine's own key. `content_type` is what the
     body has been read as.
+
+    `left` is for an engine that would go on without the client and not say so. When the client
+    leaves before the engine has answered, its request there stays open, and `left` is given what
+    ends once the engine is done with it.
     """
     headers = _passed_on(request.headers, _NOT_TO_ENGINE)
     headers["Content-Type"] = content_type
     headers["Accept-Encoding"] = "identity"
     headers.update(engine_headers)
+    asked = session.post(
+        engine_url + request.path_qs,
+        data=body,
+        headers=headers,
+        allow_redirects=False,
+    )
     try:
-        answer = await session.post(
-            engine_url + request.path_qs,
-            data=body,
-            headers=headers,
-            allow_redirects=False,
-        )
+        answer = await (asked if left is None else _kept_open(asked, left))
     except (aiohttp.ClientError, TimeoutError) as error:
         # The type only: the message of some errors quotes what the engine sent.
         log.warning(
@@ -228,6 +234,23 @@ async def forward(
             await response.prepare(request)
         await response.write_eof(rest)
         return response
+
+
+async def _kept_open(
+    asked: Awaitable[aiohttp.ClientResponse], left: Callable[[Awaitable[None]], None]
+) -> aiohttp.ClientResponse:
+    """The engine's answer. Its request outlives this, when the client leaves before it has come."""
+    answer = asyncio.ensure_future(asked)
+    try:
+        return await asyncio.shield(answer)
+    except asyncio.CancelledError:
+        left(_until_answered(answer))
+        raise
+
+
+async def _until_answered(answer: asyncio.Future[aiohttp.ClientResponse]) -> None:
+    with suppress(aiohttp.ClientError, TimeoutError):
+        (await answer).close()
 
 
 def _reader(answer: aiohttp.ClientResponse, streamed: bool, name: str) -> Answer:
