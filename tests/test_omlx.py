@@ -2262,6 +2262,49 @@ async def test_a_path_from_before_a_rescan_is_not_told(
 
 
 @run_async
+async def test_a_path_is_not_told_after_a_rescan_whose_answer_is_lost(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog, few_looks: None, patient: None
+) -> None:
+    """oMLX can have done it all the same."""
+    prepared.artifacts["other"].on_tier = True
+    del omlx.known["other-mlx"]
+    omlx.reload_s = 40
+    async with all_three(files, omlx, prepared) as berth:
+        chat = asyncio.create_task(berth.chat("other"))
+        await until(lambda: omlx.log == ["rescan"])
+        await omlx.load_from_outside("small-mlx")
+        assert await others_of(berth) == [{"model": "small-mlx", "path": None}]
+        chat.cancel()
+
+
+@run_async
+async def test_a_list_from_before_a_rescan_gives_no_paths(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog, few_looks: None
+) -> None:
+    """It was on its way while oMLX looked at its folders again."""
+    async with all_three(files, omlx, prepared) as berth:
+        engine = berth.loads._launcher._attached["omlx"]
+        ask, arrives, sent = engine._call, asyncio.Event(), asyncio.Event()
+
+        async def call(method: str, path: str, *more: Any, **named: Any) -> Any:
+            answer = await ask(method, path, *more, **named)
+            if path == "/admin/api/models":
+                sent.set()
+                await arrives.wait()
+            return answer
+
+        engine._call = call
+        listing = asyncio.create_task(engine._ask_list())
+        await sent.wait()
+        assert await engine.rescan()
+        arrives.set()
+        assert await listing
+        assert engine._paths == {}
+        await engine._ask_list()
+        assert engine._paths["small-mlx"] == files.path("small-mlx")
+
+
+@run_async
 async def test_two_omlx_of_which_one_does_not_answer(
     files: Files, omlx: FakeOmlx, prepared: FakeCatalog, few_looks: None
 ) -> None:

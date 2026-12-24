@@ -164,6 +164,8 @@ class Omlx:
         """Of the question that was asked last, of those that have come to an end."""
         self._paths: dict[str, str] = {}
         """By oMLX's name, from the last list that worked. Never to be logged."""
+        self._paths_forgotten = 0
+        """How often. A list that was asked for before the last time may have old ones."""
         self._stranger = False
         """It has a model in memory that Berth did not load."""
         self._list_fails = False
@@ -560,6 +562,7 @@ class Omlx:
 
     async def _ask_list(self) -> list[Listed]:
         """The answer holds every setting of every model: only what `listed` takes is looked at."""
+        forgotten = self._paths_forgotten
         status, answer = await self._call("GET", "/admin/api/models", LIST_S)
         if status != 200:
             raise self._unclear()
@@ -567,8 +570,14 @@ class Omlx:
             models = [listed(one) for one in answer["models"] if one.get("model_path")]
         except (KeyError, TypeError, AttributeError):
             raise self._unclear() from None
-        self._paths = {one.id: one.path for one in models}
+        if self._paths_forgotten == forgotten:
+            self._paths = {one.id: one.path for one in models}
         return models
+
+    def _forget_paths(self) -> None:
+        """A name can mean another folder now."""
+        self._paths = {}
+        self._paths_forgotten += 1
 
     def _list_is(self, *, fails: bool) -> None:
         self._list_read = _now()
@@ -622,9 +631,11 @@ class Omlx:
         self._rescanned_in_vain = True  # until the list works
         self._rescanning = True
         self._report_list()  # requests wait for this one
+        # Before too: it can do it although its answer is lost, or nobody waits for it any more.
+        self._forget_paths()
         if (await self._call("POST", "/admin/api/reload", None))[0] != 200:
             return False
-        self._paths = {}  # a name can mean another folder now
+        self._forget_paths()
         self._not_found |= wanted  # until they turn out to be listed now
         self._wanted -= wanted
         self._rescans += 1
@@ -670,8 +681,8 @@ class Omlx:
             answer = await self._ask_in_memory()
         except _NotRunning:
             self._keep(_Inside(question, ()))
-            # Once it runs again, a name can mean another folder, so it is asked for the list soon.
-            self._paths, self._list_read = {}, None
+            self._forget_paths()  # once it runs again
+            self._list_read = None  # so that it is asked for the list soon
             raise
         except Exception:
             self._keep(_Inside(question, None))
