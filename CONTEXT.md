@@ -87,11 +87,15 @@ The operating system's own supervisor (launchd, systemd, a Windows service). It 
 How much memory the loaded models may use together. Each load's size is an estimate from its files, or the size its engine profile states.
 
 **Reserved memory**:
-What Berth counts for a load, from the start of its engine instance until the model is gone. Every decision about room uses it.
+What Berth counts for a load, from the start of its engine instance until the model is gone. Every decision about room in the memory budget uses it.
 _Avoid_: "used" for this in the UI
 
 **Measured memory**:
-What a load, or a whole engine, really has in memory, as far as the system or the engine says. It is only shown.
+What a load, or a whole engine, really has in memory, as far as the system or the engine says. It is shown, and says how much of the reserved memory is still to be taken. It never replaces the reserved memory.
+
+**Free memory**:
+What the inference host can still give to programs, by its system, whoever uses the rest. When the host config says how much of it to keep, Berth holds a load back that would leave less, and after a wait evicts idle models for it.
+_Avoid_: "free" for the room left in the memory budget
 
 **Memory pool**:
 The fixed part of the memory budget given to one multi-model engine.

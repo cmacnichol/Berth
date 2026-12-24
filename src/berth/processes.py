@@ -215,6 +215,16 @@ def memory_of(pid: int) -> int | None:
         return None
 
 
+def host_memory() -> tuple[int, int] | None:
+    """The bytes of memory the host has, and how many of them it can still give to programs. None
+    when the system does not say. What it leaves out: docs/design.md, "Free memory"."""
+    try:
+        memory = psutil.virtual_memory()
+    except (psutil.Error, OSError):
+        return None
+    return memory.total, memory.available
+
+
 def _memory_of_one(process: psutil.Process) -> int:
     resident: int = process.memory_info().rss
     if sys.platform != "darwin":

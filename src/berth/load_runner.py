@@ -42,6 +42,7 @@ from berth.loads import (
     Load,
     Loads,
     Look,
+    Measure,
     NotPossible,
     Phase,
     Preparation,
@@ -49,11 +50,14 @@ from berth.loads import (
     Refuse,
     Request,
     RequestRefused,
+    Short,
     Start,
     State,
     Stop,
 )
 from berth.logs import short, where
+from berth.memory import HostMemory
+from berth.processes import host_memory
 from berth.resolve import Resolved, with_files, without_files
 from berth.units import show_gb
 
@@ -97,15 +101,26 @@ class Place:
 
 @dataclass(frozen=True)
 class Measurements:
-    """What the models take, as far as it is known. Only shown: no rule uses it."""
+    """What the models take, and what the host has left, as far as it is known."""
 
     loads: Mapping[str, Measured]
     """By load ID."""
     engines: Mapping[str, EngineMemory]
     """By multi-model engine."""
+    host_total: int | None
+    host_available: int | None
 
     def of_engine(self, name: str) -> EngineMemory:
         return self.engines.get(name, EngineMemory())
+
+    def for_rules(self) -> HostMemory:
+        """A size from when a model was loaded is not in it: it says nothing of now."""
+        return HostMemory(
+            self.host_total,
+            self.host_available,
+            {load_id: one.size for load_id, one in self.loads.items() if one.when == "now"},
+            {name: one.used for name, one in self.engines.items() if one.used is not None},
+        )
 
 
 class LoadRunner:
@@ -119,14 +134,19 @@ class LoadRunner:
         launcher: Launcher,
         catalog: FileSource | None = None,
         doubts: Doubts | None = None,
+        host_memory: Callable[[], tuple[int, int] | None] = host_memory,
     ) -> None:
         """`catalog` is needed with the catalog source, and not used with the local one. Without
-        `doubts` they are forgotten when this ends."""
+        `doubts` they are forgotten when this ends. `host_memory` gives the bytes the host has and
+        those that are free."""
         self._loads = Loads(config)
         self._first_names = names, rejected
         self._launcher = launcher
         self._catalog = catalog
         self._doubts = doubts or Doubts()
+        self._host_memory = host_memory
+        self._host_unknown = False
+        """That the system does not say how much memory is free has been logged."""
         self._instances: dict[str, EngineInstance] = {}
         self._waiters: dict[Request, asyncio.Future[Place]] = {}
         self._preparing: dict[str, asyncio.Task[None]] = {}
@@ -134,6 +154,8 @@ class LoadRunner:
         self._running: dict[str, asyncio.Task[None]] = {}
         """By load: starts the instance, then watches it."""
         self._asking: dict[str, asyncio.Task[None]] = {}
+        self._measuring: dict[str, asyncio.Task[None]] = {}
+        """At most one, for all loads together."""
         self._stopping: dict[str, asyncio.Task[None]] = {}
         self._questions: set[asyncio.Event] = set()
         """To prepare, that have no answer yet or whose load does not show it. Each is set then."""
@@ -154,7 +176,7 @@ class LoadRunner:
         self._closed = True
         if self._timer is not None:
             self._timer.cancel()
-        kinds = (self._preparing, self._looking, self._running, self._asking)
+        kinds = (self._preparing, self._looking, self._running, self._asking, self._measuring)
         tasks = [task for tasks in kinds for task in tasks.values()]
         for task in tasks:
             task.cancel()
@@ -243,7 +265,12 @@ class LoadRunner:
             for load_id, one in zip(instances, found, strict=True)
             if isinstance(one, Measured)
         }
-        return Measurements(loads, self._launcher.memory())
+        try:
+            total, available = self._host_memory() or (None, None)
+        except Exception as error:
+            log.error("the host's memory cannot be measured: %s", where(error))
+            total = available = None
+        return Measurements(loads, self._launcher.memory(), total, available)
 
     async def state_for_catalog(self, limit_s: float) -> State:
         """The state, with a load for every "ready" the catalog said before this was called.
@@ -349,6 +376,10 @@ class LoadRunner:
                 if (task := self._looking.get(load.id)) is not None:
                     task.cancel()
                 self._spawn(self._looking, load.id, self._look(load, new_files))
+            case Measure():
+                self._spawn(self._measuring, "memory", self._measure_for_rules())
+            case Short(load, reason):
+                log.info("%s waits: %s", _named(load), reason)
             case Start(load):
                 log.info("%s is loading, with %s", _named(load), show_gb(load.size))
                 self._spawn(self._running, load.id, self._run(load))
@@ -483,6 +514,20 @@ class LoadRunner:
         except Exception as error:
             log.error("%s: could not ask the engine for it: %s", _named(load), where(error))
         self._loads.looked(load, given, needs_empty=needs_empty, failure=failure)
+        self._step()
+
+    async def _measure_for_rules(self) -> None:
+        """No load starts before this has an answer, so it always gives one."""
+        try:
+            measured = (await self.measure()).for_rules()
+        except Exception as error:
+            log.error("memory cannot be measured: %s", where(error))
+            measured = HostMemory()
+        unknown = measured.available is None
+        if unknown and not self._host_unknown:
+            log.warning("the system does not say how much memory is free: only the budget counts")
+        self._host_unknown = unknown
+        self._loads.measured(measured, self._now())
         self._step()
 
     async def _run(self, load: Load) -> None:

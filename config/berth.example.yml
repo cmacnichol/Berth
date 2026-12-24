@@ -17,6 +17,7 @@ drain_after_s: 30                # how long it waits for room before a busy mode
 
 memory:
   budget_gb: 110                 # what loaded models may use together, engine pools included
+  keep_free_gb: 8                # hold a load back that would leave the host less free memory than this
 
 data_dir: /usr/local/var/berth   # holds workloads.json: models, defaults, workloads. Back this up
 

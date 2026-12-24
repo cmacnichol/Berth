@@ -185,6 +185,9 @@ class Keys(Strict):
 
 class Memory(Strict):
     budget_gb: Gigabytes
+    keep_free_gb: Annotated[float, Field(ge=0)] | None = None
+    """How much of the host's memory no load may take, whoever uses the rest. Left out, Berth goes
+    by the budget alone."""
 
 
 class Models(Strict):

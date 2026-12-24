@@ -12,6 +12,7 @@ from scheduling import GB, MODELS, at_paths, host, model, named
 from berth.host_config import HostConfig
 from berth.instance import EngineStatus
 from berth.loads import (
+    NOT_IN_MEMORY,
     CannotLoadNow,
     Drop,
     Forward,
@@ -20,16 +21,19 @@ from berth.loads import (
     LoadFailed,
     Loads,
     Look,
+    Measure,
     NotPossible,
     Phase,
     Prepare,
     Refuse,
     Rejected,
     Request,
+    Short,
     Start,
     Stop,
     UnknownName,
 )
+from berth.memory import HostMemory
 from berth.resolve import Resolved
 
 NOON = datetime(2026, 12, 22, 12, tzinfo=UTC)
@@ -60,6 +64,17 @@ class Host:
         """Aliases that it has looked for in vain."""
         self.answers_looks = True
         self.looks: list[Load] = []
+        self.memory_gb: float | None = None
+        """What the host has. None: the system does not say."""
+        self.others_gb = 0.0
+        """What other programs take."""
+        self.takes_gb: dict[str, float] = {}
+        """What a load really takes once loaded, by alias. Its size when it is not in here."""
+        self.says_what_loads_take = True
+        self.answers_measure = True
+        self.measuring = 0
+        self.measured = 0
+        self.short: list[str] = []
         self.rename(*models, rejected=rejected)
 
     def rename(self, *models: Resolved, rejected: dict[str, list[str]] | None = None) -> None:
@@ -91,6 +106,11 @@ class Host:
                     self.placed.append(request)
                 case Refuse(request, error):
                     self.refused[request] = error
+                case Measure():
+                    assert self.measuring == 0, "one at a time"
+                    self.measuring = 1
+                case Short(load, reason):
+                    self.short.append(f"{load.given.alias}: {reason}")
         for room in self.loads.state().rooms:
             assert room.used <= room.capacity
         self.looks += looks
@@ -99,6 +119,25 @@ class Host:
             failure = "it is not there" if alias in self.not_there else None
             self.loads.looked(load, load.given, needs_empty=alias in self.unknown, failure=failure)
             self.decide()
+        if self.measuring and self.answers_measure:
+            self.measure()
+
+    def measure(self) -> None:
+        """Answers `Measure`: loaded models have all they take, and those that load nothing yet."""
+        self.measuring, self.measured = 0, self.measured + 1
+        has: dict[str, int] = {}
+        engines: dict[str, int] = {}
+        for load in self.loads.state().loads:
+            if load.phase not in NOT_IN_MEMORY:
+                takes = round(self.takes_gb.get(load.alias, load.size / GB) * GB)
+                has[load.id] = 0 if load.phase is Phase.LOADING else takes
+                if load.engine != "llama":
+                    engines[load.engine] = engines.get(load.engine, 0) + has[load.id]
+        total = None if self.memory_gb is None else round(self.memory_gb * GB)
+        free = None if total is None else total - round(self.others_gb * GB) - sum(has.values())
+        said = (has, engines) if self.says_what_loads_take else ({}, {})
+        self.loads.measured(HostMemory(total, free, *said), self.now)
+        self.decide()
 
     def wait(self, seconds: float) -> None:
         """Let time pass, deciding whenever something is due."""
@@ -1219,3 +1258,409 @@ def test_overhead_gb_counts_when_room_is_made(files: Files, overhead_gb: float, 
     berth.serve("coder")
     berth.serve("other")  # 0.003 GB each fill the 0.006 GB beside the pool
     assert berth.log == ["start coder", *([] if both else ["stop coder"]), "start other"]
+
+
+# --- The host's free memory ---
+
+
+def on(memory_gb: float | None, *models: Resolved, keep: float | None = 2, **config: Any) -> Host:
+    """A host with this much memory in all, and a budget that is never what is short."""
+    berth = Host(*models, config=host(**{"budget_gb": 50, "keep_free_gb": keep} | config))
+    berth.memory_gb = memory_gb
+    return berth
+
+
+def test_without_keep_free_gb_nothing_is_measured_and_only_the_budget_counts() -> None:
+    berth = on(1, model("a", 6), keep=None)
+    berth.serve("a")
+    assert berth.log == ["start a"]
+    assert berth.measured == 0
+
+
+@pytest.mark.parametrize(("others", "starts"), [(2, True), (2.1, False)])
+def test_a_load_starts_only_when_keep_free_gb_stays_free(others: float, starts: bool) -> None:
+    berth = on(10, model("a", 6))
+    berth.others_gb = others
+    berth.ask("a")
+    assert berth.log == (["start a"] if starts else [])
+
+
+def test_a_load_that_is_held_back_says_why_and_starts_once_there_is_memory() -> None:
+    berth = on(10, model("a", 6))
+    berth.others_gb = 5
+    request = berth.ask("a")
+    berth.wait(60)
+    why = "the host has too little free memory: the model needs 6 GB, and 3 GB is free for it"
+    assert berth.load("a").waits_for == why
+    assert berth.short == [f"a: {why}"]  # logged once, however often it is measured
+    assert 20 <= berth.measured <= 40
+    berth.others_gb = 2
+    berth.wait(2)
+    berth.settle()
+    assert request in berth.placed
+
+
+def test_a_hold_that_ends_says_that_the_host_has_too_little_memory() -> None:
+    berth = on(5, model("a", 6))
+    request = berth.ask("a")
+    berth.wait(120)
+    assert isinstance(berth.refused[request], HoldExpired)
+    assert "the host has too little free memory" in str(berth.refused[request])
+    assert berth.log == []
+
+
+def test_a_model_that_takes_more_than_its_estimate_counts_as_what_it_takes() -> None:
+    berth = on(14, model("a", 4), model("b", 11))
+    berth.takes_gb["a"] = 8
+    berth.serve("a")
+    waiting = berth.ask("b")
+    assert "4 GB is free" in berth.load("b").waits_for  # by the estimate it would be 8
+    berth.wait(30)  # and it gives back 8, not 4
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start b"]
+    assert waiting in berth.placed
+
+
+def test_a_model_that_takes_less_than_its_estimate_keeps_the_rest_of_it() -> None:
+    berth = on(14, model("a", 6), model("b", 7))
+    berth.takes_gb["a"] = 2
+    berth.serve("a")
+    berth.ask("b")
+    assert berth.log == ["start a"]
+
+
+def test_loads_that_start_together_do_not_all_count_on_the_same_free_memory() -> None:
+    berth = on(14, model("a", 6), model("b", 6), model("c", 6))
+    for name in "abc":
+        berth.ask(name)
+    assert berth.log == ["start a", "start b"]
+    berth.wait(10)  # measured again, while neither has taken anything
+    assert berth.log == ["start a", "start b"]
+
+
+def test_a_load_that_started_after_the_measurement_counts_in_full() -> None:
+    berth = on(14, model("a", 6), model("b", 7))
+    berth.answers_measure = False
+    berth.ask("a")
+    berth.ask("b")
+    berth.measure()
+    berth.decide()  # by the same measurement, which has nothing of `a`
+    assert (berth.log, berth.measured) == (["start a"], 1)
+
+
+def test_each_load_that_comes_alone_gets_a_measurement_of_its_own() -> None:
+    berth = on(20, model("a", 6), model("b", 6))
+    berth.ask("a")
+    berth.others_gb = 7
+    berth.ask("b")  # at the same moment, and other programs have taken more
+    assert berth.log == ["start a"]
+
+
+def test_loads_start_only_in_what_is_free_now_while_a_model_is_being_unloaded() -> None:
+    berth = on(14, model("a", 6), model("b", 4), model("c", 4))
+    berth.serve("a")
+    berth.loads.unload(berth.load("a").id)
+    berth.answers_measure = False
+    berth.ask("b")
+    berth.ask("c")
+    berth.answers_measure = True
+    berth.measure()  # 6 GB is free, and 12 once `a` is gone
+    assert berth.log == ["start a", "stop a", "start b"]
+    assert berth.short == []
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start b", "start c"]
+
+
+def test_a_load_that_nobody_can_measure_counts_in_full_while_it_loads() -> None:
+    berth = on(14, model("a", 6), model("b", 7))
+    berth.says_what_loads_take = False
+    berth.ask("a")
+    berth.ask("b")
+    assert berth.log == ["start a"]
+
+
+def test_a_loaded_model_answers_whatever_is_free() -> None:
+    berth = on(20, model("a", 6))
+    berth.serve("a")
+    berth.others_gb = 20
+    before = berth.measured
+    berth.serve("a")
+    assert berth.measured == before
+
+
+def test_nothing_is_unloaded_while_the_host_would_still_have_too_little_memory() -> None:
+    berth = on(20, model("a", 6), model("b", 8), budget_gb=10)
+    berth.serve("a")
+    berth.others_gb = 11
+    berth.ask("b")
+    berth.wait(60)
+    assert berth.log == ["start a"]
+    assert "7 GB is free" in berth.load("b").waits_for
+    berth.others_gb = 10
+    berth.wait(2)
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start b"]
+
+
+def test_nothing_is_drained_while_the_host_would_still_have_too_little_memory() -> None:
+    berth = on(20, model("a", 6), model("b", 8), budget_gb=10)
+    busy = berth.ask("a")
+    berth.settle()
+    berth.others_gb = 11
+    berth.ask("b")
+    berth.wait(40)
+    following = berth.ask("a")
+    berth.finish(busy)
+    assert following in berth.placed  # it goes on taking requests
+
+
+def test_an_idle_model_is_unloaded_once_a_load_has_waited_for_free_memory() -> None:
+    berth = on(14, model("a", 6), model("b", 7))
+    berth.serve("a")
+    waiting = berth.ask("b")
+    berth.wait(29.9)
+    assert berth.log == ["start a"]
+    berth.wait(0.1)
+    assert berth.log == ["start a", "stop a"]
+    assert berth.load("a").phase is Phase.UNLOADING
+    berth.settle()
+    assert berth.log == ["start a", "stop a", "start b"]
+    assert waiting in berth.placed
+
+
+def test_no_idle_model_is_unloaded_for_a_shortage_that_passes() -> None:
+    berth = on(14, model("a", 3), model("b", 7))
+    berth.serve("a")
+    berth.others_gb = 5
+    berth.ask("b")
+    berth.wait(20)
+    berth.others_gb = 0
+    berth.wait(20)
+    assert berth.log == ["start a", "start b"]
+
+
+def test_no_idle_model_is_unloaded_when_that_would_not_be_enough() -> None:
+    berth = on(20, model("a", 6), model("b", 8))
+    berth.serve("a")
+    berth.others_gb = 11
+    berth.ask("b")
+    berth.wait(110)
+    assert berth.log == ["start a"]
+
+
+def test_no_idle_model_is_unloaded_for_free_memory_when_drain_after_s_is_never_reached() -> None:
+    berth = on(14, model("a", 6), model("b", 7), drain_after_s=120)
+    berth.serve("a")
+    berth.ask("b")
+    berth.wait(119)
+    assert berth.log == ["start a"]
+
+
+def test_the_least_recently_used_are_unloaded_for_free_memory_and_no_more_than_needed() -> None:
+    berth = on(17, model("a", 2), model("b", 6), model("c", 6), model("d", 7))
+    for name in "abc":
+        berth.serve(name)
+    berth.ask("d")  # 1 GB is free: `a` and `b` give enough, and `b` alone does too
+    berth.wait(30)
+    assert berth.log[3:] == ["stop b"]
+
+
+def test_busy_and_resident_models_are_not_unloaded_or_drained_for_free_memory() -> None:
+    berth = on(17, model("r", 5, resident=True), model("a", 5), model("b", 6))
+    berth.settle()
+    busy = berth.ask("a")
+    berth.settle()
+    berth.ask("b")
+    berth.wait(60)
+    following = berth.ask("a")
+    berth.finish(busy)
+    assert following in berth.placed  # it was not drained
+    assert berth.log == ["start r", "start a"]
+    berth.finish(following)
+    berth.decide()
+    assert berth.log == ["start r", "start a", "stop a"]
+
+
+def test_an_idle_model_of_another_engine_is_unloaded_for_free_memory() -> None:
+    berth = on(14, pooled("p", 6), model("g", 7), pool_gb=10)
+    berth.serve("p")
+    berth.ask("g")
+    berth.wait(30)
+    berth.settle()
+    assert berth.log == ["start p", "stop p", "start g"]
+
+
+def test_a_model_of_an_engine_that_does_not_answer_is_not_unloaded_for_free_memory() -> None:
+    berth = on(14, pooled("p", 6), model("g", 7), pool_gb=10)
+    berth.serve("p")
+    engine_is(berth, AWAY)
+    berth.ask("g")
+    berth.wait(60)
+    assert berth.log == ["start p"]
+
+
+def test_memory_that_was_freed_for_a_load_is_not_given_to_a_later_one() -> None:
+    berth = on(14, model("g", 6), pooled("p", 8), model("s", 5), pool_gb=10)
+    berth.serve("g")
+    first = berth.ask("p")
+    berth.wait(30)
+    later = berth.ask("s")
+    berth.settle()  # 12 GB is free now
+    assert berth.log == ["start g", "stop g", "start p"]
+    assert first in berth.placed
+    assert later not in berth.placed
+    berth.memory_gb = 15  # 13 GB for models, of which `p` has its 8 and keeps no more
+    berth.wait(2)
+    assert berth.log == ["start g", "stop g", "start p", "start s"]
+
+
+def test_a_load_loses_the_memory_that_was_freed_for_it_when_others_have_taken_it() -> None:
+    berth = on(14, model("g", 6), pooled("p", 8), model("s", 3), pool_gb=10)
+    berth.serve("g")
+    berth.ask("p")
+    berth.wait(30)
+    berth.others_gb = 7  # another program
+    berth.settle()
+    berth.serve("s")
+    assert berth.log == ["start g", "stop g", "start s"]
+
+
+def test_a_load_keeps_no_free_memory_while_its_engine_does_not_answer() -> None:
+    berth = on(14, model("g", 6), pooled("p", 8), model("s", 5), pool_gb=10)
+    berth.serve("g")
+    berth.ask("p")
+    berth.wait(30)
+    engine_is(berth, AWAY)
+    berth.ask("s")
+    berth.settle()
+    assert berth.log == ["start g", "stop g", "start s"]
+
+
+def test_two_loads_at_once_have_two_models_unloaded() -> None:
+    berth = on(50, model("a", 5), model("b", 5), model("c", 5), model("d", 5), budget_gb=10)
+    berth.serve("a")
+    berth.serve("b")
+    berth.answers_measure = False
+    berth.ask("c")
+    berth.ask("d")
+    berth.measure()
+    assert berth.log[2:] == ["stop a", "stop b"]
+
+
+def test_a_load_that_nobody_waits_for_any_more_keeps_no_free_memory() -> None:
+    berth = on(14, model("g", 6), pooled("p", 8), model("s", 5), pool_gb=10)
+    berth.serve("g")
+    leaving = berth.ask("p")
+    berth.wait(30)
+    berth.finish(leaving)
+    berth.ask("s")
+    berth.settle()
+    assert berth.log == ["start g", "stop g", "start s"]
+
+
+def test_models_are_unloaded_for_the_budget_and_for_free_memory_together() -> None:
+    berth = on(16, model("a", 6), pooled("p", 4), model("b", 8), budget_gb=20, pool_gb=10)
+    berth.serve("p")
+    berth.serve("a")
+    berth.others_gb = 4  # so 2 GB less is free than `b` needs once `a` is gone
+    berth.ask("b")
+    berth.wait(29)
+    assert berth.log == ["start p", "start a"]
+    berth.wait(1)
+    assert berth.log[2:] == ["stop a", "stop p"]
+    berth.settle()
+    assert berth.log[4:] == ["start b"]
+
+
+def test_a_busy_model_is_drained_for_the_budget_before_an_idle_one_goes_for_free_memory() -> None:
+    berth = on(16, model("a", 6), pooled("p", 4), model("b", 8), budget_gb=20, pool_gb=10)
+    berth.serve("p")
+    busy = berth.ask("a")
+    berth.settle()
+    berth.others_gb = 4
+    berth.ask("b")
+    berth.wait(40)
+    assert berth.load("a").draining == "room"
+    assert berth.log == ["start p", "start a"]
+    berth.finish(busy)
+    berth.settle()
+    assert berth.log[2:] == ["stop a", "stop p", "start b"]
+
+
+def test_a_smaller_load_may_pass_one_that_the_host_has_too_little_memory_for() -> None:
+    berth = on(10, model("a", 9), model("b", 3))
+    berth.ask("a")
+    berth.wait(60)
+    berth.serve("b")
+    assert berth.log == ["start b"]
+
+
+def test_a_resident_load_waits_for_free_memory_too() -> None:
+    berth = Host(model("r", 6, resident=True), config=host(keep_free_gb=2))
+    # The system does not say yet when Berth starts, so this one begins on the budget alone.
+    assert berth.log == ["start r"]
+    berth = Host(config=host(keep_free_gb=2))
+    berth.memory_gb = 7
+    berth.rename(model("r", 6, resident=True))
+    berth.wait(500)
+    assert berth.log == []
+    berth.memory_gb = 8
+    berth.wait(2)
+    assert berth.log == ["start r"]
+
+
+def test_the_budget_alone_counts_when_the_system_does_not_say_what_is_free() -> None:
+    berth = on(None, model("a", 6), model("b", 6), budget_gb=10)
+    berth.serve("a")
+    berth.serve("b")
+    assert berth.log == ["start a", "stop a", "start b"]
+    assert berth.short == []
+
+
+def test_no_load_starts_before_the_measurement_has_an_answer() -> None:
+    berth = on(20, model("a", 6), model("b", 6))
+    berth.answers_measure = False
+    berth.ask("a")
+    berth.wait(30)
+    berth.ask("b")
+    assert (berth.log, berth.measuring) == ([], 1)
+    berth.measure()
+    assert berth.log == ["start a", "start b"]
+
+
+def test_memory_is_measured_again_when_a_model_went_while_it_was_measured() -> None:
+    berth = on(16, model("a", 6), model("b", 6), model("c", 8))
+    berth.serve("a")
+    berth.wait(5)
+    berth.answers_measure = False
+    berth.ask("c")
+    berth.loads.unload(berth.load("a").id)
+    berth.decide()
+    berth.settle()
+    before = berth.measured
+    berth.measure()
+    assert (berth.log, berth.measuring) == (["start a", "stop a"], 1)
+    berth.measure()
+    assert berth.log == ["start a", "stop a", "start c"]
+    assert berth.measured == before + 2
+
+
+def test_what_a_multi_model_engine_takes_beyond_its_loads_counts() -> None:
+    models = (model("p", 4, engine="omlx"), model("g", 6))
+    berth = on(16, *models, pool_gb=10)
+    berth.takes_gb["p"] = 9
+    berth.serve("p")
+    berth.ask("g")
+    assert berth.log == ["start p"]
+    berth.takes_gb["p"] = 8
+    berth.wait(2)
+    assert berth.log == ["start p", "start g"]
+
+
+def test_nothing_is_measured_for_an_engine_that_does_not_answer() -> None:
+    berth = on(16, model("p", 4, engine="omlx"), pool_gb=10)
+    engine_is(berth, AWAY)
+    before = berth.measured
+    berth.ask("p")
+    berth.wait(60)
+    assert (berth.log, berth.measured) == ([], before)

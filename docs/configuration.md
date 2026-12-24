@@ -87,8 +87,9 @@ To follow a problem:
 | `hooks_listen` | None | Loopback address and port for the catalog's calls, state and release. Required with `source: catalog`, and not used without it |
 | `keys.inference_file`, `keys.admin_file` | Required | Two different files, see "Key files". They must exist; `berth check` does not read them |
 | `hold_s` | `120` | How long a request waits before `503`. Above 0 |
-| `drain_after_s` | `30` | How long a request waits for room before a busy model is drained. 0 or more; at `hold_s` or above, no model is ever drained for room |
+| `drain_after_s` | `30` | How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
 | `memory.budget_gb` | Required | What loaded models may use together, engine pools included. Above 0 |
+| `memory.keep_free_gb` | None | How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
 | `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` template"); do not edit them. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
 | `log_level` | `info` | `info` or `debug`, see [The log](#the-log). It takes a restart |
@@ -395,3 +396,14 @@ A load counts as `memory_gb`, or as the bytes of its files (model, projector, an
 - Resident loads must fit together: in their pool on `omlx`, otherwise in the budget less all pools.
 - Any other load must fit in what the resident ones leave.
 - On `omlx`, a resident load keeps out the same model with other load settings or under another alias. The load settings there are `task` and the draft.
+
+### Free memory
+
+The budget is what you allow the models. It cannot know that a model takes more than its estimate, or that other programs use the host too. With `memory.keep_free_gb`, a load has to fit twice: in the budget, and in what the host really has free, less `keep_free_gb` and less what the loaded models may still take of the memory reserved for them. This holds for every engine and for resident loads.
+
+- A load that does not fit in free memory waits, and its requests are held as usual. Berth measures again every 2 s. State and the State page say how much the load needs and how much is free for it, and the log says it once.
+- Once a load has waited `drain_after_s`, Berth unloads idle models for it, of any engine, least recently used first, and no more than needed. It does so only when that gives enough memory. What comes free is kept for that load.
+- **A resident model, or one with a request in flight, is never unloaded or drained because free memory is short.** The load then waits until the hold ends, as it does when other programs have the memory.
+- A smaller load may start before one that waits for free memory, until something has been unloaded for that one.
+- When the system does not say how much is free, the budget alone counts, and the log has a warning.
+- Look at the free memory on the State page before you set it, with and without a model loaded. The number is there without the setting too. It is the system's: memory on a separate graphics card is not in it, so leave the setting out on such a host.

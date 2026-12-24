@@ -9,7 +9,7 @@ import pytest
 from scheduling import GB, FakeInstance, FakeLauncher, host, model, named, on_fake_clock
 
 from berth.host_config import HostConfig
-from berth.instance import EngineError, EngineStatus
+from berth.instance import EngineError, EngineStatus, Measured
 from berth.load_runner import LoadRunner, ShuttingDown
 from berth.loads import HoldExpired, LoadFailed, NotPossible, RequestRefused
 from berth.resolve import Resolved
@@ -335,6 +335,168 @@ def test_random_traffic_never_overspends_and_leaves_nothing_behind(seed: int) ->
             assert all(count > 5 for count in served.values()), served
 
     run()
+
+
+class Machine(FakeLauncher):
+    """A launcher on a host with real memory: models take other sizes than their estimates, and
+    other programs take some too."""
+
+    def __init__(self, chance: random.Random, total_gb: float, keep_free_gb: float) -> None:
+        super().__init__(budget_gb=1000)
+        self.chance = chance
+        self.total, self.keep_free = total_gb * GB, keep_free_gb * GB
+        self.others = self.others_seen = 0.0
+        self.takes: dict[FakeInstance, float] = {}
+
+    def new_instance(self, load: Resolved) -> FakeInstance:
+        instance = super().new_instance(load)
+        self.takes[instance] = load.size.size * self.chance.choice([0.5, 1, 1.5])
+        instance.measured = Measured(0, "now")
+        return instance
+
+    def look_at_memory(self) -> tuple[int, int]:
+        """What the runner measures. A model that has loaded has taken all it takes."""
+        has = 0
+        for instance in self.instances:
+            if instance.state in ("ready", "stopping"):
+                instance.measured = Measured(round(self.takes[instance]), "now")
+                has += instance.measured.size
+        self.others_seen = self.others
+        return round(self.total), round(self.total - self.others - has)
+
+    def measure(self) -> None:
+        """An instance starts: all that is reserved or taken fits beside what must stay free."""
+        super().measure()
+        counted = 0.0
+        for instance in self.instances:
+            size = instance.load.size.size
+            if instance.state == "starting":
+                counted += size
+            elif instance.state == "ready":
+                counted += max(size, self.takes[instance])
+            elif instance.state == "stopping":
+                counted += self.takes[instance]
+        assert counted + self.others_seen + self.keep_free <= self.total + 1
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_random_traffic_starts_no_model_the_host_has_too_little_memory_for(
+    seed: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", "berth")
+    idle_s = 30 if seed % 2 else 900  # with 900, only what Berth unloads for a load makes room
+
+    @on_fake_clock
+    async def run() -> None:
+        chance = random.Random(seed)
+        launcher = Machine(chance, total_gb=20, keep_free_gb=2)
+        models = [
+            model(name, gb, idle_unload_s=idle_s)
+            for name, gb in zip("abcd", (3, 4, 6, 8), strict=True)
+        ]
+        served = dict.fromkeys("abcd", 0)
+
+        async def client(name: str) -> None:
+            with suppress(RequestRefused):
+                await ask(runner, name, chance.uniform(0.1, 20))
+                served[name] += 1
+
+        config = host(budget_gb=1000, keep_free_gb=2)
+        async with (
+            LoadRunner(
+                config, named(*models), {}, launcher, host_memory=launcher.look_at_memory
+            ) as runner,
+            asyncio.TaskGroup() as group,
+        ):
+            for _ in range(300):
+                group.create_task(client(chance.choice("abcd")))
+                await asyncio.sleep(chance.expovariate(0.1))
+                if chance.random() < 0.1:
+                    launcher.others = chance.uniform(0, 8) * GB
+            launcher.others = 0
+        assert launcher.alive() == []
+        assert all(count > 5 for count in served.values()), served
+
+    run()
+    if idle_s == 900:
+        assert "the host has too little free memory for" in caplog.text
+
+
+@on_fake_clock
+async def test_a_load_that_waits_for_free_memory_is_logged_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level("INFO", "berth")
+    free = [5 * GB]
+    config = host(keep_free_gb=2)
+    async with LoadRunner(
+        config, named(model("a", 6)), {}, FakeLauncher(), host_memory=lambda: (20 * GB, free[0])
+    ) as runner:
+        client = asyncio.create_task(ask(runner, "a"))
+        await asyncio.sleep(30)
+        [load] = runner.state().loads
+        assert "the model needs 6 GB, and 3 GB is free for it" in (load.waits_for or "")
+        free[0] = 8 * GB
+        await client
+        assert now() <= 30 + 2 + 5 + 1
+    assert caplog.text.count("waits: the host has too little free memory") == 1
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_berth_goes_by_the_budget_when_free_memory_is_not_known(
+    fails: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    private = "/".join(("", "private", "path"))  # not in the source lines of a traceback
+
+    def look() -> None:
+        if fails:
+            raise OSError(private)
+
+    @on_fake_clock
+    async def run() -> None:
+        async with LoadRunner(
+            host(keep_free_gb=2),
+            named(model("a", 6), model("b", 6)),
+            {},
+            FakeLauncher(),
+            host_memory=look,
+        ) as runner:
+            await ask(runner, "a")
+            await ask(runner, "b")
+
+    run()
+    assert caplog.text.count("does not say how much memory is free") == 1
+    assert private not in caplog.text
+
+
+@on_fake_clock
+async def test_berth_can_stop_while_memory_is_measured() -> None:
+    launcher = FakeLauncher()
+
+    class Slow(FakeInstance):
+        async def measure(self) -> Measured | None:
+            await asyncio.sleep(1000)
+            return None
+
+    launcher.new_instance = lambda load: (
+        launcher.instances.append(  # type: ignore[method-assign]
+            Slow(launcher, load, len(launcher.instances))
+        )
+        or launcher.instances[-1]
+    )
+    async with LoadRunner(
+        host(keep_free_gb=0),
+        named(model("a", 1), model("b", 1)),
+        {},
+        launcher,
+        host_memory=lambda: (20 * GB, 20 * GB),
+    ) as runner:
+        await ask(runner, "a")
+        waiting = asyncio.create_task(ask(runner, "b"))
+        await asyncio.sleep(1)
+    with pytest.raises(ShuttingDown):
+        await waiting
+    assert now() < 20
 
 
 class OneModelOnce(FakeLauncher):

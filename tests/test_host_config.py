@@ -90,6 +90,7 @@ def test_all_client_facing_settings(files: Files) -> None:
         ("hold_s", float("inf"), "hold_s: input should be a finite number"),
         ("drain_after_s", -1, "drain_after_s: input should be greater than or equal to 0"),
         ("memory.budget_gb", 0, "memory.budget_gb: input should be greater than 0"),
+        ("memory.keep_free_gb", -1, "memory.keep_free_gb: input should be greater than or equal"),
         ("memory.budget_gb", 0.003, "memory.budget_gb: the engines' memory pools add up to"),
         ("data_dir", "data", "data_dir: must be an absolute path"),
         ("holds", 5, "holds: is not a known setting"),
