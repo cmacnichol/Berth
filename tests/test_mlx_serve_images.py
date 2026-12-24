@@ -311,6 +311,27 @@ async def test_a_request_that_names_adapters_loads_nothing(
 
 
 @run_async
+async def test_the_log_never_has_what_a_client_wrote(
+    files: Files, studio: FakeOmlx, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    async with opened(files, studio) as berth:
+        assert (await draw(berth, prompt="PRIVATE")).status == 200
+        assert (await edit(berth, "draw", b"PRIVATE", prompt="PRIVATE")).status == 200
+        assert (await edit(berth, "PRIVATE", b"PRIVATE")).error == (404, "model_not_found")
+        assert (await edit(berth, "draw", b"PRIVATE", lora_path="PRIVATE")).status == 400
+        assert (await berth.call("POST", EDIT, b"PRIVATE")).status == 400
+    said = [one.getMessage() for one in caplog.records if one.name == "berth.front_door"]
+    for path in (GENERATE, EDIT):
+        assert any(f"answered: POST {path} for draw, 200" in one for one in said)
+    unknown, adapters, no_form = [one for one in said if "failed" in one]
+    assert "404 model_not_found" in unknown
+    assert "adapter files" in adapters
+    assert "takes a multipart form" in no_form
+    assert "PRIVATE" not in caplog.text
+
+
+@run_async
 async def test_one_picture_at_a_time(files: Files, studio: FakeOmlx) -> None:
     async with opened(files, studio) as berth:
         await draw(berth)

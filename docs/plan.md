@@ -55,6 +55,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2026-12-23 | The log now shows every request that fails, every load that fails, and each load's start, end and why; `log_level: debug` adds each request and what the scheduler does. Four places that could log a folder in an error's message no longer do. What is logged and what never is: [configuration.md](configuration.md), "The log". Tested with fake engines on Windows only. |
 | 2026-12-23 | Images built, on `mlx-serve`: generating (issue 70), OpenAI's edit endpoint (issue 71) and the catalog's models (issue 72). An `mlx-serve` engine has a setting `tasks`, and the task `images` is new: [configuration.md](configuration.md), "An `mlx-serve` engine for images", and [http-api.md](http-api.md), "Images". Existing host configs mean the same. Tested with a fake engine on Windows only, and with the official `openai` client. |
 | 2026-12-23 | Images are designed, with `mlx-serve` as the first engine (issues 69, 70, 71, 72 and 73): [design.md](design.md), "Images on `mlx-serve`". The glossary has the task. |
 | 2026-12-23 | `mlx-serve` serves the catalog's MLX models too, for chat and without drafts (issue 59): [design.md](design.md), "What `mlx-serve` does". The hook contract names the type. Tested with a fake engine and a fake catalog on Windows only. |

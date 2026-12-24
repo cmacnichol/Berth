@@ -33,7 +33,9 @@ from berth.instance import (
 )
 from berth.loads import (
     Action,
+    Drain,
     Drop,
+    Failed,
     Forward,
     Load,
     Loads,
@@ -49,7 +51,9 @@ from berth.loads import (
     State,
     Stop,
 )
+from berth.logs import short, where
 from berth.resolve import Resolved, with_files, without_files
+from berth.units import show_gb
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +87,7 @@ class Place:
     """What the engine needs besides the client's headers: its own key. Never to be logged."""
     alias: str
     """Of the files the load was given, whatever the workload points to by now."""
+    engine: str
     free_at_once: bool = False
     """Set this once a streamed answer has begun, and for images from the start. If the client then
     leaves, the place is free at once. Until it is set, the engine is asked first."""
@@ -141,7 +146,8 @@ class LoadRunner:
         await asyncio.gather(*tasks, return_exceptions=True)
         for load_id, instance in self._instances.items():
             if load_id not in self._stopping:
-                self._stopping[load_id] = asyncio.create_task(self._stop_instance(instance))
+                name = f"load {short(load_id)}"
+                self._stopping[load_id] = asyncio.create_task(self._stop_instance(name, instance))
         await asyncio.gather(*self._stopping.values(), return_exceptions=True)
         await self._doubts.close()
 
@@ -191,15 +197,18 @@ class LoadRunner:
     def unload(self, load_id: str) -> None:
         """Raises NotPossible. A busy load is drained first; `state` shows what it waits for."""
         self._loads.unload(load_id)
+        log.info("load %s: unload asked for by hand", short(load_id))
         self._step()
 
     def reload(self, load_id: str) -> None:
         self._loads.reload(load_id)
+        log.info("load %s: reload asked for by hand", short(load_id))
         self._step()
 
     def cancel(self, load_id: str) -> None:
         """Take back an unload or reload that is still waiting. Raises NotPossible."""
         self._loads.cancel(load_id)
+        log.info("load %s: unload or reload taken back by hand", short(load_id))
         self._step()
 
     def state(self) -> State:
@@ -292,19 +301,28 @@ class LoadRunner:
 
     def _carry_out(self, action: Action) -> None:
         match action:
+            case Failed(load, reason):
+                self._log_failure(load, reason)
+            case Drain(load):
+                log.debug("%s gets no new requests: its room is needed", _named(load))
             case Prepare(load):
+                log.debug("%s: the catalog is asked for its files", _named(load))
                 self._spawn(self._preparing, load.id, self._prepare(load))
             case Drop(load):
+                log.debug("%s is not needed any more", _named(load))
                 if (task := self._preparing.get(load.id)) is not None:
                     task.cancel()
             case Look(load, new_files):
+                log.debug("%s: the engine is asked whether it knows the model", _named(load))
                 # An answer from before the engine looked at its folders is worth nothing now.
                 if (task := self._looking.get(load.id)) is not None:
                     task.cancel()
                 self._spawn(self._looking, load.id, self._look(load, new_files))
             case Start(load):
+                log.info("%s is loading, with %s", _named(load), show_gb(load.size))
                 self._spawn(self._running, load.id, self._run(load))
             case Stop(load):
+                log.info("%s is being unloaded: %s", _named(load), load.unloaded_for)
                 for tasks in (self._running, self._asking):
                     if (task := tasks.get(load.id)) is not None:
                         task.cancel()
@@ -314,12 +332,24 @@ class LoadRunner:
                 if not (waiter := self._waiters[request]).done():
                     engine = self._instances[load.id]
                     place = Place(
-                        load.id, engine.url, engine.model, engine.headers, load.given.alias
+                        load.id,
+                        engine.url,
+                        engine.model,
+                        engine.headers,
+                        load.given.alias,
+                        load.given.engine,
                     )
                     waiter.set_result(place)
             case Refuse(request, error):
                 if not (waiter := self._waiters[request]).done():
                     waiter.set_exception(error)
+
+    @staticmethod
+    def _log_failure(load: Load, reason: str) -> None:
+        if load.phase is Phase.UNLOADING:
+            log.warning("%s: its engine stopped: %s", _named(load), reason)
+        else:
+            log.warning("%s could not be loaded: %s", _named(load), reason)
 
     def _spawn(
         self,
@@ -333,7 +363,7 @@ class LoadRunner:
             if tasks.get(load_id) is task:
                 del tasks[load_id]
             if not task.cancelled() and (error := task.exception()) is not None:
-                log.error("a task of load %s failed", load_id, exc_info=error)
+                log.error("load %s: a task failed: %s", short(load_id), where(error))
 
         task.add_done_callback(done)
 
@@ -361,6 +391,7 @@ class LoadRunner:
                         given = await self._with_files(load, answer)
                         now = Preparation(problem=_NOT_LISTED)
                 except Refused as refusal:
+                    log.warning("%s: the catalog refuses: %s", _named(load), refusal)
                     self._loads.refused(load, str(refusal))
                     return self._step()
                 except NoAnswer as problem:
@@ -370,7 +401,9 @@ class LoadRunner:
                         given = load.given
                     now = Preparation(problem=str(problem))
                 except Exception as error:
-                    log.error("asking the catalog for files failed: %s", type(error).__name__)
+                    log.error(
+                        "%s: asking the catalog for files failed: %s", _named(load), where(error)
+                    )
                     now = Preparation(problem="Berth failed to ask the catalog")
                 if given is not None:
                     self._loads.prepared(load, given, new_files=copying)
@@ -416,14 +449,14 @@ class LoadRunner:
             needs_empty = True
         except EngineError as error:
             failure = str(error)
-        except Exception:
-            log.exception("could not ask the engine for %s", given.alias)
+        except Exception as error:
+            log.error("%s: could not ask the engine for it: %s", _named(load), where(error))
         self._loads.looked(load, given, needs_empty=needs_empty, failure=failure)
         self._step()
 
     async def _run(self, load: Load) -> None:
         """Start the instance, then wait for it to end."""
-        instance = None
+        instance, began = None, self._now()
         try:
             instance = self._launcher.new_instance(load.given)
             self._instances[load.id] = instance
@@ -432,17 +465,19 @@ class LoadRunner:
             if isinstance(error, EngineError):
                 reason = str(error)
             else:
-                log.exception("the engine instance of %s could not be started", load.given.alias)
+                log.error("%s: Berth could not start it: %s", _named(load), where(error))
                 reason = "the engine could not be started"
                 if instance is not None:
-                    await self._stop_instance(instance)
+                    await self._stop_instance(_named(load), instance)
             self._instances.pop(load.id, None)
             if isinstance(error, NeedsEmptyEngine):
+                log.debug("%s could not be loaded beside others: %s", _named(load), reason)
                 self._loads.needs_empty_engine(load, reason)
             else:
                 self._loads.failed(load, reason)
             self._step()
             return
+        log.info("%s is ready after %.1f s", _named(load), self._now() - began)
         self._loads.ready(load, self._now(), instance.context_cut_to)
         self._step()
 
@@ -452,12 +487,15 @@ class LoadRunner:
         self._step()
 
     async def _stop(self, load: Load) -> None:
-        await self._stop_instance(self._instances[load.id])
+        began = self._now()
+        await self._stop_instance(_named(load), self._instances[load.id])
+        if not self._closed:  # else it may have been given up
+            log.info("%s is unloaded after %.1f s", _named(load), self._now() - began)
         del self._instances[load.id]
         self._loads.stopped(load)
         self._step()
 
-    async def _stop_instance(self, instance: EngineInstance) -> None:
+    async def _stop_instance(self, name: str, instance: EngineInstance) -> None:
         """Its memory counts as used until this has worked."""
         told = False
         while True:
@@ -466,10 +504,10 @@ class LoadRunner:
             except EngineError as error:
                 # Nothing is wrong yet: oMLX can take long to unload after a very long prompt.
                 if not told:
-                    log.warning("the memory of a load is not free yet: %s", error)
+                    log.warning("%s: its memory is not free yet: %s", name, error)
                 told = True
-            except Exception:
-                log.exception("an engine instance could not be stopped")
+            except Exception as error:
+                log.error("%s: its engine instance could not be stopped: %s", name, where(error))
             if self._closed:
                 return None
             await asyncio.sleep(STOP_RETRY_S)
@@ -486,8 +524,9 @@ class LoadRunner:
             except Exception as error:
                 if not silent:
                     log.warning(
-                        "an engine does not say what it is working on, so a dropped request "
-                        "keeps its place: %s",
+                        "%s: the engine does not say what it is working on, so a dropped "
+                        "request keeps its place: %s",
+                        _named(load),
                         type(error).__name__,
                     )
                 silent = True
@@ -495,3 +534,7 @@ class LoadRunner:
             silent = False
             self._loads.engine_reports(load, working_on, asked, self._now())
             self._step()
+
+
+def _named(load: Load) -> str:
+    return f"load {short(load.id)}, {load.given.alias} on {load.given.engine}"

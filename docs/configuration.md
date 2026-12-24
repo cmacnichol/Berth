@@ -19,7 +19,7 @@ There are two kinds of problem:
 
 `berth check` fails on both. `berth serve` stops only on the first kind. An oMLX that does not answer is no problem of either kind: Berth starts, and requests for its models wait for it.
 
-`berth serve` reads the host config and `workloads.json` once, at the start. While it runs, models and workloads are edited through the [management API](http-api.md). Its log goes to standard error.
+`berth serve` reads the host config and `workloads.json` once, at the start. While it runs, models and workloads are edited through the [management API](http-api.md). Its log goes to standard error: see [The log](#the-log).
 
 ### Stopping
 
@@ -45,6 +45,29 @@ Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connec
 
 A changed file is read only when the service is removed and installed again. oMLX keeps a service of its own.
 
+## The log
+
+Berth writes one line for each event to standard error, with the time, the level and the part of Berth. A service manager puts it in a file or a journal.
+
+| Level | What |
+|---|---|
+| `ERROR` | Something in Berth or on its disk is wrong: an edit that could not be written, an unreadable file, an error in Berth itself with its place in the code |
+| `WARNING` | A client's request that failed, a load that failed, an engine that stopped or does not answer, a catalog that does not answer or refuses, and a setting to change in oMLX |
+| `INFO` | Start and stop, each load that starts, is ready or is unloaded, with why, and each edit. Also a client that left before its answer was complete, and a request to the management API that was refused, such as an edit that has to be confirmed |
+| `DEBUG` | Only with `log_level: debug`: every inference request with how long it waited and took, and what the scheduler does. Answered `GET` requests are left out, because the UI sends one every few seconds |
+
+To follow a problem:
+
+- **A request** has an id of its own, the same in all its lines: `request 3f2a9c1e failed: POST /v1/chat/completions for coding, 502 load_failed after 12.4 s: the engine could not load it`. Find it by its time and model; the client is not told the id. At `debug`, the line about its place names the load that answered.
+- **A load** is named by the first 8 characters of its `id` in [state](http-api.md), with its alias and engine.
+- **A key that is refused** is logged with the address the request came from, which is the reverse proxy's when there is one. A browser that has not signed in yet shows only at `debug`.
+- **An error that the engine answers** is logged with its status only, because the text can quote the request. The client has the text. An error that an engine sends inside a streamed answer that began with `200` is passed on and not logged.
+- **An engine that ends after it was ready** leaves only its exit code. Its output can quote requests, so Berth does not keep it.
+
+**At no level**: request and response bodies, keys, engine commands and addresses, folders, or a model name that Berth does not know. An engine that the service manager runs has a log of its own with rules of its own: oMLX writes down the part it cannot use of a request it refuses with `422`.
+
+**Size**: Berth does not limit or rotate the log. A service manager with a journal does. launchd does not: the file in the example service grows until something shortens it. Berth keeps writing to the file it was started with, so after a tool has renamed that file, restart Berth, which also unloads its models. Not tried on macOS yet. Turn `debug` off again after use.
+
 ## Units and values
 
 - **Sizes** end in `_gb`. 1 GB is 1,000,000,000 bytes.
@@ -68,6 +91,7 @@ A changed file is read only when the service is removed and installed again. oML
 | `memory.budget_gb` | Required | What loaded models may use together, engine pools included. Above 0 |
 | `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` template"); do not edit them. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
+| `log_level` | `info` | `info` or `debug`, see [The log](#the-log). It takes a restart |
 | `models.source` | `local` | `local` or `catalog`, see "The catalog source" |
 | `models.folders` | None | The only folders Berth looks for model files in. Required with `source: local` |
 | `models.default_engine` | None | An engine name for each format: `gguf`, `mlx` |

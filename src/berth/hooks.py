@@ -8,7 +8,6 @@ never a state with something left out. Neither the token nor a body is logged.
 
 import logging
 import socket
-import traceback
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -24,6 +23,7 @@ from berth.forward import new_runner
 from berth.inventory import MODEL, Answer
 from berth.load_runner import LoadRunner, NotKnownYet
 from berth.loads import LoadState, NotPossible, Phase, State
+from berth.logs import where
 from berth.problems import ConfigError
 from berth.resolve import Checked, named_draft
 from berth.units import gb_to_bytes
@@ -86,10 +86,16 @@ class Hooks:
         except ConnectionError:
             raise  # The catalog left.
         except Exception as problem:
-            # The error's own message is left out: it may quote the request.
-            where = "".join(traceback.format_tb(problem.__traceback__))
-            log.error("a hook failed: %s\n%s", type(problem).__name__, where)
+            log.error("a hook failed: %s", where(problem))
             response = error(500, "Berth failed to answer. Its log says where.", SERVER)
+        if response.status in (400, 401):
+            log.warning(
+                "a call to the catalog's hooks was refused, %d: %s",
+                response.status,
+                "it did not have the catalog's token"
+                if response.status == 401
+                else "its body is not what the hook takes",
+            )
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -97,6 +103,7 @@ class Hooks:
         try:
             state = await self._loads.state_for_catalog(WAIT_S)
         except NotKnownYet:
+            log.info("the catalog asked for state while prepare had not answered yet")
             reason = "Berth waits for prepare to answer, and cannot say yet what it will load."
             return error(503, reason, UNAVAILABLE)
         return web.json_response(state_answer(self._entries.checked, state))
@@ -106,11 +113,21 @@ class Hooks:
             alias = parse(await request.read(), _Release, "release").alias
         except ConfigError:
             return error(400, "The body must be a JSON object with an alias.")
+        # Looked up first: once released, a load that the catalog no longer lists is gone.
+        known = self._knows(alias)
         try:
             await self._loads.release(alias, WAIT_S, self._entries.revisions_with_a_path)
         except NotPossible as problem:
+            log.info("release refused to the catalog: %s", problem)
             return web.json_response({"state": "refused", "reason": str(problem)}, status=409)
+        log.info("released to the catalog: %s", alias if known else "an alias Berth does not know")
         return web.json_response({"state": "released"})
+
+    def _knows(self, alias: str) -> bool:
+        """Whether the alias is the catalog's or a load's. Any other text may not be logged."""
+        return alias in self._entries.checked.models or any(
+            alias in load.files.values() for load in self._loads.state().loads
+        )
 
 
 def state_answer(checked: Checked, state: State) -> dict[str, Any]:

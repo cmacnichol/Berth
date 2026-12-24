@@ -18,6 +18,7 @@ from aiohttp import web
 from multidict import CIMultiDict, CIMultiDictProxy
 
 from berth.answer_model import Answer, StreamedAnswer, Untouched, WholeAnswer
+from berth.logs import CODE, request_id
 
 log = logging.getLogger(__name__)
 
@@ -161,7 +162,12 @@ async def forward(
         )
     except (aiohttp.ClientError, TimeoutError) as error:
         # The type only: the message of some errors quotes what the engine sent.
-        log.warning("engine did not answer: %s", type(error).__name__)
+        log.warning(
+            "request %s, for %s: engine did not answer: %s",
+            request_id(request),
+            alias,
+            type(error).__name__,
+        )
         return error_response(502, "The engine did not answer.", "engine_error")
 
     async with answer:
@@ -200,7 +206,12 @@ async def forward(
         ) as error:
             # The status has mostly gone out, so the only way to report a cut-off answer is to cut
             # the connection. Ending normally would make it look complete.
-            log.warning("engine stopped in the middle of an answer: %s", type(error).__name__)
+            log.warning(
+                "request %s, for %s: engine stopped in the middle of an answer: %s",
+                request_id(request),
+                alias,
+                type(error).__name__,
+            )
             # A `Content-Length` of the engine's stays: then the client sees that too little came.
             with suppress(ConnectionError):
                 if not response.prepared:
@@ -266,9 +277,12 @@ async def is_ready(engine_url: str, session: aiohttp.ClientSession) -> bool:
 
 
 def error_response(status: int, message: str, kind: str, code: str | None = None) -> web.Response:
-    return web.json_response(
+    response = web.json_response(
         {"error": {"message": message, "type": kind, "param": None, "code": code}}, status=status
     )
+    if code is not None:
+        response[CODE] = code
+    return response
 
 
 def _passed_on(

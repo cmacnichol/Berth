@@ -326,14 +326,40 @@ async def test_a_resident_model_is_not_released(
 
 @run_async
 async def test_there_is_nothing_to_release(
-    files: Files, catalog: FakeCatalog, stack: AsyncExitStack
+    files: Files,
+    catalog: FakeCatalog,
+    stack: AsyncExitStack,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    caplog.set_level(logging.DEBUG)
     async with stack:
         berth = await start(stack, files, catalog)
         await berth.chat()
         for alias in ("small", "coding", "no such alias", "x" * 200):
             assert await release(berth, alias) == RELEASED
         await berth.until_loads_are("loaded")
+    said = [one for one in caplog.messages if one.startswith("released to the catalog")]
+    unknown = "released to the catalog: an alias Berth does not know"
+    assert said == ["released to the catalog: small", *[unknown] * 3]
+    assert "no such alias" not in caplog.text  # it could be anything
+
+
+@run_async
+async def test_the_log_names_a_released_load_that_the_catalog_no_longer_lists(
+    files: Files,
+    catalog: FakeCatalog,
+    stack: AsyncExitStack,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    async with stack:
+        berth = await start(stack, files, catalog)
+        await berth.chat()
+        catalog.listed.remove("coder")
+        del catalog.artifacts["coder"]
+        await again(berth)
+        assert await release(berth, "coder") == RELEASED
+    assert "released to the catalog: coder" in caplog.messages
 
 
 @run_async
@@ -553,6 +579,7 @@ async def test_only_the_token_opens_the_hooks_and_it_opens_nothing_else(
         assert (await ask(CATALOG, "GET", "/v1/release")).status == 405
         assert (await ask(CATALOG, "HEAD", "/v1/state")).status == 405
     assert TOKEN not in caplog.text
+    assert "refused, 401: it did not have the catalog's token" in caplog.text
 
 
 @run_async

@@ -5,6 +5,7 @@ from typing import Any
 from aiohttp import web
 
 from berth.forward import error_response
+from berth.logs import CODE
 
 INVALID = "invalid_request_error"
 UNAVAILABLE = "unavailable_error"
@@ -27,7 +28,9 @@ def error(
 def error_with(status: int, message: str, code: str, **details: Any) -> web.Response:
     """For the management API: `details` stand beside `error`, for a program to use."""
     said = {"message": message, "type": INVALID, "param": None, "code": code}
-    return web.json_response({"error": said, **details}, status=status)
+    response = web.json_response({"error": said, **details}, status=status)
+    response[CODE] = code
+    return response
 
 
 def sentence(reason: str) -> str:

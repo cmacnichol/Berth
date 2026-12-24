@@ -18,6 +18,7 @@ from types import FrameType
 import aiohttp
 from aiohttp import web
 
+from berth import __version__
 from berth.catalog import Catalog
 from berth.doubts import FILE_NAME as DOUBTS
 from berth.doubts import Doubts
@@ -68,6 +69,7 @@ async def run(
     checked: Checked, file: str, stop: Stop, listening: Callable[[], None] = lambda: None
 ) -> None:
     config = checked.config
+    log.info("Berth %s starts, with log level %s", __version__, config.log_level)
     keys = KeyRing(config.keys, file)
     doubts = Doubts.read(config.data_dir / DOUBTS) if checked.from_catalog else None
     # The addresses are taken first: when one is in use, no resident model is loaded in vain.

@@ -143,6 +143,8 @@ class Load:
     """The user drains it."""
     for_room: bool = False
     """Berth drains it because a request waits for its room."""
+    unloaded_for: str = ""
+    """Why it is being unloaded, for the log."""
 
     @property
     def draining(self) -> bool:
@@ -218,6 +220,21 @@ class Stop:
 
 
 @dataclass(frozen=True)
+class Failed:
+    """Only to be logged: the load could not be loaded, or its engine instance ended by itself."""
+
+    load: Load
+    reason: str
+
+
+@dataclass(frozen=True)
+class Drain:
+    """Only to be logged: the load gets no new requests, because another one needs its room."""
+
+    load: Load
+
+
+@dataclass(frozen=True)
 class Look:
     """Ask the multi-model engine whether it knows this load's model, and tell `Loads.looked`."""
 
@@ -240,7 +257,7 @@ class Refuse:
     error: RequestRefused
 
 
-Action = Prepare | Drop | Look | Start | Stop | Forward | Refuse
+Action = Prepare | Drop | Look | Start | Stop | Failed | Drain | Forward | Refuse
 
 
 # --- What state reports ---
@@ -505,7 +522,7 @@ class Loads:
             self._look_again(load.given.engine)
         del self._loads[load.id]
         load.group.load = None
-        self._fail(load.group, reason)
+        self._fail(load, reason)
 
     def needs_empty_engine(self, load: Load, reason: str) -> None:
         """The instance could not start beside the other models of its engine, and nothing of it is
@@ -520,8 +537,8 @@ class Loads:
     def exited(self, load: Load, reason: str, now: float) -> None:
         """The instance of a loaded load ended by itself."""
         if load.phase is Phase.LOADED:
-            self._unload(load, now)
-            self._fail(load.group, reason)
+            self._fail(load, reason)
+            self._unload(load, now, "its engine instance is gone")
 
     def stopped(self, load: Load) -> None:
         """The instance is gone and its memory is free."""
@@ -551,7 +568,7 @@ class Loads:
                 self.exited(load, "its engine no longer has it in memory", now)
                 continue
             wanted = load.resident and load.by_hand is None
-            self._unload(load, now)
+            self._unload(load, now, "its engine was away and has it no longer")
             if wanted:
                 load.group.wanted_since = now
 
@@ -612,7 +629,7 @@ class Loads:
             raise NotPossible("; ".join(dict.fromkeys(kept)))
         for load in using:
             if load.phase is Phase.LOADED:
-                self._unload(load, now)
+                self._unload(load, now, "the catalog asked for it")
         return using
 
     def _why_kept(self, load: Load) -> str | None:
@@ -646,8 +663,12 @@ class Loads:
                 expired = not load.resident and now >= load.last_used + load.group.idle_unload_s
                 if self._away(load):
                     continue  # nobody can be asked to unload it
-                if load.draining or (expired and not load.group.queue):
-                    self._unload(load, now)
+                if load.by_hand is not None:
+                    self._unload(load, now, f"{load.by_hand} by hand")
+                elif load.for_room:
+                    self._unload(load, now, "its room is needed")
+                elif expired and not load.group.queue:
+                    self._unload(load, now, f"idle for {load.group.idle_unload_s:g} s")
         for key, group in list(self._groups.items()):
             self._renew(group, now)
             if not group.names and not group.queue and group.load is None:
@@ -844,7 +865,7 @@ class Loads:
                     evicted += replaced
                     for victim in evicted:
                         idle.remove(victim)
-                        self._unload(victim, now)
+                        self._unload(victim, now, f"its room is needed for {load.given.alias}")
                     available += _total(evicted)
                 elif group.overdue:
                     # The idle ones are evicted once this is done, if it still takes them.
@@ -873,6 +894,8 @@ class Loads:
             elif load.needs_empty:
                 break
         for load in others:
+            if load in drained and not load.for_room:
+                self._actions.append(Drain(load))
             load.for_room = load in drained
 
     def _refuse_waiting(self, engine: str) -> None:
@@ -923,8 +946,9 @@ class Loads:
             return "the model is in use with other load settings"
         return "the model is waiting for room in memory"
 
-    def _unload(self, load: Load, now: float) -> None:
+    def _unload(self, load: Load, now: float, why: str) -> None:
         load.phase = Phase.UNLOADING
+        load.unloaded_for = why
         load.group.load = None
         if load.by_hand == "reload" and load.group.names:
             load.group.wanted_since = now
@@ -936,9 +960,10 @@ class Loads:
         load.in_flight.remove(request)
         load.last_used = now
 
-    def _fail(self, group: Group, reason: str) -> None:
-        group.failure = reason
-        self._refuse_queue(group, LoadFailed(reason))
+    def _fail(self, load: Load, reason: str) -> None:
+        load.group.failure = reason
+        self._actions.append(Failed(load, reason))
+        self._refuse_queue(load.group, LoadFailed(reason))
 
     def _refuse_queue(self, group: Group, error: RequestRefused) -> None:
         self._actions += [Refuse(request, error) for request in group.queue]

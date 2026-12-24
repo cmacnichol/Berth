@@ -306,6 +306,7 @@ class OneModelInstance:
         except OSError as error:
             log.error("engine %s cannot be started: %s", load.engine, error.strerror)
             raise EngineError("the engine program could not be started") from None
+        log.debug("engine instance of %s started, process %d", load.alias, process.pid)
         # Nothing is awaited before the process is on file, so that a crash can hardly come between.
         self._process = process
         self._changing_process = False

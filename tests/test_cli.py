@@ -5,6 +5,8 @@ from berth import __version__
 from berth.cli import main
 from berth.resolve import Checked
 
+pytestmark = pytest.mark.usefixtures("restored_logging")
+
 
 def test_version_flag_prints_the_version(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as stop:
