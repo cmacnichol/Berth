@@ -14,7 +14,7 @@ from fake_catalog import FakeCatalog
 from fake_omlx import FakeOmlx
 from scheduling import GB, FakeInstance, host, model, named, on_fake_clock
 from serving import run_async
-from test_front_door import CHAT, OPERATOR, USER, Door
+from test_front_door import CHAT, USER, Door
 from test_hooks import state as state_for_catalog
 from test_launcher import FAKE as FAKE_LLAMA_SERVER
 from test_launcher import free_ports
@@ -251,6 +251,16 @@ async def loaded(berth: Door) -> list[str]:
     return sorted(load["alias"] for load in loads if load["phase"] == "loaded")
 
 
+async def until_waits(berth: Door, why: str) -> None:
+    """Until `coder` waits for this."""
+    async with asyncio.timeout(15):
+        while not any(
+            load["alias"] == "coder" and why in (load["waits_for"] or "")
+            for load in (await berth.state())["loads"]
+        ):
+            await asyncio.sleep(0.02)
+
+
 async def most(berth: Door) -> dict[str, Any]:
     [one] = (await berth.state())["memory_maxima"]
     return one
@@ -306,7 +316,6 @@ async def test_without_a_maximum_state_lists_none(files: Files, omlx: FakeOmlx) 
 async def test_llama_server_goes_on_while_an_omlx_that_shares_the_budget_is_away(
     files: Files, shared: FakeOmlx
 ) -> None:
-    files.host["hold_s"] = 1
     files.store["model_defaults"]["coder"] = {"profile": {"memory_gb": 3}}
     async with shared.running():
         pass  # it has a port now, and does not run
@@ -319,32 +328,27 @@ async def test_llama_server_goes_on_while_an_omlx_that_shares_the_budget_is_away
             assert (await chat(berth, "small"))[0] == 200
             assert (await chat(berth, "other"))[0] == 200
         await until_engine(berth, answers=False)
-        status, text = await chat(berth, "coder")  # 1 GB is left
-        assert status == 503
-        assert "room that it cannot have now: engine omlx does not answer" in text
+        waiting = asyncio.create_task(chat(berth, "coder"))  # 1 GB is left
+        await until_waits(berth, "room that it cannot have now: engine omlx does not answer")
         assert (await most(berth))["used_bytes"] == 4_000_000_000
-        [load] = [one for one in (await berth.state())["loads"] if one["alias"] == "small"]
-        await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
         async with shared.running():
-            await until_engine(berth, answers=True)
-            assert (await chat(berth, "coder"))[0] == 200
+            assert (await waiting)[0] == 200
 
 
 @run_async
 async def test_what_an_omlx_has_that_never_answered_counts_as_its_whole_maximum(
     files: Files, shared: FakeOmlx
 ) -> None:
-    files.host["hold_s"] = 1
     async with shared.running():
         shared.silent = True  # it runs, and may have models from before Berth started
         async with berth_with(files, shared) as berth:
             await until_engine(berth, waits_for="engine omlx does not answer")
             one = await most(berth)
             assert (one["used_bytes"], one["counts_in_full"]) == (0, True)
-            status, text = await chat(berth, "coder")
-            assert status == 503 and "engine omlx does not answer" in text
+            waiting = asyncio.create_task(chat(berth, "coder"))
+            await until_waits(berth, "room that it cannot have now: engine omlx does not answer")
             shared.silent = False
-            assert (await chat(berth, "coder"))[0] == 200
+            assert (await waiting)[0] == 200
             assert not (await most(berth))["counts_in_full"]
 
 
