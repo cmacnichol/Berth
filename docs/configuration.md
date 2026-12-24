@@ -6,7 +6,7 @@ What Berth reads: the **host config**, a YAML file installed with the host, and 
 
 | Command | What it does | Exit code |
 |---|---|---|
-| `berth check --config <path>` | Checks both files, prints each problem, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
+| `berth check --config <path>` | Checks both files, prints each problem, then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
 | `berth serve --config <path>` | Makes the same checks, reads the key files, then listens and serves until it is asked to stop. What it answers is in [http-api.md](http-api.md) | `0` after a stop, `1` when it cannot start |
 | `berth --version` | Prints the version | `0` |
 
@@ -237,7 +237,7 @@ To follow a problem:
 | `keys.inference_file`, `keys.admin_file` | Required | Two different files, see "Key files". They must exist; `berth check` does not read them |
 | `hold_s` | `120` | How long a request waits before `503`. Above 0 |
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
-| `memory.budget_gb` | Required | What loaded models may use together, engine pools included. Above 0 |
+| `memory.budget_gb` | Required | What loaded models may use together on all engines, pools included. Above 0 |
 | `memory.keep_free_gb` | None | How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
 | `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` template"); do not edit them. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
@@ -289,7 +289,8 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 | `endpoint` | `omlx` | Required | Loopback URL |
 | `admin_key_file` | `omlx` | None | A file with oMLX's main key and nothing else. Used for its admin endpoints and for every request forwarded to it. Read again while Berth runs |
 | `admin_key_env` | `omlx` | None | In place of the file: the **name** of an environment variable that holds the key. With neither, Berth sends no key |
-| `memory_pool_gb` | `omlx` | Required | The part of the budget reserved for it. The pools together may not be above the budget |
+| `memory_pool_gb` | `omlx` | This or `memory_max_gb` | The part of the budget reserved for it. The pools together may not be above the budget |
+| `memory_max_gb` | `omlx` | This or `memory_pool_gb` | The most it may take of the budget it shares with the other engines. Not above what the pools of others leave of the budget. See "Sharing the budget with oMLX" |
 
 ### Setting up oMLX
 
@@ -302,7 +303,7 @@ Berth attaches to an oMLX that the service manager keeps running. Of its setting
 | Idle timeout, for all and per model | Off | oMLX unloads models that Berth keeps. Shown as a problem |
 | Pinned models | None. Use `resident` in Berth | oMLX loads them without Berth. Shown as a problem |
 | Single model mode | Off | Each load unloads the others. Shown as a problem |
-| Memory guard | A fixed number of GB (`--memory-guard-gb`), clearly above `memory_pool_gb`: it unloads from a limit below that number, and its caches count too | It unloads models inside the pool. Shown as a problem when its limit is below the pool. A tier such as `balanced` moves with the free memory, so that may come and go |
+| Memory guard | A fixed number of GB (`--memory-guard-gb`), clearly above `memory_pool_gb` or `memory_max_gb`, whichever is set: it unloads from a limit below that number, and its caches count too | It unloads models that Berth has loaded. Shown as a problem when its limit is below the pool or maximum. A tier such as `balanced` moves with the free memory, so that may come and go. With `memory_max_gb` a tier is worse still: each model on another engine lowers it |
 | Parallel requests for each model | At least the highest `parallel` of any profile on this engine | Requests wait inside oMLX. Berth does not check this |
 
 | SpecPrefill, per model | Off | It loads a second model that Berth does not count. The load fails with that reason |
@@ -544,9 +545,19 @@ The names are those of a model's settings in oMLX's API, with `-` for `_`. oMLX 
 
 A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. A chat load on `llama-server` also counts its prompt cache: the profile's option `cache-ram`, else the `--cache-ram` of the engine's `command`. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
 
-- Resident loads must fit together: in their pool on `omlx`, otherwise in the budget less all pools.
+- Resident loads must fit together: in the pool of an `omlx` that has one, otherwise in the budget less all pools. Those of an `omlx` with `memory_max_gb` must also fit in that.
 - Any other load must fit in what the resident ones leave.
 - On `omlx`, a resident load keeps out the same model with other load settings or under another alias. The load settings there are `task` and the draft.
+
+### Sharing the budget with oMLX
+
+`memory_pool_gb` keeps a part of the budget for oMLX, also while it is empty, and oMLX never gets more. With `memory_max_gb` in its place, oMLX takes its memory from the same budget as the other engines, and nothing is kept for it. Any mix of models then loads as long as it fits in the budget, and oMLX's part in its maximum. Keep the pool when you want to be sure of room for oMLX, or that a large model there and one on another engine are not loaded together.
+
+- **Models of all engines make room for each other**: idle ones least recently used first, and busy ones are drained after `drain_after_s`. To keep a model in memory, make it `resident`.
+- **While oMLX does not answer**, what Berth had loaded there still counts, and other engines use what is left. A load that needs more waits and says so in state.
+- **The whole maximum counts while Berth cannot know what oMLX has in memory**: from Berth's start until oMLX first answers, while it has a model that Berth did not load, and when it stops answering during a load. An oMLX that is not running at Berth's start holds nothing back. A maximum below the budget leaves the other engines room in the meantime.
+- **Set oMLX's memory guard to a fixed number clearly above `memory_max_gb`** ("Setting up oMLX"). It must not follow the free memory, because other engines take of that now.
+- **Leave room for what oMLX takes beside its models**, such as its caches. No load's size has it. The State page shows what the whole of oMLX takes. Set the budget lower by what is above its loads, or set `memory.keep_free_gb`, which counts it.
 
 ### Free memory
 

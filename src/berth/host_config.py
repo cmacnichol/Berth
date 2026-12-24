@@ -28,6 +28,7 @@ from berth.profile import (
     Strict,
     Task,
 )
+from berth.units import gb_to_bytes
 
 ModelFormat = Literal["gguf", "mlx"]
 
@@ -334,7 +335,10 @@ class OmlxEngine(_EngineBase):
         None
     )
     """The name of an environment variable that holds the key, never the key itself."""
-    memory_pool_gb: Gigabytes
+    memory_pool_gb: Gigabytes | None = None
+    """The part of the budget kept for this engine, whether or not it is full."""
+    memory_max_gb: Gigabytes | None = None
+    """In place of a pool: the most it may take of the budget it shares with the other engines."""
     start_timeout_s: Seconds = 300
 
     kind: ClassVar[str] = "multi-model"
@@ -348,6 +352,20 @@ class OmlxEngine(_EngineBase):
     def _one_key(self) -> Self:
         if self.admin_key_file is not None and self.admin_key_env is not None:
             raise ValueError("give admin_key_file or admin_key_env, not both")
+        return self
+
+    @model_validator(mode="after")
+    def _pool_or_maximum(self) -> Self:
+        if self.memory_pool_gb is None and self.memory_max_gb is None:
+            raise ValueError(
+                "give memory_pool_gb, the part of the budget kept for this engine, or "
+                "memory_max_gb, the most it may take of the budget it shares with the others"
+            )
+        if self.memory_pool_gb is not None and self.memory_max_gb is not None:
+            raise ValueError(
+                "give memory_pool_gb or memory_max_gb, not both: the engine has a part of the "
+                "budget to itself, or it shares the budget"
+            )
         return self
 
     def option_problem(self, name: str, value: Option) -> str | None:
@@ -454,7 +472,19 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
         if isinstance(engine, MlxServeEngine):
             found += [(f"engines.{name}.{at}", why) for at, why in _task_conflicts(engine)]
 
-    pools = sum(e.memory_pool_gb for e in config.engines.values() if isinstance(e, OmlxEngine))
+    multi_model = {n: e for n, e in config.engines.items() if isinstance(e, OmlxEngine)}
+    pools = sum(engine.memory_pool_gb or 0 for engine in multi_model.values())
+    left = config.memory.budget_gb - pools
+    for name, engine in multi_model.items():
+        most = gb_to_bytes(engine.memory_max_gb or 0)
+        if left >= 0 and most > gb_to_bytes(left):
+            found.append(
+                (
+                    f"engines.{name}.memory_max_gb",
+                    f"is {engine.memory_max_gb:g} GB, more than the {left:g} GB of the budget that "
+                    "the engines without a pool share",
+                )
+            )
     if pools > config.memory.budget_gb:
         found.append(
             (

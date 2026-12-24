@@ -32,6 +32,7 @@ export function statePage({ host, state, entries }, act) {
     state.catalog && !state.catalog.answers && catalogNotice(state.catalog),
     state.engines.map(engineNotice),
     state.memory.map((room) => quay(room, state)),
+    state.memory_maxima.map(sharing),
     hostMemory(state.host_memory),
     h("h2", null, "Loads"),
     state.loads.length
@@ -159,11 +160,42 @@ function quay(room, state) {
         "p",
         { class: "attention" },
         room.engine === null
-          ? "That is more than there is for these models. Their memory sizes are too low."
+          ? moreThanBudget(state.memory_maxima)
           : `That is more than its pool. Raise memory_pool_gb in the host config, or have ${room.engine} keep less in its caches.`,
       ),
     h("div", { class: "water", "aria-hidden": "true" }, hulls), // The rows below say the same.
   );
+}
+
+function moreThanBudget(maxima) {
+  const text = "That is more than there is for these models. Their memory sizes are too low";
+  const caches = maxima.map((one) => one.engine).join(" and ");
+  return caches ? `${text}, or ${caches} keeps too much in its caches.` : `${text}.`;
+}
+
+// An engine that shares the budget. Its loads are in the quay of the budget.
+function sharing({ engine, ...one }) {
+  const most = size(one.max_bytes);
+  return [
+    h(
+      "p",
+      null,
+      h("strong", null, `${engine}: ${size(one.used_bytes)}`),
+      ` reserved, of the ${most} that it may take of the memory budget. ${measuredIn({ engine, ...one })}`,
+    ),
+    one.counts_in_full &&
+      h(
+        "p",
+        { class: "attention" },
+        `${engine} may have models in memory that Berth did not load. Until Berth knows that it has none, all ${most} count, and other engines load models only beside that.`,
+      ),
+    one.measured_bytes > one.max_bytes &&
+      h(
+        "p",
+        { class: "attention" },
+        `${engine} takes more than that, and the budget does not count it. Have ${engine} keep less in its caches, or leave room for them: lower memory.budget_gb or set memory.keep_free_gb in the host config.`,
+      ),
+  ];
 }
 
 // The whole host, other programs included: what the budget cannot say.

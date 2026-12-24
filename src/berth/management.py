@@ -184,6 +184,16 @@ class Management:
                     }
                     for room in state.rooms
                 ],
+                "memory_maxima": [
+                    {
+                        "engine": most.engine,
+                        "max_bytes": most.capacity,
+                        "used_bytes": most.used,
+                        "measured_bytes": measured.of_engine(most.engine).used,
+                        "counts_in_full": most.counts_in_full,
+                    }
+                    for most in state.maxima
+                ],
                 "host_memory": {
                     "total_bytes": measured.host_total,
                     "available_bytes": measured.host_available,
@@ -460,11 +470,13 @@ def _measured_in(room: RoomState, state: State, measured: Measurements) -> int |
     """What this part of the budget really holds. None when any of it is not known."""
     if room.engine is not None:
         return measured.of_engine(room.engine).used
-    pools = {room.engine for room in state.rooms}
-    total = 0
+    whole = [measured.of_engine(most.engine).used for most in state.maxima]
+    if None in whole:
+        return None
+    total = sum(used for used in whole if used is not None)
     for load in state.loads:
-        if load.phase in NOT_IN_MEMORY or load.engine in pools:
-            continue
+        if load.phase in NOT_IN_MEMORY or load.engine in state.engines:
+            continue  # what is in a multi-model engine is in the number for its whole process
         if (one := measured.loads.get(load.id)) is None:
             return None
         total += one.size

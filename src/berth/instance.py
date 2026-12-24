@@ -40,6 +40,9 @@ class EngineStatus:
     refused at once instead of held."""
     problems: tuple[str, ...] = ()
     """Its own settings that can act beside Berth, for the operator."""
+    may_have_others: bool = False
+    """It has a model in memory that Berth did not load, or nobody can say that it has none. What
+    it takes is then not known, so in a shared budget its whole maximum counts."""
 
 
 @dataclass(frozen=True)

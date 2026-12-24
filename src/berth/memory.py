@@ -87,8 +87,11 @@ def residents_that_do_not_fit(loads: Iterable[SharedLoad], room: int) -> str | N
     )
 
 
-def loads_that_never_fit[K: Hashable](loads: Mapping[K, SharedLoad], room: int) -> dict[K, str]:
-    """The loads that would not fit even with every load that is not resident unloaded."""
+def loads_that_never_fit[K: Hashable](
+    loads: Mapping[K, SharedLoad], room: int, note: str = ""
+) -> dict[K, str]:
+    """The loads that would not fit even with every load that is not resident unloaded. `note` is
+    put after the size of the room, to say which it is."""
     left = room - sum(load.size for load in loads.values() if load.resident)
     reasons = {}
     for key, load in loads.items():
@@ -96,6 +99,6 @@ def loads_that_never_fit[K: Hashable](loads: Mapping[K, SharedLoad], room: int) 
             shared = f"its load, shared by {', '.join(load.names)}, " if len(load.names) > 1 else ""
             reasons[key] = (
                 f"{shared}needs {show_gb(load.size)} and the resident models leave "
-                f"{show_gb(left)} of {show_gb(room)}"
+                f"{show_gb(left)} of {show_gb(room)}{note}"
             )
     return reasons

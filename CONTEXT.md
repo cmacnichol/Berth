@@ -84,7 +84,7 @@ Requests for one load beyond the number its engine profile runs at once. They wa
 The operating system's own supervisor (launchd, systemd, a Windows service). It keeps Berth and each multi-model engine running.
 
 **Memory budget**:
-How much memory the loaded models may use together. Each load's size is an estimate from its files, or the size its engine profile states.
+How much memory the loaded models may use together. All engines share it, except for the memory pools. Each load's size is an estimate from its files, or the size its engine profile states.
 
 **Reserved memory**:
 What Berth counts for a load, from the start of its engine instance until the model is gone. Every decision about room in the memory budget uses it.
@@ -98,7 +98,11 @@ What the inference host can still give to programs, by its system, whoever uses 
 _Avoid_: "free" for the room left in the memory budget
 
 **Memory pool**:
-The fixed part of the memory budget given to one multi-model engine.
+The fixed part of the memory budget given to one multi-model engine, reserved whether or not it is full. No other engine gets any of it, and the engine gets nothing outside it.
+
+**Memory maximum**:
+The most that one multi-model engine may take of the memory budget it shares with the other engines. Nothing is reserved for it. Such an engine has a memory pool or a memory maximum, never both.
+_Avoid_: "pool" for this
 
 **Resident**:
 A mark in an engine profile: the model is loaded when Berth starts and is never unloaded for room or idleness.

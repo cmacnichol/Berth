@@ -22,7 +22,13 @@ from berth.memory import (
     loads_that_never_fit,
     residents_that_do_not_fit,
 )
-from berth.resolve import Resolved, memory_rooms, with_paths_of
+from berth.resolve import (
+    Resolved,
+    memory_limits,
+    memory_maxima,
+    memory_rooms,
+    with_paths_of,
+)
 from berth.units import gb_to_bytes, show_gb
 
 SETTLE_S = 1.0
@@ -147,6 +153,9 @@ class Load:
     """It can start only while its multi-model engine has nothing else in memory."""
     short_of_memory: str | None = None
     """Why it is not started although the budget may have room: the host has too little free."""
+    no_room: str | None = None
+    """Why it cannot have the room in the budget that it needs: an engine that shares the budget
+    gives none back now."""
     told_short: bool = False
     """That has been logged."""
     claims_memory: bool = False
@@ -342,9 +351,23 @@ class RoomState:
 
 
 @dataclass(frozen=True)
+class MaximumState:
+    """What a multi-model engine without a pool may take of the budget. It is no part of its own:
+    its loads are in the room of all engines without a pool."""
+
+    engine: str
+    capacity: int
+    used: int
+    """Reserved by its loads that are loading, loaded or unloading."""
+    counts_in_full: bool
+    """It may have models in memory that Berth did not load, so other engines get none of it."""
+
+
+@dataclass(frozen=True)
 class State:
     loads: list[LoadState]
     rooms: list[RoomState]
+    maxima: list[MaximumState]
     rejected: dict[str, list[str]]
     """Names that cannot be served, with the reasons."""
     failed: dict[str, str]
@@ -367,14 +390,53 @@ class _HostRoom:
     """Once what is being unloaded is gone."""
 
 
+@dataclass
+class _Room:
+    """The part of the budget outside all pools, a pool, or the maximum of an engine, in one
+    `decide`."""
+
+    engines: Collection[str]
+    """Whose loads give room in it when they are unloaded."""
+    free: int
+    """Now."""
+    available: int
+    """Once what is being unloaded or was chosen to be drained is gone, and without what earlier
+    loads have a claim to."""
+
+    def total(self, loads: Iterable[Load]) -> int:
+        return _total(load for load in loads if load.given.engine in self.engines)
+
+
+@dataclass(frozen=True)
+class _Need:
+    """A load, and each room that it has to fit in."""
+
+    load: Load
+    rooms: Sequence[_Room]
+    gone: tuple[Load, ...] = ()
+    """What is taken to be unloaded."""
+
+    def without(self, loads: Iterable[Load]) -> "_Need":
+        return _Need(self.load, self.rooms, (*self.gone, *loads))
+
+    def met(self, gone: Iterable[Load] = ()) -> bool:
+        """Whether there is enough room once these are unloaded too."""
+        gone = (*self.gone, *gone)
+        return all(self.load.size <= room.available + room.total(gone) for room in self.rooms)
+
+
 class Loads:
     def __init__(
         self, config: HostConfig, new_id: Callable[[], str] = lambda: uuid.uuid4().hex
     ) -> None:
         self._engines = config.engines
         self._rooms = memory_rooms(config)
-        self._status = {room: EngineStatus() for room in self._rooms if room is not None}
-        """By multi-model engine, which are the ones with a pool."""
+        self._maxima = memory_maxima(config)
+        """By multi-model engine without a pool. Its loads are in the room of the other engines."""
+        self._limits = memory_limits(config)
+        multi_model = [name for name in config.engines if name in {*self._rooms, *self._maxima}]
+        self._status = {name: EngineStatus() for name in multi_model}
+        """By multi-model engine, which are the ones with a pool or a maximum."""
         self._hold_s = config.hold_s
         # A request never waits longer than the hold, so at or above it nothing is ever drained.
         self._drain_after_s = config.drain_after_s if config.drain_after_s < config.hold_s else None
@@ -412,9 +474,9 @@ class Loads:
             key = resolved.load_key(self._engines[resolved.engine])
             members.setdefault(key, []).append(resolved)
             shares.setdefault(key, SharedLoad()).add(name, resolved.size, resolved.profile.resident)
-        for room, capacity in self._rooms.items():
-            here = [share for key, share in shares.items() if self._room(members[key][0]) == room]
-            if (problem := residents_that_do_not_fit(here, capacity)) is not None:
+        for limit in self._limits:
+            here = [share for k, share in shares.items() if members[k][0].engine in limit.engines]
+            if (problem := residents_that_do_not_fit(here, limit.capacity)) is not None:
                 raise ValueError(problem)
 
         self._names = {}
@@ -427,11 +489,12 @@ class Loads:
                     group.wanted_since = None
         for key, share in shares.items():
             self._set_group(key, share, members[key], now)
-        for room, capacity in self._rooms.items():
-            here = {k: g.share for k, g in self._groups.items() if self._room(g.spec) == room}
-            reasons = loads_that_never_fit(here, capacity)
-            for key in here:
-                self._groups[key].never_fits = reasons.get(key)
+        reasons: dict[Hashable, str] = {}
+        for limit in self._limits:
+            here = {k: g.share for k, g in self._groups.items() if g.spec.engine in limit.engines}
+            reasons = loads_that_never_fit(here, limit.capacity, limit.note) | reasons
+        for key, group in self._groups.items():
+            group.never_fits = reasons.get(key)
 
     def _set_group(
         self, key: Hashable, share: SharedLoad, members: list[Resolved], now: float
@@ -786,6 +849,15 @@ class Loads:
                 RoomState(room, capacity, sum(load.size for load in self._in_memory(room)))
                 for room, capacity in self._rooms.items()
             ],
+            maxima=[
+                MaximumState(
+                    engine,
+                    capacity,
+                    _total(one for one in self._in_memory(None) if one.given.engine == engine),
+                    self._status[engine].may_have_others,
+                )
+                for engine, capacity in self._maxima.items()
+            ],
             rejected=self._rejected
             | {
                 name: [group.never_fits]
@@ -861,7 +933,7 @@ class Loads:
             load.last_used = now
             self._actions.append(Forward(request, load))
 
-    def _make_room(self, room: str | None, now: float) -> None:
+    def _make_room(self, part: str | None, now: float) -> None:
         """Start the loads that fit, longest wait first, and make room for the others.
 
         A load that has had something evicted or drained for it, or has waited long enough to, has
@@ -870,29 +942,38 @@ class Loads:
         A multi-model engine holds a model once. A load that needs it with other load settings has
         to have the one in memory unloaded, whatever room there is, and starts when it is gone. The
         same goes for one that needs the engine empty and all that is in it. Its turn is not given
-        to a later load once anything is unloaded for it, or it has waited long enough for that.
+        to a later load of that engine once anything is unloaded for it, or it has waited long
+        enough for that.
 
         A load that the host has too little free memory for keeps no turn and no room, whatever idle
         loads are unloaded: when it can start is not up to Berth. When unloading them is enough,
-        that is done once it has waited as long as for a drain. Nothing is drained for it.
+        that is done once it has waited as long as for a drain. Nothing is drained for it. Nor does
+        a load keep a turn that needs room of an engine that gives none back now.
         """
-        loads = self._in_memory(room)
-        if room is not None and _trouble(self._status[room]) is not None:
+        loads = self._in_memory(part)
+        if part is not None and _trouble(self._status[part]) is not None:
             for load in loads:
                 load.for_room = False
-            if self._status[room].refuses:
-                self._refuse_waiting(room)
+            if self._status[part].refuses:
+                self._refuse_waiting(part)
             return
-        free = self._rooms[room] - sum(load.size for load in loads)
+        shut = self._shut(part)
+        for engine in self._maxima if part is None else ():
+            if self._status[engine].refuses:
+                self._refuse_waiting(engine)
+        for load in loads:
+            if load.given.engine in shut:
+                load.for_room = False
+        here = [load for load in loads if load.given.engine not in shut]
         going = [
             load
-            for load in loads
+            for load in here
             if load.phase is Phase.UNLOADING or (load.by_hand is not None and not load.resident)
         ]
-        available = free + sum(load.size for load in going)
+        rooms = self._rooms_now(part, loads, shut, going)
         others = [
             load
-            for load in sorted(loads, key=lambda load: load.last_used)
+            for load in sorted(here, key=lambda load: load.last_used)
             if load.phase is Phase.LOADED and not load.resident and load.by_hand is None
         ]
         idle = [load for load in others if not load.in_flight and not load.for_room]
@@ -902,13 +983,16 @@ class Loads:
         waiting = [
             load
             for load in self._loads.values()
-            if load.phase is Phase.WAITING and self._room(load.given) == room
+            if load.phase is Phase.WAITING
+            and self._room(load.given) == part
+            and _trouble(self._status_of(load)) is None
         ]
         for load in waiting:
             start = load.group.waited_from
             if self._drain_after_s is not None and now >= start + self._drain_after_s:
                 load.group.overdue = True
-            if room is None:
+            load.no_room = None
+            if load.given.engine not in self._status:
                 load.look = "done"
             elif load.look == "no":
                 load.look = "asked"
@@ -916,18 +1000,43 @@ class Loads:
                 load.new_files = False
         if waiting and self._measuring:
             return  # what is free is known in a moment, and what is being drained goes on
+        held: set[str] = set()
+        """Engines where a load keeps its turn from all that come after it."""
+        asking = False
+        """An engine is being asked about an earlier load, so nobody knows yet what it takes."""
         # A resident load goes first: the others were only promised what it leaves.
         for load in sorted(waiting, key=lambda load: (not load.resident, load.group.waited_from)):
+            engine, group = load.given.engine, load.group
+            if engine in held:
+                continue
+            need = _Need(load, [room for room in rooms if engine in room.engines])
             if load.look != "done":
-                break  # it keeps its turn, and the engine's answer comes soon
-            group = load.group
+                held.add(engine)  # it keeps its turn, and the engine's answer comes soon
+                asking = True
+                for room in need.rooms:
+                    room.free -= load.size
+                    room.available -= load.size
+                continue
             load.short_of_memory = None
             if load.needs_empty and any(
-                other.resident and other.by_hand is None and other.phase is not Phase.UNLOADING
+                self._excludes(other, load)
+                and other.resident
+                and other.by_hand is None
+                and other.phase is not Phase.UNLOADING
                 for other in loads
             ):
                 self.failed(load, _RESIDENT_STAYS)
                 group.wanted_since = None
+                continue
+            if shut and not need.met(
+                other
+                for other in loads
+                if other.given.engine not in shut
+                and not (other.resident or other in going or other in drained)
+                and other.phase is not Phase.UNLOADING
+            ):
+                why = "; ".join(_trouble(self._status[one]) or "" for one in sorted(shut))
+                load.no_room = f"the model is waiting for room that it cannot have now: {why}"
                 continue
             same_model = [other for other in loads if self._excludes(other, load)]
             replaced = [
@@ -940,15 +1049,17 @@ class Loads:
             in_use = [other for other in replaced if other not in idle]
             if any(other not in busy for other in in_use) or (in_use and not group.overdue):
                 if load.needs_empty and group.overdue:
-                    break  # else later ones could keep something loading there for ever
+                    held.add(engine)  # else later ones could keep something loading there for ever
                 continue
-            missing = load.size - available
+            fits = need.met()
+            if asking and (replaced or not fits):
+                continue  # what is unloaded for this one depends on what the earlier one takes
             evicted: list[Load] = []
-            if missing > 0 or replaced:
+            if replaced or not fits:
                 others_idle = [victim for victim in idle if victim not in replaced]
-                more = missing - _total(replaced)
-                evicted = _least_recent(others_idle, more)
-                if not in_use and (evicted or more <= 0):
+                more = need.without(replaced)
+                evicted = _least_recent(others_idle, more.met)
+                if not in_use and (evicted or more.met()):
                     evicted += replaced
                     for_host = self._idle_for_host(load, evicted)
                     if for_host is None:
@@ -958,15 +1069,16 @@ class Loads:
                     # The idle ones are evicted once this is done, if it still takes them.
                     chosen = _to_drain(
                         [one for one in busy if one not in drained and one not in replaced],
-                        more - _total(others_idle),
+                        more.without(others_idle).met,
                     )
-                    if chosen or more <= _total(others_idle):
-                        later = _least_recent(others_idle, more - _total(chosen))
+                    if chosen or more.met(others_idle):
+                        later = _least_recent(others_idle, more.without(chosen).met)
                         if self._idle_for_host(load, [*chosen, *replaced, *later]) is None:
                             continue
                         chosen += in_use
                     drained += chosen
-                    available += _total(chosen)
+                    for room in rooms:
+                        room.available += room.total(chosen)
                 else:
                     continue
             else:
@@ -981,14 +1093,17 @@ class Loads:
             if evicted or for_host:
                 load.claims_memory = True
                 idle = [one for one in idle if one.phase is Phase.LOADED]
-                available += _total(one for one in [*evicted, *for_host] if one in loads)
-            available -= load.size
+                for room in rooms:
+                    room.available += room.total([*evicted, *for_host])
+            for room in need.rooms:
+                room.available -= load.size
             replaces_one = bool(same_model) or any(
                 other.phase is Phase.UNLOADING and other.group is group for other in loads
             )
-            fits_now = load.size <= min(free, self._host_room.free)
-            if missing <= 0 and fits_now and not replaces_one:
-                free -= load.size
+            free = min(self._host_room.free, *(room.free for room in need.rooms))
+            if fits and load.size <= free and not replaces_one:
+                for room in need.rooms:
+                    room.free -= load.size
                 self._host_room.free -= load.size
                 load.phase = Phase.LOADING
                 load.claims_memory = False
@@ -998,11 +1113,41 @@ class Loads:
                 group.overdue = False
                 self._actions.append(Start(load))
             elif load.needs_empty:
-                break
+                held.add(engine)
         for load in others:
             if load in drained and not load.for_room:
                 self._actions.append(Drain(load))
             load.for_room = load in drained
+
+    def _shut(self, part: str | None) -> set[str]:
+        """The engines that share the budget and give the others no room now, whatever is unloaded
+        there: nobody can ask them to, or their whole maximum counts."""
+        if part is not None:
+            return set()
+        status = {engine: self._status[engine] for engine in self._maxima}
+        return {name for name, one in status.items() if one.away or one.may_have_others}
+
+    def _rooms_now(
+        self, part: str | None, loads: Sequence[Load], shut: Collection[str], going: Sequence[Load]
+    ) -> list[_Room]:
+        """The part of the budget itself, and in it the maximum of each engine that has one."""
+
+        def room(engines: Collection[str], capacity: int) -> _Room:
+            one = _Room(engines, 0, 0)
+            one.free = capacity - one.total(loads)
+            one.available = one.free + one.total(going)
+            return one
+
+        capacity = self._rooms[part]
+        if part is not None:
+            return [room({part}, capacity)]
+        for engine in shut:
+            reserved = _total(load for load in loads if load.given.engine == engine)
+            whole = self._maxima[engine] if self._status[engine].may_have_others else 0
+            capacity -= max(reserved, whole)
+        sharing = [name for name in self._engines if name not in self._rooms and name not in shut]
+        maxima = {name: most for name, most in self._maxima.items() if name not in shut}
+        return [room(sharing, capacity), *(room({name}, most) for name, most in maxima.items())]
 
     # The host's memory. It keeps loads waiting, and in the end has idle ones unloaded for them.
 
@@ -1074,7 +1219,9 @@ class Loads:
                 and not (one.resident or one.in_flight or one.draining or self._away(one))
                 and one not in gone
             ]
-            chosen = _least_recent(idle, load.size - left, self._gives_back)
+            chosen = _least_recent(
+                idle, lambda some: load.size <= left + sum(self._gives_back(one) for one in some)
+            )
             left += sum(self._gives_back(one) for one in chosen)
         if load.size <= left:
             room.available = left - load.size
@@ -1129,6 +1276,8 @@ class Loads:
             return status.blocked
         if load.short_of_memory is not None:
             return load.short_of_memory
+        if load.no_room is not None:
+            return load.no_room
         if load.needs_empty:
             return "the engine can look for this new model only once its others are unloaded"
         if any(
@@ -1185,38 +1334,33 @@ def _still_to_take(loads: Sequence[Load], have: int | None) -> int:
     return max(0, _total(loads) - have)
 
 
-def _least_recent(
-    loads: Sequence[Load], room: float, gives: Callable[[Load], int] = lambda load: load.size
-) -> list[Load]:
-    """The least recently used loads that make this much room together, or none if all do not.
+def _least_recent(loads: Sequence[Load], enough: Callable[[Sequence[Load]], bool]) -> list[Load]:
+    """The least recently used loads that are enough to unload together, or none if all are not.
 
     `loads` is in order of last use. One that turns out not to be needed is left out.
     """
     chosen: list[Load] = []
-    missing = room
     for load in loads:
-        if missing <= 0:
+        if enough(chosen):
             break
         chosen.append(load)
-        missing -= gives(load)
-    if missing > 0:
+    if not enough(chosen):
         return []
-    for load in reversed(chosen):
-        if missing + gives(load) <= 0:
-            chosen.remove(load)
-            missing += gives(load)
+    for load in list(reversed(chosen)):
+        fewer = [one for one in chosen if one is not load]
+        if enough(fewer):
+            chosen = fewer
     return chosen
 
 
-def _to_drain(busy: Sequence[Load], room: int) -> list[Load]:
+def _to_drain(busy: Sequence[Load], enough: Callable[[Sequence[Load]], bool]) -> list[Load]:
     """Which busy loads to drain. Ones already draining stay so, and one more is better than two."""
     already = [load for load in busy if load.for_room]
-    missing = room - _total(already)
-    if missing <= 0:
-        return _least_recent(already, room)
+    if enough(already):
+        return _least_recent(already, enough)
     others = [load for load in busy if not load.for_room]
-    enough = [load for load in others if load.size >= missing]
-    return already + (enough[:1] or _least_recent(others, missing))
+    alone = [load for load in others if enough([*already, load])]
+    return already + (alone[:1] or _least_recent(others, lambda some: enough([*already, *some])))
 
 
 def _files(resolved: Resolved) -> tuple[Hashable, ...]:

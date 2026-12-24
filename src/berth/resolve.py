@@ -766,40 +766,88 @@ def memory_rooms(config: HostConfig) -> dict[str | None, int]:
     pools = {
         name: gb_to_bytes(engine.memory_pool_gb)
         for name, engine in config.engines.items()
-        if isinstance(engine, OmlxEngine)
+        if isinstance(engine, OmlxEngine) and engine.memory_pool_gb is not None
     }
     return {None: gb_to_bytes(config.memory.budget_gb) - sum(pools.values()), **pools}
+
+
+def memory_maxima(config: HostConfig) -> dict[str, int]:
+    """The most bytes that each multi-model engine without a pool may take of what the pools leave.
+    Its loads count there, together with those of the other engines."""
+    return {
+        name: gb_to_bytes(engine.memory_max_gb)
+        for name, engine in config.engines.items()
+        if isinstance(engine, OmlxEngine) and engine.memory_max_gb is not None
+    }
+
+
+@dataclass(frozen=True)
+class MemoryLimit:
+    """How much the loads of some engines may take together. A load has to fit in every limit that
+    has its engine."""
+
+    name: str
+    engines: frozenset[str]
+    capacity: int
+    engine: str | None = None
+    """When it is the pool or the maximum of one engine."""
+    note: str = ""
+    """What a message says after the size, when the name is not in it."""
+
+
+def memory_limits(config: HostConfig) -> list[MemoryLimit]:
+    """The budget first, as far as it is shared, then each pool and each maximum."""
+    rooms = memory_rooms(config)
+    limits = [
+        MemoryLimit(f"memory pool of engine {name}", frozenset({name}), capacity, name)
+        if name is not None
+        else MemoryLimit("memory budget", frozenset(config.engines) - rooms.keys(), capacity)
+        for name, capacity in rooms.items()
+    ]
+    for name, capacity in memory_maxima(config).items():
+        what = f"memory_max_gb of engine {name}"
+        limits.append(MemoryLimit(what, frozenset({name}), capacity, name, f", the {what}"))
+    return limits
 
 
 def _apply_memory(checked: Checked, keep: Mapping[str, Resolved]) -> None:
     """Refuse resident marks that do not fit together, and names that can never be loaded."""
     config = checked.config
-    rooms = memory_rooms(config)
 
-    loads: dict[str | None, dict[Hashable, SharedLoad]] = {room: {} for room in rooms}
+    loads: dict[Hashable, SharedLoad] = {}
+    engine_of: dict[Hashable, str] = {}
     for name, resolved in checked.names.items():
-        room = resolved.engine if resolved.engine in rooms else None
         key = resolved.load_key(config.engines[resolved.engine])
-        load = loads[room].setdefault(key, SharedLoad())
+        engine_of[key] = resolved.engine
+        load = loads.setdefault(key, SharedLoad())
         load.add(name, resolved.size, resolved.profile.resident)
+    limits = [
+        (limit, {key: load for key, load in loads.items() if engine_of[key] in limit.engines})
+        for limit in memory_limits(config)
+    ]
 
     refusals = [
-        Problem(f"memory pool of engine {room}" if room else "memory budget", reason)
-        for room, shared in loads.items()
-        if (reason := residents_that_do_not_fit(shared.values(), rooms[room])) is not None
+        Problem(limit.name, reason)
+        for limit, shared in limits
+        if (reason := residents_that_do_not_fit(shared.values(), limit.capacity)) is not None
     ]
     if refusals:
         # Keep what is already known: a name's own problem may be the one to fix.
         raise ResidentsDoNotFit(checked.problems, refusals)
 
-    for room, shared in loads.items():
-        for key, reason in loads_that_never_fit(shared, rooms[room]).items():
+    refused: set[Hashable] = set()
+    for limit, shared in limits:
+        reasons = loads_that_never_fit(shared, limit.capacity, limit.note)
+        for key, reason in reasons.items():
+            if key in refused:
+                continue  # the shared budget is too small for it as well
+            refused.add(key)
             for name in shared[key].names:
                 _refuse(checked, name, reason)
                 if name in keep:
                     del checked.rejected[name]
                     _keep(checked, keep[name])
-        if room is not None:
+        if limit.engine is not None:
             _refuse_displaced(checked, shared)
 
 
