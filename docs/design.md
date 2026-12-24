@@ -67,7 +67,7 @@ flowchart TD
 |---|---|---|
 | Ownership | Berth owns every engine it fronts: nothing else sends it requests or loads and unloads its models. llama-swap is not used behind it | One owner per process and one place that decides what is in memory. See "Engines that manage themselves" below |
 | Engines in the first release | `llama-server` (one process per model), built in step 1, and oMLX (load and unload through its API), built in step 3. `mlx-serve` (one process per model) was added on 2026-12-23. LM Studio, Splash and others later | These two cover both engine kinds |
-| Which engine | Berth decides: the workload's engine, else the model's default in Berth, else the host config's default for the format. A name whose engine is missing or cannot serve the format is rejected with the reason | Berth knows the engines, their settings and the memory. The catalog's knowledge of what an artifact works with is a hint in the inventory |
+| Which engine | Berth decides: the workload's engine, else the model's default in Berth, else an engine of a type the user suggested in the catalog, else the host config's default for the format. The rules are in "Which engine" below. A name whose engine is missing or cannot serve the format is rejected with the reason | Berth knows the engines, their settings and the memory. The catalog's knowledge of what an artifact works with is a hint in the inventory |
 | Engine type | An engine in the host config gives its `type`, by the names in the [hook contract](hook-contract.md), and the kind follows from it: `llama-server` and `mlx-serve` are one-model, `omlx` multi-model | The type decides the settings and the command options, and matches the catalog's `engines` hints. A separate `kind` could contradict it |
 | Inherited settings | A setting a model default gives is refused, not dropped or lowered, when the workload's engine does not allow it or has a lower maximum | A model would otherwise run with other settings than the ones shown |
 | Problems at start | A file Berth cannot read or understand, a missing key file, or resident models that do not fit together stop it. A name that cannot be served is rejected with the reason and the others are served | One bad workload, or one deleted model file, must not take the whole host down at the next restart |
@@ -210,6 +210,20 @@ Built on 2026-12-23 (issue 77): state and the State page show what the models ta
 | What the catalog is told | Unchanged: `used_bytes` is the reserved memory | It needs nothing else |
 
 Not in `EngineStatus`: a change of that has the loads decided anew, and these numbers always move.
+
+## Which engine
+
+Issue 80. The order, approved by the owner on 2026-12-23:
+
+1. The workload's engine, else the model default's. What is set in Berth always comes first; the catalog only suggests.
+2. An engine whose type is in the model's `suggested_engines` ([hook-contract.md](hook-contract.md), "Inventory") and that serves the model's format and the task asked for. When several do, `default_engine` if it is one of them, else the first in the host config.
+3. `default_engine` for the format. But a model whose `engines` names only types Berth cannot run, such as `basalt`, is unavailable, and the reason names them.
+
+- **`engines` alone never moves a model.** ModelHarbor lists an MLX model for `omlx` when it knows nothing better. Not chosen: leaving out `default_engine` when its type is not listed. A host whose default for MLX is an `mlx-serve` engine would stop serving most of the catalog's MLX models.
+- **A suggested engine that cannot use the profile is not passed over.** When it does not allow a setting that the workload or model default gives, the name is unavailable with that reason. Another engine would hide why the suggestion has no effect. Naming an engine in Berth ends it.
+- **A loaded model stays where it is** when the suggestion changes, and so does every name that uses that load. The next engine is shown as `next_engine`. Berth looks again with the first inventory after the unload, so a request that comes before it, and a reload by hand, still load the model on the engine it had. An edit of the workload or model default counts at once, as before.
+- **Not solved:** when the user sets the only listed type to Does not work, `engines` is empty, which reads as unknown, and `default_engine` may be that very engine. Berth cannot see this until ModelHarbor sends those types too. Until then, name an engine in Berth.
+- **When Berth learns to run `basalt`**, step 3 has to change with it: a host without a Basalt engine must still not send a model for Basalt only to its default engine.
 
 ## Engines that manage themselves
 
@@ -589,7 +603,7 @@ What Berth makes of it:
 - **A context that the engine cuts** is one warning in the log and `context_cut_to` in state, as for `llama-server`.
 - **`--log-level warn` is in the example and not demanded.** Berth throws the output away once the engine is ready, and before that no client has sent anything.
 - **Stopping stays at 10 s** before Berth kills it. Berth lets the requests of an engine end first, except when it stops itself and they take too long. Nothing is lost then, because the engine writes nothing to disk.
-- **The catalog's MLX models need nothing of their own** (issue 59). The engine is given the path from prepare, so a new model needs no rescan and unloads nothing else, unlike on oMLX. ModelHarbor does not know the type yet and lists its MLX models for `omlx`. That is only a hint, so Berth serves them here when a workload, model default or `default_engine` names the engine. It has not run with ModelHarbor's own agent, and drafts are issue 58.
+- **The catalog's MLX models need nothing of their own** (issue 59). The engine is given the path from prepare, so a new model needs no rescan and unloads nothing else, unlike on oMLX. ModelHarbor lists an MLX model for `omlx` unless it knows better or the user sets `mlx-serve` to Works. Berth serves it here when a workload, a model default or `default_engine` names the engine, or by that suggestion ("Which engine"). It has not run with ModelHarbor's own agent, and drafts are issue 58.
 
 ### Images on `mlx-serve`
 

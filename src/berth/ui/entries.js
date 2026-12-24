@@ -3,7 +3,7 @@
 import { call, entryPath, Refused } from "./api.js";
 import { ask, h, list, show } from "./dom.js";
 import { chooseFile } from "./files.js";
-import { count, SECTIONS, served, SETTINGS, size } from "./words.js";
+import { count, engineOf, SECTIONS, served, SETTINGS, size } from "./words.js";
 
 // --- Sending an edit ---
 
@@ -232,11 +232,31 @@ const plain = (setting, value) => {
 function settingsFields({ host, model, fallback, values, chosen, redraw }) {
   const format = model?.format;
   const engines = host.engines.filter((engine) => !format || engine.formats.includes(format));
-  const inheritedEngine = fallback?.engine ?? host.default_engine[format];
+  // Berth says which engine it picks when none is named here: it depends on the task.
+  const task = values.task || fallback?.profile?.task || host.setting_defaults.task;
+  const picked = model?.engine_by_default[task];
+  const inheritedEngine = fallback?.engine ?? picked?.engine;
+  const inheritedFrom = fallback?.engine
+    ? "As the model default"
+    : picked?.engine_from === "catalog"
+      ? "Suggested in the catalog"
+      : "Default";
   const name = chosen.engine || inheritedEngine;
   const engine = host.engines.find((one) => one.name === name);
+  // Without a named engine, a task counts when the engine Berth picks for it can be given it.
+  const automatic = !chosen.engine && !fallback?.engine;
+  const canBeGiven = (one) => {
+    const pick = host.engines.find((each) => each.name === model?.engine_by_default[one]?.engine);
+    return pick?.tasks.includes(one) && pick.settings.includes("task");
+  };
+  const tasks = automatic
+    ? Object.keys(model?.engine_by_default ?? {}).filter(canBeGiven)
+    : (engine?.tasks ?? []);
   const allowed = (setting) =>
     engine?.settings.includes(setting === "draft" ? "drafting" : setting) ?? false;
+  // The task is what finds an engine, so it can be chosen when there is none for this one.
+  const offered = (setting) =>
+    allowed(setting) || (setting === "task" && automatic && tasks.length > 0);
 
   function inherited(setting) {
     const given = fallback?.profile?.[setting];
@@ -257,10 +277,13 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
       id,
       value: values[setting] ?? "",
       "aria-describedby": `${id}-hint`,
-      oninput: (event) => (values[setting] = event.target.value),
+      oninput: (event) => {
+        values[setting] = event.target.value;
+        if (setting === "task") redraw(); // another task can mean another engine
+      },
     };
     const options = {
-      task: [...new Set([...(engine?.tasks ?? []), values.task].filter(Boolean))].map((one) => [
+      task: [...new Set([...tasks, values.task].filter(Boolean))].map((one) => [
         one,
         one,
       ]),
@@ -294,10 +317,12 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
   }
 
   const hint = (setting) => {
-    if (!allowed(setting)) return `${name ?? "This engine"} does not allow this. Leave it out to save.`;
-    const task = values.task || fallback?.profile?.task || host.setting_defaults.task;
-    if (setting === "task" && !engine.tasks.includes(task)) {
-      return `${name} cannot serve ${task}. Choose ${engine.tasks.join(" or ")} to save.`;
+    if (setting === "task" && offered(setting) && !engine?.tasks.includes(task)) {
+      const why = engine ? `${name} cannot serve ${task}.` : `There is no engine for ${task} by default.`;
+      return `${why} Choose ${tasks.join(" or ")} to save.`;
+    }
+    if (!allowed(setting) && values[setting]) {
+      return `${name ?? "This engine"} does not allow this. Leave it out to save.`;
     }
     const most = setting === "context_length" && engine?.context_length?.max;
     if (setting === "drafting" && !Object.keys(model?.drafts ?? {}).length) {
@@ -329,9 +354,7 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
         h(
           "option",
           { value: "" },
-          inheritedEngine
-            ? `${fallback?.engine ? "As the model default" : "Default"}: ${inheritedEngine}`
-            : "No default",
+          inheritedEngine ? `${inheritedFrom}: ${inheritedEngine}` : "No default",
         ),
         [...new Set([...engines.map((one) => one.name), chosen.engine].filter(Boolean))].map((one) =>
           h("option", { value: one }, one),
@@ -340,7 +363,7 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
       format ? `Only engines that serve ${format} are listed.` : "Choose a model first.",
     ),
     Object.keys(SETTINGS)
-      .filter((setting) => allowed(setting) || values[setting])
+      .filter((setting) => offered(setting) || values[setting])
       .filter((setting) => setting !== "draft" || Object.keys(model?.drafts ?? {}).length || values.draft)
       .map((setting) => field(`f-${setting}`, SETTINGS[setting].label, control(setting), hint(setting))),
   ];
@@ -453,7 +476,7 @@ export function workloadsPage(context) {
               "li",
               null,
               h("h3", null, h("a", { id: `w-${name}`, href: editing("workloads", name) }, name)),
-              h("p", null, one.alias, one.served && ` on ${one.served.engine}`),
+              h("p", null, one.alias, one.served && ` on ${engineOf(one.served)}`),
               one.served && h("p", { class: "hint" }, served(one.served)),
               reasonsOf(one),
               one.switches_with.length > 0 &&
@@ -598,7 +621,7 @@ export function modelsPage(context) {
                 h("span", { class: "kind" }, one.format),
               ),
               filesOf(one),
-              one.served && h("p", { class: "hint" }, `${one.served.engine}, ${served(one.served)}`),
+              one.served && h("p", { class: "hint" }, `${engineOf(one.served)}, ${served(one.served)}`),
               reasonsOf(one),
               h("p", { class: "hint" }, users.length ? `Used by ${users.join(", ")}` : "No workload uses it"),
               h(
@@ -825,6 +848,14 @@ function catalogModelPage(context, alias, one) {
     now(one),
     filesOf(one),
     h("p", { class: "hint" }, `${one.format}, revision ${one.revision}`),
+    h(
+      "p",
+      { class: "hint" },
+      one.engines.length
+        ? `The catalog lists it for ${one.engines.join(", ")}.`
+        : "The catalog does not say which engines it works with.",
+      one.suggested_engines.length > 0 && ` Suggested there: ${one.suggested_engines.join(", ")}.`,
+    ),
     ...Object.entries(one.dependencies).map(([role, needed]) =>
       h("p", { class: "hint" }, `Always loaded with ${needed.alias} (${role}).`),
     ),
@@ -929,7 +960,15 @@ const reasonsOf = (one) => one.reasons.map((reason) => h("p", { class: "reason" 
 const now = (one) =>
   one.reasons.length
     ? h("div", { class: "notice bad" }, h("p", null, "This cannot be served now:"), list(one.reasons))
-    : one.served && h("p", { class: "lead" }, `Now: ${one.served.engine}, ${served(one.served)}.`);
+    : one.served && [
+        h("p", { class: "lead" }, `Now: ${engineOf(one.served)}, ${served(one.served)}.`),
+        one.served.next_engine &&
+          h(
+            "p",
+            { class: "hint" },
+            `It stays on ${one.served.engine} while it is loaded. After it is unloaded, it goes to ${one.served.next_engine}.`,
+          ),
+      ];
 
 const gone = (what, name, page) => [
   h("h1", { tabindex: "-1" }, `No ${what} named ${name}`),

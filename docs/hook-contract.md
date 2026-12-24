@@ -13,7 +13,7 @@ The split: **the catalog says which models exist and where their files are; Bert
 - Every hook names a model by its catalog **alias**. An alias names the artifact's current revision; Berth does not choose revisions. The names clients use (workloads) appear only in state.
 - An alias can move to a newer revision while the older one is still loaded. So every artifact in an inventory or prepare answer also carries a **revision**: a string the catalog makes that names that exact artifact and never changes or gets reused. Berth does not interpret it. It keeps the revisions of the files a load uses and reports them in state.
 - **No answer.** Only the statuses listed for a hook, with the body shown there, are answers. For inventory and state that is `200`. Anything else counts as no answer: no connection, a timeout, a body Berth cannot read, or any other status. The catalog's agent sends `502` while it cannot reach its own service. A `400`, `401`, `403`, `404`, `415` or `422` also counts, but points to a wrong token, setup or version, so Berth logs the status and shows it to the operator. Log neither the token nor the body.
-- **Engine types** have the same names on both sides: `llama-server`, `mlx-serve`, `omlx`, `splash` and `lm-studio`. These are types, not the names Berth's host config gives its engines, which appear in state. Berth ignores a type it does not know.
+- **Engine types** have the same names on both sides: `llama-server`, `mlx-serve`, `omlx`, `splash`, `basalt` and `lm-studio`. `basalt` is [goodmai/basalt](https://github.com/goodmai/basalt) for Apple silicon, not the CUDA engine of the same name. These are types, not the names Berth's host config gives its engines, which appear in state. Berth ignores a type it does not know.
 - Neither side follows a redirect. Fields that a side does not know are ignored.
 - **Roles** are `model`, `mmproj` (a projector) and `draft`. The catalog may list a dependency with another role. Berth cannot give that to an engine, so it does not serve the model.
 
@@ -33,6 +33,7 @@ Polled on a timer and after a prepare. Berth writes the last answer it could use
       "revision": "coder-large@3f2a9c1",
       "format": "gguf",
       "engines": ["llama-server"],
+      "suggested_engines": [],
       "bytes": 21474836480,
       "on_serving_tier": true,
       "files": { "model": "/opt/ai/models/hf/example/coder-large-GGUF/coder-large-Q5_K_M-00001-of-00002.gguf" },
@@ -50,7 +51,8 @@ Polled on a timer and after a prepare. Berth writes the last answer it could use
 
 - A model is listed when its artifact has a verified copy the catalog can bring to the serving tier. Retired, removed and superseded artifacts are not listed. The catalog does not filter by engine: it does not know which engines the host has.
 - `format` can be any word. Berth serves `gguf` and `mlx`, and shows a model of another format as unavailable. A model that makes images is an `mlx` model like any other, in every hook. Its folder may have a `config.json` only in subfolders, or none: `mlx-serve` takes both.
-- `engines` is a hint: the engine types (see "Transport") the catalog expects the artifact to work with. It may be empty, which means unknown. Berth chooses the engine and checks `format` against its host config.
+- `engines` is a hint: the engine types (see "Transport") the catalog expects the artifact to work with. It may be empty, which means unknown. It is partly the catalog's guess: an MLX model is listed for `omlx` when nothing better is known. So Berth uses it for one thing only: a model listed for nothing but types Berth cannot run is unavailable, unless Berth's own entries name an engine for it.
+- `suggested_engines` is optional: the types in `engines` that the user chose in the catalog. Its order means nothing, and empty or left out means the user chose none. It is a suggestion: Berth follows it when neither the workload nor the model default names an engine ([design.md](design.md), "Which engine"). Drafts have no such field, because a draft runs on its model's engine.
 - `dependencies` lists what the model always needs, such as an `mmproj`, each with `alias`, `revision`, `role` and `bytes`.
 - `drafts` lists every draft the catalog has matched to this exact artifact, with the engine types each works with. It may be empty. Listing a draft does not turn drafting on: the engine profile in Berth does. A draft bundled in the model's own files is listed with the model's own alias and revision.
 - `on_serving_tier` means the model and all its `dependencies` have verified copies on the serving tier. `files` is present when it is true and gives one path per role: `model` is the first shard of a split GGUF or the folder of an MLX model. Each draft has its own `on_serving_tier` and, when that is true, `file`.

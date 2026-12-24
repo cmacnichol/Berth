@@ -59,6 +59,7 @@ def test_an_answer_is_read_and_what_is_new_in_it_is_ignored(catalog: FakeCatalog
         (["models", 0, "bytes"], "5", "models[0].bytes: input should be a valid integer"),
         (["models", 0, "bytes"], -1, "models[0].bytes: input should be greater than or equal"),
         (["models", 0, "engines"], GONE, "models[0].engines: is required"),
+        (["models", 0, "suggested_engines"], None, "suggested_engines: input should be a valid"),
         (["models", 0, "drafts"], None, "models[0].drafts: input should be a valid list"),
         (["models", 0, "on_serving_tier"], "yes", "on_serving_tier: input should be a valid"),
         (["models", 0, "files"], GONE, "files does not have every role"),
@@ -286,11 +287,6 @@ def test_a_model_that_cannot_be_served(
     assert expected in " ".join(checked.reasons("models", "coder"))
     assert [str(one) for one in checked.problems if "models.coder" in str(one)] == []
     assert "chat" in checked.names
-
-
-def test_the_catalog_only_hints_at_the_engine(files: Files, catalog: FakeCatalog) -> None:
-    catalog.artifacts["coder"].engines = ["splash", "something-new"]
-    assert cached(files, catalog).names["coding"].engine == "llama"
 
 
 # --- Drafts ---

@@ -825,6 +825,67 @@ async def test_a_model_of_the_catalog_from_prepare_to_release(
 
 
 @run_async
+async def test_a_changed_suggestion_counts_once_the_model_is_unloaded(
+    files: Files, engines: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    del files.store["model_defaults"]["small"]
+    small = prepared.artifacts["small"]
+    for one in prepared.artifacts.values():
+        one.on_tier = True
+    engines.put(files.path("small-mlx"))
+
+    async def served(berth: Door) -> tuple[str, str, str | None]:
+        data = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
+        assert data["workloads"]["chat"]["reasons"] == []
+        what = data["workloads"]["chat"]["served"]
+        return what["engine"], what["engine_from"], what["next_engine"]
+
+    async with with_catalog(files, engines, prepared) as berth:
+        await chat(berth, "chat")
+        assert await loaded(berth) == {"small": "omlx"}
+        small.engines, small.suggested = ["mlx-serve", "omlx"], ["mlx-serve"]
+        await again(berth)
+        assert await served(berth) == ("omlx", "host", "quick")
+        await chat(berth, "chat")
+        await chat(berth, "small")
+        assert await loaded(berth) == {"small": "omlx"}
+
+        # An edit of another entry changes nothing for it either.
+        saved = await Manager(berth).edit("PUT", "workloads/more", {"alias": "other"})
+        assert saved.status == 200, saved.data
+        assert await served(berth) == ("omlx", "host", "quick")
+
+        [load] = (await berth.state())["loads"]
+        await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+        await berth.until_loads_are()
+        await again(berth)  # the catalog's list is the same as before
+        assert await served(berth) == ("quick", "catalog", None)
+        await chat(berth, "chat")
+        assert await loaded(berth) == {"small": "quick"}
+
+
+@run_async
+async def test_an_engine_named_in_berth_counts_at_once(
+    files: Files, engines: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    """Unlike a suggestion, which waits for the unload."""
+    del files.store["model_defaults"]["small"]
+    for one in prepared.artifacts.values():
+        one.on_tier = True
+    engines.put(files.path("small-mlx"))
+    async with with_catalog(files, engines, prepared) as berth:
+        await chat(berth, "chat")
+        prepared.artifacts["small"].suggested = ["mlx-serve"]
+        await again(berth)
+        body = {"alias": "small", "engine": "quick"}
+        saved = await Manager(berth).edit("PUT", "workloads/chat", body)
+        what = saved.data["workloads"]["chat"]["served"]
+        assert (what["engine"], what["engine_from"]) == ("quick", "workload")
+        await chat(berth, "chat")
+        assert (await loaded(berth))["small"] == "quick"
+
+
+@run_async
 async def test_it_loads_from_the_last_inventory_while_the_catalog_is_down(
     files: Files, engines: FakeOmlx, prepared: FakeCatalog
 ) -> None:

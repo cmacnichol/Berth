@@ -155,6 +155,8 @@ async def test_what_the_entries_show(files: Files) -> None:
             "switches_with": [],
             "served": {
                 "engine": "llama",
+                "engine_from": "host",
+                "next_engine": None,
                 "task": "chat",
                 "context_length": 8192,
                 "parallel": 2,

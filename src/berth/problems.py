@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
-_ENGINE_TYPES = ("llama-server", "mlx-serve", "omlx")
+ENGINE_TYPES = ("llama-server", "mlx-serve", "omlx")
 
 
 @dataclass(frozen=True)
@@ -46,7 +46,7 @@ def from_validation(file: str, error: ValidationError) -> list[Problem]:
     for detail in error.errors(include_url=False, include_input=False):
         parts = list(detail["loc"])
         # Pydantic puts the chosen engine type into the path; it is not in the file.
-        if len(parts) > 2 and parts[0] == "engines" and parts[2] in _ENGINE_TYPES:
+        if len(parts) > 2 and parts[0] == "engines" and parts[2] in ENGINE_TYPES:
             del parts[2]
         # It marks a bad key, as opposed to a bad value, this way.
         if parts and parts[-1] == "[key]":
@@ -64,9 +64,9 @@ def _reason(detail: dict) -> str:
         case "value_error":
             return str(detail["ctx"]["error"])
         case "union_tag_not_found":
-            return f"type is required: {_either(_ENGINE_TYPES)}"
+            return f"type is required: {_either(ENGINE_TYPES)}"
         case "union_tag_invalid":
-            return f"type must be {_either(_ENGINE_TYPES)}; Berth cannot run other engines yet"
+            return f"type must be {_either(ENGINE_TYPES)}; Berth cannot run other engines yet"
         case "model_type" | "model_attributes_type" | "dict_type":
             return "must be a group of named settings"
     message = detail["msg"]

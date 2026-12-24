@@ -82,6 +82,9 @@ class CatalogModel(Answer):
     format: Word
     """Berth serves some of them only."""
     engines: list[str]
+    """The engine types it is expected to work with, partly the catalog's guess. Empty: unknown."""
+    suggested_engines: list[str] = []
+    """Those of them that the user chose in the catalog. An older catalog does not send it."""
     bytes: Bytes
     """0 when the catalog does not know."""
     on_serving_tier: bool

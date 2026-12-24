@@ -94,7 +94,7 @@ To follow a problem:
 | `log_level` | `info` | `info` or `debug`, see [The log](#the-log). It takes a restart |
 | `models.source` | `local` | `local` or `catalog`, see "The catalog source" |
 | `models.folders` | None | The only folders Berth looks for model files in. Required with `source: local` |
-| `models.default_engine` | None | An engine name for each format: `gguf`, `mlx` |
+| `models.default_engine` | None | An engine name for each format: `gguf`, `mlx`. Used when neither the workload nor the model default names an engine and, with the catalog source, the user has suggested none of this host's there ([design.md](design.md), "Which engine") |
 | `catalog.url` | Required | Loopback URL of the catalog's agent. The `catalog` section is needed only with `source: catalog` |
 | `catalog.token_file` | Required | A file with the token of the hooks and nothing else, see "The catalog source" |
 | `catalog.inventory_cache` | Required | Where Berth keeps the last inventory. A file of its own, in a folder that exists |

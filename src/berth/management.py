@@ -40,7 +40,7 @@ from berth.profile import (
     MAX_PARALLEL,
     Name,
 )
-from berth.resolve import Resolved, Section, switching
+from berth.resolve import Checked, Resolved, Section, engines_by_default, switching
 from berth.sessions import Sessions
 from berth.workloads_file import (
     ModelDefault,
@@ -246,6 +246,7 @@ class Management:
             "models": {
                 alias: _model(model)
                 | {
+                    "engine_by_default": _engine_by_default(checked, model),
                     "reasons": checked.reasons("models", alias),
                     "served": None if alias in hidden else _served(checked.names.get(alias)),
                 }
@@ -399,6 +400,7 @@ def _model(model: RegisteredModel | CatalogModel) -> dict[str, Any]:
         "size_bytes": model.bytes,
         "on_serving_tier": model.on_serving_tier,
         "engines": model.engines,
+        "suggested_engines": model.suggested_engines,
         "dependencies": {
             one.role: {"alias": one.alias, "revision": one.revision, "size_bytes": one.bytes}
             for one in model.dependencies
@@ -415,6 +417,15 @@ def _model(model: RegisteredModel | CatalogModel) -> dict[str, Any]:
     }
 
 
+def _engine_by_default(
+    checked: Checked, model: RegisteredModel | CatalogModel
+) -> dict[str, dict[str, str] | None]:
+    return {
+        task: {"engine": chosen[0], "engine_from": chosen[1]} if chosen is not None else None
+        for task, chosen in engines_by_default(checked, model).items()
+    }
+
+
 def _served(resolved: Resolved | None) -> dict[str, Any] | None:
     """What a name gets, with every default filled in."""
     if resolved is None:
@@ -422,6 +433,8 @@ def _served(resolved: Resolved | None) -> dict[str, Any] | None:
     profile = resolved.profile
     return {
         "engine": resolved.engine,
+        "engine_from": resolved.engine_from,
+        "next_engine": resolved.next_engine,
         "task": profile.task,
         "context_length": profile.context_length,
         "parallel": profile.parallel,
