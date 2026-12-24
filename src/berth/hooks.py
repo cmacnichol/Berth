@@ -3,12 +3,12 @@ unload a model. They have an address of their own, take only the catalog's token
 the catalog source. What they answer is in docs/hook-contract.md.
 
 No answer is a safe answer here: the catalog then changes no file. So anything unclear is an error,
-never a state with something left out. Neither the token nor a body is logged.
+or said to be unknown, and never left out. Neither the token nor a body is logged.
 """
 
 import logging
 import socket
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -20,6 +20,7 @@ from berth.answers import SERVER, UNAVAILABLE, error
 from berth.catalog import Catalog
 from berth.entries import Entries
 from berth.forward import new_runner
+from berth.instance import OtherModel, Others
 from berth.inventory import MODEL, Answer
 from berth.load_runner import LoadRunner, NotKnownYet
 from berth.loads import LoadState, NotPossible, Phase, State
@@ -101,12 +102,12 @@ class Hooks:
 
     async def _state(self, request: web.Request) -> web.Response:
         try:
-            state = await self._loads.state_for_catalog(WAIT_S)
+            state, others = await self._loads.state_for_catalog(WAIT_S)
         except NotKnownYet:
             log.info("the catalog asked for state while prepare had not answered yet")
             reason = "Berth waits for prepare to answer, and cannot say yet what it will load."
             return error(503, reason, UNAVAILABLE)
-        return web.json_response(state_answer(self._entries.checked, state))
+        return web.json_response(state_answer(self._entries.checked, state, others))
 
     async def _release(self, request: web.Request) -> web.Response:
         try:
@@ -130,7 +131,7 @@ class Hooks:
         )
 
 
-def state_answer(checked: Checked, state: State) -> dict[str, Any]:
+def state_answer(checked: Checked, state: State, others: Others) -> dict[str, Any]:
     status = state.engines
     return {
         "host": socket.gethostname(),
@@ -142,7 +143,10 @@ def state_answer(checked: Checked, state: State) -> dict[str, Any]:
             {
                 "name": name,
                 "kind": engine.kind,
+                "type": engine.type,
                 "reachable": name not in status or status[name].away is None,
+                # The processes of a one-model engine are Berth's own.
+                "others": [] if engine.kind == "one-model" else _others(others.get(name)),
             }
             for name, engine in checked.config.engines.items()
         ],
@@ -153,6 +157,12 @@ def state_answer(checked: Checked, state: State) -> dict[str, Any]:
             {"name": name, "reason": "; ".join(reasons)} for name, reasons in state.rejected.items()
         ],
     }
+
+
+def _others(models: Sequence[OtherModel] | None) -> list[dict[str, Any]] | None:
+    if models is None:
+        return None
+    return [{"model": one.name, "path": one.path} for one in models]
 
 
 def _workloads(checked: Checked) -> list[dict[str, Any]]:

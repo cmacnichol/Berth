@@ -8,11 +8,10 @@ neither shown nor logged: they can hold paths.
 """
 
 import asyncio
-import errno
 import json
 import logging
 import os
-from collections.abc import AsyncIterator, Hashable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Hashable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -31,6 +30,7 @@ from berth.instance import (
     LoadsWait,
     Measured,
     NeedsEmptyEngine,
+    OtherModel,
 )
 from berth.keys import BadKey, key_in_file, one_key
 from berth.logs import where
@@ -81,8 +81,6 @@ _TASKS: dict[str, Task] = {
 }
 """What oMLX uses its model types for. It has others, for audio, that Berth does not serve."""
 
-_REFUSED = {errno.ECONNREFUSED, 1225, 10061}  # the last two are Windows's own numbers
-
 
 class _Away(Exception):
     """oMLX cannot be used now. The message is the reason."""
@@ -106,6 +104,16 @@ class _InMemory:
     """oMLX unloads it by itself after a time without requests."""
     size: int | None
     """By how much its process grew when it loaded the model. None while it loads one."""
+
+
+@dataclass(frozen=True)
+class _Inside:
+    """What came of one question about what it has in memory."""
+
+    question: int
+    """They are counted: a higher one was asked later."""
+    models: tuple[str, ...] | None
+    """Those loaded or loading. None when it did not say."""
 
 
 class Omlx:
@@ -150,6 +158,12 @@ class Omlx:
         self._sizes: dict[str, int | None] = {}
         """By oMLX's name, also from the last look."""
         self._looked_at = 0.0
+        self._questions = 0
+        """How often it was asked what it has in memory, by a look or anything else."""
+        self._inside = _Inside(0, None)
+        """Of the question that was asked last, of those that have come to an end."""
+        self._paths: dict[str, str] = {}
+        """By oMLX's name, from the last list that worked. Never to be logged."""
         self._stranger = False
         """It has a model in memory that Berth did not load."""
         self._list_fails = False
@@ -385,6 +399,35 @@ class Omlx:
         """With the next look, instead of up to SETTINGS_EVERY_S later."""
         self._settings_read = None
 
+    # What it has that is not Berth's.
+
+    async def look_inside(self, limit_s: float) -> Callable[[], Sequence[OtherModel] | None]:
+        """See `berth.instance.Launcher`. It only asks: what it finds is left to the next look."""
+        since = self._questions
+        try:
+            async with asyncio.timeout(limit_s):
+                await self._in_memory()
+        except (_Away, TimeoutError):
+            pass  # `_others` says so
+        except Exception as error:
+            log.error("engine %s: could not ask what it has: %s", self.name, where(error))
+        return lambda: self._others(since)
+
+    def _others(self, since: int) -> list[OtherModel] | None:
+        """The models in its memory that are no loads of Berth's now, or None when no question
+        after number `since` got an answer.
+
+        It goes by the question asked last, whoever asked it. A load that fails is followed by a
+        look before Berth forgets it, so the model it may have left there is in one of the two.
+        """
+        if self._inside.question <= since or self._inside.models is None:
+            return None
+        return [
+            OtherModel(name, self._paths.get(name))
+            for name in self._inside.models
+            if name not in self._models
+        ]
+
     # What the models use.
 
     @asynccontextmanager
@@ -521,9 +564,11 @@ class Omlx:
         if status != 200:
             raise self._unclear()
         try:
-            return [listed(one) for one in answer["models"] if one.get("model_path")]
+            models = [listed(one) for one in answer["models"] if one.get("model_path")]
         except (KeyError, TypeError, AttributeError):
             raise self._unclear() from None
+        self._paths = {one.id: one.path for one in models}
+        return models
 
     def _list_is(self, *, fails: bool) -> None:
         self._list_read = _now()
@@ -579,6 +624,7 @@ class Omlx:
         self._report_list()  # requests wait for this one
         if (await self._call("POST", "/admin/api/reload", None))[0] != 200:
             return False
+        self._paths = {}  # a name can mean another folder now
         self._not_found |= wanted  # until they turn out to be listed now
         self._wanted -= wanted
         self._rescans += 1
@@ -617,6 +663,27 @@ class Omlx:
         return sum(one.working_on for one in here if one.id == name)
 
     async def _in_memory(self) -> tuple[list[_InMemory], int | None, int | None]:
+        """What `_ask_in_memory` gives. What comes of it is kept for `_others`, whoever asks."""
+        self._questions += 1
+        question = self._questions
+        try:
+            answer = await self._ask_in_memory()
+        except _NotRunning:
+            self._keep(_Inside(question, ()))
+            # Once it runs again, a name can mean another folder, so it is asked for the list soon.
+            self._paths, self._list_read = {}, None
+            raise
+        except Exception:
+            self._keep(_Inside(question, None))
+            raise
+        self._keep(_Inside(question, tuple(one.id for one in answer[0])))
+        return answer
+
+    def _keep(self, inside: _Inside) -> None:
+        if inside.question > self._inside.question:
+            self._inside = inside
+
+    async def _ask_in_memory(self) -> tuple[list[_InMemory], int | None, int | None]:
         """The models loaded or loading, from how many bytes its memory guard unloads some, and how
         many its process has now.
 
@@ -657,7 +724,7 @@ class Omlx:
             ):
                 status, text = answer.status, await answer.read()
         except aiohttp.ClientConnectorError as error:
-            kind = _NotRunning if error.os_error.errno in _REFUSED else _Away
+            kind = _NotRunning if isinstance(error.os_error, ConnectionRefusedError) else _Away
             raise kind(f"engine {self.name} does not answer") from None
         except (aiohttp.ClientError, TimeoutError):
             raise _NoAnswer(f"engine {self.name} does not answer") from None

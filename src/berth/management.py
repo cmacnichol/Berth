@@ -3,7 +3,7 @@ workloads. Every part needs the admin key, which `berth.front_door` checks. What
 and answers: docs/http-api.md.
 
 No answer holds an engine command, an engine address, a key or the path of a key file. Paths of
-model files are answered only here, never to an inference key.
+model files are never answered to an inference key. Outside this module only the state hook has any.
 """
 
 import asyncio

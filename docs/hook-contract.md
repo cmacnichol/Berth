@@ -10,10 +10,10 @@ The split: **the catalog says which models exist and where their files are; Bert
 - Berth calls the catalog for **inventory** and **prepare**. The catalog calls Berth for **state** and **release**, on a loopback listener of Berth's that is separate from the address clients use. The hook paths below therefore never meet the client paths (`/v1/models`, `/v1/chat/completions`).
 - A version number in the path: `/v1/...`.
 - One shared token, read from a file by each side and sent as `Authorization: Bearer <token>`. It is not one of Berth's inference keys or its admin key: those do not work on the hooks, and the token works nowhere else. Berth reads the file at each call, so a new token counts at once and the old one no longer.
-- Every hook names a model by its catalog **alias**. An alias names the artifact's current revision; Berth does not choose revisions. The names clients use (workloads) appear only in state.
+- Every hook names a model by its catalog **alias**. An alias names the artifact's current revision; Berth does not choose revisions. The names clients use (workloads) appear only in state, and so do an engine's own names for models that are not Berth's loads.
 - An alias can move to a newer revision while the older one is still loaded. So every artifact in an inventory or prepare answer also carries a **revision**: a string the catalog makes that names that exact artifact and never changes or gets reused. Berth does not interpret it. It keeps the revisions of the files a load uses and reports them in state.
 - **No answer.** Only the statuses listed for a hook, with the body shown there, are answers. For inventory and state that is `200`. Anything else counts as no answer: no connection, a timeout, a body Berth cannot read, or any other status. The catalog's agent sends `502` while it cannot reach its own service. A `400`, `401`, `403`, `404`, `415` or `422` also counts, but points to a wrong token, setup or version, so Berth logs the status and shows it to the operator. Log neither the token nor the body.
-- **Engine types** have the same names on both sides: `llama-server`, `mlx-serve`, `omlx`, `splash`, `basalt` and `lm-studio`. `basalt` is [goodmai/basalt](https://github.com/goodmai/basalt) for Apple silicon, not the CUDA engine of the same name. These are types, not the names Berth's host config gives its engines, which appear in state. Berth ignores a type it does not know.
+- **Engine types** have the same names on both sides: `llama-server`, `mlx-serve`, `omlx`, `splash`, `basalt` and `lm-studio`. `basalt` is [goodmai/basalt](https://github.com/goodmai/basalt) for Apple silicon, not the CUDA engine of the same name. These are types, not the names Berth's host config gives its engines. State has both. Berth ignores a type it does not know.
 - Neither side follows a redirect. Fields that a side does not know are ignored.
 - **Roles** are `model`, `mmproj` (a projector) and `draft`. The catalog may list a dependency with another role. Berth cannot give that to an engine, so it does not serve the model.
 
@@ -92,7 +92,11 @@ When an engine profile has `drafting` on, Berth uses the draft the profile names
 {
   "host": "ai-01.example.lan",
   "memory": { "budget_bytes": 1, "used_bytes": 1 },
-  "engines": [ { "name": "omlx", "kind": "multi-model", "reachable": true } ],
+  "engines": [
+    { "name": "llama-server", "kind": "one-model", "type": "llama-server", "reachable": true, "others": [] },
+    { "name": "omlx", "kind": "multi-model", "type": "omlx", "reachable": true,
+      "others": [ { "model": "chat-other-4bit", "path": "<tier root>/models/hf/example/chat-other-4bit" } ] }
+  ],
   "workloads": [
     { "name": "coding-default", "alias": "coder-large", "draft": "coder-draft", "engine": "llama-server" },
     { "name": "chat-default", "alias": "chat-small", "draft": null, "engine": "omlx" }
@@ -119,17 +123,29 @@ When an engine profile has `drafting` on, Berth uses the draft the profile names
 
 While a multi-model engine does not answer (`reachable` is `false`), what Berth had loaded there stays in `loaded`: nobody can say that its files are closed. A one-model engine (`llama-server`, `mlx-serve`) is always `reachable`.
 
-A model whose files are still being prepared is in neither. Each load's `dependencies` are the ones actually selected: a load with drafting off omits the draft. `revision`, on the load and on each dependency, names the files the engine was given. It does not change when the alias moves.
+Each entry in `engines` has the engine's `type`, by the names under "Transport", and `others`: the models in its memory, or being loaded there, that are not Berth's loads. Something else loaded such a model, it is left from before Berth started, or its load failed in Berth while the engine went on with it. Berth unloads it once nobody uses it, and until then its files are open. `model` is the engine's name for it, not an alias. `path` is the model's folder as the engine gives it, unchanged, or `null` when Berth does not know it.
+
+| `others` | Meaning |
+|---|---|
+| `[]` | Nothing else is in its memory. Always so for a one-model engine, whose processes are Berth's own, and for an engine that is not running: it refuses the connection |
+| A list | These files are in use |
+| `null` | Not known: the engine did not answer in time, refused Berth's key, or gave an answer Berth cannot read |
+| Left out | A Berth from before 2026-12-24, which has no `type` either |
+
+`others` is current: Berth asks the engine after the catalog's question has arrived. `reachable` is what Berth saw when it last looked, which it does every 2 seconds, so the two can disagree for a moment. While an engine has a model in memory, the model is in `loaded`, `loading` or `others` at every moment, and for a moment it can be in two of them.
+
+A model whose files are still being prepared is in neither `loaded` nor `loading`. Each load's `dependencies` are the ones actually selected: a load with drafting off omits the draft. `revision`, on the load and on each dependency, names the files the engine was given. It does not change when the alias moves.
 
 `workloads`, `loaded` and `loading` are always present, empty when there is nothing to report, and so are each load's `id`, `names`, `revision` and `dependencies`, and each dependency's `revision`. The catalog treats a state without them as unreadable. `last_request_at` is `null` for a load nobody has asked for yet, such as a resident one. `rejected` has each name once, also aliases, with all its reasons in one text.
 
-**State can take up to 3 seconds**, so give it 5. While Berth waits for an answer to prepare, that answer may be a `ready` that is on its way, so Berth answers state once it knows. When that takes longer it sends `503`, which is no answer.
+**State can take up to 3 seconds**, so give it 5. While Berth waits for an answer to prepare, that answer may be a `ready` that is on its way, so Berth answers state once it knows. When that takes longer it sends `503`, which is no answer. In the same 3 seconds Berth asks its engines for `others`, all of them at once. For one that takes longer `others` is `null`, and the rest of state is still sent.
 
 ### Protecting files in use
 
 The catalog's in-use guard covers every artifact in `workloads`, `loaded` and `loading`, with the drafts named there and the artifact's own dependencies. The catalog has no other record of workloads, so:
 
 - While Berth cannot be read, the catalog keeps its last report.
+- A model in `others` is in use like a load. The catalog protects the files in its `path`, whatever their alias and revision. With `path: null` it can be any model, so the whole serving tier is protected. With `others: null` the catalog changes no file there. A draft that such a model uses is not named.
 - Before it removes or replaces a serving-tier file, the catalog follows the order below. Before it removes an artifact altogether, it needs a report that is not stale. **Without a current answer it does not go ahead.**
 - A workload protects its alias's current artifact. An older revision is protected only while state lists that `revision` as loaded or loading, so a workload does not hold back updates of its model.
 - A load keeps its revision until it is unloaded, and answers requests until then. The next load gets the alias's current revision. An update that needs the older files gone waits for the unload or, when a user started it, may ask for a release.
@@ -160,6 +176,7 @@ Unloads every load of that alias, whatever its revision, including loads that us
 | `409` `{ "state": "refused", "reason": "..." }` | One is loading (from when it is in `loading`), has a request in flight, is resident, is in an engine that does not answer, or is still being unloaded after 3 seconds. Or Berth could not write the release to its own disk, or not within those 3 seconds. The catalog leaves the files alone, shows its action as waiting and asks again |
 
 - **All or none.** When one of several loads cannot be unloaded, none is, and `reason` names each that is in the way. The catalog cannot go ahead with one left, so the others go on answering.
+- **A release does not unload a model in `others`**, and is not refused for one. The state that the catalog reads after it still shows the model.
 - **An engine that does not answer** means `409` for every alias that has a load there, whatever that load was last doing. Nobody can say that its files are closed. It stays so until the engine answers again.
 - `reason` is a sentence to show to the user. Its wording can change, so the catalog shows it and decides nothing by it.
 - A load that is still being unloaded after 3 seconds goes on being unloaded, also when the catalog has stopped waiting. The 3 seconds are for the unloading and the writing together.

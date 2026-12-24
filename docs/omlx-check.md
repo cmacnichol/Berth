@@ -1,6 +1,6 @@
 # oMLX check
 
-A check by hand that Berth works with a real oMLX. **Run once, on 2026-12-22, with oMLX 0.8.8** ([issue 28](https://github.com/cmacnichol/Berth/issues/28)); what was seen is in [design.md](design.md), "What oMLX does". The steps "Tokenizer" and "Failed load" were not run. Section 3 was run on the same day, except "A draft that cannot be loaded". Sections 4 and 5 are newer and have not been run.
+A check by hand that Berth works with a real oMLX. **Run once, on 2026-12-22, with oMLX 0.8.8** ([issue 28](https://github.com/cmacnichol/Berth/issues/28)); what was seen is in [design.md](design.md), "What oMLX does". The steps "Tokenizer" and "Failed load" were not run. Section 3 was run on the same day, except "A draft that cannot be loaded". "The state hook" in section 2 and sections 4 and 5 are newer and have not been run.
 
 **The owner approved it on 2026-12-22**, to be run directly on the Mac when the macOS testing is done ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). The approval covers the check as this page describes it: a second, separate oMLX, not the installed one. The step "Client leaves while the prompt is read" was added afterwards, and the owner approved it too, on the same day. Any change to the inference host itself, such as its services, firewall, installed engines or LLM gateway, still needs an approval of its own. Section 3, "Drafting", was approved on the same day, with the same two chat models, and then with a third one of 60 GB and its DFlash draft. "A draft that cannot be loaded" needs a new folder among the models and has not been run. Other models need the owner's yes.
 
@@ -96,12 +96,48 @@ Write down each result with the oMLX and macOS versions; they are wanted for the
 | Client leaves, not streamed | The same with `ask first false 2000` | Note how long the request stays active. Berth keeps its place until then: `in_flight` in `state` |
 | Client leaves while the prompt is read | `ask first`, so that it is loaded. `leave first 4000 60` sends a long prompt, a new one each time because oMLX keeps what it has read. Raise 4000 until the first text takes over 5 s. Then `leave first 4000 2; ask second \| tail -3 & follow; wait`: the client leaves after 2 s, before any text, and a request for `second` wants its room | While `inside` shows the request in `first` as active, `state` has it `in_flight` too and `first` stays loaded. Only then is `first` unloaded, and `second` loads and answers. Note how long the request stayed active after the client had left. If text came within the 2 s, raise 4000 and repeat |
 | Unload from outside | `curl -s -X POST $O/admin/api/models/<first>/unload -H "$K"`, then `state`, then `ask first` | The load is gone from `state` within about 2 seconds, and the request loads it again |
-| Load from outside | With `first` loaded: `curl -s -X POST $O/admin/api/models/<second>/load -H "$K"` | Berth logs that it did not load it, and unloads it within a few seconds. `first` still answers. If both do not fit, oMLX may itself refuse or evict; note which |
+| Load from outside | With `first` loaded: `curl -s -X POST $O/admin/api/models/<second>/load -H "$K"` | Berth logs that it did not load it, and unloads it within a few seconds. `first` still answers. If both do not fit, oMLX may itself refuse or evict; note which. What the catalog is told meanwhile is a step of its own: "The state hook" below |
 | Away | `ask first`, then stop the test oMLX with Ctrl-C. Wait for Berth's log line, then `state; curl -s $B/v1/models -H "$U"`. Run `ask first &`, start oMLX again within a minute, `wait; state` | Berth logs that the engine does not answer. `first` has the `phase` `unknown` in `state`, and `load` is `unknown` in the model list. The request waits, and is answered after the restart. Then the phase is `loaded` again. Note how long oMLX takes to start |
 | Failed load | Only if the owner agrees to a new folder in `$M`: make `$M/broken` with a `config.json` of `{}` and an empty `model.safetensors`, restart the test oMLX, register the folder as `broken` in Berth's UI, and `ask broken` twice | `502` with a reason and no path in it, both times. Note whether oMLX lists such a folder at all |
 | Tokenizer | Cold load and a streamed answer with the build that needs the compatibility tokenizer | Readable text. A failed load gives `502`, and the reason is in oMLX's log |
 | Embeddings | Only with an embedding model: register it with `task: embeddings` and call `/v1/embeddings` | A vector, and `model_type` `embedding` in the status |
 | Stop | Ctrl-C in Berth's terminal while `ask first` runs | The answer is complete, Berth prints `stopped`, `inside` shows no model, and oMLX still runs |
+
+### The state hook (not approved yet)
+
+**Ask the owner before running this part.** It reads what Berth tells the catalog about oMLX ([hook-contract.md](hook-contract.md), "State"). Berth answers the hook only with the catalog source, so it gets a second host config here. It needs no catalog: nothing listens at the catalog's address, and Berth uses the inventory it finds on disk, which is written by hand. Stop Berth first, and leave the test oMLX running.
+
+```zsh
+mkdir -p "$T/hook-data"; openssl rand -hex 24 > "$T/hook.token"
+sed -e "s|^data_dir:.*|data_dir: $T/hook-data|" -e "s|^models:.*|models: { source: catalog, default_engine: { mlx: omlx } }|" "$T/berth.yml" > "$T/hook.yml"
+cat >> "$T/hook.yml" <<YML
+hooks_listen: 127.0.0.1:18767
+catalog: { url: "http://127.0.0.1:18770", token_file: $T/hook.token, inventory_cache: $T/hook-data/inventory.json }
+YML
+cat > "$T/hook-data/inventory.json" <<JSON
+{ "generated_at": "by hand", "models": [
+  { "alias": "first", "revision": "first@check", "format": "mlx", "engines": ["omlx"],
+    "bytes": $(($(du -skL "$M/<first>" | cut -f1) * 1024)), "on_serving_tier": true,
+    "files": { "model": "$M/<first>" }, "dependencies": [], "drafts": [] } ] }
+JSON
+echo '{ "version": 1, "models": {}, "workloads": { "check": { "alias": "first" } } }' > "$T/hook-data/workloads.json"
+uv run berth check --config "$T/hook.yml"
+```
+
+Expected: `2 names can be served`. Then `uv run berth serve --config "$T/hook.yml"` in Berth's terminal. In the first one:
+
+```zsh
+hook() { curl -s http://127.0.0.1:18767/v1/state -H "Authorization: Bearer $(cat "$T/hook.token")" | python3 -c 'import json,sys; s=json.load(sys.stdin); print([(e["type"], e["reachable"], e["others"]) for e in s["engines"]], {k: [l["alias"] for l in s[k]] for k in ("loaded", "loading")})'; }
+hooks() { for i in $(seq "$1"); do hook; sleep 0.3; done; }
+```
+
+| Step | Do | Expected |
+|---|---|---|
+| Load from outside | `ask first`, then `curl -s -X POST $O/admin/api/models/<second>/load -H "$K" & hooks 60; wait`, with a higher number when the load takes longer | From the start of the load until Berth has unloaded it, `<second>` is in `others`, with the `model_path` that oMLX gave in "Names and folders". Then `others` is `[]`. `first` is in `loaded` all the time and never in `others` |
+| A load that Berth gives up | Add `start_timeout_s: 3` to `omlx` in `$T/hook.yml`, start Berth again, and with nothing in memory `ask first & hooks 60; wait`. Use a model that takes clearly longer than 3 s to load | `502` after 3 s. `first` is in `loading`, then `<first>` is in `others`, with no line in between that has it in neither, until Berth has unloaded it |
+| Not running | Take the timeout out again, start Berth, `ask first`, stop the test oMLX with Ctrl-C, and `hook` | `others` is `[]`, and `first` is still in `loaded` |
+
+Then stop Berth, and start it with `$T/berth.yml` again for what follows.
 
 ## 3. Drafting
 

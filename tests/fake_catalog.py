@@ -33,6 +33,8 @@ class Artifact:
     drafts: list[str] = field(default_factory=list)
     refusal: str | None = None
     """Why prepare cannot make it ready, though it may be listed."""
+    silent: bool = False
+    """Prepare gives no answer for it."""
     copied: int = 0
 
     @property
@@ -123,6 +125,8 @@ class FakeCatalog:
             return await self._instead(hook)
         if self.service_is_down:
             return _error(502, "catalog is not reachable")
+        if body["alias"] in self.artifacts and self.artifacts[body["alias"]].silent:
+            await asyncio.sleep(60)
         return _json(*self.prepare(body["alias"], body["draft"]))
 
     async def _instead(self, hook: str) -> web.Response:

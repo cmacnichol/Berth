@@ -19,7 +19,7 @@ from test_preparing import AWAY, FakeSource, berth_with, on_omlx, pool_with, rea
 from berth import doubts as doubts_module
 from berth.catalog import Copying, Ready, Refused
 from berth.doubts import Doubts, NotKept
-from berth.instance import EngineError, EngineStatus
+from berth.instance import EngineError, EngineStatus, OtherModel
 from berth.load_runner import LoadRunner, NotKnownYet
 from berth.loads import HoldExpired, NotPossible
 from berth.resolve import Resolved
@@ -415,7 +415,7 @@ async def test_a_release_that_cannot_be_written_is_refused_until_it_can(
 
 
 async def shown(runner: LoadRunner) -> list[str]:
-    return [load.phase for load in (await runner.state_for_catalog(3)).loads]
+    return [load.phase for load in (await runner.state_for_catalog(3))[0].loads]
 
 
 @pytest.mark.parametrize(
@@ -459,8 +459,48 @@ async def test_state_does_not_wait_for_a_question_that_was_given_up() -> None:
         state = asyncio.create_task(runner.state_for_catalog(3))
         await asyncio.sleep(1)
         await leave(client)
-        assert (await state).loads == []
+        assert (await state)[0].loads == []
         assert now() == 5
+
+
+@pytest.mark.parametrize(
+    ("prepare_s", "engines_s", "expected"),
+    [(2, 2.5, 2.5), (2.5, 2, 2.5), (2, 60, 3), (0, 60, 3)],
+)
+@on_fake_clock
+async def test_state_waits_for_prepare_and_the_engines_in_the_same_three_seconds(
+    prepare_s: float, engines_s: float, expected: float
+) -> None:
+    """An engine that takes longer is said to be unknown, and the rest is answered."""
+    launcher, a = FakeLauncher(), listed("a")
+    launcher.others, launcher.look_inside_s = {"omlx": []}, engines_s
+    source = FakeSource(ready(a))
+    source.takes_s = prepare_s
+    async with running(launcher, source, a) as runner:
+        client = asyncio.create_task(ask(runner, "a"))
+        await asyncio.sleep(0)
+        state, others = await runner.state_for_catalog(3)
+        assert now() == expected
+        assert others == {"omlx": [] if engines_s < 3 else None}
+        assert [load.phase for load in state.loads] == ["loading"]
+        await client
+
+
+@on_fake_clock
+async def test_state_has_the_loads_and_what_the_engines_have_of_one_moment() -> None:
+    launcher, a = FakeLauncher(start_s=1), listed("a", cached=True)
+    launcher.start_error, launcher.look_inside_s = EngineError("it took too long"), 2.5
+    source = FakeSource(ready(a))
+    source.takes_s = 0
+    left = [OtherModel("a", None)]
+    async with running(launcher, source, a) as runner:
+        client = asyncio.create_task(ask(runner, "a"))
+        state = asyncio.create_task(runner.state_for_catalog(3))
+        await asyncio.gather(client, return_exceptions=True)
+        launcher.others = {"omlx": left}  # its engine goes on with it
+        assert now() == 1
+        after, others = await state
+        assert (after.loads, others) == ([], {"omlx": left})
 
 
 @on_fake_clock
@@ -480,7 +520,7 @@ async def test_state_waits_while_the_inventory_is_asked_for_the_new_revision() -
         with pytest.raises(NotKnownYet):
             await runner.state_for_catalog(3)
         slow.set()
-        [load] = (await runner.state_for_catalog(3)).loads
+        [load] = (await runner.state_for_catalog(3))[0].loads
         assert (load.phase, load.revisions) == ("loading", {"model": "a@r2"})
         await client
 
@@ -510,7 +550,7 @@ class RemovingSource(FakeSource):
         while True:
             try:
                 await let_go(runner, "a", 3)
-                loads = (await runner.state_for_catalog(3)).loads
+                loads = (await runner.state_for_catalog(3))[0].loads
                 if all(load.phase == "preparing" for load in loads):  # which it is not told of
                     self.removed_at = now()
                     return

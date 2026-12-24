@@ -32,6 +32,7 @@ from berth.instance import (
     Launcher,
     Measured,
     NeedsEmptyEngine,
+    Others,
 )
 from berth.loads import (
     Action,
@@ -272,11 +273,24 @@ class LoadRunner:
             total = available = None
         return Measurements(loads, self._launcher.memory(), total, available)
 
-    async def state_for_catalog(self, limit_s: float) -> State:
-        """The state, with a load for every "ready" the catalog said before this was called.
+    async def state_for_catalog(self, limit_s: float) -> tuple[State, Others]:
+        """The state, with a load for every "ready" the catalog said before this was called, and
+        what the engines have, asked after it, that is no load of Berth's.
 
-        One may still be on its way. Without this the catalog could be told that nothing uses the
-        files, remove them, and Berth would then load them. Raises NotKnownYet after `limit_s`.
+        Both waits begin at once and have the same `limit_s`. An engine that takes longer is None.
+        """
+        _, others = await asyncio.gather(
+            self._all_shown(limit_s), self._launcher.look_inside(limit_s)
+        )
+        # Both in one moment: else a model whose load fails in between could be in neither.
+        return self._loads.state(), others()
+
+    async def _all_shown(self, limit_s: float) -> None:
+        """Wait until every question to prepare that is open now shows in the loads.
+
+        Its answer may be a "ready" that is on its way. Without this the catalog could be told that
+        nothing uses the files, remove them, and Berth would then load them. Raises NotKnownYet
+        after `limit_s`.
         """
         try:
             async with asyncio.timeout(limit_s):
@@ -284,7 +298,6 @@ class LoadRunner:
                     await shown.wait()
         except TimeoutError:
             raise NotKnownYet from None
-        return self._loads.state()
 
     async def release(
         self, alias: str, limit_s: float, with_a_path: Callable[[str], Iterable[str]]

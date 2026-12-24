@@ -16,6 +16,8 @@ from berth.instance import (
     EngineStatus,
     LoadsWait,
     Measured,
+    Others,
+    OthersNow,
 )
 from berth.memory import load_size
 from berth.profile import EffectiveProfile
@@ -246,6 +248,9 @@ class FakeLauncher:
         self.instances: list[FakeInstance] = []
         self.engines: dict[str, EngineStatus] = {}
         """What is known of the multi-model engines at the start."""
+        self.others: Others = {}
+        self.look_inside_s = 0.0
+        """How long they take to say what they have."""
 
     def new_instance(self, load: Resolved) -> FakeInstance:
         instance = FakeInstance(self, load, len(self.instances))
@@ -263,6 +268,11 @@ class FakeLauncher:
 
     def memory(self) -> dict[str, EngineMemory]:
         return {}
+
+    async def look_inside(self, limit_s: float) -> OthersNow:
+        late = self.look_inside_s > limit_s
+        await asyncio.sleep(min(self.look_inside_s, limit_s))
+        return lambda: dict.fromkeys(self.others) if late else self.others
 
     def measure(self) -> None:
         """What the processes that exist take, whatever Berth believes."""
