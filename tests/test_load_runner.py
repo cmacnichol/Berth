@@ -33,6 +33,7 @@ async def ask(runner: LoadRunner, name: str, seconds: float = 1, streaming: bool
     """One request that is answered in `seconds`. Gives the address it went to."""
     async with runner.place(name) as place:
         place.free_at_once = streaming
+        place.handed_over()
         await asyncio.sleep(seconds)
         return place.url
 
@@ -103,6 +104,21 @@ async def test_a_client_that_leaves_as_it_gets_its_place_gives_it_back() -> None
             await second
         await ask(runner, "a")
         assert launcher.instances[0].asked == 0  # it was never forwarded
+
+
+@on_fake_clock
+async def test_clients_that_leave_together_are_not_counted() -> None:
+    """The place of the first goes from one to the next, and none of them is there to use it."""
+    async with running(FakeLauncher(), model("a", revision="r1")) as runner:
+        clients = [asyncio.create_task(ask(runner, "a", 100, streaming=True)) for _ in range(5)]
+        await asyncio.sleep(10)
+        for client in clients:
+            client.cancel()
+        await asyncio.gather(*clients, return_exceptions=True)
+        assert runner.state().loads[0].in_flight == 0
+        assert runner.state().requests == {("a", "a@r1"): 1}
+        await ask(runner, "a")
+        assert runner.state().requests == {("a", "a@r1"): 2}
 
 
 @on_fake_clock

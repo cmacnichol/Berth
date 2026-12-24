@@ -267,9 +267,11 @@ class FrontDoor:
                     place.goes_on = answered
 
                 unseen = checked.config.engines[place.engine].finishes_unseen(task)
+                for_engine = model.replace(body, place.model)  # which can still refuse the request
+                place.handed_over()
                 return await forward(
                     request,
-                    model.replace(body, place.model),
+                    for_engine,
                     place.url,
                     self._session,
                     model.name,

@@ -111,7 +111,14 @@ When an engine profile has `drafting` on, Berth uses the draft the profile names
       "dependencies": [],
       "in_flight": 0, "queued": 1, "last_request_at": "2026-12-21T10:00:05Z", "resident": false }
   ],
-  "rejected": [ { "name": "example", "reason": "unknown setting" } ]
+  "rejected": [ { "name": "example", "reason": "unknown setting" } ],
+  "requests": {
+    "since": "2026-12-21T09:00:00Z",
+    "counts": [
+      { "alias": "coder-draft", "revision": "coder-draft@b81e04d", "count": 42 },
+      { "alias": "coder-large", "revision": "coder-large@3f2a9c1", "count": 42 }
+    ]
+  }
 }
 ```
 
@@ -137,6 +144,13 @@ Each entry in `engines` has the engine's `type`, by the names under "Transport",
 A model whose files are still being prepared is in neither `loaded` nor `loading`. Each load's `dependencies` are the ones actually selected: a load with drafting off omits the draft. `revision`, on the load and on each dependency, names the files the engine was given. It does not change when the alias moves.
 
 `workloads`, `loaded` and `loading` are always present, empty when there is nothing to report, and so are each load's `id`, `names`, `revision` and `dependencies`, and each dependency's `revision`. The catalog treats a state without them as unreadable. `last_request_at` is `null` for a load nobody has asked for yet, such as a resident one. `rejected` has each name once, also aliases, with all its reasons in one text.
+
+`requests` says how many requests each artifact has had. It is for the catalog's statistics, and protecting files does not depend on it. An older Berth leaves it out.
+
+- **What counts**: a request that Berth hands to an engine, once, whatever the answer is, also when the engine gives none. One that Berth refuses, that runs out of its hold or whose client leaves before that is not counted.
+- **For which files**: each artifact the load was given, so the model, its dependencies and its draft. One that is in a load twice, such as a model with a bundled draft, counts once.
+- **By alias and revision**, as on the load that had the request, and not by load or workload. All loads of one revision add to the same count. It stays when they are unloaded, when a workload changes and when the alias moves. Only artifacts with at least one request are listed, so `counts` can be `[]`.
+- **`since`** is when this Berth started. It keeps the counts in memory only, so they began at 0 then, and while `since` is the same they only go up. A different `since` means that they began again at 0.
 
 **State can take up to 3 seconds**, so give it 5. While Berth waits for an answer to prepare, that answer may be a `ready` that is on its way, so Berth answers state once it knows. When that takes longer it sends `503`, which is no answer. In the same 3 seconds Berth asks its engines for `others`, all of them at once. For one that takes longer `others` is `null`, and the rest of state is still sent.
 

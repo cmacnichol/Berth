@@ -8,6 +8,7 @@ docs/design.md, "Decisions" and "How loads are scheduled".
 
 import math
 import uuid
+from collections import Counter
 from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -351,6 +352,8 @@ class State:
     """Names whose last load failed. The next request tries again."""
     engines: dict[str, EngineStatus]
     """The multi-model engines."""
+    requests: dict[tuple[str, str], int]
+    """How many each of the catalog's artifacts has had, by alias and revision."""
 
 
 # --- The scheduler ---
@@ -396,6 +399,7 @@ class Loads:
         self._groups: dict[Hashable, Group] = {}
         self._loads: dict[str, Load] = {}
         self._actions: list[Action] = []
+        self._requests: Counter[tuple[str, str]] = Counter()
 
     # What happened. Each is followed by `decide`.
 
@@ -475,6 +479,24 @@ class Loads:
         group.queue.append(request)
         group.last_request_at = at
         return request
+
+    def handed_over(self, request: Request) -> None:
+        """The request goes to its engine now, which is what counts as one use of the files its load
+        was given. A `Forward` is not enough: the client may have left by then. `decide` does not
+        need to know.
+
+        A registered model has no revision, so it is not counted: only the catalog asks for this.
+        """
+        assert request.load is not None
+        given = request.load.given
+        # A set: a draft that is bundled with its model has the same alias and revision.
+        self._requests.update(
+            {
+                (alias, given.revisions[role])
+                for role, alias in given.aliases.items()
+                if role in given.revisions
+            }
+        )
 
     def leave(self, request: Request, now: float, *, engine_may_work_on: bool = False) -> None:
         """The request is over: answered, or its client left. Safe to call again.
@@ -798,6 +820,7 @@ class Loads:
                 if group.failure is not None
             },
             engines=dict(self._status),
+            requests=dict(self._requests),
         )
 
     # The rules.
