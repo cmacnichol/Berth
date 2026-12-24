@@ -21,6 +21,7 @@ from test_hooks import RELEASED, refused, release
 from test_hooks import state as state_for_catalog
 from test_resolve import link
 
+from berth import hooks as hooks_module
 from berth import load_runner as load_runner_module
 from berth import omlx as omlx_module
 from berth.engines import Engines
@@ -45,6 +46,7 @@ from berth.serve import Stop, catalog_of, run
 
 EMBED = "/v1/embeddings"
 NO_LIST = "engine omlx cannot list its models; a model folder with missing files can be the cause"
+STRANGER = "engine omlx has a model in memory that Berth did not load"
 
 
 @pytest.fixture(autouse=True)
@@ -1983,8 +1985,8 @@ async def test_the_catalog_is_told_that_the_models_of_an_omlx_that_is_away_are_i
         omlx.silent = True
         await berth.until_loads_are("unknown")  # for the operator
 
-        for engine in before["engines"]:
-            engine["reachable"] = engine["name"] != "omlx"
+        [engine] = [one for one in before["engines"] if one["name"] == "omlx"]
+        engine |= {"reachable": False, "others": None}
         assert await state_for_catalog(berth) == before
         why = "small cannot be unloaded: engine omlx does not answer"
         assert await release(berth, "small") == refused(why)
@@ -1994,6 +1996,337 @@ async def test_the_catalog_is_told_that_the_models_of_an_omlx_that_is_away_are_i
         await berth.until_loads_are("loaded")
         assert await release(berth, "small") == RELEASED
         assert omlx.in_memory() == []
+
+
+# --- Models that Berth did not load, as the catalog is told of them ---
+
+
+@pytest.fixture
+def few_looks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After the one at the start, Berth looks at oMLX only when something asks for it."""
+    monkeypatch.setattr(omlx_module, "LOOK_EVERY_S", 60)
+
+
+@pytest.fixture
+def patient(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For a test that is not about the time state has."""
+    monkeypatch.setattr(hooks_module, "WAIT_S", 30)
+
+
+async def others_of(berth: Door, engine: str = "omlx") -> Any:
+    [one] = [one for one in (await state_for_catalog(berth))["engines"] if one["name"] == engine]
+    assert one["type"] == "omlx"
+    return one["others"]
+
+
+def other(files: Files, name: str) -> dict[str, Any]:
+    return {"model": name, "path": files.path(name)}
+
+
+@run_async
+async def test_the_models_of_berth_are_no_others(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog, patient: None
+) -> None:
+    async with all_three(files, omlx, prepared) as berth:
+        assert await others_of(berth) == []
+        assert (await berth.chat("chat")).status == 200
+        data = await state_for_catalog(berth)
+        assert [load["alias"] for load in data["loaded"]] == ["small"]
+        assert [one["others"] for one in data["engines"]] == [[], []]
+
+
+@run_async
+async def test_a_model_that_something_else_loads_is_told_at_once(
+    files: Files,
+    omlx: FakeOmlx,
+    prepared: FakeCatalog,
+    few_looks: None,
+    patient: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Also while it is being loaded, and though Berth has not looked at oMLX since."""
+    caplog.set_level(logging.DEBUG)
+    async with all_three(files, omlx, prepared) as berth:
+        assert (await berth.chat("chat")).status == 200  # it has asked for the list by now
+        omlx.load_s = 60
+        loading = asyncio.create_task(omlx.load_from_outside("other-mlx"))
+        await until(lambda: omlx.known["other-mlx"].loading)
+        assert await others_of(berth) == [other(files, "other-mlx")]
+        loading.cancel()
+        await asyncio.gather(loading, return_exceptions=True)
+        assert await others_of(berth) == []
+
+        omlx.load_s = 0
+        await omlx.load_from_outside("other-mlx")
+        assert await others_of(berth) == [other(files, "other-mlx")]
+        assert (await engine_of(berth))["others"] == []  # for the operator, from the last look
+        assert await release(berth, "other") == RELEASED
+        assert await others_of(berth) == [other(files, "other-mlx")]
+        assert omlx.in_memory() == ["small-mlx", "other-mlx"]
+    assert files.path("other-mlx") not in caplog.text
+    assert "'others'" not in caplog.text and '"others"' not in caplog.text
+
+
+@run_async
+async def test_the_operator_gets_no_path_of_such_a_model(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog, patient: None
+) -> None:
+    async with all_three(files, omlx, prepared) as berth:
+        assert (await berth.chat("chat")).status == 200
+        await omlx.load_from_outside("other-mlx")
+        omlx.known["other-mlx"].active = 1  # so it stays
+        engine = await until_engine(berth, others=[{"model": "other-mlx", "measured_bytes": 1_000}])
+        assert set(engine) == {"name", "answers", "waits_for", "problems", "others"}
+        assert await others_of(berth) == [other(files, "other-mlx")]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "late",
+        "none",
+        "another key",
+        (200, "PRIVATE {"),
+        (200, '{"active_models": {"models": [{"id": "PRIVATE"}]}}'),
+        (500, '{"detail": "PRIVATE"}'),
+    ],
+)
+@run_async
+async def test_what_is_in_an_omlx_that_does_not_say_is_not_known(
+    files: Files,
+    omlx: FakeOmlx,
+    prepared: FakeCatalog,
+    few_looks: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    answer: str | tuple[int, str],
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    async with all_three(files, omlx, prepared) as berth:
+        assert (await berth.chat("chat")).status == 200
+        before = await state_for_catalog(berth)
+        match answer:
+            case "late":
+                omlx.activity_s = 40
+                monkeypatch.setattr(hooks_module, "WAIT_S", 0.3)
+            case "none":
+                omlx.silent = True
+            case "another key":
+                omlx.key = "another"
+            case _:
+                omlx.activity_is = answer  # type: ignore[assignment]
+        async with asyncio.timeout(20):  # the rest does not wait for it
+            after = await state_for_catalog(berth)
+        assert after["engines"].pop()["others"] is None
+        assert before["engines"].pop()["others"] == []
+        assert after == before
+        assert [load["alias"] for load in after["loaded"]] == ["small"]
+    assert "PRIVATE" not in caplog.text
+
+
+@run_async
+async def test_an_omlx_that_is_not_running_has_nothing_in_memory(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog, few_looks: None, patient: None
+) -> None:
+    """What it had is of no use after that: the next one can know another folder by that name."""
+    async with prepared.running(), AsyncExitStack() as stack:
+        async with omlx.running():
+            files.host["catalog"]["url"] = prepared.url
+            berth = await stack.enter_async_context(berth_with(files, omlx))
+            assert (await berth.chat("chat")).status == 200
+            await omlx.load_from_outside("other-mlx")
+            assert await others_of(berth) == [other(files, "other-mlx")]
+        data = await state_for_catalog(berth)
+        assert data["engines"][1]["others"] == []
+        assert [load["alias"] for load in data["loaded"]] == ["small"]  # as long as Berth thinks so
+
+        omlx.known["other-mlx"].path = "/another/other-mlx"
+        async with omlx.running():
+            await omlx.load_from_outside("other-mlx")
+            assert await others_of(berth) == [{"model": "other-mlx", "path": None}]
+
+
+@pytest.mark.parametrize("asked", ["before the load", "during the load"])
+@run_async
+async def test_a_load_that_fails_while_state_is_made_is_told(
+    files: Files,
+    omlx: FakeOmlx,
+    prepared: FakeCatalog,
+    few_looks: None,
+    patient: None,
+    asked: str,
+) -> None:
+    """State waits for an open question to prepare here. When that ends, oMLX's answer to state is
+    from before the load, or from when it was still Berth's."""
+    prepared.artifacts["other"].silent = True
+    files.host["engines"]["omlx"]["start_timeout_s"] = 0.5
+    omlx.load_s = 60
+    async with all_three(files, omlx, prepared) as berth:
+        open_question = asyncio.create_task(berth.chat("other"))
+        await until(lambda: "prepare other None" in prepared.asked)
+        if asked == "during the load":
+            chat = asyncio.create_task(berth.chat("chat"))
+            await until(lambda: omlx.in_memory() == ["small-mlx"])
+        before = omlx.asked
+        state = asyncio.create_task(state_for_catalog(berth))
+        await until(lambda: omlx.asked > before)
+        if asked == "before the load":
+            chat = asyncio.create_task(berth.chat("chat"))
+        assert (await chat).error == (502, "load_failed")
+        assert not state.done()
+        open_question.cancel()
+        data = await state
+        assert (data["loaded"], data["loading"]) == ([], [])
+        assert data["engines"][1]["others"] == [other(files, "small-mlx")]
+        assert omlx.in_memory() == ["small-mlx"]
+
+
+@run_async
+async def test_a_model_in_memory_is_told_at_every_moment(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog, patient: None
+) -> None:
+    """From a load that takes too long for Berth until Berth has unloaded what oMLX made of it."""
+    files.host["engines"]["omlx"]["start_timeout_s"] = 0.5
+    omlx.load_s, omlx.activity_s = 2, 0.02
+    seen = set()
+    async with all_three(files, omlx, prepared) as berth:
+        chat = asyncio.create_task(berth.chat("chat"))
+        async with asyncio.timeout(30):
+            while "unload small-mlx" not in omlx.log:
+                there = omlx.in_memory() == ["small-mlx"]
+                data = await state_for_catalog(berth)
+                there = there and omlx.in_memory() == ["small-mlx"]
+                [engine] = [one for one in data["engines"] if one["name"] == "omlx"]
+                told = {
+                    "loaded": bool(data["loaded"]),
+                    "loading": bool(data["loading"]),
+                    "others": engine["others"] == [other(files, "small-mlx")],
+                }
+                assert any(told.values()) or not there, data
+                seen |= {place for place, is_there in told.items() if is_there and there}
+        assert (await chat).error == (502, "load_failed")
+        assert "others" in seen
+
+
+@pytest.mark.parametrize("trouble", ["slow", "failing"])
+@run_async
+async def test_state_does_not_wait_for_the_list_of_models(
+    files: Files,
+    omlx: FakeOmlx,
+    prepared: FakeCatalog,
+    patient: None,
+    monkeypatch: pytest.MonkeyPatch,
+    trouble: str,
+) -> None:
+    monkeypatch.setattr(omlx_module, "SETTINGS_EVERY_S", 0)  # it asks for the list all the time
+    async with all_three(files, omlx, prepared) as berth:
+        assert (await berth.chat("chat")).status == 200
+        if trouble == "slow":
+            omlx.list_s = 40
+            await asyncio.sleep(0.2)  # it is being asked for by now
+        else:
+            omlx.list_fails = True
+            await until_engine(berth, waits_for=NO_LIST)
+        omlx.put(files.path("new-mlx"))
+        for name in ("other-mlx", "new-mlx"):
+            omlx.known[name].active = 1  # so they stay
+            await omlx.load_from_outside(name)
+        async with asyncio.timeout(20):
+            found = await others_of(berth)
+        assert found == [other(files, "other-mlx"), {"model": "new-mlx", "path": None}]
+
+        if trouble == "failing":
+            omlx.list_fails = False
+            await until_engine(berth, answers=True, waits_for=STRANGER)
+            assert await others_of(berth) == [other(files, one) for one in ("other-mlx", "new-mlx")]
+
+
+@run_async
+async def test_a_path_from_before_a_rescan_is_not_told(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog, few_looks: None, patient: None
+) -> None:
+    """By then a name can mean another folder. The list that says so is slow here."""
+    prepared.artifacts["other"].on_tier = True
+    del omlx.known["other-mlx"]
+    omlx.reload_s = 1
+    async with all_three(files, omlx, prepared) as berth:
+        chat = asyncio.create_task(berth.chat("other"))
+        await until(lambda: omlx.log == ["rescan"])
+        omlx.list_s = 40
+        await until(lambda: "other-mlx" in omlx.known)
+        await omlx.load_from_outside("small-mlx")
+        async with asyncio.timeout(10):
+            while await others_of(berth) != [{"model": "small-mlx", "path": None}]:
+                await asyncio.sleep(0.02)
+        chat.cancel()
+
+
+@run_async
+async def test_a_path_is_not_told_after_a_rescan_whose_answer_is_lost(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog, few_looks: None, patient: None
+) -> None:
+    """oMLX can have done it all the same."""
+    prepared.artifacts["other"].on_tier = True
+    del omlx.known["other-mlx"]
+    omlx.reload_s = 40
+    async with all_three(files, omlx, prepared) as berth:
+        chat = asyncio.create_task(berth.chat("other"))
+        await until(lambda: omlx.log == ["rescan"])
+        await omlx.load_from_outside("small-mlx")
+        assert await others_of(berth) == [{"model": "small-mlx", "path": None}]
+        chat.cancel()
+
+
+@run_async
+async def test_a_list_from_before_a_rescan_gives_no_paths(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog, few_looks: None
+) -> None:
+    """It was on its way while oMLX looked at its folders again."""
+    async with all_three(files, omlx, prepared) as berth:
+        engine = berth.loads._launcher._attached["omlx"]
+        ask, arrives, sent = engine._call, asyncio.Event(), asyncio.Event()
+
+        async def call(method: str, path: str, *more: Any, **named: Any) -> Any:
+            answer = await ask(method, path, *more, **named)
+            if path == "/admin/api/models":
+                sent.set()
+                await arrives.wait()
+            return answer
+
+        engine._call = call
+        listing = asyncio.create_task(engine._ask_list())
+        await sent.wait()
+        assert await engine.rescan()
+        arrives.set()
+        assert await listing
+        assert engine._paths == {}
+        await engine._ask_list()
+        assert engine._paths["small-mlx"] == files.path("small-mlx")
+
+
+@run_async
+async def test_two_omlx_of_which_one_does_not_answer(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog, few_looks: None
+) -> None:
+    """The first in the host config is the one that does not, and the other one has its answer in
+    time all the same."""
+    late = FakeOmlx()
+    engines = files.host["engines"]
+    engines["omlx"]["memory_pool_gb"] = 2
+    async with late.running():
+        files.host["engines"] = {"late": engines["omlx"] | {"endpoint": late.url}, **engines}
+        async with all_three(files, omlx, prepared) as berth:
+            assert (await berth.chat("chat")).status == 200
+            await omlx.load_from_outside("other-mlx")
+            assert await others_of(berth, "late") == []
+            late.activity_s = 40
+            async with asyncio.timeout(20):
+                data = await state_for_catalog(berth)
+            assert {one["name"]: one["others"] for one in data["engines"]} == {
+                "late": None,
+                "llama": [],
+                "omlx": [other(files, "other-mlx")],
+            }
 
 
 # --- Measured memory ---

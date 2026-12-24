@@ -64,6 +64,17 @@ class EngineMemory:
     """The models in its memory that Berth did not load, by the engine's name, with their sizes."""
 
 
+@dataclass(frozen=True)
+class OtherModel:
+    """A model in a multi-model engine, in its memory or being loaded, that is no load of Berth's.
+    Its files are in use, and only the catalog is told of them."""
+
+    name: str
+    """The engine's name for it."""
+    path: str | None
+    """Its folder, as the engine gives it. None when Berth does not know it. Never to be logged."""
+
+
 class EngineInstance(Protocol):
     """What serves one load. It is started once.
 
@@ -159,6 +170,18 @@ class Launcher(Protocol):
         """What each multi-model engine last said about its memory, by the engine's name."""
         ...
 
+    async def look_inside(self, limit_s: float) -> "OthersNow":
+        """Ask every multi-model engine at the same time what it has in its memory now. Returns
+        once all have answered, and after `limit_s` at the latest.
+
+        Call the result in the same moment as the loads are read. A load may have failed since the
+        engine answered, while the engine goes on loading its model.
+        """
+        ...
+
 
 EngineChanged = Callable[[str, EngineStatus, Sequence[EngineInstance]], None]
 LoadsWait = Callable[[str], bool]
+Others = Mapping[str, Sequence[OtherModel] | None]
+"""By multi-model engine. None when it did not say what it has."""
+OthersNow = Callable[[], Others]

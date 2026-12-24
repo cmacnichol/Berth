@@ -811,7 +811,8 @@ async def test_a_model_of_the_catalog_from_prepare_to_release(
 
         await chat(berth, "rest")
         data = await state_for_catalog(berth)
-        assert {"name": "quick", "kind": "one-model", "reachable": True} in data["engines"]
+        [quick] = [engine for engine in data["engines"] if engine["name"] == "quick"]
+        assert (quick["type"], quick["others"]) == ("mlx-serve", [])
         [small] = [load for load in data["loaded"] if load["alias"] == "small"]
         assert (small["engine"], small["names"]) == ("quick", ["small", "chat"])
         assert small["revision"] == prepared.artifacts["small"].revision

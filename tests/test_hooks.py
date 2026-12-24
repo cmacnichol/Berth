@@ -23,7 +23,7 @@ from berth import entries as entries_module
 from berth import hooks as hooks_module
 from berth import keys as keys_module
 from berth import load_runner as load_runner_module
-from berth.instance import EngineStatus
+from berth.instance import EngineStatus, OtherModel
 
 
 @pytest.fixture(autouse=True)
@@ -89,6 +89,7 @@ async def test_the_whole_answer(files: Files, catalog: FakeCatalog, stack: Async
     with_parts(files, catalog)
     async with stack:
         berth = await start(stack, files, catalog)
+        berth.launcher.others = {"omlx": [OtherModel("a", "/a"), OtherModel("b", None)]}
         assert (await berth.chat()).status == 200
         data = await state(berth)
         [load] = data["loaded"]
@@ -111,8 +112,20 @@ async def test_the_whole_answer(files: Files, catalog: FakeCatalog, stack: Async
         assert data == {
             "memory": {"budget_bytes": 10_000_000, "used_bytes": 1_950_000},
             "engines": [
-                {"name": "llama", "kind": "one-model", "reachable": True},
-                {"name": "omlx", "kind": "multi-model", "reachable": True},
+                {
+                    "name": "llama",
+                    "kind": "one-model",
+                    "type": "llama-server",
+                    "reachable": True,
+                    "others": [],
+                },
+                {
+                    "name": "omlx",
+                    "kind": "multi-model",
+                    "type": "omlx",
+                    "reachable": True,
+                    "others": [{"model": "a", "path": "/a"}, {"model": "b", "path": None}],
+                },
             ],
             "workloads": [
                 {"name": "coding", "alias": "coder", "draft": "fast", "engine": "llama"},
@@ -266,7 +279,8 @@ async def test_an_engine_that_is_away_keeps_its_models_protected(
         [instance] = berth.launcher.instances
         berth.launcher.changed("omlx", EngineStatus(away="engine omlx does not answer"), ())
         data = await state(berth)
-        assert data["engines"][1] == {"name": "omlx", "kind": "multi-model", "reachable": False}
+        assert data["engines"][1]["reachable"] is False
+        assert data["engines"][1]["others"] is None
         assert [one["revision"] for one in data["loaded"]] == [f"small@{A}"]
         why = "small cannot be unloaded: engine omlx does not answer"
         assert await release(berth, "small") == refused(why)
@@ -670,7 +684,7 @@ async def test_a_mistake_in_berth_is_no_answer(
 
 
 @run_async
-async def test_the_state_holds_no_path_address_or_command(
+async def test_the_state_holds_no_path_of_a_load_and_no_address_or_command(
     files: Files, catalog: FakeCatalog, stack: AsyncExitStack
 ) -> None:
     async with stack:

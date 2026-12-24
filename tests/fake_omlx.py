@@ -115,6 +115,8 @@ class FakeOmlx:
     answer_s: float = 0
     activity_s: float = 0
     """How late its answer about what is in memory comes, which is then as old."""
+    activity_is: tuple[int, str] | None = None
+    """While set, the status and body of that answer instead of its own."""
     notices_s: float = 0.1
     """How long it goes on after its client has left. It looks every 2 s."""
     port: int = 0
@@ -339,6 +341,9 @@ class FakeOmlx:
         answer = {"active_models": {"models": models, "memory_pressure": guard}}
         self.asked += 1
         await asyncio.sleep(self.activity_s)
+        if self.activity_is is not None:
+            status, text = self.activity_is
+            return web.Response(status=status, text=text, content_type="application/json")
         return web.json_response(answer)
 
     async def _settings(self, request: web.Request) -> web.Response:

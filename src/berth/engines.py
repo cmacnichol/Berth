@@ -14,6 +14,7 @@ from berth.instance import (
     EngineMemory,
     EngineStatus,
     LoadsWait,
+    OthersNow,
 )
 from berth.launcher import OneModelLauncher
 from berth.omlx import Omlx
@@ -63,3 +64,8 @@ class Engines:
 
     def memory(self) -> Mapping[str, EngineMemory]:
         return {name: engine.memory for name, engine in self._attached.items()}
+
+    async def look_inside(self, limit_s: float) -> OthersNow:
+        attached = self._attached
+        found = await asyncio.gather(*(one.look_inside(limit_s) for one in attached.values()))
+        return lambda: {name: others() for name, others in zip(attached, found, strict=True)}
