@@ -1,0 +1,146 @@
+"""The engine options of a profile on oMLX, where they are saved settings of the model.
+
+oMLX takes no options with a load. Each of its settings for a model is saved for good, and used by
+every later load. So Berth writes those that a load's profile gives just before it loads the model,
+and remembers on disk what was there. The next load that does not give one gets that back.
+
+The rules and the owner's decision are in docs/design.md, "Engine options on oMLX". A profile
+writes a name with `-` where oMLX has `_`. Pure: what is on disk is in `berth.omlx_settings`.
+"""
+
+import json
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from berth.command_template import why_blocked
+from berth.profile import Option
+
+# What an engine profile may not give in `options`. Anything else goes to oMLX, also what a later
+# version adds, so this list has to be looked at again with each version. It was made from
+# `ModelSettingsRequest` in omlx/admin/routes.py on 2026-12-23 (0.8.9, commit dca25f1).
+_DRAFTS = "use the setting drafting"
+_LOADED = "Berth decides when a model is loaded and unloaded"
+_NAMES = "it is about oMLX's own names and pages"
+_BLOCKED = {
+    "trust-remote-code": "it lets a model run commands on this host",
+    "external-engine": "another program would run the model, which Berth does not see",
+    "model-type-override": "Berth relies on what oMLX uses the model for",
+    "dflash-enabled": _DRAFTS,
+    "dflash-draft-model": _DRAFTS,
+    "vlm-mtp-enabled": _DRAFTS,
+    "vlm-mtp-draft-model": _DRAFTS,
+    "is-pinned": _LOADED,
+    "ttl-seconds": _LOADED,
+    "model-alias": _NAMES,
+    "additional-aliases": _NAMES,
+    "active-profile-name": _NAMES,
+    "display-name": _NAMES,
+    "description": _NAMES,
+    "is-default": _NAMES,
+    "is-favorite": _NAMES,
+    "is-hidden": _NAMES,
+}
+_BLOCKED_BEGINNINGS = {
+    "specprefill-": "it loads a second model that Berth does not count",
+    "prefill-helper-": "Berth counts and stops what runs on this host only",
+}
+# A profile gives these as JSON text, because an option has one value.
+_JSON: dict[str, type] = {"chat-template-kwargs": dict, "forced-ct-kwargs": list}
+
+
+def option_problem(name: str, value: Option) -> str | None:
+    """Why a profile may not give oMLX this option, or None."""
+    if (kind := _JSON.get(name)) is not None and not isinstance(_from_json(value), kind):
+        what = "an object" if kind is dict else "a list"
+        return f"must be {what} of JSON, as text"
+    return why_blocked(name, _BLOCKED, _BLOCKED_BEGINNINGS)
+
+
+def _from_json(value: Option) -> Any:
+    try:
+        return json.loads(value) if isinstance(value, str) else None
+    except (ValueError, RecursionError):
+        return None
+
+
+def settings_of(options: Sequence[tuple[str, Option]]) -> dict[str, Any]:
+    """The options by oMLX's names, with the values it is sent."""
+    return {
+        name.replace("-", "_"): _from_json(value) if name in _JSON else value
+        for name, value in options
+    }
+
+
+def shown(settings: Sequence[str] | Mapping[str, Any]) -> str:
+    """Settings by the names a profile gives them, for a message."""
+    return ", ".join(name.replace("_", "-") for name in sorted(settings))
+
+
+def is_set(saved: Any, value: Any) -> bool:
+    """Whether what oMLX has saved is this value. It strips text."""
+    if isinstance(saved, bool) != isinstance(value, bool):
+        return False
+    if isinstance(saved, str) and isinstance(value, str):
+        return saved.strip() == value.strip()
+    return bool(saved == value)
+
+
+def is_taken(saved: Any, value: Any) -> bool:
+    """The same after this value was written: for some settings oMLX then saves nothing for 0 or
+    empty text. Before that, nothing saved is the default, which is another value."""
+    nothing = value is not False and value in (0, "")
+    return is_set(saved, value) or (saved is None and nothing)
+
+
+def not_set(settings: Mapping[str, Any], wanted: Mapping[str, Any]) -> list[str]:
+    """Those of `wanted`, once written, that `settings` has otherwise."""
+    return [name for name, value in wanted.items() if not is_taken(settings.get(name), value)]
+
+
+@dataclass(frozen=True)
+class Replaced:
+    """One setting of a model that Berth has changed."""
+
+    before: Any
+    """What it goes back to. None is oMLX's own default."""
+    written: tuple[Any, ...]
+    """What Berth wrote, or was about to write. Anything else there was set by hand since."""
+
+    def still_there(self, saved: Any) -> bool:
+        return any(is_taken(saved, value) for value in self.written)
+
+
+@dataclass(frozen=True)
+class Change:
+    """What has to be written for a load, and what is to be remembered before and after that."""
+
+    settings: dict[str, Any] = field(default_factory=dict)
+    during: dict[str, Replaced] = field(default_factory=dict)
+    after: dict[str, Replaced] = field(default_factory=dict)
+
+
+def change_for(
+    settings: Mapping[str, Any], wanted: Mapping[str, Any], replaced: Mapping[str, Replaced]
+) -> Change:
+    """`settings` are those the model has, and `replaced` those that Berth has changed before.
+
+    A setting that was changed by hand after Berth had written it belongs to the operator again: it
+    is what a later load gets back.
+    """
+    ours = {name: one for name, one in replaced.items() if one.still_there(settings.get(name))}
+    back = {name: one.before for name, one in ours.items() if name not in wanted}
+    write = {
+        name: value
+        for name, value in {**wanted, **back}.items()
+        if not is_set(settings.get(name), value)
+    }
+    during, after = dict(ours), {}
+    for name, value in wanted.items():
+        known = ours.get(name)
+        if known is None and name not in write:
+            continue  # it was so before Berth, and stays
+        before = known.before if known is not None else settings.get(name)
+        during[name] = Replaced(before, (*(known.written if known is not None else ()), value))
+        after[name] = Replaced(before, (value,))
+    return Change(write, during, after)

@@ -9,6 +9,8 @@ import re
 import shlex
 from collections.abc import Mapping, Sequence
 
+from berth.profile import Option
+
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
 
@@ -77,3 +79,27 @@ def is_loopback(host: str) -> bool:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return host == "localhost"
+
+
+def argument(value: Option) -> str | None:
+    """The argument of an engine option, or None for one that takes none."""
+    return None if value is True else str(value)
+
+
+def added_options(options: Sequence[tuple[str, Option]]) -> list[str]:
+    """The arguments for the options of an engine profile. No value of one is read as another
+    option: see `berth.profile`."""
+    return [
+        part
+        for name, value in options
+        for part in (f"--{name}", argument(value))
+        if part is not None
+    ]
+
+
+def why_blocked(name: str, names: Mapping[str, str], beginnings: Mapping[str, str]) -> str | None:
+    """Why an engine profile may not give this option, or None. Both lists give a reason each."""
+    reason = names.get(name) or next(
+        (reason for beginning, reason in beginnings.items() if name.startswith(beginning)), None
+    )
+    return reason and f"is not allowed: {reason}"

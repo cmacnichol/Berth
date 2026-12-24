@@ -31,6 +31,15 @@ from berth.hooks import Hooks
 from berth.instance import EngineError
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
+from berth.omlx_options import (
+    Change,
+    Replaced,
+    change_for,
+    is_set,
+    is_taken,
+    option_problem,
+    settings_of,
+)
 from berth.problems import ConfigError
 from berth.serve import Stop, catalog_of, run
 
@@ -776,6 +785,265 @@ async def until_problem(berth: Door, text: str) -> str:
 
 
 # --- Failed loads and new folders ---
+
+
+# --- Engine options ---
+
+
+@pytest.fixture
+def options(files: Files, omlx: FakeOmlx) -> FakeOmlx:
+    """`chat` is `small` with options of its own, and `small` itself has none."""
+    files.host["engines"]["omlx"]["settings"].append("options")
+    give(files, **{"temperature": 0.5, "turboquant-kv-enabled": True})
+    return omlx
+
+
+def give(files: Files, name: str = "chat", **given: Any) -> None:
+    alias = {"alias": "small"}
+    files.store["workloads"][name] = alias | {"profile": {"options": given}}
+
+
+def saved(omlx: FakeOmlx, *names: str) -> list[Any]:
+    settings = omlx.known["small-mlx"].settings
+    assert settings is not None
+    return [settings[name] for name in names]
+
+
+def remembered(files: Files) -> Any:
+    engines = json.loads((files.root / "data" / "omlx-settings.json").read_text())["engines"]
+    return engines.get("omlx", {}).get(files.path("small-mlx"), {})
+
+
+@run_async
+async def test_options_are_written_for_a_load_and_put_back_for_the_next(
+    files: Files, options: FakeOmlx
+) -> None:
+    options.known["small-mlx"].set(temperature=0.9, top_k=20)
+    async with both(files, options) as berth:
+        entries = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
+        assert entries["workloads"]["chat"]["switches_with"] == []  # only workloads are named
+        given = {"temperature": 0.5, "turboquant-kv-enabled": True}
+        assert entries["workloads"]["chat"]["served"]["options"] == given
+        for _ in range(2):
+            assert (await berth.chat("chat")).status == 200
+            assert saved(options, "temperature", "turboquant_kv_enabled", "top_k") == [
+                0.5,
+                True,
+                20,
+            ]
+            assert (await berth.chat("small")).status == 200
+            assert saved(options, "temperature", "turboquant_kv_enabled", "top_k") == [
+                0.9,
+                False,
+                20,
+            ]
+            assert remembered(files) == {}
+    ours = {"temperature": 0.5, "turboquant_kv_enabled": True}
+    back = {"temperature": 0.9, "turboquant_kv_enabled": False}
+    assert options.written == [("small-mlx", ours, False), ("small-mlx", back, False)] * 2
+
+
+@run_async
+async def test_what_was_there_outlives_berth(files: Files, options: FakeOmlx) -> None:
+    options.known["small-mlx"].set(temperature=0.9)
+    async with options.running():
+        async with berth_with(files, options) as berth:
+            assert (await berth.chat("chat")).status == 200
+        assert remembered(files)["temperature"] == {"before": 0.9, "written": [0.5]}
+        give(files, temperature=0.1)  # another value of its own is not what was there
+        async with berth_with(files, options) as berth:
+            assert (await berth.chat("chat")).status == 200
+            assert saved(options, "temperature", "turboquant_kv_enabled") == [0.1, False]
+        del files.store["workloads"]["chat"]
+        async with berth_with(files, options) as berth:
+            assert (await berth.chat("small")).status == 200
+    assert saved(options, "temperature") == [0.9]
+
+
+@run_async
+async def test_a_model_without_saved_settings_is_asked_for_them_first(
+    files: Files, options: FakeOmlx
+) -> None:
+    give(files, **{"qwen35-ane-prefill-dual-ane": False, "enable-thinking": False})
+    async with both(files, options) as berth:
+        assert options.known["small-mlx"].settings is None
+        assert (await berth.chat("chat")).status == 200
+        names = ("qwen35_ane_prefill_dual_ane", "enable_thinking")
+        assert options.written[0] == ("small-mlx", {}, False)
+        assert saved(options, *names) == [False, False]
+        assert (await berth.chat("small")).status == 200
+        assert saved(options, *names) == [True, None]  # its own defaults
+
+
+@run_async
+async def test_an_option_that_is_so_already_is_not_berths(files: Files, options: FakeOmlx) -> None:
+    options.known["small-mlx"].set(temperature=0.5, turboquant_kv_enabled=True)
+    async with both(files, options) as berth:
+        assert (await berth.chat("chat")).status == 200
+        assert (await berth.chat("small")).status == 200
+    assert options.written == []
+
+
+@run_async
+async def test_a_setting_changed_by_hand_is_kept(files: Files, options: FakeOmlx) -> None:
+    async with both(files, options) as berth:
+        assert (await berth.chat("chat")).status == 200
+        options.known["small-mlx"].set(temperature=0.7)
+        problem = await until_problem(berth, "temperature")
+        assert "was changed in oMLX after Berth had loaded it" in problem
+        assert (await berth.chat("small")).status == 200
+        assert saved(options, "temperature", "turboquant_kv_enabled") == [0.7, False]
+        assert (await berth.chat("chat")).status == 200
+        assert (await berth.chat("small")).status == 200
+        assert saved(options, "temperature") == [0.7]
+
+
+@run_async
+async def test_options_beside_a_draft(files: Files, drafts: FakeOmlx) -> None:
+    """Both in one change, so that oMLX does not refuse one because of what the other replaces."""
+    vision(drafts)
+    files.host["engines"]["omlx"]["settings"].append("options")
+    drafts.known["small-mlx"].set(turboquant_kv_enabled=True, mtp_enabled=True)
+    off = {"turboquant-kv-enabled": False, "mtp-enabled": False}
+    files.store["workloads"]["fast"]["profile"]["options"] = off
+    async with both(files, drafts) as berth:
+        for _ in range(2):
+            assert (await berth.chat("fast")).status == 200
+            assert drafts.known["small-mlx"].drafts_with == "small-draft"
+            assert (await berth.chat("chat")).status == 200
+            assert saved(drafts, "turboquant_kv_enabled", "mtp_enabled") == [True, True]
+    assert len(drafts.written) == 4
+
+
+@run_async
+async def test_own_heads_that_a_profile_asks_for_are_no_problem(
+    files: Files, options: FakeOmlx
+) -> None:
+    give(files, **{"mtp-enabled": True})
+    async with both(files, options) as berth:
+        assert (await berth.chat("chat")).status == 200
+        await until(lambda: options.asked > 5)
+        assert (await engine_of(berth))["problems"] == []
+
+
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ({"no-such-option": 1}, "this oMLX does not know the option no-such-option"),
+        ({"temperature": "warm"}, "oMLX refuses the change of temperature: a value cannot be used"),
+        (
+            {"qwen4-ple-ssd-offload": True, "top-k": 5},
+            "oMLX does not use qwen4-ple-ssd-offload as given with this model",
+        ),
+    ],
+)
+@run_async
+async def test_an_option_that_omlx_does_not_take(
+    files: Files, options: FakeOmlx, given: dict[str, Any], expected: str
+) -> None:
+    give(files, **given)
+    async with both(files, options) as berth:
+        answer = await berth.chat("chat")
+        assert answer.status == 502
+        assert expected in answer.data["error"]["message"]
+        assert "warm" not in answer.data["error"]["message"]
+        assert "load small-mlx" not in options.log
+        assert (await berth.chat("small")).status == 200
+        assert saved(options, "top_k", "temperature") == [None, None]
+
+
+@run_async
+async def test_an_option_changed_while_the_model_is_loaded(files: Files, options: FakeOmlx) -> None:
+    options.before_load = lambda model: model.set(temperature=0.7)
+    async with both(files, options) as berth:
+        answer = await berth.chat("chat")
+        assert answer.status == 502
+        assert "temperature was changed in oMLX while" in answer.data["error"]["message"]
+        assert options.in_memory() == []
+
+
+@run_async
+async def test_nothing_is_changed_when_it_cannot_be_remembered(
+    files: Files, options: FakeOmlx
+) -> None:
+    options.known["small-mlx"].set(temperature=0.9)
+    (files.root / "data" / "omlx-settings.json.new").mkdir()
+    async with both(files, options) as berth:
+        answer = await berth.chat("chat")
+        assert answer.status == 502
+        assert "the data folder cannot be written" in answer.data["error"]["message"]
+    assert options.written == []
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"version": 2}', '{"version": 1, "engines": 3}'])
+@run_async
+async def test_a_file_of_changes_that_cannot_be_read(
+    files: Files, options: FakeOmlx, caplog: pytest.LogCaptureFixture, text: str
+) -> None:
+    (files.root / "data" / "omlx-settings.json").write_text(text)
+    async with both(files, options) as berth:
+        assert (await berth.chat("chat")).status == 200
+    assert "omlx-settings.json in the data folder cannot be read" in caplog.text
+
+
+@run_async
+async def test_zero_is_a_value(files: Files, options: FakeOmlx) -> None:
+    """oMLX keeps it for one setting, and saves nothing for another."""
+    give(files, **{"temperature": 0, "max-tool-result-tokens": 0})
+    options.known["small-mlx"].set(max_tool_result_tokens=100)
+    async with both(files, options) as berth:
+        for _ in range(2):
+            assert (await berth.chat("chat")).status == 200
+            assert saved(options, "temperature", "max_tool_result_tokens") == [0, None]
+            assert (await berth.chat("small")).status == 200
+            assert saved(options, "temperature", "max_tool_result_tokens") == [None, 100]
+
+
+def test_a_crash_between_remembering_and_writing() -> None:
+    """Whichever of the two values is there after it, neither is taken for the operator's."""
+    first = change_for({"top_k": 1}, {"top_k": 2}, {})
+    assert (first.settings, first.after) == ({"top_k": 2}, {"top_k": Replaced(1, (2,))})
+    second = change_for({"top_k": 2}, {"top_k": 3}, first.after)
+    for there in (2, 3):
+        assert change_for({"top_k": there}, {}, second.during).settings == {"top_k": 1}
+    assert change_for({"top_k": 1}, {}, first.during) == Change()  # it was not written yet
+    assert change_for({"top_k": 9}, {}, second.during) == Change()  # by hand
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("trust-remote-code", "external-engine", "model-type-override", "is-pinned"),
+        *("dflash-enabled", "dflash-draft-model", "vlm-mtp-enabled", "vlm-mtp-draft-model"),
+        *("specprefill-enabled", "specprefill-draft-model", "prefill-helper-node-id"),
+        *("ttl-seconds", "model-alias", "additional-aliases", "is-default", "is-hidden"),
+    ],
+)
+def test_options_a_profile_may_not_give(name: str) -> None:
+    assert str(option_problem(name, False)).startswith("is not allowed: ")
+
+
+def test_options_that_are_json() -> None:
+    given = (("chat-template-kwargs", '{"a": 1}'), ("forced-ct-kwargs", '["a"]'), ("top-k", 3))
+    assert [option_problem(*one) for one in given] == [None] * 3
+    wanted = {"chat_template_kwargs": {"a": 1}, "forced_ct_kwargs": ["a"], "top_k": 3}
+    assert settings_of(given) == wanted
+    for value in ("[1]", "{", 3, True):
+        assert option_problem("chat-template-kwargs", value) == "must be an object of JSON, as text"
+
+
+@pytest.mark.parametrize(
+    ("there", "value", "expected"),
+    [
+        *((4, 4.0, True), (None, 0, False), (None, "", False), (" a ", "a", True)),
+        *((None, False, False), (True, 1, False), (0, False, False), (None, 1, False)),
+        *((False, None, False), ({"a": 1}, {"a": 1}, True), ("1", 1, False)),
+    ],
+)
+def test_whether_a_setting_is_as_wanted(there: Any, value: Any, expected: bool) -> None:
+    assert is_set(there, value) is expected
+    nothing = there is None and value in (0, "") and value is not False
+    assert is_taken(there, value) is (expected or nothing)
 
 
 @run_async

@@ -10,13 +10,15 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from berth.command_template import (
+    added_options,
     check_placeholders,
     fill,
     is_loopback,
     option_values,
     placeholders,
+    why_blocked,
 )
-from berth.profile import EffectiveProfile, Task
+from berth.profile import EffectiveProfile, Option, Task
 
 PLACEHOLDERS = ("port", "model")
 CONTEXT = "context_length"
@@ -56,6 +58,29 @@ _REFUSED = {
     ("--model-dir",): "an engine instance serves one model",
     ("--idle-evict-secs",): "Berth decides when a model is unloaded",
     ("--strict-model-ids",): "the engine would refuse the names Berth gives its models",
+}
+
+# What an engine profile may not give in `options`. Anything else goes to the engine, also what a
+# later mlx-serve adds, so this list has to be looked at again with each version. It was made from
+# the options in src/main.zig on 2026-12-23 (commit 9b6e8e1). Unlike the template, a profile may
+# give an adapter, and options that write parts of requests to disk.
+_BLOCKED = {
+    "host": _OTHERS,
+    "port": "Berth sets it",
+    "ctx-size": "use the setting context_length",
+    "drafter": _DRAFTS,
+    "no-drafter": _DRAFTS,
+    "log-file": "it could overwrite any file of the account Berth runs as",
+    "idle-evict-secs": "Berth decides when a model is unloaded",
+    "strict-model-ids": "the engine would refuse the names Berth gives its models",
+}
+_BLOCKED_BEGINNINGS = {
+    "api-key": _KEYS,
+    "ablation-": _KEYS,
+    "cache-transfer": _OTHERS,
+    "lan-": _OTHERS,
+    "dist": _TWO_HOSTS,
+    "model": "Berth decides which files the engine loads",
 }
 
 
@@ -103,6 +128,11 @@ def check_task(command: Sequence[str], task: Task) -> None:
         raise ValueError("must contain {context_length}")
 
 
+def option_problem(name: str, value: Option) -> str | None:
+    """Why a profile may not give the engine this option, or None."""
+    return why_blocked(name, _BLOCKED, _BLOCKED_BEGINNINGS)
+
+
 def listen_host(command: Sequence[str]) -> str:
     """The loopback address an engine instance listens on."""
     return option_values(command, "--host")[-1]
@@ -121,4 +151,5 @@ def build_command(
         values[CONTEXT] = str(profile.context_length)
     # Without the first, some drafts inside the model's folder are loaded, which nobody has asked
     # for. Without the last, the engine does not say which requests it is working on.
-    return [*fill(command, values), "--no-drafter", "--no-plugins", "--metrics"]
+    own = ["--no-drafter", "--no-plugins", "--metrics"]
+    return [*fill(command, values), *own, *added_options(profile.options)]

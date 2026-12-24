@@ -194,8 +194,9 @@ function optionValue(text) {
 function asOptions(text) {
   const options = new Map();
   for (const line of text.split("\n").map((one) => one.trim()).filter(Boolean)) {
-    const [, name, separator, value] = /^(?:--)?([^\s=]+)(\s*=\s*|\s+)?(.*)$/.exec(line) ?? [];
-    if (!name) throw new Error(`Engine options: ${line} has no name.`);
+    const [, given, separator, value] = /^(?:--)?([^\s=]+)(\s*=\s*|\s+)?(.*)$/.exec(line) ?? [];
+    if (!given) throw new Error(`Engine options: ${line} has no name.`);
+    const name = given.replaceAll("_", "-"); // as oMLX writes them
     if (options.has(name)) throw new Error(`Engine options: ${name} is there twice.`);
     options.set(name, separator === undefined ? true : optionValue(value));
   }

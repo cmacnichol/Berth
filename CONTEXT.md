@@ -62,7 +62,7 @@ Berth asking the catalog to make one model's files ready on the serving tier, wi
 One artifact or registered model in memory on one engine with one set of load settings. Names that agree on all three share one load.
 
 **Engine option**:
-An option of the engine's own, such as `cache-ram` of `llama-server`, that an engine profile gives by name with one value. All are allowed except a blocked list.
+An option of the engine's own, such as `cache-ram` of `llama-server`, that an engine profile gives by name with one value. On oMLX it is one of the settings oMLX saves for a model. All are allowed except a blocked list.
 _Avoid_: "argument", "flag"
 
 **Load setting**:

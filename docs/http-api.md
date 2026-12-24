@@ -111,7 +111,7 @@ A load has `waits_for` while its phase is `waiting`, else `null`: what it waits 
 | Field | Of | Value |
 |---|---|---|
 | `reasons` | All three | Why the entry cannot be served, empty when it can. The entry is kept |
-| `served` | Models, workloads | What a request gets, with every default filled in, and the memory it counts for. `options` has the engine options with each value as text, or `true` for one without. `size_stated` says whether that is `memory_gb` or an estimate. `null` when the name cannot be served |
+| `served` | Models, workloads | What a request gets, with every default filled in, and the memory it counts for. `options` has the engine options. `size_stated` says whether that is `memory_gb` or an estimate. `null` when the name cannot be served |
 | `switches_with` | Workloads | Workloads that need the same model with other load settings, or under another alias, on a multi-model engine, so that each request would switch it |
 
 A name can have both `reasons` and `served`: its files were there and are missing now, or the catalog no longer has a model for it that can be served. It answers while it is loaded.

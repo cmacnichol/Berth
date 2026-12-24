@@ -113,8 +113,8 @@ class EngineProfile(Strict):
     resident: bool | None = None
     memory_gb: Annotated[float, Field(gt=0)] | None = None
     options: Options = None
-    """Options of the engine's own by their long name. True gives one that takes no value, and false
-    leaves out one that the model default has."""
+    """Options of the engine's own by their long name. On a command line, true gives one that takes
+    no value, and false leaves out one that the model default has."""
 
 
 @dataclass(frozen=True)
@@ -131,8 +131,8 @@ class EffectiveProfile:
     idle_unload_s: int
     resident: bool
     memory_gb: float | None
-    options: tuple[tuple[str, str | None], ...] = ()
-    """By name, each with its argument as text, or None for one without."""
+    options: tuple[tuple[str, Option], ...] = ()
+    """By name, each with its value as it was given."""
 
 
 @dataclass(frozen=True)
@@ -149,10 +149,6 @@ class Layer:
     profile: EngineProfile
 
 
-def _as_text(value: Option) -> str | None:
-    return None if value is True else str(value)
-
-
 def resolve_profile(
     layers: Sequence[Layer],
     *,
@@ -160,10 +156,12 @@ def resolve_profile(
     allowed: Sequence[EngineSetting],
     context: ContextLimits | None,
     tasks: Sequence[Task] = ALL_TASKS,
-    option_problem: Callable[[str, str | None], str | None] = lambda name, text: None,
+    option_problem: Callable[[str, Option], str | None] = lambda name, value: None,
+    false_is_a_value: bool = False,
 ) -> tuple[EffectiveProfile | None, list[str]]:
     """The profile that applies, taking each setting from the first layer that has it, and of
     `options` each option. `option_problem` says why the engine is not given an option.
+    Unless `false_is_a_value`, an option that is false is left out.
 
     Returns None and the reasons when the engine cannot be given the result.
     """
@@ -186,10 +184,14 @@ def resolve_profile(
     for layer in layers:
         for name, value in (layer.profile.options or {}).items():
             options.setdefault(name, (value, layer.origin))
-    given = {name: _as_text(value) for name, (value, _) in options.items() if value is not False}
+    given = {
+        name: value
+        for name, (value, _) in options.items()
+        if value is not False or false_is_a_value
+    }
     if "options" in allowed:
-        for name, text in given.items():
-            if (problem := option_problem(name, text)) is not None:
+        for name, value in given.items():
+            if (problem := option_problem(name, value)) is not None:
                 reasons.append(f"options.{name} ({options[name][1]}): {problem}")
     task = values.get("task", DEFAULT_TASK)
     if task not in tasks:

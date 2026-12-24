@@ -47,7 +47,7 @@ engines:
     memory_pool_gb: 60           # part of the budget, reserved for this engine
     overhead_factor: 1.15
     overhead_gb: 1.2             # added once for each load. Rests on four models on one oMLX 0.8.8 (docs/design.md)
-    settings: [task, parallel, drafting, idle_unload_s, resident, memory_gb]   # Berth applies parallel itself
+    settings: [task, parallel, drafting, idle_unload_s, resident, memory_gb, options]   # Berth applies parallel itself
     start_timeout_s: 300         # for one load
     # What oMLX itself has to be set to: docs/configuration.md, "Setting up oMLX".
 
@@ -77,7 +77,7 @@ engines:
   #   formats: [mlx]
   #   overhead_factor: 1.2         # a guess, not measured
   #   overhead_gb: 4               # a guess: 2 for the prefix cache above, 2 for the rest. Enough for the one small chat model tried
-  #   settings: [task, context_length, parallel, idle_unload_s, resident, memory_gb]   # task: chat only
+  #   settings: [task, context_length, parallel, idle_unload_s, resident, memory_gb, options]   # task: chat only
   #   context_length: { default: 16384, max: 131072 }   # for one request, whatever parallel is
   #   start_timeout_s: 300         # the first start of a model after an update of mlx-serve takes longer
 
@@ -93,5 +93,5 @@ engines:
   #   formats: [mlx]
   #   overhead_factor: 1.2         # a guess, not measured
   #   overhead_gb: 8               # a guess, for pictures of up to about 1024x1024. More for larger ones
-  #   settings: [task, idle_unload_s, resident, memory_gb]
+  #   settings: [task, idle_unload_s, resident, memory_gb, options]
   #   start_timeout_s: 300

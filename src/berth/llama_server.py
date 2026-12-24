@@ -8,8 +8,16 @@ Pure: nothing here starts a process.
 from collections.abc import Sequence
 from pathlib import Path
 
-from berth.command_template import check_placeholders, fill, is_loopback, option_values
-from berth.profile import EffectiveProfile
+from berth.command_template import (
+    added_options,
+    argument,
+    check_placeholders,
+    fill,
+    is_loopback,
+    option_values,
+    why_blocked,
+)
+from berth.profile import EffectiveProfile, Option
 
 PLACEHOLDERS = ("port", "model", "alias", "total_context", "parallel")
 
@@ -110,17 +118,14 @@ def _is_whole(text: str | None) -> bool:
     return text is not None and text.isascii() and text.isdigit()
 
 
-def option_problem(name: str, text: str | None) -> str | None:
-    """Why a profile may not give the engine this option, or None. `text` is its argument."""
+def option_problem(name: str, value: Option) -> str | None:
+    """Why a profile may not give the engine this option, or None."""
     if name == "cache-ram":
-        whole = _is_whole(text)
+        whole = _is_whole(argument(value))
         return None if whole else "must be a whole number of MiB, 0 or more: Berth counts it"
-    if (reason := _BLOCKED.get(name)) is not None:
-        return f"is not allowed: {reason}"
-    for beginning, reason in _BLOCKED_BEGINNINGS.items():
-        if name.startswith(beginning):
-            return f"is not allowed: {reason}"
-    return f"is not allowed: {_FILES}" if name.endswith(_BLOCKED_END) else None
+    if name.endswith(_BLOCKED_END):
+        return f"is not allowed: {_FILES}"
+    return why_blocked(name, _BLOCKED, _BLOCKED_BEGINNINGS)
 
 
 def prompt_cache_bytes(command: Sequence[str], profile: EffectiveProfile) -> int:
@@ -128,7 +133,8 @@ def prompt_cache_bytes(command: Sequence[str], profile: EffectiveProfile) -> int
     template, which has to pass `check_command`. Only chat has one: see `build_command`."""
     if profile.task != "chat":
         return 0
-    limit = dict(profile.options).get("cache-ram") or option_values(command, *_PROMPT_CACHE)[0]
+    [limit] = option_values(command, *_PROMPT_CACHE)
+    limit = dict(profile.options).get("cache-ram", limit)
     return int(limit) * _MIB
 
 
@@ -181,9 +187,8 @@ def build_command(
         arguments += ["--model-draft", str(draft)]
         if simple_draft:
             arguments += ["--spec-type", "draft-simple"]
-    # Last, so that they override the template's. No value of one is read as another option: see
-    # `berth.profile`.
-    for name, text in profile.options:
-        if name != "cache-ram" or profile.task == "chat":
-            arguments += [f"--{name}"] if text is None else [f"--{name}", text]
-    return arguments
+    # Last, so that they override the template's.
+    chat = profile.task == "chat"
+    return arguments + added_options(
+        [option for option in profile.options if chat or option[0] != "cache-ram"]
+    )

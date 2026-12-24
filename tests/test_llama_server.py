@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -178,7 +179,7 @@ def test_the_prompt_cache_is_that_of_the_template_and_for_chat(option: str) -> N
     command = with_cache(option)
     check_command(command)
     assert prompt_cache_bytes(command, profile()) == 1_073_741_824  # MiB, not MB
-    for limit, size in (("0", 0), ("2", 2_097_152)):
+    for limit, size in ((0, 0), ("0", 0), (2, 2_097_152)):
         own = {"options": (("cache-ram", limit),)}
         assert prompt_cache_bytes(command, profile(**own)) == size
         assert prompt_cache_bytes(command, profile(task="embeddings", **own)) == 0
@@ -186,7 +187,7 @@ def test_the_prompt_cache_is_that_of_the_template_and_for_chat(option: str) -> N
 
 
 def test_options_follow_everything_else() -> None:
-    options = (("cache-ram", "512"), ("swa-full", None), ("threads", "4"))
+    options = (("cache-ram", 512), ("swa-full", True), ("threads", 4))
     added = ["--cache-ram", "512", "--swa-full", "--threads", "4"]
     draft = {"draft": Path("d.gguf"), "simple_draft": True}
     assert build(options=options, **draft) == build(**draft) + added
@@ -229,14 +230,14 @@ def test_options_a_profile_may_not_give(name: str) -> None:
     ],
 )
 def test_any_other_option_is_the_engines_affair(name: str) -> None:
-    assert option_problem(name, None) is None
+    assert option_problem(name, True) is None
 
 
-@pytest.mark.parametrize("limit", ["-1", "2GB", "0.5", "", None])
-def test_a_profile_has_to_limit_the_prompt_cache_too(limit: str | None) -> None:
+@pytest.mark.parametrize("limit", [-1, "2GB", 0.5, "", True])
+def test_a_profile_has_to_limit_the_prompt_cache_too(limit: Any) -> None:
     problem = option_problem("cache-ram", limit)
     assert problem == "must be a whole number of MiB, 0 or more: Berth counts it"
-    assert option_problem("cache-ram", "0") is None
+    assert option_problem("cache-ram", 0) is None
 
 
 @pytest.mark.parametrize(

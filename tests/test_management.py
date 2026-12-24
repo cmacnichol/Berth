@@ -133,8 +133,8 @@ async def test_options_are_kept_as_they_were_given(files: Files) -> None:
         assert shown["served"]["options"] == {
             "cache-type-k": "q8_0",
             "swa-full": True,
-            "temp": "0.5",
-            "threads": "4",
+            "temp": 0.5,
+            "threads": 4,
         }
 
 

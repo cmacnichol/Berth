@@ -430,7 +430,7 @@ def _served(resolved: Resolved | None) -> dict[str, Any] | None:
         "gpu_layers": profile.gpu_layers,
         "idle_unload_s": profile.idle_unload_s,
         "resident": profile.resident,
-        "options": {name: True if text is None else text for name, text in profile.options},
+        "options": dict(profile.options),
         "size_bytes": resolved.size.size,
         "size_stated": resolved.size.stated,
     }

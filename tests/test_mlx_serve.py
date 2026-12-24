@@ -33,7 +33,7 @@ from berth.forward import new_engine_session
 from berth.host_config import read_host_config
 from berth.instance import EngineError
 from berth.launcher import OneModelLauncher
-from berth.mlx_serve import build_command, check_command, listen_host
+from berth.mlx_serve import build_command, check_command, listen_host, option_problem
 from berth.mlx_serve_program import HOME_NAME
 from berth.problems import ConfigError
 from berth.profile import EffectiveProfile
@@ -92,6 +92,41 @@ def test_the_command_line() -> None:
         *("--log-file", "off", "--prefix-cache-mem", "2GB"),
         *("--no-drafter", "--no-plugins", "--metrics"),
     ]
+
+
+def test_options_follow_everything_else() -> None:
+    command = split_command(f"mlx-serve {OPTIONS}")
+    model = Path("m")
+    plain = build_command(command, port=9300, model=model, profile=profile())
+    options = (("kv-quant", 8), ("no-mtp", True))
+    given = build_command(command, port=9300, model=model, profile=profile(options=options))
+    assert given == [*plain, "--kv-quant", "8", "--no-mtp"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("host", "port", "model", "model-dir", "ctx-size", "log-file", "strict-model-ids"),
+        *("api-key", "api-key-env", "api-key-file", "api-key-strict", "ablation-key-file"),
+        *("cache-transfer", "cache-transfer-key-file", "lan-share", "lan-discover", "lan-name"),
+        *("dist", "dist-model", "dist-coordinator", "drafter", "no-drafter", "idle-evict-secs"),
+    ],
+)
+def test_options_a_profile_may_not_give(name: str) -> None:
+    problem = option_problem(name, "a-given-value")
+    assert problem is not None and problem.startswith("is not allowed: ")
+    assert "a-given-value" not in problem
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("prefix-cache-mem", "prefix-cache-disk", "recall", "kv-quant", "no-mtp", "pld", "lora"),
+        *("prefill-chunk", "max-concurrent", "no-w8a8", "an-option-of-a-later-version"),
+    ],
+)
+def test_any_other_option_is_the_engines_affair(name: str) -> None:
+    assert option_problem(name, True) is None
 
 
 @pytest.mark.parametrize("changes", [{"task": "embeddings"}, {"drafting": True}])
@@ -189,6 +224,20 @@ def test_a_model_for_two_engines(files: Files) -> None:
     files.host["models"]["default_engine"]["mlx"] = "quick"
     served = files.check().names["chat"]
     assert (served.engine, served.profile.context_length) == ("quick", 4096)
+
+
+def test_options_of_a_profile(files: Files) -> None:
+    add_engine(files, settings=[*SETTINGS, "options"])
+    profile = files.store["workloads"]["chat"]["profile"] = {"options": {"kv-quant": 8}}
+    checked = files.check()
+    engine, names = checked.config.engines["quick"], checked.names
+    assert names["chat"].profile.options == (("kv-quant", 8),)
+    assert names["chat"].load_key(engine) != names["small"].load_key(engine)
+    # What Berth counts for llama-server's cache of the same name does not concern this engine.
+    profile["options"] = {"cache-ram": 4096, "lan-share": "all"}
+    said = reasons(files.check())
+    assert "options.lan-share (workload chat): is not allowed: it would let other programs" in said
+    assert "cache-ram" not in said
 
 
 def test_parallel_is_no_load_setting(files: Files) -> None:
@@ -378,10 +427,17 @@ async def test_it_is_not_used_before_it_says_it_is_ready(files: Files, cleaned: 
             await opened.new_instance(files.check().names["small"]).start()
 
 
+@pytest.mark.parametrize("where", ["the template", "a profile"])
 @run_async
-async def test_an_option_it_does_not_know_is_a_failed_start(files: Files, cleaned: None) -> None:
-    engine = add_engine(files)
-    engine["command"] += " --no-such-option"
+async def test_an_option_it_does_not_know_is_a_failed_start(
+    files: Files, cleaned: None, where: str
+) -> None:
+    engine = add_engine(files, settings=[*SETTINGS, "options"])
+    if where == "the template":
+        engine["command"] += " --no-such-option"
+    else:
+        default = files.store["model_defaults"]["small"]
+        default["profile"] = {"options": {"no-such-option": True}}
     async with launcher(files) as opened:
         with pytest.raises(EngineError, match="exit code 1"):
             await opened.new_instance(files.check().names["small"]).start()

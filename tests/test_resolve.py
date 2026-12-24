@@ -93,12 +93,12 @@ def test_each_option_comes_from_the_workload_then_the_model(files: Files) -> Non
     workload(files, options={"threads": 8, "mlock": False, "seed": -1})
     names = files.check().names
     assert names["coder"].profile.options == (
-        *(("mlock", None), ("swa-full", None)),
-        *(("temp", "1"), ("threads", "4")),
+        *(("mlock", True), ("swa-full", True)),
+        *(("temp", 1), ("threads", 4)),
     )
     assert names["coding"].profile.options == (
-        *(("seed", "-1"), ("swa-full", None)),
-        *(("temp", "1"), ("threads", "8")),
+        *(("seed", -1), ("swa-full", True)),
+        *(("temp", 1), ("threads", 8)),
     )
     workload(files, options={})  # as if it was left out
     names = files.check().names

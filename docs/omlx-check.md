@@ -1,6 +1,6 @@
 # oMLX check
 
-A check by hand that Berth works with a real oMLX. **Run once, on 2026-12-22, with oMLX 0.8.8** ([issue 28](https://github.com/cmacnichol/Berth/issues/28)); what was seen is in [design.md](design.md), "What oMLX does". The steps "Tokenizer" and "Failed load" were not run. Section 3 was run on the same day, except "A draft that cannot be loaded". Section 4 is newer and has not been run.
+A check by hand that Berth works with a real oMLX. **Run once, on 2026-12-22, with oMLX 0.8.8** ([issue 28](https://github.com/cmacnichol/Berth/issues/28)); what was seen is in [design.md](design.md), "What oMLX does". The steps "Tokenizer" and "Failed load" were not run. Section 3 was run on the same day, except "A draft that cannot be loaded". Sections 4 and 5 are newer and have not been run.
 
 **The owner approved it on 2026-12-22**, to be run directly on the Mac when the macOS testing is done ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). The approval covers the check as this page describes it: a second, separate oMLX, not the installed one. The step "Client leaves while the prompt is read" was added afterwards, and the owner approved it too, on the same day. Any change to the inference host itself, such as its services, firewall, installed engines or LLM gateway, still needs an approval of its own. Section 3, "Drafting", was approved on the same day, with the same two chat models, and then with a third one of 60 GB and its DFlash draft. "A draft that cannot be loaded" needs a new folder among the models and has not been run. Other models need the owner's yes.
 
@@ -127,7 +127,27 @@ Stop Berth, add `drafting` to `settings` in `$T/berth.yml`, start Berth again, a
 | A draft that cannot be loaded | Only if the owner agrees to a new folder in `$M`: make `$M/broken-draft` with a copy of the draft's `config.json` and an empty `model.safetensors`, restart the test oMLX, register it as another draft and ask for it | `502`, saying that the engine loaded the model without its draft. `inside` shows no model. Note `drafter_error` in `omlx-models` if it can be caught |
 | Changed by hand | With `plain` loaded, turn SpecPrefill on for `<target>` on the test oMLX's own page, with `<small>` as its draft. Wait a minute, look at `state`, unload `plain` and `ask plain`. Turn it off again | A problem under `engines`, then `502` with the reason, and an answer after it is off |
 
-## 4. A new model (not approved yet)
+## 4. Engine options (not approved yet)
+
+**Ask the owner before running this section.** Berth changes more settings here, again only in the test oMLX. Add `options` to `settings` in `$T/berth.yml` and start Berth again. On the test oMLX's own page set the temperature of `<first>` to 0.9. Then add a workload `warm` for `first`, with these engine options:
+
+```
+temperature = 0.2
+turboquant-kv-enabled = true
+```
+
+`settings` below means the model's `settings` in `curl -s $O/admin/api/models -H "$K"`.
+
+| Step | Do | Expected |
+|---|---|---|
+| Written | `ask warm`, then `settings`, `$T/data/omlx-settings.json` and oMLX's log | An answer. Both settings are as given, the file has 0.9 as `before`, and nothing else has changed |
+| Put back | `ask first`, then `settings` and the file | The model is loaded again. The temperature is 0.9, KV cache compression is off, and the file has no model |
+| After a restart | `ask warm`, stop Berth, start it, `ask first`, then `settings` | As before: 0.9 and off |
+| By hand | `ask warm`, set the temperature to 0.5 on the test oMLX's own page, wait a minute, look at `state`, and `ask first` | A problem under `engines` that names `temperature`. After `ask first` it is still 0.5 |
+| A model with nothing saved | Give a workload of `<second>` the option `enable-thinking = false`, ask for it, then for `second` | Two answers. `enable_thinking` is `false`, then `null` |
+| Unknown | Add `no-such-option = 1` to `warm`, and `ask warm` | `502` that names it, and nothing in `settings` has changed |
+
+## 5. A new model (not approved yet)
 
 **Ask the owner before running this section.** Berth empties oMLX for a new model only with the catalog source ([design.md](design.md), "Emptying oMLX for a new model"), so it also needs a test ModelHarbor service and agent with data of their own, which this page does not set up. They must not be the installed ones. `<new>` is a model whose files the test catalog has not put on its serving tier yet, and the test oMLX's `--model-dir` is that tier's library folder.
 
@@ -138,7 +158,7 @@ Stop Berth, add `drafting` to `settings` in `$T/berth.yml`, start Berth again, a
 | Beside a resident model | Mark `first` resident, then ask for another new model | `502` with the reason, and nothing is unloaded |
 | Not in oMLX's folders | Start the test oMLX with another `--model-dir` that has only `first` in it, load `first`, and ask for `<new>` twice | `502` both times. `first` is unloaded for the first request only |
 
-## 5. Clean up
+## 6. Clean up
 
 Stop the test oMLX with Ctrl-C. The test wrote only to `local/omlx-check` (and `$M/broken` and `$M/broken-draft`, if made), which can be deleted. The installed oMLX was not touched.
 

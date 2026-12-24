@@ -17,6 +17,7 @@ from berth.instance import (
 )
 from berth.launcher import OneModelLauncher
 from berth.omlx import Omlx
+from berth.omlx_settings import FILE_NAME, SettingsBefore
 from berth.resolve import Resolved
 
 
@@ -29,8 +30,9 @@ class Engines:
 
     def __init__(self, config: HostConfig, session: aiohttp.ClientSession, file: str) -> None:
         self._one_model = OneModelLauncher(config, session)
+        before = SettingsBefore.read(config.data_dir / FILE_NAME)
         self._attached = {
-            name: Omlx(name, engine, session, file)
+            name: Omlx(name, engine, session, file, before)
             for name, engine in config.engines.items()
             if isinstance(engine, OmlxEngine)
         }

@@ -76,7 +76,7 @@ flowchart TD
 | Engine processes | A multi-model engine's process stays with the service manager; Berth attaches and only loads and unloads. Berth starts and stops the instances of a one-model engine as its own children | One owner per process |
 | What clients see | The LLM gateway lists workloads only. Berth's own endpoint lists workloads and aliases, with loaded state | Clients keep stable names; an operator can try any artifact |
 | Request by alias | Uses the model's default engine and engine profile, set in Berth. A workload starts from them and overrides what it needs | An operator can try a model before a workload points to it |
-| Engine profile | Named settings from a fixed list per engine kind (task, context length, parallel requests, drafting on or off and which draft, GPU layers, idle unload time, resident, memory size), and on `llama-server` options of the engine's own (see "Engine options"). Berth validates every value when it is saved and again when it is used. The command template is in the host config. The list and the arguments each setting becomes are in [configuration.md](configuration.md) | Nobody can send an executable command |
+| Engine profile | Named settings from a fixed list per engine kind (task, context length, parallel requests, drafting on or off and which draft, GPU layers, idle unload time, resident, memory size), and on `llama-server` and `mlx-serve` options of the engine's own (see "Engine options"). Berth validates every value when it is saved and again when it is used. The command template is in the host config. The list and the arguments each setting becomes are in [configuration.md](configuration.md) | Nobody can send an executable command |
 | Task | An engine profile setting: `chat` (the default), `embeddings` or `rerank`, set in Berth. A request to an endpoint of another task gets `400` with the reason | `llama-server` needs a different start option for each (see "What `llama-server` does"), and the catalog's inventory does not say what a model is for |
 | Context length | What one request gets. Berth works out the total the engine needs from it and the parallel requests. Each engine that has the setting gives a default and a maximum in the host config, and a profile above the maximum is refused | Raising the parallel requests must not shrink anyone's context, and an engine left to choose may take the model's full length and far more memory than estimated |
 | Endpoints | Chat, completions and responses pass through; embeddings and rerank too. Anthropic's `/v1/messages` is not in the first release: the LLM gateway converts it. Chat normally comes through the LLM gateway; embeddings and rerank may come straight to Berth | Some gateways have no embeddings or rerank route |
@@ -166,15 +166,33 @@ Not measured: macOS, a cache that reaches 8 GiB, one with a draft, and embedding
 
 ### Engine options
 
-Decided by the owner on 2026-12-23: a profile may give `llama-server` any of its options, except a blocked list. Before, a profile had only Berth's own settings, and each new one needed a change of Berth. The rules are in [configuration.md](configuration.md), "Engine options".
+Decided by the owner on 2026-12-23: a profile may give `llama-server` any of its options, except a blocked list. On the same day the owner asked for the same on the other engines, and `mlx-serve` got it. oMLX has it in another form: "Engine options on oMLX". Before, a profile had only Berth's own settings, and each new one needed a change of Berth. The rules are in [configuration.md](configuration.md), "Engine options".
 
 - **Why a blocked list.** Among the options are some that let a model run commands on the host (`--tools`, `--mcp-servers-json`), open the engine to others (`--host`, `--connect`), or load other files. The admin key would then be enough to run commands on the inference host, and the provisioning repo has decided that operators cannot. Not chosen: **all options**, for that reason, and **only a list of allowed ones**, which would have to grow with every wish.
-- **The risk that stays**: an option that a later `llama-server` adds is allowed until someone puts it on the list. The list was made from all options in the source of commit 1d113fe07 (2026-12-23), and has to be looked at again with each version.
+- **The risk that stays**: an option that a later `llama-server` adds is allowed until someone puts it on the list. The list was made from all options in the source of commit 1d113fe07 (2026-12-23), and has to be looked at again with each version. The list for `mlx-serve` was made in the same way, from commit 9b6e8e1, and the one for oMLX from commit dca25f1 (0.8.9).
 - **No value may look like an option.** After an option that takes no value the engine reads the next argument as an option, so `{"mlock": "--tools"}` would get past a check of the names.
 - **Only long names**, so that each option has few spellings to check.
 - **The host config has the last word**: without `options` in the engine's `settings`, no profile can use them. Existing host configs therefore mean the same.
-- **`cache-ram` is counted**, as in the template. Berth does not know what other options take, such as `ctx-checkpoints`.
+- **`cache-ram` is counted**, as in the template. Berth does not know what other options take, such as `ctx-checkpoints`. `prefix-cache-mem` of `mlx-serve` is not counted, because `overhead_gb` covers it there.
 - **Prompts on disk**: `cache-disk` and `log-prompts-dir` are allowed, by the owner's decision, and `--log-prompts-dir` in the command template too. `log-file` stays blocked: it could overwrite any file of the account Berth runs as.
+
+### Engine options on oMLX
+
+Built on 2026-12-23: `src/berth/omlx_options.py` has the rules, `src/berth/omlx_settings.py` the file, and `src/berth/omlx.py` carries them out. **Read in the source of 0.8.9 and tested with the fake only.** oMLX takes no options with a load. It has one set of saved settings for each model, which every load uses. **The owner decided on 2026-12-23 that Berth may change them**, for the options of a profile, and told that this replaces what was set by hand and makes workloads take turns. Not chosen: leaving them to oMLX's own page, which gives every workload of a model the same.
+
+| Question | Choice | Why |
+|---|---|---|
+| When are they written? | Just before the load, while the model is not in memory, in one change with the draft | oMLX unloads a loaded model for many of them. In two changes it could refuse the first because of what the second replaces |
+| What does a load without the option get? | What was there before Berth changed it, from `omlx-settings.json` in `data_dir` | Otherwise the options of one workload would act on the others |
+| A crash | The file is written before oMLX is, with the old value and every value that Berth may have written | Whichever is in oMLX after it, Berth does not take its own value for the operator's |
+| A setting changed by hand since | It is the operator's again, and is what later loads get back | Berth must not undo it |
+| The file cannot be written | The load fails, and nothing is changed | What was there would be lost |
+| The file cannot be read | An error in the log, and Berth goes on without it | Berth has to start |
+| A model oMLX has saved nothing for | Berth first sends it an empty change | oMLX lists the settings of a model only once some were saved. With them, Berth knows the defaults to put back and can name an option that oMLX does not have |
+| Did oMLX take them? | Its answer to the change, and the list after the load, have to show them. Otherwise the load fails | It answers `200` and leaves out a setting that is not for this kind of model |
+| `false` | A value like any other | Several settings are on by default |
+
+**What stays behind**: an option that no profile gives any more stays in oMLX until Berth loads that model again, and for good when Berth is removed before that.
 
 ### Measured memory
 
@@ -207,7 +225,7 @@ A multi-model engine such as oMLX has behaviour of its own that overlaps with Be
 | A model of Berth's that something else unloaded | The load is forgotten and those who wait get `502`. The next request loads it again | As when an engine instance ends. Loading at once could go on for ever against, say, the engine's own memory guard |
 | The engine is away: no answer, or it refuses Berth's key | Requests are held up to the hold limit, and nothing is loaded, unloaded or evicted there. When it is back with its models gone, they are loaded again for the requests that wait and for resident marks | It was most likely started again by the service manager, which takes seconds |
 | A load that fails because the engine goes away meanwhile | `502`, and no other try before the next request | A model that crashes the engine must not do so again and again |
-| Its own settings | Read, and shown as a problem in state, in the UI and once in the log. **Berth changes none of them but a model's four draft settings** ("Drafting on oMLX" below) | They belong to whoever installs the engine. What they have to be is in [configuration.md](configuration.md), "Setting up oMLX" |
+| Its own settings | Read, and shown as a problem in state, in the UI and once in the log. **Berth changes none of them but those of a model it is about to load**: its four draft settings ("Drafting on oMLX" below) and the options of the profile ("Engine options on oMLX") | They belong to whoever installs the engine. What they have to be is in [configuration.md](configuration.md), "Setting up oMLX" |
 | Rescans | Only when the engine does not list a model, or remembers that its load failed, and only while nothing is in memory there. For a model of the catalog's that the engine does not list, Berth unloads what is there first: see "Emptying oMLX for a new model". Otherwise the request fails and says so | A rescan unloads every model. **Berth alone has an oMLX behind it rescan**: the owner decided on 2026-12-22 that ModelHarbor never does (its [issue 242](https://github.com/cmacnichol/ModelHarbor/issues/242)). Its agent goes by `front_door:` on the oMLX entry in its own configuration. Without that it still rescans an idle oMLX by itself, and a load that Berth starts at that moment is lost |
 | What the engine says about an error | Not shown and not logged. Berth gives a reason of its own | It can hold paths |
 | Its key | From a file or an environment variable, read again at every look. Added to each request that is forwarded | The engine wants a key for inference too |
@@ -238,7 +256,7 @@ Built on 2026-12-22 (issue 1): `src/berth/omlx_drafts.py` has the rules and `src
 
 oMLX has no draft in the call that loads a model. It is a saved setting of the model, so Berth can only choose the draft for each load by changing that setting. **The owner decided on 2026-12-22 that Berth may, within these limits:**
 
-- Four settings and no others: `dflash_enabled`, `dflash_draft_model`, `vlm_mtp_enabled` and `vlm_mtp_draft_model`. Any other setting of oMLX needs a new decision.
+- Four settings and no others: `dflash_enabled`, `dflash_draft_model`, `vlm_mtp_enabled` and `vlm_mtp_draft_model`. On 2026-12-23 the owner allowed others, when a profile gives them in `options`: "Engine options on oMLX".
 - Only for a model Berth is about to load, while that model is not in memory, and only those that differ from what the load needs.
 - A plain load turns both switches off. The draft that is named there stays named.
 
