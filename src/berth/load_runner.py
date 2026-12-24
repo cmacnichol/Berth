@@ -83,9 +83,9 @@ class Place:
     """What the engine needs besides the client's headers: its own key. Never to be logged."""
     alias: str
     """Of the files the load was given, whatever the workload points to by now."""
-    streaming: bool = False
-    """Set this once a streamed answer has begun. If the client then leaves, the place is free at
-    once. Until it is set, the engine is asked first."""
+    free_at_once: bool = False
+    """Set this once a streamed answer has begun, and for images from the start. If the client then
+    leaves, the place is free at once. Until it is set, the engine is asked first."""
 
 
 class LoadRunner:
@@ -184,7 +184,7 @@ class LoadRunner:
         try:
             yield place
         except BaseException:
-            self._leave(request, engine_may_work_on=not place.streaming)
+            self._leave(request, engine_may_work_on=not place.free_at_once)
             raise
         self._leave(request)
 

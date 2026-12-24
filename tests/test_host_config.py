@@ -243,13 +243,27 @@ def test_the_example_config_is_valid(example: HostConfig) -> None:
     assert example.engines["llama-server"].command[0] == "/usr/local/bin/llama-server"
 
 
-def test_the_mlx_serve_engine_in_the_example_is_valid_too(tmp_path: Path) -> None:
-    before, _, block = EXAMPLE.read_text(encoding="utf-8").partition("  # mlx-serve:\n")
-    lines = ["mlx-serve:", *(line.removeprefix("  # ") for line in block.splitlines())]
+def commented_engine(name: str, tmp_path: Path) -> MlxServeEngine:
+    """One of the engines that are comments in the example, as if its lines were not."""
+    text = EXAMPLE.read_text(encoding="utf-8")
+    block = text.partition(f"  # {name}:\n")[2].partition("\n\n")[0]
+    lines = [f"{name}:", *(line.removeprefix("  # ") for line in block.splitlines())]
     whole = tmp_path / "whole.yml"
-    whole.write_text(before + "".join(f"  {line}\n" for line in lines), encoding="utf-8")
-    engine = read_example(whole, tmp_path).engines["mlx-serve"]
+    whole.write_text(text + "".join(f"  {line}\n" for line in lines), encoding="utf-8")
+    engine = read_example(whole, tmp_path).engines[name]
     assert isinstance(engine, MlxServeEngine)
+    return engine
+
+
+def test_the_engine_for_images_in_the_example_is_valid_too(tmp_path: Path) -> None:
+    engine = commented_engine("mlx-serve-images", tmp_path)
+    assert engine.tasks == ("images",)
+    assert engine.settings == ["task", "idle_unload_s", "resident", "memory_gb"]
+    assert "--no-w8a8" in engine.command
+
+
+def test_the_mlx_serve_engine_in_the_example_is_valid_too(tmp_path: Path) -> None:
+    engine = commented_engine("mlx-serve", tmp_path)
     assert engine.settings == list(engine.known_settings)
     # The one load that was measured: docs/design.md, "What `mlx-serve` does".
     size = load_size(gb_to_bytes(1.2), engine.overhead_factor, engine.overhead_gb, None).size

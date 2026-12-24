@@ -318,7 +318,7 @@ def test_a_resident_load_keeps_out_the_models_other_load_on_a_multi_model_engine
         ({"gpu_layers": "99 --host 0.0.0.0"}, "gpu_layers: must be a whole number, 0 or more"),
         ({"idle_unload_s": 0}, "idle_unload_s: input should be greater than or equal to 1"),
         ({"memory_gb": 0}, "memory_gb: input should be greater than 0"),
-        ({"task": "translate"}, "task: input should be 'chat', 'embeddings' or 'rerank'"),
+        ({"task": "translate"}, "task: input should be 'chat', 'embeddings', 'rerank' or 'images'"),
         ({"args": "--host 0.0.0.0"}, "args: is not a known setting"),
     ],
 )

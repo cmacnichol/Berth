@@ -16,9 +16,11 @@ from berth.command_template import (
     option_values,
     placeholders,
 )
-from berth.profile import EffectiveProfile
+from berth.profile import EffectiveProfile, Task
 
-PLACEHOLDERS = ("port", "model", "context_length")
+PLACEHOLDERS = ("port", "model")
+CONTEXT = "context_length"
+"""A placeholder that a template for chat must have and one for images may not."""
 
 # These are found by exact name, and the value of one is always the next argument.
 _NOT_AN_OPTION = re.compile(r"--[^=]*[=_]")
@@ -58,14 +60,15 @@ _REFUSED = {
 
 
 def check_command(command: Sequence[str]) -> None:
-    """Raise ValueError when Berth could not use this template safely."""
+    """Raise ValueError when Berth could not use this template safely. What depends on the task is
+    in `check_task`."""
     used = placeholders(command)
     if "total_context" in used or "parallel" in used:
         raise ValueError(
             "must not contain {total_context} or {parallel}: mlx-serve takes the context length "
             "of one request, {context_length}, and Berth itself limits the parallel requests"
         )
-    check_placeholders(command, PLACEHOLDERS)
+    check_placeholders(command, PLACEHOLDERS, (CONTEXT,))
     if len(command) > 1 and command[1] in _SUBCOMMANDS:
         raise ValueError("must have options after the program, not a command of mlx-serve")
     if any(_NOT_AN_OPTION.match(part) for part in command):
@@ -91,6 +94,15 @@ def check_command(command: Sequence[str]) -> None:
                 raise ValueError(f"must not contain {name}: {reason}")
 
 
+def check_task(command: Sequence[str], task: Task) -> None:
+    """Raise ValueError when a template that passes `check_command` is not one for this task."""
+    given = CONTEXT in placeholders(command)
+    if task == "images" and given:
+        raise ValueError("must not contain {context_length}: a load for images has no context")
+    if task != "images" and not given:
+        raise ValueError("must contain {context_length}")
+
+
 def listen_host(command: Sequence[str]) -> str:
     """The loopback address an engine instance listens on."""
     return option_values(command, "--host")[-1]
@@ -100,15 +112,13 @@ def build_command(
     command: Sequence[str], *, port: int, model: Path, profile: EffectiveProfile
 ) -> list[str]:
     """The arguments that start one engine instance."""
-    if profile.context_length is None:
-        raise ValueError("mlx-serve needs a context length")
-    if profile.task != "chat" or profile.drafting:
-        raise ValueError("mlx-serve is used for chat only, and without a draft")
-    values = {
-        "port": str(port),
-        "model": str(model),
-        "context_length": str(profile.context_length),
-    }
+    if profile.task not in ("chat", "images") or profile.drafting:
+        raise ValueError("mlx-serve is used for chat and images only, and without a draft")
+    values = {"port": str(port), "model": str(model)}
+    if profile.task == "chat":
+        if profile.context_length is None:
+            raise ValueError("mlx-serve needs a context length for chat")
+        values[CONTEXT] = str(profile.context_length)
     # Without the first, some drafts inside the model's folder are loaded, which nobody has asked
     # for. Without the last, the engine does not say which requests it is working on.
     return [*fill(command, values), "--no-drafter", "--no-plugins", "--metrics"]

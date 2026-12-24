@@ -36,6 +36,8 @@ CHAT = "/v1/chat/completions"
 STATE = "/api/v1/state"
 USER = {"Authorization": "Bearer inference-key"}
 OPERATOR = {"Authorization": "Bearer admin-key"}
+# Those for images need an engine for that: tests/test_mlx_serve_images.py.
+TEXT_PATHS = {path: task for path, task in INFERENCE_PATHS.items() if task != "images"}
 
 
 @dataclass
@@ -169,7 +171,7 @@ def quick_questions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(loads_module, "SETTLE_S", 0.05)
 
 
-@pytest.mark.parametrize(("path", "task"), INFERENCE_PATHS.items())
+@pytest.mark.parametrize(("path", "task"), TEXT_PATHS.items())
 @run_async
 async def test_each_endpoint_reaches_the_load_with_only_the_model_changed(
     files: Files, path: str, task: str
@@ -208,12 +210,12 @@ EVENTS = {
 
 
 @pytest.mark.parametrize("name", ["coding", "coder"], ids=["workload", "alias"])
-@pytest.mark.parametrize("path", INFERENCE_PATHS)
+@pytest.mark.parametrize("path", TEXT_PATHS)
 @run_async
 async def test_the_answer_has_the_name_the_client_asked_for(
     files: Files, path: str, name: str
 ) -> None:
-    task = {"profile": {"task": INFERENCE_PATHS[path]}}
+    task = {"profile": {"task": TEXT_PATHS[path]}}
     files.store["workloads"]["coding"] |= task
     files.store["model_defaults"]["coder"] = task
 

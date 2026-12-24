@@ -146,6 +146,8 @@ class ModelFolders:
             raise FileProblem(f"{path.name} is not a folder; an MLX model is given by its folder")
         sizes: dict[Path, int] = {}
         names = []
+        parts = set()
+        """The folders that directly hold a weight file, as they are inside the model's."""
         for folder, subfolders, files in os.walk(path, onerror=_raise):
             for name in subfolders:
                 if (Path(folder) / name).is_symlink() or (Path(folder) / name).is_junction():
@@ -154,9 +156,12 @@ class ModelFolders:
                 real, size = self._file(Path(folder) / name)
                 sizes[real] = size
                 names.append(name)
-        if "config.json" not in names:
+                if name.endswith(".safetensors"):
+                    parts.add(os.path.relpath(folder, path))
+        # Some image models have no config.json. They have these two parts instead.
+        if "config.json" not in names and not parts >= {"transformer", "vae"}:
             raise FileProblem(f"{path.name} has no config.json, so it is not an MLX model")
-        if not any(name.endswith(".safetensors") for name in names):
+        if not parts:
             raise FileProblem(f"{path.name} has no .safetensors file")
         return sizes
 

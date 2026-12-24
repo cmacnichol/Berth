@@ -50,7 +50,9 @@ export function chooseFile({ folders }) {
         if (found.length === 1) return open([found[0].path]); // nothing to choose yet
       }
       place.textContent = folder ?? "Model folders";
-      const isModel = found.some((one) => one.name === "config.json");
+      const has = (name) => found.some((one) => one.name === name);
+      // Some image models have no config.json. Berth looks closer when the model is saved.
+      const isModel = has("config.json") || (has("transformer") && has("vae"));
       const usable = found.filter((one) => one.kind !== "file" || (!folders && isGguf(one)));
       const others = found.length - usable.length;
       show(

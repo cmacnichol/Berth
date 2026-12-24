@@ -2,6 +2,7 @@
 first argument says how it behaves; the rest is Berth's command line.
 """
 
+import base64
 import json
 import os
 import signal
@@ -10,6 +11,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from mlx_serve_form import read_form
 
 HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
 READY_AT = time.monotonic() + 0.4
@@ -21,6 +24,7 @@ WITH_VALUE = {
 # The longest context of the model.
 MODEL_MAX = 16384
 SWITCHES = {"--no-drafter", "--no-plugins", "--metrics", "--no-mtp", "--no-warmup-eager"}
+SWITCHES |= {"--w8a8", "--no-w8a8"}
 
 
 def options() -> dict[str, str]:
@@ -50,6 +54,24 @@ def chunk(delta: dict[str, str], model: str, reason: str | None = None) -> bytes
     return b"data: " + json.dumps(data, separators=(",", ":")).encode() + b"\n\n"
 
 
+def event(data: dict[str, object]) -> bytes:
+    return b"data: " + json.dumps(data, separators=(",", ":")).encode() + b"\n\n"
+
+
+def edit_request(form: list[tuple[str, bytes]]) -> tuple[dict[str, object], str | None]:
+    """The JSON it makes of a form, or why it refuses the form."""
+    fields = dict(form)
+    images = [data for name, data in form if name == "image" or name.startswith("image[")]
+    for name, usual in (("n", b"1"), ("response_format", b"b64_json"), ("output_format", b"png")):
+        if fields.get(name, b"") not in (b"", usual):
+            return {}, f"{name} is not supported"
+    if fields.get("mask") or fields.get("stream") == b"true":
+        return {}, "mask and stream are not supported"
+    if not fields.get("prompt") or not images:
+        return {}, "a prompt and an image are needed"
+    return {"mode": "edit", "model": fields["model"].decode()}, None
+
+
 class Requests:
     """Counted now and then, as the real one does every 2 s: until then it gives the last count.
     `frozen` stops counting once it is ready."""
@@ -74,8 +96,25 @@ class Requests:
                 }
 
 
+class Images:
+    """One is made at a time. They are in no count of requests."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.now = 0
+        self.most_at_once = 0
+        self.received: list[dict[str, str]] = []
+
+    def change(self, by: int) -> None:
+        with self.lock:
+            self.now += by
+            self.most_at_once = max(self.most_at_once, self.now)
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
+        if self.path not in ("/health", "/seen"):
+            ASKED.append(self.path)
         if self.path == "/health":
             loading = HOW == "never-ready" or time.monotonic() < READY_AT
             status = {"status": "loading" if loading else "ok"}
@@ -92,6 +131,9 @@ class Handler(BaseHTTPRequestHandler):
                 "arguments": ARGUMENTS,
                 "environment": dict(os.environ),
                 "home": sorted(str(path) for path in HOME.rglob("*")),
+                "asked": ASKED,
+                "images": IMAGES.received,
+                "most_images_at_once": IMAGES.most_at_once,
             }
             self.answer(200, seen)
         else:
@@ -100,6 +142,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         """It works on the request until the end, also when the client has left. The real one
         cancels it, but only after some seconds while it reads the prompt."""
+        if self.path.startswith("/v1/images/"):
+            IMAGES.change(1)
+            try:
+                self.make_image()
+            finally:
+                IMAGES.change(-1)
+            return
         REQUESTS.change(1)
         try:
             self.work()
@@ -131,6 +180,35 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(0.1)
         self.wfile.write(chunk({}, model, "stop") + b"data: [DONE]\n\n")
 
+    def make_image(self) -> None:
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        kind = self.headers["Content-Type"]
+        IMAGES.received.append(
+            {"path": self.path, "type": kind, "body": base64.b64encode(body).decode()}
+        )
+        if self.path == "/v1/images/edits":
+            request, refused = edit_request(read_form(body, kind))
+        else:
+            request, refused = json.loads(body), None
+        if "--ctx-size" in OPTIONS:
+            refused = "this model does not make images"
+        if refused is not None:
+            self.answer(400, {"error": {"message": refused, "type": "invalid_request_error"}})
+            return
+        picture = base64.b64encode(f"from {os.getpid()}".encode()).decode()
+        data = [{"b64_json": picture}]
+        if not request.get("stream"):
+            time.sleep(request.get("wait", 0))
+            self.answer(200, {"created": 0, "data": data})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        progress = {"type": "progress", "stage": "denoise", "step": 1, "total": 1}
+        self.wfile.write(b": keepalive\n\n" + event(progress))
+        time.sleep(request.get("wait", 0))
+        self.wfile.write(event({"type": "complete", "data": data}))
+
     def answer(self, status: int, data: object) -> None:
         body = json.dumps(data).encode()
         self.send_response(status)
@@ -145,6 +223,9 @@ class Handler(BaseHTTPRequestHandler):
 
 OPTIONS = options()
 REQUESTS = Requests()
+IMAGES = Images()
+ASKED: list[str] = []
+"""What it was asked about itself, other than whether it is ready."""
 HOME = Path(os.environ.get("HOME", "/tmp"))
 MODEL = Path(OPTIONS["--model"])
 if OPTIONS.get("--log-file") not in ("off", "none"):

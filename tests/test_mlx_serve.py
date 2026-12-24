@@ -96,7 +96,7 @@ def test_the_command_line() -> None:
 
 @pytest.mark.parametrize("changes", [{"task": "embeddings"}, {"drafting": True}])
 def test_nothing_is_started_for_what_it_is_not_used_for(changes: dict[str, Any]) -> None:
-    with pytest.raises(ValueError, match="for chat only"):
+    with pytest.raises(ValueError, match="for chat and images only"):
         build_command(["mlx-serve"], port=1, model=Path("x"), profile=profile(**changes))
 
 
@@ -116,7 +116,6 @@ def test_nothing_is_started_for_what_it_is_not_used_for(changes: dict[str, Any])
         ("{context_length}", "{total_context}", "takes the context length of one request"),
         ("{context_length}", "{context_length} --max-concurrent {parallel}", "Berth itself limits"),
         ("{model}", "{alias}", "has an unknown placeholder; the known ones are {port}, {model}"),
-        ("--ctx-size {context_length}", "", "must contain {context_length}"),
         ("mlx-serve", "mlx-serve serve", "not a command of mlx-serve"),
         ("mlx-serve", "mlx-serve run x", "not a command of mlx-serve"),
     ],
@@ -208,7 +207,11 @@ def test_parallel_is_no_load_setting(files: Files) -> None:
         ({"settings": ["drafting"]}, "this engine type has no drafting"),
         ({"formats": ["mlx", "gguf"]}, "engines.quick.formats[1]: input should be 'mlx'"),
         ({"command": f"mlx-serve {OPTIONS} --api-key hunter2"}, "quick.command: must not contain"),
-        ({"context_length": None}, "engines.quick.context_length: "),
+        ({"context_length": None}, "engines.quick.context_length: is required"),
+        (
+            {"command": f"mlx-serve {OPTIONS}".replace("--ctx-size {context_length}", "")},
+            "engines.quick.command: must contain {context_length}",
+        ),
     ],
 )
 def test_an_engine_that_is_refused(files: Files, changes: dict[str, Any], expected: str) -> None:

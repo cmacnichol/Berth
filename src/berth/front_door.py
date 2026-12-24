@@ -2,7 +2,7 @@
 admin key the management API, which is in `berth.management`. `berth.serve` listens and stops.
 
 Every error has the shape OpenAI clients expect. Request bodies are never logged, and of a request
-only its `model` field is read.
+only its `model` field is read. One for images is also refused when it names adapter files.
 """
 
 import asyncio
@@ -18,6 +18,7 @@ from berth.answers import ENGINE, INVALID, SERVER, UNAVAILABLE, error, sentence
 from berth.catalog import Catalog
 from berth.entries import Entries
 from berth.forward import MAX_REQUEST_BYTES, forward, new_app
+from berth.image_form import ModelPart, find_model_part
 from berth.keys import Access, KeyRing
 from berth.load_runner import LoadRunner, ShuttingDown
 from berth.loads import (
@@ -30,7 +31,7 @@ from berth.loads import (
     UnknownName,
 )
 from berth.management import ROOT, Management, cross_site
-from berth.model_field import BadRequestBody, find_model
+from berth.model_field import BadRequestBody, ModelField, find_model
 from berth.profile import Task
 from berth.sessions import Sessions
 from berth.web_ui import pages
@@ -39,12 +40,16 @@ log = logging.getLogger(__name__)
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
+EDITS_PATH = "/v1/images/edits"
+"""The only one that takes a form and not JSON."""
 INFERENCE_PATHS: dict[str, Task] = {
     "/v1/chat/completions": "chat",
     "/v1/completions": "chat",
     "/v1/responses": "chat",
     "/v1/embeddings": "embeddings",
     "/v1/rerank": "rerank",
+    "/v1/images/generations": "images",
+    EDITS_PATH: "images",
 }
 MODELS_PATH = "/v1/models"
 
@@ -163,8 +168,14 @@ class FrontDoor:
 
     async def _infer(self, request: web.Request, task: Task) -> web.StreamResponse:
         body = await request.read()
+        content_type = "application/json"
+        model: ModelField | ModelPart
         try:
-            model = find_model(body)
+            if request.path == EDITS_PATH:
+                content_type = ",".join(request.headers.getall("Content-Type", []))
+                model = find_model_part(body, content_type)
+            else:
+                model = find_model(body, adapters=task != "images")
         except BadRequestBody as problem:
             return error(400, sentence(str(problem)), INVALID)
         resolved = self._entries.checked.names.get(model.name)
@@ -177,9 +188,12 @@ class FrontDoor:
             )
         try:
             async with self._loads.place(model.name) as place:
+                # The engine does not count images among its requests, and stops by itself when the
+                # client leaves.
+                place.free_at_once = task == "images"
 
                 def streaming() -> None:
-                    place.streaming = True
+                    place.free_at_once = True
 
                 return await forward(
                     request,
@@ -190,9 +204,12 @@ class FrontDoor:
                     place.alias,
                     streaming,
                     place.headers,
+                    content_type,
                 )
         except RequestRefused as problem:
             return _refusal(problem)
+        except BadRequestBody as problem:  # The name the engine knows does not go into the form.
+            return error(400, sentence(str(problem)), INVALID)
 
     async def _list_models(self, request: web.Request) -> web.Response:
         """Every workload and alias, also those that cannot be served, which are not ready."""

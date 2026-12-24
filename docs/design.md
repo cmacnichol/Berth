@@ -487,7 +487,7 @@ What Berth makes of it:
 - **A `HOME` of its own**, one folder in Berth's data folder for all its instances. The account's own `~/.mlx-serve` could otherwise change the context, load a draft or a plugin, or send requests to a cloud provider. Berth makes the folder when it is missing and never empties it: with the options the template allows the engine keeps nothing there that it needs again, and Berth deletes no files that it did not write. Not chosen: a new folder for each start, which a crash would leave behind.
 - **A list of variables it gets**, where `llama-server` gets all but its own. Their names have no common prefix, and a program that lacks one fails where it is seen, while an option set by accident does not show.
 - **`--no-drafter` and `--no-plugins` are always passed** too. A draft that nobody asked for would be a second model in memory. Berth's estimate counts every file in the model's folder, also those of such a draft.
-- **Chat only, and no drafting**, until issues 57 and 58. Images are planned: see "Images on `mlx-serve`". Both are refused with the reason, also when a workload inherits them.
+- **Chat or images, and no drafting**, until issues 57 and 58. For images see "Images on `mlx-serve`". Embeddings and drafting are refused with the reason, also when a workload inherits them.
 - **A dropped request keeps its place until the engine is done with it** (issue 56). Berth asks for the engine's count and waits until it has made a new one, because the old one may miss a request that runs. Those in the engine's own queue count too. An engine that gives no count, or makes no new one within 10 s, is not taken for idle: the place stays taken and Berth asks again. With a real one the place was free 1 s after a client had left an answer, and 5 s after it had left while the prompt was read. Not chosen: to take the count at once and only wait longer before the first question, which depends on how often the engine counts.
 - **`--metrics` is always passed**, after the template, so that the template cannot leave it out.
 - **A context that the engine cuts** is one warning in the log and `context_cut_to` in state, as for `llama-server`.
@@ -497,7 +497,7 @@ What Berth makes of it:
 
 ### Images on `mlx-serve`
 
-**Decided by the owner on 2026-12-23. Not built, and nothing here has been run.** The tickets are issues 69 (a trial by hand), 70 (generating), 71 (OpenAI's edit endpoint), 72 (the catalog's models) and 73 (a real check).
+**Decided by the owner on 2026-12-23, and built (issues 70, 71 and 72). It has run with a fake engine only.** Still to do are a trial by hand (issue 69) and a check with a real engine (issue 73).
 
 `mlx-serve` is the first engine for the task `images`: making pictures, from text or by changing a picture the client sends. The facts were read in the source and documentation of 26.12.6 on 2026-12-23:
 
@@ -515,7 +515,7 @@ What Berth makes of it:
 | Memory | For Qwen-Image-2.1, its tests give a peak above the weights of 4.4 GiB at 1024×1024 and 11.85 GiB at 2048×2048. An edit takes more with each picture. A request it has no room for is refused |
 | `--w8a8` | On by itself with an M5-class GPU and 64 GB of memory. Faster and slightly lossy. A 4-bit model then takes more memory than its files |
 
-What Berth will make of it:
+What Berth makes of it:
 
 | Question | Choice | Why |
 |---|---|---|
@@ -525,13 +525,14 @@ What Berth will make of it:
 | Host config | An `mlx-serve` engine gets a setting `tasks`: `[chat]` unless given, or `[images]`. One for images has no context length, in its template or its settings, and does not offer `context_length`, `parallel` or `drafting`. A workload names that engine and `task: images`. Not chosen: one engine for both, with a context length that means nothing for images | The two need different overheads, and a setting that does nothing is refused |
 | One image at a time | Berth forwards one request per load, and the rest queue in Berth | In the engine's own queue Berth could not see them |
 | Requests and answers | Passed on as they are, `model` aside. The differences from OpenAI are documented. Not chosen: translating the events and fields, or refusing them | Berth stays out of what the engine can do, which changes with its versions |
-| Adapters | A request that has `lora_path` or `lora_paths` anywhere gets `400` from Berth. **This is the one exception to reading only `model`** | Any client with an inference key could otherwise learn which files exist on the host, and have them loaded. The model would also not answer as the one that is registered |
+| Adapters | A request that has `lora_path` or `lora_paths` anywhere gets `400` from Berth. **This is the one exception to reading only `model`** | Any client with an inference key could otherwise learn which files exist on the host, and have them loaded. The model would also not answer as the one that is registered. A longer name that ends in a quote and one of the two, such as `x\"lora_path`, is refused as well: a search of the text finds it |
 | Memory | The estimate of today, with an `overhead_gb` of its own for the largest image the operator wants. Not chosen: an estimate per request | It needs no new rules. An image that is too large anyway is refused by the engine, whose error the client gets |
 | `--w8a8` | The operator's choice, in the template. The example has `--no-w8a8` until both are measured | The estimate starts from the size of the files |
 | Hold limit | The same as for every model. Looked at again after the trial | How long an image takes there is not known |
 | A dropped request | Its place is free at once, and Berth does not ask the engine | The engine's count leaves images out, and it stops by itself. At worst the next request waits in the engine for a moment, or an unload ends work that nobody waits for |
 | MLX folder check | A folder without `config.json` is also a model when its `transformer/` and `vae/` each hold a `.safetensors` file | Only names are looked at, as before |
 | OpenAI's edit endpoint | The form is passed on. Berth replaces the part `model` and refuses the parts that name adapters. Not chosen: turning it into JSON | The engine does that already |
+| Which forms | Only those that can be read in one way: nothing before the first part or after the last, the boundary nowhere else, and in each part one `Content-Disposition` with the name first and in quotes. Not chosen: a general form parser | The engine takes the boundary at any place and the first `name=` it finds. Where the two read a form differently, a part that Berth has not seen could name a file. The official `openai` client's forms pass (tried with 3.76.1) |
 | Web UI | It sets up workloads for images and makes none | It uses the management API only |
 
 ## Engine instances
