@@ -211,6 +211,19 @@ Built on 2026-12-23 (issue 77): state and the State page show what the models ta
 
 Not in `EngineStatus`: a change of that has the loads decided anew, and these numbers always move.
 
+**Seen on Windows on 2026-12-24**, with a real `llama-server` of LM Studio on the CPU, a chat model of 1.95 GB and `--cache-ram 0`. Sizes in GB. The reserved size was 2.34 each time, as the files and the factor give it:
+
+| Requests × context | Model file | After a short prompt | After a prompt of 4898 tokens |
+|---|---|---|---|
+| 1 × 512 | Mapped | 2.49 | |
+| 1 × 512 | Not mapped (`--no-mmap`) | 2.05 | |
+| 2 × 8192 | Mapped | 3.47 | 3.89 |
+| 2 × 8192 | Not mapped | 3.02 | 3.08 |
+
+- The number is what Windows gives as the working set of the engine's process, plus the 8 MB of the console host that Windows starts beside it. In the one case where both were read at once, the sum was exact.
+- With a mapped file it is higher by up to 0.8 GB. Windows can take the pages of the file back, so not all of it is needed.
+- **The estimate was too low for the long context**, by up to two thirds, because it does not depend on the context. That is issue 11.
+
 ### Free memory
 
 Built on 2026-12-24. The owner decided that low free memory holds a load back, and does not only show, and that idle models are unloaded for a load that has waited long enough. The estimates are guesses, and the budget knows nothing of other programs, so several engines side by side could together take more than the host has. How it behaves is in [configuration.md](configuration.md), "Free memory".
