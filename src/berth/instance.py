@@ -6,8 +6,8 @@ The scheduler works against these interfaces only, so it can be tested with a fa
 """
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Protocol
+from dataclasses import dataclass, field
+from typing import Literal, Protocol
 
 from berth.resolve import Resolved
 
@@ -40,6 +40,27 @@ class EngineStatus:
     refused at once instead of held."""
     problems: tuple[str, ...] = ()
     """Its own settings that can act beside Berth, for the operator."""
+
+
+@dataclass(frozen=True)
+class Measured:
+    """What a load takes in memory. Only shown: no rule uses it."""
+
+    size: int
+    when: Literal["now", "load"]
+    """`load`: from when the model was loaded, so without what it has taken since."""
+
+
+@dataclass(frozen=True)
+class EngineMemory:
+    """What a multi-model engine says about its memory. Only shown, and None is not known. It is
+    not in `EngineStatus` because it always moves, and each change of that has the loads decided
+    anew."""
+
+    used: int | None = None
+    """Its whole process now, with its caches."""
+    others: Mapping[str, int | None] = field(default_factory=dict)
+    """The models in its memory that Berth did not load, by the engine's name, with their sizes."""
 
 
 class EngineInstance(Protocol):
@@ -103,6 +124,10 @@ class EngineInstance(Protocol):
         """
         ...
 
+    async def measure(self) -> Measured | None:
+        """What it takes in memory, or None when that is not known. May be called at any time."""
+        ...
+
 
 class Launcher(Protocol):
     def new_instance(self, load: Resolved) -> EngineInstance:
@@ -127,6 +152,10 @@ class Launcher(Protocol):
         model has left its memory without Berth, both at once. `waiting` says whether a load waits
         for room in the engine with this name.
         """
+        ...
+
+    def memory(self) -> Mapping[str, EngineMemory]:
+        """What each multi-model engine last said about its memory, by the engine's name."""
         ...
 
 

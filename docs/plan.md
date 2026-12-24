@@ -38,6 +38,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 - Whether the LLM gateway's 15-second limit counts the empty comment lines of `--sse-ping-interval`. If it does not, a long prompt on `llama-server` can exceed it.
 - Drafting on `llama-server` with an MTP, DFlash or Eagle3 draft. An ordinary smaller model was tried on Windows, and one that does not fit. By its source an Eagle3 draft is not recognised, so Berth would try it as an ordinary one and refuse it if the engine does not use it.
 - How much memory a model uses beyond its files with a long context, with one request and with several in parallel, on oMLX and on `llama-server` (issue 28). Until then `overhead_factor` is a guess on both, and `overhead_gb` rests on four models on one oMLX ([design.md](design.md), "The fixed part of a load's size").
+- Measured memory with a real engine, on any platform (issue 77). To check on macOS, for each engine: the number against Activity Monitor and `footprint <pid>`, after loading and after a long prompt, and for `llama-server` with and without a mapped model file. By reading only: that the resident size has the pages of a mapped file that the GPU uses, and what oMLX's two numbers are ([design.md](design.md), "Measured memory").
 - The LLM gateway's timeouts against the hold limit, and what it does with a `503` and `Retry-After` ([design.md](design.md), "What the LLM gateway does with Berth's answers").
 - That the settings Berth asks for do keep oMLX from acting beside it. That ModelHarbor leaves the rescan of an oMLX behind Berth to Berth, as the owner decided on 2026-12-22 (its issue 242): built there and tested with stand-in engines, not with a real oMLX ([design.md](design.md), "Engines that manage themselves").
 - Drafting on oMLX with a VLM MTP draft, and that `drafter_error` is as its source says when a draft is left out. How much memory a draft takes in long answers; a DFlash draft took no more than its files in short ones.
@@ -47,7 +48,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 - Where step 5 keeps the LLM gateway's admin key, and whether the sync belongs in Berth once several hosts offer the same workload name.
 - How ModelHarbor describes more than one serving tier, one per inference host (its issue 134). Needed before a second host uses it. ModelHarbor closed that issue as not planned on 2026-12-23, because no second inference host is planned.
-- Measured memory in place of the declared estimate.
+- Measured memory in place of the declared estimate. It is shown since issue 77, and no rule uses it.
 - Whether a workload may name a second artifact to fall back to while the first is made ready.
 - LM Studio and other engines. For `mlx-serve`: embeddings (issue 57) and drafts (58).
 
@@ -55,6 +56,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2026-12-23 | State and the State page show the measured memory of each load and of each part of the budget, beside what Berth reserves, and name the models in oMLX that Berth did not load (issue 77): [http-api.md](http-api.md), `GET state`, and [design.md](design.md), "Measured memory". The page says "reserved" where it said "used". No rule uses a measured number, and the hook contract is unchanged. Tested with fake engines on Windows only. |
 | 2026-12-23 | The log now shows every request that fails, every load that fails, and each load's start, end and why; `log_level: debug` adds each request and what the scheduler does. Four places that could log a folder in an error's message no longer do. What is logged and what never is: [configuration.md](configuration.md), "The log". Tested with fake engines on Windows only. |
 | 2026-12-23 | Images built, on `mlx-serve`: generating (issue 70), OpenAI's edit endpoint (issue 71) and the catalog's models (issue 72). An `mlx-serve` engine has a setting `tasks`, and the task `images` is new: [configuration.md](configuration.md), "An `mlx-serve` engine for images", and [http-api.md](http-api.md), "Images". Existing host configs mean the same. Tested with a fake engine on Windows only, and with the official `openai` client. |
 | 2026-12-23 | Images are designed, with `mlx-serve` as the first engine (issues 69, 70, 71, 72 and 73): [design.md](design.md), "Images on `mlx-serve`". The glossary has the task. |

@@ -27,9 +27,10 @@ from berth.entries import (
     NoSuchEntry,
     Stale,
 )
+from berth.instance import Measured
 from berth.inventory import CatalogModel
-from berth.load_runner import LoadRunner
-from berth.loads import LoadState, NotPossible
+from berth.load_runner import LoadRunner, Measurements
+from berth.loads import NOT_IN_MEMORY, LoadState, NotPossible, RoomState, State
 from berth.model_files import FileProblem, ModelFolders
 from berth.problems import ConfigError
 from berth.profile import (
@@ -152,6 +153,7 @@ class Management:
     # State and loads.
 
     async def _show_state(self, request: web.Request) -> web.Response:
+        measured = await self._loads.measure()  # first, so that all the rest is of one moment
         checked = self._entries.checked
         state = self._loads.state()
         workloads = []
@@ -176,11 +178,12 @@ class Management:
                         "engine": room.engine,
                         "capacity_bytes": room.capacity,
                         "used_bytes": room.used,
+                        "measured_bytes": _measured_in(room, state, measured),
                     }
                     for room in state.rooms
                 ],
                 "workloads": workloads,
-                "loads": [_load(load) for load in state.loads],
+                "loads": [_load(load, measured.loads.get(load.id)) for load in state.loads],
                 "rejected": state.rejected,
                 "failed": state.failed,
                 "engines": [
@@ -189,6 +192,10 @@ class Management:
                         "answers": engine.away is None,
                         "waits_for": engine.away or engine.blocked,
                         "problems": engine.problems,
+                        "others": [
+                            {"model": model, "measured_bytes": size}
+                            for model, size in measured.of_engine(name).others.items()
+                        ],
                     }
                     for name, engine in state.engines.items()
                 ],
@@ -211,6 +218,7 @@ class Management:
         async def handle(request: web.Request) -> web.Response:
             """A busy load is drained first, so the answer does not wait for it: state shows it."""
             load_id = request.match_info["load_id"]
+            measured = await self._loads.measure()  # first: nothing may come between the rest
             if all(load.id != load_id for load in self._loads.state().loads):
                 return error(404, "There is no load with this id.", code="load_not_found")
             try:
@@ -218,7 +226,7 @@ class Management:
             except NotPossible as problem:
                 return error(409, sentence(str(problem)), code="not_possible")
             [load] = [load for load in self._loads.state().loads if load.id == load_id]
-            return web.json_response(_load(load), status=202)
+            return web.json_response(_load(load, measured.loads.get(load_id)), status=202)
 
         return handle
 
@@ -427,7 +435,22 @@ def _served(resolved: Resolved | None) -> dict[str, Any] | None:
     }
 
 
-def _load(load: LoadState) -> dict[str, Any]:
+def _measured_in(room: RoomState, state: State, measured: Measurements) -> int | None:
+    """What this part of the budget really holds. None when any of it is not known."""
+    if room.engine is not None:
+        return measured.of_engine(room.engine).used
+    pools = {room.engine for room in state.rooms}
+    total = 0
+    for load in state.loads:
+        if load.phase in NOT_IN_MEMORY or load.engine in pools:
+            continue
+        if (one := measured.loads.get(load.id)) is None:
+            return None
+        total += one.size
+    return total
+
+
+def _load(load: LoadState, measured: Measured | None) -> dict[str, Any]:
     at = load.last_request_at
     return {
         "id": load.id,
@@ -451,6 +474,7 @@ def _load(load: LoadState) -> dict[str, Any]:
         "resident": load.resident,
         "size_bytes": load.size,
         "size_stated": load.size_stated,
+        "measured": {"bytes": measured.size, "when": measured.when} if measured else None,
         "context_length": load.context_length,
         "context_cut_to": load.context_cut_to,
         "in_flight": load.in_flight,

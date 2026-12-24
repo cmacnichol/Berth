@@ -61,6 +61,8 @@ class Model:
     """It remembers a failed load, and refuses the model until a rescan."""
     pinned: bool = False
     active: int = 0
+    takes: Any = 1_000
+    """The size it gives for the model once it is loaded."""
     last_access: float = 0
     config_type: str = "qwen3"
     dflash_draft: bool = False
@@ -109,6 +111,8 @@ class FakeOmlx:
     notices_s: float = 0.1
     """How long it goes on after its client has left. It looks every 2 s."""
     port: int = 0
+    takes: Any = 5_000
+    """The size it gives for its whole process."""
     on_disk: dict[str, Model] = field(default_factory=dict)
     known: dict[str, Model] = field(default_factory=dict)
     broken: set[str] = field(default_factory=set)
@@ -311,13 +315,13 @@ class FakeOmlx:
                     "pinned": model.pinned,
                     "active_requests": model.active,
                     "waiting_requests": 0,
-                    "actual_size": 1_000 if model.loaded else 0,
+                    "actual_size": model.takes if model.loaded else 0,
                     "idle_seconds": idle,
                     "ttl_remaining_seconds": self.idle_timeout if timeout else None,
                 }
             )
         # "enabled" is also true while the guard is off. Its limits are then 0.
-        guard = {"enabled": True, "soft_bytes": self.guard_from or 0}
+        guard = {"enabled": True, "soft_bytes": self.guard_from or 0, "current_bytes": self.takes}
         answer = {"active_models": {"models": models, "memory_pressure": guard}}
         self.asked += 1
         await asyncio.sleep(self.activity_s)

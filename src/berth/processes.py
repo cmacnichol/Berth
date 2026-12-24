@@ -1,4 +1,5 @@
-"""Stopping processes Berth started, now or before a crash, and never any other.
+"""Stopping processes Berth started, now or before a crash, and never any other. Also how much
+memory one has.
 
 A process ID alone does not say whose a process is: the system uses it again. Together with the
 time the process started it does, so both are kept in `instances.json` in the data folder. A lock
@@ -6,6 +7,7 @@ on `instances.lock` beside it keeps a second Berth out.
 """
 
 import asyncio
+import ctypes
 import json
 import logging
 import os
@@ -194,6 +196,60 @@ def listens_on(pid: int, port: int) -> bool:
         return True  # The system does not say.
     except psutil.Error:
         return False
+
+
+def memory_of(pid: int) -> int | None:
+    """The bytes that a process, and those it started, have in memory now. None when the system
+    does not say. It can be too low: docs/design.md, "Measured memory".
+
+    Looks through all processes of the host, so call it in a thread.
+    """
+    try:
+        process = psutil.Process(pid)
+        total = _memory_of_one(process)
+        for each in process.children(recursive=True):
+            with suppress(psutil.NoSuchProcess):  # it has just ended
+                total += _memory_of_one(each)
+        return total
+    except psutil.Error:
+        return None
+
+
+def _memory_of_one(process: psutil.Process) -> int:
+    resident: int = process.memory_info().rss
+    if sys.platform != "darwin":
+        return resident
+    # Each leaves out what the other has: the pages of a mapped model file, or GPU buffers.
+    return max(resident, _footprint(process.pid) or 0)
+
+
+class _Usage(ctypes.Structure):
+    """`rusage_info_v0` of macOS, from <sys/resource.h>."""
+
+    _fields_ = [
+        ("uuid", ctypes.c_uint8 * 16),
+        ("user_time", ctypes.c_uint64),
+        ("system_time", ctypes.c_uint64),
+        ("package_idle_wakeups", ctypes.c_uint64),
+        ("interrupt_wakeups", ctypes.c_uint64),
+        ("page_ins", ctypes.c_uint64),
+        ("wired_size", ctypes.c_uint64),
+        ("resident_size", ctypes.c_uint64),
+        ("physical_footprint", ctypes.c_uint64),
+        ("started", ctypes.c_uint64),
+        ("ended", ctypes.c_uint64),
+    ]
+
+
+def _footprint(pid: int) -> int | None:
+    """What Activity Monitor on macOS shows as a process's memory. psutil does not have it."""
+    usage = _Usage()
+    try:
+        libproc = ctypes.CDLL("/usr/lib/libproc.dylib")
+        failed = libproc.proc_pid_rusage(ctypes.c_int(pid), ctypes.c_int(0), ctypes.byref(usage))
+    except (OSError, AttributeError):
+        return None
+    return None if failed else usage.physical_footprint
 
 
 def _stop_all(processes: list[psutil.Process]) -> None:

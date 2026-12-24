@@ -6,6 +6,9 @@ export function size(bytes) {
 
 export const sized = (one) => `${size(one.size_bytes)} ${one.size_stated ? "stated" : "estimated"}`;
 
+export const measuredAt = ({ bytes, when }) =>
+  `${size(bytes)} ${when === "now" ? "now" : "when it was loaded"}`;
+
 export const count = (number, one, several = `${one}s`) =>
   `${number} ${number === 1 ? one : several}`;
 

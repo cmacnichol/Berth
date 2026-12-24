@@ -56,7 +56,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | Endpoint | What it does |
 |---|---|
 | `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
-| `GET state` | Memory used in each part of the budget, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
+| `GET state` | The memory reserved and measured in each part of the budget, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
 | `POST loads/<id>/cancel` | Takes back an unload or reload that is still waiting |
@@ -75,6 +75,16 @@ In state, a load is `outdated` when its alias has moved to other files since it 
 
 A load's `context_length` is what its profile asks for one request, or `null` where the engine has no such setting. `context_cut_to` is what the engine gives when that is less, else `null`: `llama-server` and `mlx-serve` cut it to the length the model was made for. It is known once the model is loaded; `served` of an entry shows what is asked for.
 
+`memory` in state has each part of the budget: one for each oMLX, with its name as `engine`, and one with `null` for what the pools leave.
+
+| Field | Value |
+|---|---|
+| `capacity_bytes` | How large the part is |
+| `used_bytes` | What Berth has **reserved** in it: the sum of `size_bytes` of the loads that are loading, loaded, unknown or unloading. Berth decides by this alone |
+| `measured_bytes` | What is really in memory, or `null` when that is not known. For an oMLX, its whole process with its caches, at the last look. Otherwise the sum over the loads, and `null` when one of them could not be measured |
+
+A load has `measured` beside `size_bytes`: `null` when it is not known, else `bytes` and `when`. With `now` it was measured for this answer. With `load`, which is what oMLX gives, it is from when the model was loaded, and what it has taken since is not in it. Both can be too low: [design.md](design.md), "Measured memory". Nothing depends on a measured number.
+
 `engines` in state lists the engines whose process is not Berth's (oMLX), each with its `name` and:
 
 | Field | Value |
@@ -82,6 +92,7 @@ A load's `context_length` is what its profile asks for one request, or `null` wh
 | `answers` | Whether Berth can use it. When not, requests for its models wait up to the hold limit |
 | `waits_for` | What keeps Berth from loading anything there now, or `null`: the engine does not answer or does not accept the key, it has a model in memory that Berth did not load, or it cannot list its models. In the last case requests for models that are not loaded are refused at once |
 | `problems` | Settings of the engine that act beside Berth ([configuration.md](configuration.md), "Setting up oMLX") |
+| `others` | The models it has in memory that Berth did not load, each with `model`, the engine's name for it, and `measured_bytes`, or `null` when that is not known. Nothing is reserved for them |
 
 `catalog` in state is `null` with the local model source. With the catalog:
 

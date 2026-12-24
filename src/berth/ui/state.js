@@ -2,7 +2,7 @@
 
 import { call } from "./api.js";
 import { h, list } from "./dom.js";
-import { clock, count, size, sized, tokens } from "./words.js";
+import { clock, count, measuredAt, size, sized, tokens } from "./words.js";
 
 const PHASES = {
   preparing: "Waiting for its files",
@@ -113,9 +113,16 @@ function engineNotice(engine) {
           : "Requests for its models wait up to the hold limit.",
       ),
     ],
+    engine.others.length > 0 && [
+      h("p", null, "Models there that Berth did not load:"),
+      list(engine.others.map(other)),
+    ],
     engine.problems.length > 0 && list(engine.problems),
   );
 }
+
+const other = ({ model, measured_bytes: bytes }) =>
+  `${model}, ${bytes === null ? "size not known" : size(bytes)}`;
 
 function quay(room, state) {
   const pools = state.memory.filter((one) => one.engine !== null).map((one) => one.engine);
@@ -143,10 +150,26 @@ function quay(room, state) {
       "p",
       null,
       h("strong", null, size(room.used_bytes)),
-      ` of ${size(room.capacity_bytes)} used, ${size(free)} free`,
+      ` of ${size(room.capacity_bytes)} reserved, ${size(free)} left`,
     ),
+    (room.engine !== null || here.length > 0) && h("p", null, measuredIn(room)),
+    room.measured_bytes > room.capacity_bytes &&
+      h(
+        "p",
+        { class: "attention" },
+        room.engine === null
+          ? "That is more than there is for these models. Their memory sizes are too low."
+          : `That is more than its pool. Raise memory_pool_gb in the host config, or have ${room.engine} keep less in its caches.`,
+      ),
     h("div", { class: "water", "aria-hidden": "true" }, hulls), // The rows below say the same.
   );
+}
+
+function measuredIn({ engine, measured_bytes: bytes }) {
+  if (bytes === null) return "What is really in memory is not known now.";
+  return engine === null
+    ? `Measured: ${size(bytes)} now.`
+    : `Measured: ${size(bytes)} now, the whole of ${engine} with its caches.`;
 }
 
 function loadRow(load, engines, act) {
@@ -168,6 +191,7 @@ function loadRow(load, engines, act) {
   // While its engine is away Berth takes these too, and carries them out once it is back.
   const mayAct = ["loaded", "unknown"].includes(load.phase);
   const canAct = mayAct && !byHand;
+  const hasEngine = !["preparing", "waiting"].includes(load.phase);
   return h(
     "li",
     null,
@@ -183,7 +207,8 @@ function loadRow(load, engines, act) {
       fact("Phase", PHASES[load.phase]),
       fact("Model", load.draft ? `${load.alias} with draft ${load.draft}` : load.alias),
       fact("Engine", load.engine),
-      fact("Memory", sized(load)),
+      fact("Reserved memory", sized(load)),
+      hasEngine && fact("Measured memory", load.measured ? measuredAt(load.measured) : "Not known"),
       fact("In flight", String(load.in_flight)),
       fact("Queued", String(load.queued)),
       fact("Last request", load.last_request_at ? clock(load.last_request_at) : "None yet"),
@@ -192,6 +217,12 @@ function loadRow(load, engines, act) {
     load.waits_for && h("p", null, `Not loaded yet: ${load.waits_for}.`),
     load.phase === "unknown" && h("p", { class: "attention" }, cannotTell(load, engines)),
     load.draining && h("p", { class: "attention" }, waitsFor(load)),
+    load.measured?.bytes > load.size_bytes &&
+      h(
+        "p",
+        { class: "attention" },
+        `It takes more memory than Berth reserves for it. Set its memory size to more than ${size(load.measured.bytes)}.`,
+      ),
     load.context_cut_to &&
       h(
         "p",

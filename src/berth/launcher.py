@@ -20,7 +20,14 @@ import aiohttp
 import psutil
 
 from berth.host_config import HostConfig, LlamaServerEngine, MlxServeEngine, OneModelEngine
-from berth.instance import EngineChanged, EngineError, EngineStatus, LoadsWait
+from berth.instance import (
+    EngineChanged,
+    EngineError,
+    EngineMemory,
+    EngineStatus,
+    LoadsWait,
+    Measured,
+)
 from berth.llama_server_program import LlamaServerPrograms
 from berth.mlx_serve_program import MlxServePrograms
 from berth.processes import (
@@ -28,6 +35,7 @@ from berth.processes import (
     InstanceFile,
     Started,
     listens_on,
+    memory_of,
     own_group,
     stop_rest,
     stop_tree,
@@ -128,6 +136,9 @@ class OneModelLauncher:
 
     def watch(self, changed: EngineChanged, waiting: LoadsWait) -> Mapping[str, EngineStatus]:
         return {}  # a one-model engine has no process of its own to watch
+
+    def memory(self) -> Mapping[str, EngineMemory]:
+        return {}
 
     def take_port(self, engine: OneModelEngine) -> int:
         host = engine.listen_host
@@ -250,6 +261,14 @@ class OneModelInstance:
 
     async def running_requests(self) -> int:
         return await self._program.running_requests(self.url)
+
+    async def measure(self) -> Measured | None:
+        process = self._process
+        # The process ID is this process's only until its end has been noticed.
+        if process is None or process.returncode is not None:
+            return None
+        size = await asyncio.to_thread(memory_of, process.pid)
+        return Measured(size, "now") if size is not None else None
 
     async def _start_once(self) -> None:
         async with asyncio.timeout(self._engine.start_timeout_s):
