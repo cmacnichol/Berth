@@ -20,6 +20,7 @@ from collections.abc import (
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Self
 
 from berth.catalog import RETRY_S, Copying, FileSource, NoAnswer, Ready, Refused
@@ -96,6 +97,8 @@ class Place:
     alias: str
     """Of the files the load was given, whatever the workload points to by now."""
     engine: str
+    handed_over: Callable[[], None]
+    """Call this once, right before the request goes to the engine: it is counted then."""
     free_at_once: bool = False
     """Set this once a streamed answer has begun, and for images from the start. If the client then
     leaves, the place is free at once. Until it is set, the engine is asked first."""
@@ -145,6 +148,8 @@ class LoadRunner:
         `doubts` they are forgotten when this ends. `host_memory` gives the bytes the host has and
         those that are free."""
         self._loads = Loads(config)
+        self.counts_since = datetime.now(UTC)
+        """When the count of requests in `state` began at 0."""
         self._first_names = names, rejected
         self._launcher = launcher
         self._catalog = catalog
@@ -430,6 +435,7 @@ class LoadRunner:
                         engine.headers,
                         load.given.alias,
                         load.given.engine,
+                        partial(self._loads.handed_over, request),
                     )
                     waiter.set_result(place)
             case Refuse(request, error):

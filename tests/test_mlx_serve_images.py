@@ -560,6 +560,35 @@ async def test_a_model_of_the_catalog_from_prepare_to_release(
 
 
 @run_async
+async def test_an_edit_that_berth_refuses_after_the_wait_is_not_counted(
+    files: Files, studio: FakeOmlx, catalog_studio: FakeCatalog
+) -> None:
+    """The engine's name for the model is only known then, and cannot go into every form."""
+    catalog_studio.put("one--b1", "painter", format="mlx", bytes=3_000, engines=["omlx"])
+    files.store["model_defaults"]["one--b1"] = files.store["model_defaults"]["painter"]
+    files.store["workloads"] = {"draw": {"alias": "one--b1"}}
+    files.cache_inventory(catalog_studio)
+    async with catalog_studio.running():
+        files.host["catalog"]["url"] = catalog_studio.url
+        async with opened(files, studio) as berth:
+            form = (
+                '--XX\r\nContent-Disposition: form-data; name="model"\r\n\r\ndraw\r\n'
+                '--XX\r\nContent-Disposition: form-data; name="image"; filename="in.png"\r\n\r\n'
+                'pixels\r\n--XX\r\nContent-Disposition: form-data; name="prompt"\r\n\r\nhi\r\n'
+                "--XX--\r\n"
+            )
+            for boundary, status, count in (("b1", 400, []), ("b2", 200, [1])):
+                headers = USER | {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+                body = form.replace("XX", boundary).encode()
+                answer = await berth.call("POST", EDIT, body, headers)
+                assert answer.status == status, answer.data
+                assert status == 200 or "a part of the model's name" in answer.message
+                data = await state_for_catalog(berth)
+                assert [load["alias"] for load in data["loaded"]] == ["one--b1"]
+                assert [one["count"] for one in data["requests"]["counts"]] == count
+
+
+@run_async
 async def test_it_loads_from_the_last_inventory_while_the_catalog_is_down(
     files: Files, studio: FakeOmlx, catalog_studio: FakeCatalog
 ) -> None:
