@@ -158,8 +158,10 @@ class Load:
     gives none back now."""
     told_short: bool = False
     """That has been logged."""
-    claims_memory: bool = False
-    """Something was unloaded for it, and the host's free memory is kept for it until it starts."""
+    claims_memory: Literal["no", "yes", "paused"] = "no"
+    """Something was unloaded for it, and the host's free memory is kept for it until it starts.
+    Paused while it keeps no turn: others may take that memory, and it is kept again once the load
+    has its turn and the host has enough."""
     wanted_since: float | None = None
     """Its group's when it was started, for when it has to wait again."""
     by_hand: ByHand | None = None
@@ -693,6 +695,9 @@ class Loads:
             # It has most likely looked at its folders when it started, or could not say before
             # what it knows.
             self._look_again(engine, had_trouble=True)
+        for load in self._loads.values():
+            if load.given.engine == engine and load.claims_memory == "yes" and _trouble(status):
+                load.claims_memory = "paused"
         for load in lost:
             if load.phase is not Phase.LOADED:
                 continue
@@ -913,7 +918,7 @@ class Loads:
         load.phase = Phase.PREPARING
         load.preparation = Preparation()
         load.look, load.new_files, load.needs_empty = "no", False, False
-        load.short_of_memory, load.claims_memory = None, False
+        load.short_of_memory, load.claims_memory = None, "no"
         self._actions.append(Prepare(load))
 
     def _forward(self, group: Group, now: float) -> None:
@@ -948,7 +953,8 @@ class Loads:
         A load that the host has too little free memory for keeps no turn and no room, whatever idle
         loads are unloaded: when it can start is not up to Berth. When unloading them is enough,
         that is done once it has waited as long as for a drain. Nothing is drained for it. Nor does
-        a load keep a turn that needs room of an engine that gives none back now.
+        a load keep a turn that needs room of an engine that gives none back now. Without a turn, no
+        memory of the host is kept for a load either, whatever was unloaded for it.
         """
         loads = self._in_memory(part)
         if part is not None and _trouble(self._status[part]) is not None:
@@ -1007,12 +1013,15 @@ class Loads:
         # A resident load goes first: the others were only promised what it leaves.
         for load in sorted(waiting, key=lambda load: (not load.resident, load.group.waited_from)):
             engine, group = load.given.engine, load.group
+            claimed = self._pause_claim(load)  # unless it keeps its turn, below
             if engine in held:
                 continue
             need = _Need(load, [room for room in rooms if engine in room.engines])
             if load.look != "done":
                 held.add(engine)  # it keeps its turn, and the engine's answer comes soon
                 asking = True
+                if claimed:
+                    self._claim_again(load)
                 for room in need.rooms:
                     room.free -= load.size
                     room.available -= load.size
@@ -1076,6 +1085,8 @@ class Loads:
                         if self._idle_for_host(load, [*chosen, *replaced, *later]) is None:
                             continue
                         chosen += in_use
+                    elif claimed:
+                        self._claim_again(load)
                     drained += chosen
                     for room in rooms:
                         room.available += room.total(chosen)
@@ -1091,7 +1102,7 @@ class Loads:
                 why = f"the host has too little free memory for {load.given.alias}"
                 self._unload(victim, now, why)
             if evicted or for_host:
-                load.claims_memory = True
+                load.claims_memory = "yes"
                 idle = [one for one in idle if one.phase is Phase.LOADED]
                 for room in rooms:
                     room.available += room.total([*evicted, *for_host])
@@ -1106,7 +1117,7 @@ class Loads:
                     room.free -= load.size
                 self._host_room.free -= load.size
                 load.phase = Phase.LOADING
-                load.claims_memory = False
+                load.claims_memory = "no"
                 loads.append(load)  # for the next one, which may need the same model
                 load.wanted_since = group.wanted_since
                 group.wanted_since = group.short_since = None
@@ -1186,11 +1197,7 @@ class Loads:
             if load.phase is Phase.UNLOADING or (load.by_hand is not None and not load.resident)
         ]
         # Rooms are looked at in turn, so a later load of another engine could come first.
-        free -= _total(
-            load
-            for load in self._loads.values()
-            if load.claims_memory and _trouble(self._status_of(load)) is None
-        )
+        free -= _total(load for load in self._loads.values() if load.claims_memory == "yes")
         return _HostRoom(free, free + sum(self._gives_back(load) for load in going))
 
     def _gives_back(self, load: Load) -> int:
@@ -1201,14 +1208,26 @@ class Loads:
             return load.size
         return has if load.phase is Phase.UNLOADING else max(has, load.size)
 
+    def _pause_claim(self, load: Load) -> bool:
+        """Let others have the memory that is kept for this load. Whether any was."""
+        if load.claims_memory != "yes":
+            return False
+        load.claims_memory = "paused"
+        self._host_room.free += load.size
+        self._host_room.available += load.size
+        return True
+
+    def _claim_again(self, load: Load) -> None:
+        """What `_pause_claim` did is taken back, in the same `decide`."""
+        load.claims_memory = "yes"
+        self._host_room.free -= load.size
+        self._host_room.available -= load.size
+
     def _idle_for_host(self, load: Load, gone: Collection[Load]) -> list[Load] | None:
         """The idle loads, of any engine, to unload beside those in `gone` so that the host has
         enough free memory for this load. It is then kept for it. None when the host has too little,
         and unloading idle ones is not enough or not due yet: it may pass by itself."""
         room = self._host_room
-        if load.claims_memory:
-            room.free += load.size
-            room.available += load.size
         left = room.available + sum(self._gives_back(one) for one in gone)
         chosen: list[Load] = []
         if load.size > left and load.group.overdue:
@@ -1225,8 +1244,10 @@ class Loads:
             left += sum(self._gives_back(one) for one in chosen)
         if load.size <= left:
             room.available = left - load.size
+            if load.claims_memory == "paused":
+                load.claims_memory = "yes"
             return chosen
-        load.claims_memory = False
+        load.claims_memory = "no"
         load.short_of_memory = (
             f"the host has too little free memory: the model needs {show_gb(load.size)}, and "
             f"{show_gb(max(0, int(left)))} is free for it"

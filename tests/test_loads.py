@@ -1620,9 +1620,9 @@ def test_random_events_in_a_shared_budget(seed: int) -> None:
         pooled("new", 5),
         pooled("q", 1, resident=True),
     ]
-    keep_free = chance.choice([None, 1])
+    keep_free = chance.choice([None, 1, 1])
     berth = sharing(*models, keep_free_gb=keep_free, drain_after_s=chance.choice([0, 30]))
-    berth.memory_gb = 22
+    berth.memory_gb = chance.choice([22, 26])
     berth.unknown = {"new"}
     status = EngineStatus()
 
@@ -1643,6 +1643,26 @@ def test_random_events_in_a_shared_budget(seed: int) -> None:
                 left = [one for one in in_memory if one in stays or (shut and one.engine == "omlx")]
                 has_it = any(one.alias == alias for one in stays)  # it has started since
                 assert has_it or sum(one.size for one in left) + need <= 20 * GB, "in vain"
+
+    def check_free_memory() -> None:
+        """A load waits for free memory only while there really is too little, beside what is in
+        memory and what those take that keep their turn."""
+        berth.wait(2)  # measured now, and decided by that
+        berth.decide()
+        loads = berth.loads.state().loads
+        stays = [one for one in loads if one.phase in (Phase.LOADING, Phase.LOADED)]
+        waits = {one.id: one for one in loads if one.phase is Phase.WAITING}
+        short = [one for one in waits.values() if "too little free memory" in one.waits_for]
+        budget = 20 * GB - sum(one.size for one in stays if not one.draining)
+        turns = [
+            one
+            for one in waits.values()
+            if one not in short and "cannot have now" not in one.waits_for
+            # One that has waited long enough keeps its turn, whatever has to go for it.
+            if one.size <= budget or berth.loads.find(one.id).group.overdue
+        ]
+        free = (berth.memory_gb - keep_free) * GB - sum(one.size for one in [*stays, *turns])
+        assert all(one.size > free for one in short), "held back in vain"
 
     for _ in range(400):
         started, stopped = list(berth.starting), list(berth.stopping)
@@ -1671,6 +1691,8 @@ def test_random_events_in_a_shared_budget(seed: int) -> None:
             [one for one in berth.starting if one not in started],
             [one for one in berth.stopping if one not in stopped],
         )
+        if keep_free is not None and chance.random() < 0.2:
+            check_free_memory()
 
     engine_is(berth, EngineStatus())
     for _ in range(100):
@@ -1974,6 +1996,81 @@ def test_two_loads_at_once_have_two_models_unloaded() -> None:
     berth.ask("d")
     berth.measure()
     assert berth.log[2:] == ["stop a", "stop b"]
+
+
+def test_free_memory_that_is_gone_is_not_kept_for_a_load_once_its_engine_answers() -> None:
+    berth = on(14, model("g", 6), pooled("p", 8), model("s", 5), model("t", 1), pool_gb=10)
+    berth.serve("g")
+    first = berth.ask("p")
+    berth.wait(30)
+    engine_is(berth, AWAY)
+    busy = berth.ask("s")
+    berth.settle()
+    berth.answers_looks = False
+    engine_is(berth, EngineStatus())  # it is asked about `p` again
+    berth.ask("t")
+    assert berth.log == ["start g", "stop g", "start s", "start t"]
+    berth.settle()
+    berth.loads.looked(berth.looks[-1], berth.looks[-1].given)
+    berth.finish(busy, *berth.loads.find(berth.load("t").id).in_flight)
+    berth.wait(30)
+    berth.settle()
+    assert first in berth.placed
+
+
+def test_a_load_that_needs_room_of_an_engine_that_is_away_keeps_no_free_memory() -> None:
+    models = (pooled("m", 8), model("a", 15), model("b", 10))
+    berth = on(30, *models, budget_gb=20, max_gb=12)
+    berth.serve("m")
+    first = berth.ask("a")
+    assert berth.log == ["start m", "stop m"]
+    engine_is(berth, AWAY)  # before `m` is gone
+    assert "cannot have now" in berth.load("a").waits_for
+    berth.finish(berth.ask("b"))
+    assert berth.log == ["start m", "stop m", "start b"]
+    berth.loads.ready(berth.starting.pop(), berth.now)
+    engine_is(berth, EngineStatus())  # and `m` can be unloaded
+    berth.settle()
+    assert berth.log[3:] == ["stop b", "start a"]
+    assert first in berth.placed
+
+
+def test_a_load_that_a_resident_one_takes_the_room_from_keeps_no_free_memory() -> None:
+    models = (model("u", 2), model("v", 4), model("a", 8), model("b", 1))
+    berth = on(15, *models, budget_gb=12)
+    busy = berth.ask("u")
+    berth.serve("v")
+    first = berth.ask("a")
+    assert berth.log == ["start u", "start v", "stop v"]
+    berth.rename(*models, model("r", 3, resident=True))  # goes first, so `a` now needs `u` gone
+    berth.settle()
+    berth.ask("b")
+    assert berth.log[3:] == ["start r", "start b"]
+    berth.finish(busy, *[one for one in berth.loads.find(berth.load("b").id).first])
+    berth.settle()
+    berth.wait(30)
+    berth.settle()
+    assert first in berth.placed
+
+
+def test_a_load_behind_another_of_its_engine_keeps_free_memory_only_once_it_has_its_turn() -> None:
+    models = (model("v", 6), model("w", 1), pooled("m", 8), model("b", 3))
+    berth = on(12, *models, pool_gb=20)
+    berth.serve("v")
+    berth.ask("m")
+    berth.wait(30)
+    assert berth.log == ["start v", "stop v"]  # for the host's memory, which is kept for `m`
+    berth.answers_looks = False
+    berth.rename(*models, pooled("q", 1, resident=True))  # goes first, and is asked about
+    berth.ask("w")
+    assert berth.log == ["start v", "stop v", "start w"]
+    berth.loads.looked(berth.looks[-1], berth.looks[-1].given, needs_empty=False)
+    berth.decide()
+    assert berth.log[3:] == ["start q"]
+    berth.ask("b")  # `m` waits for `v` to be gone, and comes first again
+    assert "0 GB is free" in berth.load("b").waits_for
+    berth.settle()
+    assert berth.log[4:] == ["start m"]
 
 
 def test_a_load_that_nobody_waits_for_any_more_keeps_no_free_memory() -> None:
