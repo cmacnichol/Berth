@@ -73,5 +73,6 @@ def test_service_managers_give_berth_the_time_it_needs() -> None:
     unit.read(CONFIG / "berth.systemd.example.service", encoding="utf-8")
     assert int(unit["Service"]["TimeoutStopSec"]) > needed + 5
     assert unit["Service"]["KillMode"] == "mixed"  # else systemd stops the engines beside Berth
+    assert unit["Service"]["LimitCORE"] == "1"  # with 0, Ubuntu still keeps a dump with the keys
     launchd = plistlib.loads((CONFIG / "berth.launchd.example.plist").read_bytes())
     assert launchd["ExitTimeOut"] > needed + 5
