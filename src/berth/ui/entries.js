@@ -243,15 +243,20 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
       : "Default";
   const name = chosen.engine || inheritedEngine;
   const engine = host.engines.find((one) => one.name === name);
-  // Without a named engine, a task counts when the engine Berth picks for it can do it.
-  const tasks =
-    chosen.engine || fallback?.engine
-      ? (engine?.tasks ?? [])
-      : Object.entries(model?.engine_by_default ?? {})
-          .filter(([one, pick]) => host.engines.find(({ name }) => name === pick?.engine)?.tasks.includes(one))
-          .map(([one]) => one);
+  // Without a named engine, a task counts when the engine Berth picks for it can be given it.
+  const automatic = !chosen.engine && !fallback?.engine;
+  const canBeGiven = (one) => {
+    const pick = host.engines.find((each) => each.name === model?.engine_by_default[one]?.engine);
+    return pick?.tasks.includes(one) && pick.settings.includes("task");
+  };
+  const tasks = automatic
+    ? Object.keys(model?.engine_by_default ?? {}).filter(canBeGiven)
+    : (engine?.tasks ?? []);
   const allowed = (setting) =>
     engine?.settings.includes(setting === "draft" ? "drafting" : setting) ?? false;
+  // The task is what finds an engine, so it can be chosen when there is none for this one.
+  const offered = (setting) =>
+    allowed(setting) || (setting === "task" && automatic && tasks.length > 0);
 
   function inherited(setting) {
     const given = fallback?.profile?.[setting];
@@ -312,9 +317,12 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
   }
 
   const hint = (setting) => {
-    if (!allowed(setting)) return `${name ?? "This engine"} does not allow this. Leave it out to save.`;
-    if (setting === "task" && !engine.tasks.includes(task)) {
-      return `${name} cannot serve ${task}. Choose ${tasks.join(" or ") || "another engine"} to save.`;
+    if (setting === "task" && offered(setting) && !engine?.tasks.includes(task)) {
+      const why = engine ? `${name} cannot serve ${task}.` : `There is no engine for ${task} by default.`;
+      return `${why} Choose ${tasks.join(" or ")} to save.`;
+    }
+    if (!allowed(setting) && values[setting]) {
+      return `${name ?? "This engine"} does not allow this. Leave it out to save.`;
     }
     const most = setting === "context_length" && engine?.context_length?.max;
     if (setting === "drafting" && !Object.keys(model?.drafts ?? {}).length) {
@@ -355,7 +363,7 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
       format ? `Only engines that serve ${format} are listed.` : "Choose a model first.",
     ),
     Object.keys(SETTINGS)
-      .filter((setting) => allowed(setting) || values[setting])
+      .filter((setting) => offered(setting) || values[setting])
       .filter((setting) => setting !== "draft" || Object.keys(model?.drafts ?? {}).length || values.draft)
       .map((setting) => field(`f-${setting}`, SETTINGS[setting].label, control(setting), hint(setting))),
   ];
