@@ -27,7 +27,7 @@ Berth is a front door for the inference engines on one host. A client asks for a
 | Keeps the workloads: which model, engine and settings each client-facing name gets | Installing engines and defining how they are started (the host config) |
 | Decides which loaded model leaves memory | Keeping a multi-model engine's own process running (the service manager) |
 
-Berth never opens, writes, moves or deletes a model file (it lists names and sizes in the folders you give it), and it does not store or log request or response bodies.
+Berth never opens, writes, moves or deletes a model file (it lists names and sizes in the folders you give it), and it does not store or log request or response bodies. An engine does only when you give it an option for that.
 
 ## How a request flows
 

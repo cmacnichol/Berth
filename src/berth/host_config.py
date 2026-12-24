@@ -15,14 +15,16 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import BeforeValidator, Field, StringConstraints, ValidationError, model_validator
 
-from berth import llama_server, mlx_serve
+from berth import llama_server, mlx_serve, omlx_options
 from berth.command_template import split_command
 from berth.problems import ConfigError, Problem, from_validation
 from berth.profile import (
     ALL_SETTINGS,
     TEXT_TASKS,
     ContextLimits,
+    EffectiveProfile,
     EngineSetting,
+    Option,
     Strict,
     Task,
 )
@@ -222,11 +224,17 @@ class _EngineBase(Strict):
     parallel_is_load_setting: ClassVar[bool] = False
     """Whether the engine is given the parallel requests when it loads a model. Otherwise only Berth
     applies the limit, and names that differ in it share one load."""
+    false_is_a_value: ClassVar[bool] = False
+    """Whether an option that is false is given to the engine. On a command line it is left out."""
 
-    def cache_bytes(self, task: Task) -> int:
-        """Memory that `command` lets the engine take for a cache, on top of the model, for each
-        load of this task. 0 where Berth reads none from it: `overhead_gb` has to cover that."""
+    def cache_bytes(self, profile: EffectiveProfile) -> int:
+        """Memory that `command` and the profile let the engine take for a cache, on top of the
+        model. 0 where Berth does not know of one: `overhead_gb` has to cover that."""
         return 0
+
+    def option_problem(self, name: str, value: Option) -> str | None:
+        """Why a profile may not give the engine this one of its own options, or None."""
+        raise NotImplementedError
 
     @model_validator(mode="after")
     def _settings_exist(self) -> Self:
@@ -269,8 +277,11 @@ class LlamaServerEngine(OneModelEngine):
     def listen_host(self) -> str:
         return llama_server.listen_host(self.command)
 
-    def cache_bytes(self, task: Task) -> int:
-        return llama_server.prompt_cache_bytes(self.command, task)
+    def cache_bytes(self, profile: EffectiveProfile) -> int:
+        return llama_server.prompt_cache_bytes(self.command, profile)
+
+    def option_problem(self, name: str, value: Option) -> str | None:
+        return llama_server.option_problem(name, value)
 
 
 class MlxServeEngine(OneModelEngine):
@@ -295,6 +306,9 @@ class MlxServeEngine(OneModelEngine):
     def listen_host(self) -> str:
         return mlx_serve.listen_host(self.command)
 
+    def option_problem(self, name: str, value: Option) -> str | None:
+        return mlx_serve.option_problem(name, value)
+
 
 class OmlxEngine(_EngineBase):
     """A multi-model engine: the service manager keeps its one instance running."""
@@ -314,12 +328,16 @@ class OmlxEngine(_EngineBase):
         name for name in ALL_SETTINGS if name not in ("context_length", "gpu_layers")
     )
     tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
+    false_is_a_value: ClassVar[bool] = True
 
     @model_validator(mode="after")
     def _one_key(self) -> Self:
         if self.admin_key_file is not None and self.admin_key_env is not None:
             raise ValueError("give admin_key_file or admin_key_env, not both")
         return self
+
+    def option_problem(self, name: str, value: Option) -> str | None:
+        return omlx_options.option_problem(name, value)
 
     @property
     def context(self) -> ContextLimits | None:
@@ -468,6 +486,7 @@ def _file_conflicts(config: HostConfig) -> list[tuple[str, str]]:
         config.data_dir / "workloads.json",
         config.data_dir / "instances.json",
         config.data_dir / "catalog-doubts.json",
+        config.data_dir / "omlx-settings.json",
     ]
     taken += [
         engine.admin_key_file

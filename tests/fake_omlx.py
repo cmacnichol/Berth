@@ -46,6 +46,13 @@ SETTINGS: dict[str, Any] = {
     "vlm_mtp_enabled": False,
     "vlm_mtp_draft_model": None,
     "active_profile_name": None,
+    "temperature": None,
+    "top_k": None,
+    "enable_thinking": None,
+    "max_tool_result_tokens": None,
+    "chat_template_kwargs": None,
+    "qwen35_ane_prefill_dual_ane": True,
+    "qwen4_ple_ssd_offload": False,
 }
 """Some of what it saves for each model, with the defaults. It shows them all once one is saved."""
 
@@ -256,7 +263,13 @@ class FakeOmlx:
             return _detail(404, f"Model not found: {request.match_info['id']}")
         now = dict(model.settings or SETTINGS)
         for name, value in sent.items():
-            now[name] = bool(value) if name.endswith("_enabled") else value or None
+            if name == "temperature" and value is not None and type(value) not in (int, float):
+                return _detail(422, "Input should be a valid number")
+            if name == "qwen4_ple_ssd_offload":  # and says 200
+                value = bool(value) and model.config_type == "qwen4_exp"
+            if name.endswith("_draft_model") or name == "max_tool_result_tokens":
+                value = value or None
+            now[name] = bool(value) if name.endswith("_enabled") else value
         diffusion = model.config_type == "diffusion"
         if diffusion:
             now |= {"dflash_enabled": False, "vlm_mtp_enabled": False, "mtp_enabled": False}
@@ -282,7 +295,8 @@ class FakeOmlx:
         self.written.append((model.id, sent, model.in_memory))
         if before != model.draft:
             model.failed = False
-        reload = model.loaded and (before != model.draft or any("dflash" in one for one in sent))
+        used_at_load = any("dflash" in one or "turboquant" in one for one in sent)
+        reload = model.loaded and (before != model.draft or used_at_load)
         unloaded = reload and not model.active
         if unloaded:
             self._drop(model)

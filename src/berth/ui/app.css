@@ -148,7 +148,7 @@ button.quiet { border-color: transparent; background: none; }
 .field { display: grid; gap: 0.25rem; max-width: 40rem; }
 .field label { font-weight: 600; }
 .field .hint { margin: 0; }
-input, select {
+input, select, textarea {
   width: 100%;
   min-height: 2.5rem;
   padding: 0.4rem 0.6rem;

@@ -31,6 +31,7 @@ ALL_LLAMA_SETTINGS = [
     "idle_unload_s",
     "resident",
     "memory_gb",
+    "options",
 ]
 
 

@@ -30,6 +30,7 @@ export function served(one) {
     `${count(one.parallel, "request")} at once`,
     one.drafting && `draft ${one.draft}`,
     sized(one),
+    Object.keys(one.options).length > 0 && `with ${Object.entries(one.options).map(([name, value]) => (value === false ? `${name} off` : name)).join(", ")}`,
     one.resident ? "resident" : `unloads after ${duration(one.idle_unload_s)} idle`,
   ]
     .filter(Boolean)
@@ -48,6 +49,10 @@ export const SETTINGS = {
   memory_gb: {
     label: "Memory size",
     hint: "GB for the whole load. Left empty, Berth estimates it from the files.",
+  },
+  options: {
+    label: "Engine options",
+    hint: "Options of the engine's own, one on each line, as name = value. A name alone turns one on, and = false turns one off, also one from the model default.",
   },
 };
 

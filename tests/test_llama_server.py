@@ -1,9 +1,16 @@
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from berth.command_template import split_command
-from berth.llama_server import build_command, check_command, listen_host, prompt_cache_bytes
+from berth.llama_server import (
+    build_command,
+    check_command,
+    listen_host,
+    option_problem,
+    prompt_cache_bytes,
+)
 from berth.profile import EffectiveProfile
 
 TEMPLATE = split_command(
@@ -124,7 +131,6 @@ def test_splitting_keeps_quoted_words_and_backslashes() -> None:
         ("--api_key k", "--api-key"),
         ("--no_slots", "--no-slots"),
         ("--log-file /l", "--log-file"),
-        ("--log-prompts-dir /l", "--log-prompts-dir"),
         ("--model-draft /d", "--model-draft"),
         ("-md /d", "--model-draft"),
         ("--spec_draft_model=/d", "--model-draft"),
@@ -138,7 +144,9 @@ def test_options_the_template_may_not_contain(extra: str, named: str) -> None:
         check_command((*TEMPLATE, *split_command(extra)))
 
 
-@pytest.mark.parametrize("extra", ["--no-kv-unified", "-no-kvu", "--slots", "--threads 4"])
+@pytest.mark.parametrize(
+    "extra", ["--no-kv-unified", "-no-kvu", "--slots", "--threads 4", "--log-prompts-dir /l"]
+)
 def test_options_the_template_may_contain(extra: str) -> None:
     check_command((*TEMPLATE, *split_command(extra)))
 
@@ -170,9 +178,66 @@ def test_the_template_has_to_limit_the_prompt_cache_once(option: str) -> None:
 def test_the_prompt_cache_is_that_of_the_template_and_for_chat(option: str) -> None:
     command = with_cache(option)
     check_command(command)
-    assert prompt_cache_bytes(command, "chat") == 1_073_741_824  # MiB, not MB
-    assert prompt_cache_bytes(command, "embeddings") == 0
-    assert prompt_cache_bytes(command, "rerank") == 0
+    assert prompt_cache_bytes(command, profile()) == 1_073_741_824  # MiB, not MB
+    for limit, size in ((0, 0), ("0", 0), (2, 2_097_152)):
+        own = {"options": (("cache-ram", limit),)}
+        assert prompt_cache_bytes(command, profile(**own)) == size
+        assert prompt_cache_bytes(command, profile(task="embeddings", **own)) == 0
+    assert prompt_cache_bytes(command, profile(task="rerank")) == 0
+
+
+def test_options_follow_everything_else() -> None:
+    options = (("cache-ram", 512), ("swa-full", True), ("threads", 4))
+    added = ["--cache-ram", "512", "--swa-full", "--threads", "4"]
+    draft = {"draft": Path("d.gguf"), "simple_draft": True}
+    assert build(options=options, **draft) == build(**draft) + added
+    # The 0 that Berth gives the other tasks stays the last word.
+    assert build(options=options, task="rerank") == build(task="rerank") + added[2:]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("tools", "tools-runtime", "agent", "allow-unauthenticated-tools", "video-ffmpeg-dir"),
+        *("mcp-servers-config", "mcp-servers-json", "ui-mcp-proxy", "webui-mcp-proxy"),
+        *("host", "port", "reuse-port", "api-prefix", "path", "service-sock", "alias"),
+        *("connect", "connect-code", "rpc", "cors-origins", "media-path", "ssl-key-file"),
+        *("media-allow-private-urls", "api-key", "api-key-file", "hf-token"),
+        *("model", "model-url", "hf-repo", "docker-repo", "shard", "ple", "models-dir"),
+        *("mmproj", "mmproj-url", "mmproj-auto", "no-mmproj", "no-mmproj-auto"),
+        *("gpt-oss-20b-default", "embd-gemma-default", "fim-qwen-7b-spec"),
+        *("ctx-size", "parallel", "gpu-layers", "n-gpu-layers", "embedding", "reranking"),
+        *("fit", "fit-target", "kv-unified", "kv-unified-per-slot"),
+        *("no-slots", "sleep-idle-seconds", "log-file", "lookup-cache-dynamic"),
+        *("model-draft", "spec-draft-model", "hf-repo-draft", "spec-type", "spec-default"),
+    ],
+)
+def test_options_a_profile_may_not_give(name: str) -> None:
+    problem = option_problem(name, "a-given-value")
+    assert problem is not None and problem.startswith("is not allowed: ")
+    assert "a-given-value" not in problem
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        *("ctx-checkpoints", "swa-full", "cache-type-k", "no-cache-idle-slots", "threads"),
+        *("batch-size", "ubatch-size", "flash-attn", "device", "override-tensor", "lora"),
+        *("chat-template-file", "reasoning-format", "spec-draft-n-max", "slots", "metrics"),
+        # Not the opposite of --host: it is about where tensors are kept.
+        *("no-host", "mmproj-offload", "mmproj-device", "no-agent", "no-kv-unified"),
+        *("cache-disk", "log-prompts-dir", "an-option-of-a-later-version"),
+    ],
+)
+def test_any_other_option_is_the_engines_affair(name: str) -> None:
+    assert option_problem(name, True) is None
+
+
+@pytest.mark.parametrize("limit", [-1, "2GB", 0.5, "", True])
+def test_a_profile_has_to_limit_the_prompt_cache_too(limit: Any) -> None:
+    problem = option_problem("cache-ram", limit)
+    assert problem == "must be a whole number of MiB, 0 or more: Berth counts it"
+    assert option_problem("cache-ram", 0) is None
 
 
 @pytest.mark.parametrize(

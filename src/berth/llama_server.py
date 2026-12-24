@@ -8,8 +8,16 @@ Pure: nothing here starts a process.
 from collections.abc import Sequence
 from pathlib import Path
 
-from berth.command_template import check_placeholders, fill, is_loopback, option_values
-from berth.profile import EffectiveProfile, Task
+from berth.command_template import (
+    added_options,
+    argument,
+    check_placeholders,
+    fill,
+    is_loopback,
+    option_values,
+    why_blocked,
+)
+from berth.profile import EffectiveProfile, Option
 
 PLACEHOLDERS = ("port", "model", "alias", "total_context", "parallel")
 
@@ -27,8 +35,57 @@ _REFUSED = {
     ("--spec-type",): _DRAFTS,
     ("--spec-default",): _DRAFTS,
     ("--log-file",): _REQUEST_TEXT,
-    ("--log-prompts-dir",): _REQUEST_TEXT,
 }
+
+# What an engine profile may not give in `options`, beside the long names in `_REFUSED`. Anything
+# else goes to the engine, also what a later llama-server adds, so this list has to be looked at
+# again with each version. It was made from the options in common/arg.cpp on 2026-12-23 (commit
+# 1d113fe07).
+_COMMANDS = "it lets a model run commands or use tools on this host"
+_OTHERS = "it would let others reach the engine, or files and addresses behind it, without Berth"
+_FILES = "Berth decides which files the engine loads"
+_BERTHS = "Berth sets it, or relies on the engine's own value"
+_OVERWRITES = "it could overwrite any file of the account Berth runs as"
+_BLOCKED = {
+    **{
+        name.removeprefix("--"): reason
+        for names, reason in _REFUSED.items()
+        for name in names
+        if name.startswith("--")
+    },
+    **dict.fromkeys(("agent", "allow-unauthenticated-tools"), _COMMANDS),
+    "video-ffmpeg-dir": "it chooses a program that the engine runs",
+    **dict.fromkeys(("host", "path", "service-sock"), _OTHERS),
+    **dict.fromkeys(("docker-repo", "ple", "shard"), _FILES),
+    **dict.fromkeys(("mmproj", "mmproj-url", "mmproj-auto"), _FILES),
+    **dict.fromkeys(("no-mmproj", "no-mmproj-auto"), _FILES),
+    **dict.fromkeys(("alias", "port", "reuse-port", "api-prefix"), _BERTHS),
+    **dict.fromkeys(("log-file", "lookup-cache-dynamic"), _OVERWRITES),
+    "ctx-size": "use the setting context_length",
+    "parallel": "use the setting parallel",
+    "gpu-layers": "use the setting gpu_layers",
+    "n-gpu-layers": "use the setting gpu_layers",
+    **dict.fromkeys(("embedding", "embeddings", "rerank", "reranking"), "use the setting task"),
+    "sleep-idle-seconds": "Berth decides when a model is unloaded",
+}
+_BLOCKED_BEGINNINGS = {
+    "tools": _COMMANDS,
+    "mcp-": _COMMANDS,
+    "ui-mcp-": _COMMANDS,
+    "webui-mcp-": _COMMANDS,
+    "connect": _OTHERS,
+    "cors-": _OTHERS,
+    "media-": _OTHERS,
+    "rpc": _OTHERS,
+    "ssl-": _BERTHS,
+    "fit": _BERTHS,
+    "kv-unified": _BERTHS,
+    "model": _FILES,  # models-dir and the like too
+    "hf-": _FILES,
+    "fim-qwen-": _FILES,
+}
+# --gpt-oss-20b-default and the like: each loads a model of its own on a port of its own.
+_BLOCKED_END = "-default"
 
 _TASK_OPTIONS = {"chat": (), "embeddings": ("--embeddings",), "rerank": ("--rerank",)}
 _PROMPT_CACHE = ("--cache-ram", "-cram")
@@ -44,7 +101,7 @@ def check_command(command: Sequence[str]) -> None:
             "the memory it finds"
         )
     limits = option_values(command, *_PROMPT_CACHE)
-    if len(limits) != 1 or not (limits[0].isascii() and limits[0].isdigit()):
+    if len(limits) != 1 or not _is_whole(limits[0]):
         raise ValueError(
             "must contain --cache-ram once, with the MiB that the prompt cache of one engine "
             "instance may take, or 0 for none: Berth counts it for each chat load, and without it "
@@ -57,10 +114,28 @@ def check_command(command: Sequence[str]) -> None:
             raise ValueError(f"must not contain {names[0]}: {reason}")
 
 
-def prompt_cache_bytes(command: Sequence[str], task: Task) -> int:
-    """What the prompt cache of one engine instance may take, for a template that passes
-    `check_command`. Only chat has one: see `build_command`."""
-    return int(option_values(command, *_PROMPT_CACHE)[0]) * _MIB if task == "chat" else 0
+def _is_whole(text: str | None) -> bool:
+    return text is not None and text.isascii() and text.isdigit()
+
+
+def option_problem(name: str, value: Option) -> str | None:
+    """Why a profile may not give the engine this option, or None."""
+    if name == "cache-ram":
+        whole = _is_whole(argument(value))
+        return None if whole else "must be a whole number of MiB, 0 or more: Berth counts it"
+    if name.endswith(_BLOCKED_END):
+        return f"is not allowed: {_FILES}"
+    return why_blocked(name, _BLOCKED, _BLOCKED_BEGINNINGS)
+
+
+def prompt_cache_bytes(command: Sequence[str], profile: EffectiveProfile) -> int:
+    """What the prompt cache of one engine instance may take: the profile's limit, else that of the
+    template, which has to pass `check_command`. Only chat has one: see `build_command`."""
+    if profile.task != "chat":
+        return 0
+    [limit] = option_values(command, *_PROMPT_CACHE)
+    limit = dict(profile.options).get("cache-ram", limit)
+    return int(limit) * _MIB
 
 
 def listen_host(command: Sequence[str]) -> str:
@@ -112,4 +187,8 @@ def build_command(
         arguments += ["--model-draft", str(draft)]
         if simple_draft:
             arguments += ["--spec-type", "draft-simple"]
-    return arguments
+    # Last, so that they override the template's.
+    chat = profile.task == "chat"
+    return arguments + added_options(
+        [option for option in profile.options if chat or option[0] != "cache-ram"]
+    )

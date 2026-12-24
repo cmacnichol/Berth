@@ -2,8 +2,9 @@
 it has in memory. Its process belongs to the service manager and is never started or stopped here.
 
 The interface is in `berth.instance`; what the engine does, and in which version that was read, is
-in docs/design.md, "What oMLX does". Of its settings only a model's draft settings are changed, just
-before that model is loaded. Its error texts are neither shown nor logged: they can hold paths.
+in docs/design.md, "What oMLX does". Of its settings only a model's own are changed, just before
+that model is loaded: those for its draft, and the options of the profile. Its error texts are
+neither shown nor logged: they can hold paths.
 """
 
 import asyncio
@@ -42,6 +43,14 @@ from berth.omlx_drafts import (
     needed,
     problems,
 )
+from berth.omlx_options import (
+    Change,
+    change_for,
+    not_set,
+    settings_of,
+    shown,
+)
+from berth.omlx_settings import SettingsBefore
 from berth.problems import ConfigError, Problem, place
 from berth.profile import Task
 from berth.resolve import Resolved
@@ -106,9 +115,15 @@ class Omlx:
     """
 
     def __init__(
-        self, name: str, engine: OmlxEngine, session: aiohttp.ClientSession, file: str
+        self,
+        name: str,
+        engine: OmlxEngine,
+        session: aiohttp.ClientSession,
+        file: str,
+        before: SettingsBefore,
     ) -> None:
         self.name = name
+        self.before = before
         self.url = engine.endpoint
         self.start_timeout_s = engine.start_timeout_s
         self._one_at_a_time = asyncio.Lock()
@@ -361,7 +376,9 @@ class Omlx:
             problem
             for model in models
             if model.id in ready
-            for problem in problems(model, ready[model.id].draft_settings)
+            for problem in problems(
+                model, ready[model.id].draft_settings, ready[model.id].option_settings
+            )
         ]
 
     def check_settings_soon(self) -> None:
@@ -519,19 +536,26 @@ class Omlx:
         if self._status.away is None:
             self._report(replace(self._status, blocked=self._blocked(), refuses=self._refuses()))
 
-    async def write_draft_settings(self, name: str, settings: DraftSettings) -> int:
+    async def write_settings(
+        self, name: str, draft: DraftSettings, options: Mapping[str, Any]
+    ) -> int:
         """Only for a model that Berth is about to load and that is not in memory: oMLX unloads
-        one whose draft changes. It saves these for good, and leaves its other settings as they
-        are. Gives the HTTP status, and raises EngineError when it did not take them."""
+        one whose draft changes, or another setting it uses at the load. It saves these for good,
+        and leaves its other settings as they are. Gives the HTTP status, and raises EngineError
+        when it did not take them."""
+        settings = {**options, **draft}
         status, answer = await self._call("PUT", _of_model(name, "settings"), body=settings)
         if status != 200:
             return status
         saved = answer.get("settings") if isinstance(answer, dict) else None
         if not isinstance(saved, dict):
             raise self._unclear()
-        if differing(saved, settings):  # it answers so for a kind of model that takes no draft
+        if differing(saved, draft):  # it answers so for a kind of model that takes no draft
             raise EngineError("oMLX does not use a draft with this kind of model")
-        log.info("engine %s: set %s for %s", self.name, ", ".join(sorted(settings)), name)
+        if ignored := not_set(saved, options):
+            raise EngineError(f"oMLX does not use {shown(ignored)} as given with this model")
+        if settings:
+            log.info("engine %s: set %s for %s", self.name, ", ".join(sorted(settings)), name)
         return status
 
     async def load(self, name: str) -> int:
@@ -617,7 +641,7 @@ class Omlx:
         method: str,
         path: str,
         limit_s: float | None = ANSWER_S,
-        body: DraftSettings | None = None,
+        body: Mapping[str, Any] | None = None,
     ) -> tuple[int, Any]:
         """The status, and the body of a `200`. Of any other answer the body is not looked at."""
         try:
@@ -675,10 +699,12 @@ class OmlxModel:
         self.stopping = False
         self.draft_settings: DraftSettings = dict(OFF)
         """What this load needs, once it is known which kind of draft it has."""
+        self.option_settings = settings_of(load.profile.options)
         self._engine = engine
         self._load = load
         self._name: str | None = None
         self._start_called = False
+        self._has_asked_for_settings = False
         self._ended: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
 
     @property
@@ -733,10 +759,13 @@ class OmlxModel:
                     continue
                 raise self._engine.not_listed(self._load, missing or "the model", rescanned)
             self._check_task(known)
-            self.draft_settings = needed(known, draft)
+            before = self._engine.before.of(self._engine.name, known.path)
+            change = change_for(known.settings, self.option_settings, before)
+            changed = replace(known, settings={**known.settings, **change.settings})
+            self.draft_settings = needed(changed, draft)
             self._name = known.id
             self._engine.claim(known.id, self)
-            if not await self._set_draft(known):
+            if not await self._set_settings(known, change):
                 await asyncio.sleep(RETRY_S)
                 continue
 
@@ -744,7 +773,7 @@ class OmlxModel:
             if status in (200, 409):
                 known, draft = await self._engine.find(self._load)
                 if status == 200 and known is not None and known.loaded and not known.loading:
-                    await self._check_draft(known, draft)
+                    await self._check_settings(known, draft)
                     return
                 if status == 200 or (known is not None and (known.loaded or known.loading)):
                     # Something else is loading or unloading it.
@@ -768,14 +797,17 @@ class OmlxModel:
                 raise EngineError("the engine has too little memory for it")
             raise EngineError("the engine could not load it; its own log says why")
 
-    async def _set_draft(self, known: Listed) -> bool:
-        """Have oMLX use the load's draft, or none. False when the model has to be looked at again.
+    async def _set_settings(self, known: Listed, change: Change) -> bool:
+        """Have oMLX use the load's draft, or none, and its options. False when the model has to be
+        looked at again.
 
-        One that something else has just brought into memory has other draft settings than this
-        load needs. They are not changed under it: it is unloaded first, once nobody uses it.
+        One that something else has just brought into memory has other settings than this load
+        needs. They are not changed under it: it is unloaded first, once nobody uses it.
         """
-        change = differing(known.settings, self.draft_settings)
-        if not change:
+        engine, options = self._engine, change.settings
+        draft = differing(known.settings, self.draft_settings)
+        if not draft and not options:
+            await engine.before.keep(engine.name, known.path, change.after)
             return True
         if known.loading:
             return False
@@ -783,19 +815,36 @@ class OmlxModel:
             if not await self._engine.working_on(known.id):
                 await self._engine.unload(known.id)
             return False
-        status = await self._engine.write_draft_settings(known.id, change)
+        if options and not known.settings:
+            # It shows them only once some were saved. Until then Berth would not know what to put
+            # back, or which names oMLX knows.
+            if self._has_asked_for_settings:
+                raise EngineError("oMLX does not show the settings it has for the model")
+            self._has_asked_for_settings = True
+            await engine.write_settings(known.id, {}, {})
+            return False
+        if unknown := [name for name in self.option_settings if name not in known.settings]:
+            raise EngineError(f"this oMLX does not know the option {shown(unknown)}")
+        await engine.before.keep(engine.name, known.path, change.during)
+        status = await engine.write_settings(known.id, draft, options)
+        if status == 200:
+            await engine.before.keep(engine.name, known.path, change.after)
+            return True
         if status == 404:
             return False
-        if status != 200:
+        if options:
             raise EngineError(
-                "oMLX refuses this draft for the model: another setting the model has there does "
-                "not go with it, or the draft's files are not usable"
-                if self._load.draft is not None
-                else "oMLX does not turn its draft off"
+                f"oMLX refuses the change of {shown({**options, **draft})}: a value cannot be "
+                "used, or does not go with another setting the model has there"
             )
-        return True
+        raise EngineError(
+            "oMLX refuses this draft for the model: another setting the model has there does "
+            "not go with it, or the draft's files are not usable"
+            if self._load.draft is not None
+            else "oMLX does not turn its draft off"
+        )
 
-    async def _check_draft(self, known: Listed, draft: Listed | None) -> None:
+    async def _check_settings(self, known: Listed, draft: Listed | None) -> None:
         """oMLX also answers `200` when it has loaded the model without its draft."""
         changed = "its draft settings in oMLX were changed while it was being loaded"
         try:
@@ -805,6 +854,10 @@ class OmlxModel:
                 )
             if differing(known.settings, self.draft_settings):
                 raise EngineError(changed)
+            if other := not_set(known.settings, self.option_settings):
+                raise EngineError(
+                    f"{shown(other)} was changed in oMLX while the model was being loaded"
+                )
             # oMLX may run the model in another way than before the load, and then takes no draft.
             if needed(known, draft) != self.draft_settings:
                 raise EngineError(changed)

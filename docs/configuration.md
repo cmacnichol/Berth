@@ -64,7 +64,7 @@ To follow a problem:
 - **An error that the engine answers** is logged with its status only, because the text can quote the request. The client has the text. An error that an engine sends inside a streamed answer that began with `200` is passed on and not logged.
 - **An engine that ends after it was ready** leaves only its exit code. Its output can quote requests, so Berth does not keep it.
 
-**At no level**: request and response bodies, keys, engine commands and addresses, folders, or a model name that Berth does not know. An engine that the service manager runs has a log of its own with rules of its own: oMLX writes down the part it cannot use of a request it refuses with `422`.
+**At no level**: request and response bodies, keys, engine commands and addresses, folders, or a model name that Berth does not know. An engine that the service manager runs has a log of its own with rules of its own: oMLX writes down the part it cannot use of a request it refuses with `422`. `llama-server` writes prompts to disk when it is given an option for that ("Engine options").
 
 **Size**: Berth does not limit or rotate the log. A service manager with a journal does. launchd does not: the file in the example service grows until something shortens it. Berth keeps writing to the file it was started with, so after a tool has renamed that file, restart Berth, which also unloads its models. Not tried on macOS yet. Turn `debug` off again after use.
 
@@ -89,7 +89,7 @@ To follow a problem:
 | `hold_s` | `120` | How long a request waits before `503`. Above 0 |
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained. 0 or more; at `hold_s` or above, no model is ever drained for room |
 | `memory.budget_gb` | Required | What loaded models may use together, engine pools included. Above 0 |
-| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` template"); do not edit them. One Berth per folder |
+| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` template"); do not edit them. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
 | `log_level` | `info` | `info` or `debug`, see [The log](#the-log). It takes a restart |
 | `models.source` | `local` | `local` or `catalog`, see "The catalog source" |
@@ -143,7 +143,7 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 
 ### Setting up oMLX
 
-Berth attaches to an oMLX that the service manager keeps running. Of its settings it changes only a model's draft settings, as described below. Berth has to be its only client: **a model that Berth did not load is unloaded as soon as nobody uses it.** What oMLX has to be set to:
+Berth attaches to an oMLX that the service manager keeps running. Of its settings it changes only those of a model it is about to load: its draft, as described below, and what a profile gives in `options` ("Engine options"). Berth has to be its only client: **a model that Berth did not load is unloaded as soon as nobody uses it.** What oMLX has to be set to:
 
 | In oMLX | Set to | Otherwise |
 |---|---|---|
@@ -180,7 +180,7 @@ Berth splits `command` into arguments itself, without a shell. Quotes group word
 - It must contain `--fit off`.
 - It must contain `--cache-ram` (or `-cram`) once, with a whole number of MiB, 0 or more. See "The prompt cache of `llama-server`" below.
 - `--host`, when given, must be a loopback address.
-- These are refused, in every spelling `llama-server` accepts: `--api-key` and `--api-key-file` (the engine would refuse Berth's requests), `--kv-unified` (the context would not be split per request), `--no-slots` (Berth asks which requests are running), `--log-file` and `--log-prompts-dir` (they would write parts of requests to disk), and every option that names a draft or a kind of drafting, such as `--model-draft`, `--hf-repo-draft` and `--spec-type` (the profile's `drafting` decides).
+- These are refused, in every spelling `llama-server` accepts: `--api-key` and `--api-key-file` (the engine would refuse Berth's requests), `--kv-unified` (the context would not be split per request), `--no-slots` (Berth asks which requests are running), `--log-file` (it would write parts of requests to disk), and every option that names a draft or a kind of drafting, such as `--model-draft`, `--hf-repo-draft` and `--spec-type` (the profile's `drafting` decides).
 
 `llama-server` is started without any environment variable whose name starts with `LLAMA_`, because it reads options from them.
 
@@ -193,6 +193,7 @@ Berth splits `command` into arguments itself, without a shell. Quotes group word
 | `gpu_layers` | `--n-gpu-layers <value>` |
 | Projector | `--mmproj <path>` |
 | Draft, with `drafting` on | `--model-draft <path>`, and `--spec-type draft-simple` when the engine does not use the draft without it |
+| `options` | `--<name> <value>` for each, or `--<name>` when the value is `true`. Last, so they override the template |
 
 For embeddings and rerank, `llama-server` has to read one input in a single batch, so both batch sizes are what one request gets. A large batch takes more memory: give such a model the context length its inputs need, not the engine's default. Berth also adds `--cache-ram 0` for these two tasks, which overrides the template's: they have no use for the prompt cache, and older versions of `llama-server` fill it all the same.
 
@@ -200,7 +201,7 @@ An ordinary smaller model as a draft needs that second argument, and Berth learn
 
 ##### The prompt cache of `llama-server`
 
-`llama-server` keeps a copy of earlier conversations in memory, so that a client that comes back to one does not wait for its whole prompt again. The cache starts empty and grows to `--cache-ram`, for each engine instance. Without the option that is 8192 MiB, so Berth requires it, and **adds its value to the size of each chat load by itself**. Do not put it into `overhead_gb` as well.
+`llama-server` keeps a copy of earlier conversations in memory, so that a client that comes back to one does not wait for its whole prompt again. The cache starts empty and grows to `--cache-ram`, for each engine instance. Without the option that is 8192 MiB, so Berth requires it, and **adds its value to the size of each chat load by itself**. A profile can give its own with the option `cache-ram`, which then counts instead. Do not put it into `overhead_gb` as well.
 
 - `0` turns it off. The last conversation of each parallel request is still kept, in the context itself.
 - `-1`, no limit, is refused.
@@ -210,7 +211,7 @@ An ordinary smaller model as a draft needs that second argument, and Berth learn
 
 It needs a `llama-server` from 2025-10-09 or later. Before 2026-07-07 the limit is not strict: one conversation is kept however large it is.
 
-**Context checkpoints are not counted.** For models with a sliding window, and recurrent or hybrid ones, `llama-server` also keeps up to 32 checkpoints for each parallel request, which `--cache-ram` does not limit. Their size depends on the model, and they can take more than the cache: 2.9 GB was seen after eight short turns of one conversation. For such a model, limit their number with `--ctx-checkpoints` in the template, or state a `memory_gb` that covers them. The State page shows what a load really takes.
+**Context checkpoints are not counted.** For models with a sliding window, and recurrent or hybrid ones, `llama-server` also keeps up to 32 checkpoints for each parallel request, which `--cache-ram` does not limit. Their size depends on the model, and they can take more than the cache: 2.9 GB was seen after eight short turns of one conversation. For such a model, limit their number with the option `ctx-checkpoints`, or state a `memory_gb` that covers them. The State page shows what a load really takes.
 
 #### The `mlx-serve` template
 
@@ -234,7 +235,7 @@ It needs a `llama-server` from 2025-10-09 or later. Before 2026-07-07 the limit 
 | `--idle-evict-secs` | It unloads the model without Berth |
 | `--strict-model-ids` | It refuses the names Berth uses |
 
-After the template Berth adds `--no-drafter`, because `mlx-serve` otherwise loads some drafts it finds inside the model's folder, `--no-plugins`, and `--metrics`, which tells Berth what the engine is working on.
+After the template Berth adds `--no-drafter`, because `mlx-serve` otherwise loads some drafts it finds inside the model's folder, `--no-plugins`, and `--metrics`, which tells Berth what the engine is working on. The `options` of the profile come last, so they override the template.
 
 Give it `--log-level warn`. Otherwise it writes the beginning of each prompt to its output. Berth reads that output and throws it away.
 
@@ -308,16 +309,88 @@ Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default thi
 | `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
 | `resident` | `false` | Loaded at start and kept |
 | `memory_gb` | Estimated | The size of the whole load, draft included. Not below the size of its files. Required when the catalog does not know that size |
+| `options` | None | Options of the engine's own. See "Engine options" |
+
+### Engine options
+
+`options` in a profile gives the engine any option it has, except the blocked ones below. `llama-server` and `mlx-serve` get them on their command line. On oMLX they are the settings it saves for a model: see "Engine options on oMLX" below. The engine's `settings` in the host config have to list `options`.
+
+```json
+{ "alias": "coder", "profile": { "options": { "cache-ram": 2048, "ctx-checkpoints": 4, "swa-full": true } } }
+```
+
+- The name is the long one, without `--` and with `-` for `_`. The short forms, such as `-ctk`, are refused.
+- The value is a number or text. On a command line, `true` is for an option that takes no value, and `false` leaves out an option that the model default has.
+- Text may not start with `-`, unless it is a number, and has up to 8192 characters. An option that takes two values cannot be given.
+- **Each option by itself** comes from the workload, else from the model default. The two groups are joined.
+- They are load settings: two names with other options are two loads.
+- On `llama-server`, `cache-ram` has to be 0 or more, in MiB, and counts towards the size of a chat load. No other option changes the size Berth counts, `prefix-cache-mem` of `mlx-serve` included. State `memory_gb` when one takes much memory.
+- Berth does not know the engine's options. One that the engine does not have, or a wrong value, is found when the model loads: the load fails.
+- `cache-disk`, `log-prompts-dir` and `slot-save-path` of `llama-server`, and `prefix-cache-disk` and `recall` of `mlx-serve`, write prompts to disk. Berth allows them, and does not look after those files.
+- A profile may give `mlx-serve` some options that its command template may not have: these, `lora` and `glp` with their own options, and `log-level` with `debug`.
+
+Blocked for `llama-server`:
+
+| Blocked | Why |
+|---|---|
+| `tools…`, `mcp-…`, `ui-mcp-…`, `webui-mcp-…`, `agent`, `allow-unauthenticated-tools`, `video-ffmpeg-dir` | They let a model run commands or use tools on the host, or choose a program the engine runs |
+| `host`, `connect…`, `rpc…`, `cors-…`, `media-…`, `path`, `service-sock` | They open the engine, or files and addresses behind it, to others |
+| `model…`, `hf-…`, `docker-repo`, `ple`, `shard`, `mmproj`, `mmproj-url`, `mmproj-auto`, `no-mmproj`, `no-mmproj-auto`, `fim-qwen-…`, and every name that ends in `-default` | Berth decides which files the engine loads |
+| `port`, `reuse-port`, `alias`, `api-prefix`, `ssl-…`, `fit…`, `kv-unified…`, `no-slots`, `sleep-idle-seconds` | Berth sets or needs these itself |
+| `ctx-size`, `parallel`, `gpu-layers`, `n-gpu-layers`, `embedding`, `embeddings`, `rerank`, `reranking` | Use the settings `context_length`, `parallel`, `gpu_layers` and `task` |
+| `model-draft`, `hf-repo-draft`, `spec-draft-model`, `spec-draft-hf`, `spec-type`, `spec-default` | Use the setting `drafting` |
+| `api-key`, `api-key-file` | Secrets do not belong in arguments |
+| `log-file`, `lookup-cache-dynamic` | They could overwrite any file of the account Berth runs as |
+
+Blocked for `mlx-serve`:
+
+| Blocked | Why |
+|---|---|
+| `host`, `lan-…`, `cache-transfer…` | They open the engine to others |
+| `dist…` | They run the model on two computers |
+| `model…` | Berth decides which files the engine loads |
+| `port`, `idle-evict-secs`, `strict-model-ids` | Berth sets or needs these itself |
+| `ctx-size` | Use the setting `context_length` |
+| `drafter`, `no-drafter` | Berth decides about drafts |
+| `api-key…`, `ablation-…` | They are, or need, a key |
+| `log-file` | It could overwrite any file of the account Berth runs as |
+
+#### Engine options on oMLX
+
+```json
+{ "alias": "writer", "engine": "omlx", "profile": { "options": { "temperature": 0.7, "max-context-window": 32768, "turboquant-kv-enabled": true } } }
+```
+
+The names are those of a model's settings in oMLX's API, with `-` for `_`. oMLX has no settings for one load: **it saves them for the model, for good.** So:
+
+- **Berth writes them just before it loads the model**, and remembers in `omlx-settings.json` in `data_dir` what was there. The next load of the model by Berth that does not give an option gets that back. Until then it stays in oMLX, also after Berth has stopped. Do not delete the file: Berth would take its own values for yours.
+- **A setting that you change in oMLX meanwhile is yours**: Berth shows it as a problem while the model is loaded, and does not put the older value back. The next load that gives the option replaces it again.
+- `true` and `false` are values like any other. `false` does not leave an option out.
+- **Two workloads with other options for one model take turns**, because oMLX holds a model once. Each switch loads the model again, also for an option such as `temperature`, which a client can send with its request instead.
+- `chat-template-kwargs` and `forced-ct-kwargs` take JSON as text, such as `"{\"key\": 1}"`.
+- An option that this oMLX does not know, or does not use with the model, fails the load with that reason. For a value it refuses Berth names the options it wanted to change. oMLX's own message is not shown, because it can hold paths.
+- An oMLX profile applied to the model may be detached or updated by a change.
+- `mtp-enabled` set to `false` turns Lightning MTP off for a load, so that it can use a draft.
+
+| Blocked | Why |
+|---|---|
+| `trust-remote-code` | It lets a model run commands on the host |
+| `external-engine`, `prefill-helper-…` | Another program or computer would run the model, or a part of it |
+| `specprefill-…` | It loads a second model that Berth does not count |
+| `dflash-enabled`, `dflash-draft-model`, `vlm-mtp-enabled`, `vlm-mtp-draft-model` | Use the setting `drafting` |
+| `is-pinned`, `ttl-seconds` | Berth decides when a model is loaded and unloaded |
+| `model-type-override` | Berth relies on what oMLX uses the model for |
+| `model-alias`, `additional-aliases`, `active-profile-name`, `display-name`, `description`, `is-default`, `is-favorite`, `is-hidden` | They are about oMLX's own names and pages |
 
 ### Which value applies
 
 - **Engine**: the workload's, else the model default's, else the host config's for the format.
-- **Each setting**: the workload's, else the model default's, else the default above. `null` is the same as leaving a setting out.
+- **Each setting**, and each option in `options`: the workload's, else the model default's, else the default above. `null` is the same as leaving a setting out.
 - An inherited setting is never dropped or lowered to suit an engine. When a workload picks an engine that does not allow a setting from the model default, the workload is refused.
 
 ### Memory
 
-A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. A chat load on `llama-server` also counts the `--cache-ram` of the engine's `command`. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
+A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. A chat load on `llama-server` also counts its prompt cache: the profile's option `cache-ram`, else the `--cache-ram` of the engine's `command`. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
 
 - Resident loads must fit together: in their pool on `omlx`, otherwise in the budget less all pools.
 - Any other load must fit in what the resident ones leave.

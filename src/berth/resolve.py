@@ -122,6 +122,7 @@ class Resolved:
             profile.context_length,
             self.draft.alias if self.draft is not None else None,
             profile.gpu_layers,
+            tuple((name, type(value), value) for name, value in profile.options),  # True == 1
             profile.parallel if engine.parallel_is_load_setting else None,
         )
 
@@ -436,6 +437,8 @@ class _Resolver:
             allowed=engine.settings,
             context=engine.context,
             tasks=engine.tasks,
+            option_problem=engine.option_problem,
+            false_is_a_value=engine.false_is_a_value,
         )
         if effective is None:
             raise _CannotServe(*reasons)
@@ -510,7 +513,7 @@ class _Resolver:
                 engine.overhead_factor,
                 engine.overhead_gb,
                 profile.memory_gb,
-                engine.cache_bytes(profile.task),
+                engine.cache_bytes(profile),
             )
             return size, missing
         except ValueError as error:
@@ -552,7 +555,7 @@ def _of_the_catalog(
             engine.overhead_factor,
             engine.overhead_gb,
             profile.memory_gb,
-            engine.cache_bytes(profile.task),
+            engine.cache_bytes(profile),
         )
     except ValueError as error:
         raise _CannotServe(str(error)) from None

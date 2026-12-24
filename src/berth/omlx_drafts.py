@@ -1,7 +1,8 @@
 """Which draft settings a model needs in oMLX, and whether oMLX uses them. No I/O.
 
 oMLX keeps a model's draft in its own saved settings, not in the call that loads the model. Berth
-may change the four in `DraftSettings` and no others (docs/design.md, "Drafting on oMLX").
+changes the four in `DraftSettings` for that (docs/design.md, "Drafting on oMLX"). The options of a
+profile are other settings: see `berth.omlx_options`.
 """
 
 from collections.abc import Mapping
@@ -9,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from berth.instance import EngineError
+from berth.omlx_options import not_set, shown
 
 DraftSettings = dict[str, bool | str]
 """Some of `dflash_enabled`, `dflash_draft_model`, `vlm_mtp_enabled`, `vlm_mtp_draft_model`."""
@@ -123,7 +125,7 @@ def differing(settings: Mapping[str, Any], wanted: DraftSettings) -> DraftSettin
     return {name: value for name, value in wanted.items() if (settings.get(name) or False) != value}
 
 
-def problems(model: Listed, wanted: DraftSettings) -> list[str]:
+def problems(model: Listed, wanted: DraftSettings, options: Mapping[str, Any]) -> list[str]:
     """What the operator should change in oMLX for a model that Berth has loaded."""
     found = []
     if model.uses_specprefill:
@@ -131,7 +133,7 @@ def problems(model: Listed, wanted: DraftSettings) -> list[str]:
             f"SpecPrefill is on for {model.id} in oMLX, which loads a second model that Berth does "
             "not count; turn it off there"
         )
-    if model.uses_own_heads:
+    if model.uses_own_heads and not options.get("mtp_enabled"):
         found.append(
             f"Lightning MTP is on for {model.id} in oMLX, so it drafts with parts of the model "
             "itself, also where drafting is off in Berth; turn it off there if you do not want that"
@@ -140,5 +142,10 @@ def problems(model: Listed, wanted: DraftSettings) -> list[str]:
         found.append(
             f"the draft settings of {model.id} in oMLX were changed after Berth had loaded it; set "
             "drafting in Berth instead"
+        )
+    if other := not_set(model.settings, options):
+        found.append(
+            f"{shown(other)} of {model.id} was changed in oMLX after Berth had loaded it; change "
+            "the engine options in Berth instead"
         )
     return found

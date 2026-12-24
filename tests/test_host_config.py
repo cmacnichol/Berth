@@ -7,14 +7,16 @@ import pytest
 from conftest import Files
 from fake_catalog import FakeCatalog
 
+from berth import omlx_options
 from berth.host_config import HostConfig, MlxServeEngine, read_host_config
 from berth.launcher import STOP_TIMEOUT_S
+from berth.llama_server import option_problem
 from berth.memory import load_size
 from berth.problems import ConfigError
 from berth.resolve import check
 from berth.serve import CUT_OFF_S, FINISH_S
 from berth.units import gb_to_bytes
-from berth.workloads_file import WorkloadsFile
+from berth.workloads_file import Workload, WorkloadsFile
 
 REPOSITORY = Path(__file__).parent.parent
 EXAMPLE = REPOSITORY / "config" / "berth.example.yml"
@@ -247,7 +249,8 @@ def test_the_example_config_is_valid(example: HostConfig) -> None:
     assert list(example.engines) == ["omlx", "llama-server"]
     llama = example.engines["llama-server"]
     assert llama.command[0] == "/usr/local/bin/llama-server"
-    assert llama.cache_bytes("chat") == 4096 * 1024 * 1024
+    assert "--cache-ram 4096" in " ".join(llama.command)
+    assert llama.settings == list(llama.known_settings)
 
 
 def commented_engine(name: str, tmp_path: Path) -> MlxServeEngine:
@@ -265,7 +268,7 @@ def commented_engine(name: str, tmp_path: Path) -> MlxServeEngine:
 def test_the_engine_for_images_in_the_example_is_valid_too(tmp_path: Path) -> None:
     engine = commented_engine("mlx-serve-images", tmp_path)
     assert engine.tasks == ("images",)
-    assert engine.settings == ["task", "idle_unload_s", "resident", "memory_gb"]
+    assert engine.settings == ["task", "idle_unload_s", "resident", "memory_gb", "options"]
     assert "--no-w8a8" in engine.command
 
 
@@ -302,6 +305,10 @@ def test_the_example_service_gives_berth_time_to_stop() -> None:
 
 def test_the_documented_workloads_file_is_valid(tmp_path: Path) -> None:
     text = (REPOSITORY / "docs" / "configuration.md").read_text(encoding="utf-8")
-    [example] = re.findall(r"```json\n(.*?)```", text, re.DOTALL)
+    example, with_options, on_omlx = re.findall(r"```json\n(.*?)```", text, re.DOTALL)
     file = WorkloadsFile.model_validate(json.loads(example.replace("/opt", tmp_path.as_posix())))
     assert file.workloads["coding-default"].alias in file.models
+    options = Workload.model_validate(json.loads(with_options)).profile.options
+    assert options and all(option_problem(name, value) is None for name, value in options.items())
+    options = Workload.model_validate(json.loads(on_omlx)).profile.options
+    assert options and not any(omlx_options.option_problem(*one) for one in options.items())

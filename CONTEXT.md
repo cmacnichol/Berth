@@ -47,7 +47,7 @@ How much text one request may use, prompt and answer together. It is per request
 _Avoid_: using it for an engine's total across parallel requests
 
 **Engine profile**:
-The load settings for one model on one engine: context length, requests in parallel, whether drafting is on and with which draft, idle unload time, the resident mark. Only named settings from a fixed list per engine kind. Kept in Berth, by a workload or as a model's default.
+The load settings for one model on one engine: context length, requests in parallel, whether drafting is on and with which draft, idle unload time, the resident mark, engine options. Kept in Berth, by a workload or as a model's default.
 
 **Inventory**:
 The catalog's list of every model Berth may serve, by alias: format, size, dependencies, matching drafts and whether the files are on the serving tier. It holds no workloads. Berth keeps the last one it received.
@@ -60,6 +60,10 @@ Berth asking the catalog to make one model's files ready on the serving tier, wi
 
 **Load**:
 One artifact or registered model in memory on one engine with one set of load settings. Names that agree on all three share one load.
+
+**Engine option**:
+An option of the engine's own, such as `cache-ram` of `llama-server`, that an engine profile gives by name with one value. On oMLX it is one of the settings oMLX saves for a model. All are allowed except a blocked list.
+_Avoid_: "argument", "flag"
 
 **Load setting**:
 A setting in an engine profile that the engine is given when it loads the model, such as context length. Two profiles that differ in one need separate loads. Idle unload time and the resident mark are not load settings.
