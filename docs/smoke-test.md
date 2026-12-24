@@ -2,7 +2,7 @@
 
 Checks by hand that Berth loads a real model, streams, reuses the load, unloads and stops cleanly. It takes about five minutes and needs a `llama-server` program and one GGUF chat model that are already on this machine. Nothing is downloaded, and Berth listens on `127.0.0.1` only.
 
-The commands are for PowerShell 7, run in the repository's folder; those for zsh are under "The same in zsh, on macOS". `local/` is ignored by Git.
+The commands are for PowerShell 7, run in the repository's folder; those for zsh and bash are under "The same in zsh or bash". `local/` is ignored by Git.
 
 ## 1. Set up
 
@@ -108,9 +108,9 @@ Expected: the answer still ends in `data: [DONE]`, then Berth prints `stopped`. 
 Get-CimInstance Win32_Process -Filter "Name = 'llama-server.exe'" | Where-Object CommandLine -Match "--alias smoke-model"
 ```
 
-## The same in zsh, on macOS
+## The same in zsh or bash
 
-The steps and what to expect are as above. Run on 2026-12-22 on macOS 27.2 with Homebrew's `llama-server`; the UI steps also with Playwright, in Chromium, Firefox and WebKit. In Playwright's WebKit, Tab reached links and buttons only with Option held.
+For macOS and Linux. The steps and what to expect are as above. In bash, run on 2026-12-24 on Ubuntu 24.04 with a fake engine in place of `llama-server`, without the UI steps and the tests with a real `llama-server`. In zsh, run on 2026-12-22 on macOS 27.2 with Homebrew's `llama-server`; the UI steps also with Playwright, in Chromium, Firefox and WebKit. In Playwright's WebKit, Tab reached links and buttons only with Option held.
 
 ```zsh
 program=/opt/homebrew/bin/llama-server; model=/path/to/models/chat-model.gguf; folder=$(dirname "$model")
@@ -160,7 +160,7 @@ curl -s $B/v1/embeddings -H "$U" -H 'Content-Type: application/json' -d @local/s
 curl -s -X POST $B/api/v1/loads/<id>/unload -H "$A"
 ```
 
-After the stop, nothing is left: `pgrep -fl "llama-server.*--alias smoke-model"` prints nothing.
+After the stop, nothing is left: `pgrep -fl "llama-server.*--alias smoke-model"` prints nothing. Of one that is left, `pgrep -fl` shows only the process's name on Linux; `pgrep -af` shows its command there.
 
 The tests with a real `llama-server`:
 
