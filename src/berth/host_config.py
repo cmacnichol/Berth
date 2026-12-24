@@ -154,10 +154,12 @@ def _command(check: Callable[[Sequence[str]], None]) -> BeforeValidator:
     return BeforeValidator(read)
 
 
-def _chat_or_images(value: Any) -> tuple[Task, ...]:
-    if value not in (["chat"], ["images"]):
+def _mlx_serve_tasks(value: Any) -> tuple[Task, ...]:
+    text = (["chat", "embeddings"], ["embeddings", "chat"], ["chat"], ["embeddings"])
+    if value not in (*text, ["images"]):
         raise ValueError(
-            "must be [chat] or [images]. For both, give two engines: they need different settings"
+            "must be chat, embeddings or both, or [images]. Images need an engine of their own, "
+            "with other settings, and mlx-serve has no rerank"
         )
     return tuple(value)
 
@@ -230,6 +232,12 @@ class _EngineBase(Strict):
     false_is_a_value: ClassVar[bool] = False
     """Whether an option that is false is given to the engine. On a command line it is left out."""
 
+    def finishes_unseen(self, task: Task) -> bool:
+        """Whether the engine goes on with a request for this task when its client has left, and
+        does not count it among those it is working on. Then only its answer says that it is done.
+        """
+        return False
+
     def cache_bytes(self, profile: EffectiveProfile) -> int:
         """Memory that `command` and the profile let the engine take for a cache, on top of the
         model. 0 where Berth does not know of one: `overhead_gb` has to cover that."""
@@ -294,8 +302,8 @@ class MlxServeEngine(OneModelEngine):
     formats: Annotated[list[Literal["mlx"]], Field(min_length=1)]
     command: Annotated[tuple[str, ...], _command(mlx_serve.check_command)]
     context_length: ContextLength | None = None
-    """One for chat needs it, and one for images has none."""
-    tasks: Annotated[tuple[Task, ...], BeforeValidator(_chat_or_images)] = ("chat",)
+    """One for images has none, and any other needs it."""
+    tasks: Annotated[tuple[Task, ...], BeforeValidator(_mlx_serve_tasks)] = ("chat", "embeddings")
 
     known_settings: ClassVar = tuple(
         name for name in ALL_SETTINGS if name not in ("drafting", "gpu_layers")
@@ -308,6 +316,9 @@ class MlxServeEngine(OneModelEngine):
     @property
     def listen_host(self) -> str:
         return mlx_serve.listen_host(self.command)
+
+    def finishes_unseen(self, task: Task) -> bool:
+        return task == "embeddings"
 
     def option_problem(self, name: str, value: Option) -> str | None:
         return mlx_serve.option_problem(name, value)
@@ -458,21 +469,21 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
 def _task_conflicts(engine: MlxServeEngine) -> list[tuple[str, str]]:
     """What the engine has and its task does not, or the other way round."""
     found = []
-    [task] = engine.tasks
+    task = engine.tasks[0]  # When there are two, they need the same.
     try:
         mlx_serve.check_task(engine.command, task)
     except ValueError as problem:
         found.append(("command", str(problem)))
+    if "chat" not in engine.tasks and "task" not in engine.settings:
+        found.append(("settings", f"must contain task: without it nothing can ask for {task}"))
     if task != "images":
         if engine.context_length is None:
-            found.append(("context_length", "is required for an engine for chat"))
+            found.append(("context_length", f"is required for an engine for {task}"))
         return found
     if engine.context_length is not None:
         found.append(("context_length", "is not for an engine for images, which has no context"))
     if useless := [name for name in engine.settings if name in ("context_length", "parallel")]:
         found.append(("settings", f"an engine for images has no {' and no '.join(useless)}"))
-    if "task" not in engine.settings:
-        found.append(("settings", "must contain task: without it nothing can ask for images"))
     return found
 
 

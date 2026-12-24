@@ -107,6 +107,7 @@ def test_options_follow_everything_else() -> None:
     "name",
     [
         *("host", "port", "model", "model-dir", "ctx-size", "log-file", "strict-model-ids"),
+        "embedding-max-length",
         *("api-key", "api-key-env", "api-key-file", "api-key-strict", "ablation-key-file"),
         *("cache-transfer", "cache-transfer-key-file", "lan-share", "lan-discover", "lan-name"),
         *("dist", "dist-model", "dist-coordinator", "drafter", "no-drafter", "idle-evict-secs"),
@@ -129,9 +130,9 @@ def test_any_other_option_is_the_engines_affair(name: str) -> None:
     assert option_problem(name, True) is None
 
 
-@pytest.mark.parametrize("changes", [{"task": "embeddings"}, {"drafting": True}])
+@pytest.mark.parametrize("changes", [{"task": "rerank"}, {"drafting": True}])
 def test_nothing_is_started_for_what_it_is_not_used_for(changes: dict[str, Any]) -> None:
-    with pytest.raises(ValueError, match="for chat and images only"):
+    with pytest.raises(ValueError, match="has no rerank, and is used without a draft"):
         build_command(["mlx-serve"], port=1, model=Path("x"), profile=profile(**changes))
 
 
@@ -275,7 +276,7 @@ def test_an_engine_that_is_refused(files: Files, changes: dict[str, Any], expect
 @pytest.mark.parametrize(
     ("setting", "expected"),
     [
-        ({"task": "embeddings"}, "engine quick cannot serve the task embeddings"),
+        ({"task": "images"}, "engine quick cannot serve the task images"),
         ({"task": "rerank"}, "engine quick cannot serve the task rerank"),
         ({"gpu_layers": 4}, "engine quick does not allow the setting gpu_layers"),
         ({"drafting": True}, "engine quick does not allow the setting drafting"),
@@ -297,11 +298,12 @@ def test_what_a_profile_may_not_ask(
 
 def test_a_task_the_model_default_sets_for_another_engine(files: Files) -> None:
     add_engine(files)
-    files.store["model_defaults"]["small"] = {"profile": {"task": "embeddings"}}
+    files.store["model_defaults"]["small"] = {"profile": {"task": "rerank"}}
     files.store["workloads"]["chat"]["engine"] = "quick"
     checked = files.check()
     assert "small" in checked.names
-    assert "cannot serve the task embeddings (default of model small)" in reasons(checked)
+    said = "engine quick cannot serve the task rerank (default of model small), only chat and "
+    assert said + "embeddings" in reasons(checked)
 
 
 def test_a_model_of_the_catalog(files: Files, catalog: FakeCatalog) -> None:
@@ -745,7 +747,7 @@ async def test_the_management_api_knows_what_it_can_do(files: Files, engines: Fa
             "name": "quick",
             "formats": ["mlx"],
             "settings": SETTINGS,
-            "tasks": ["chat"],
+            "tasks": ["chat", "embeddings"],
             "context_length": {"default": 4096, "max": 32768},
         }
         assert HOME_NAME not in json.dumps(host)
@@ -756,7 +758,7 @@ async def test_the_management_api_knows_what_it_can_do(files: Files, engines: Fa
             body = {"alias": "small", "engine": "quick", "profile": settings}
             return await manager.edit("PUT", "workloads/new", body)
 
-        for unknown in ({"task": "embeddings"}, {"gpu_layers": 1}, {"drafting": True}):
+        for unknown in ({"task": "rerank"}, {"gpu_layers": 1}, {"drafting": True}):
             answer = await save(unknown)
             assert answer.status == 422, answer.data
         assert "drafting" in json.dumps(answer.data)

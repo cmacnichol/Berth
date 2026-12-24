@@ -79,7 +79,8 @@ class MlxServeProgram:
 
     async def running_requests(self, url: str) -> int:
         """From a count the engine has made since this was called. The one it has when asked can be
-        2 s old: it may miss a request that runs, and have one that is over."""
+        2 s old: it may miss a request that runs, and have one that is over. Embeddings are in no
+        count: see `finishes_unseen` in `berth.host_config`."""
         try:
             async with asyncio.timeout(COUNT_TIMEOUT_S):
                 _, old = await self._count(url)
@@ -111,11 +112,22 @@ class MlxServeProgram:
 
     async def context_length(self, url: str) -> int | None:
         """The engine cuts a context above the model's own. `n_ctx` is what it gives; its
-        `ctx_size` stays what it was asked for. A load for images has none to ask about."""
+        `ctx_size` stays what it was asked for. Embeddings have a limit of their own, which it says
+        in its list of models. A load for images has none to ask about."""
         if self._load.profile.context_length is None:
             return None
-        given = (await self._ask(url + "/props")).get("default_generation_settings")
-        length = given.get("n_ctx") if isinstance(given, dict) else None
+        if self._load.profile.task == "embeddings":
+            listed = (await self._ask(url + "/v1/models")).get("data")
+            about = [
+                one.get("meta")
+                for one in (listed if isinstance(listed, list) else [])
+                if isinstance(one, dict) and one.get("loaded") is True  # there is one at most
+            ]
+            given, name = about[0] if about else None, "embedding_max_length"
+        else:
+            given = (await self._ask(url + "/props")).get("default_generation_settings")
+            name = "n_ctx"
+        length = given.get(name) if isinstance(given, dict) else None
         return length if type(length) is int and length > 0 else None
 
     async def _ask(self, url: str) -> dict[str, Any]:

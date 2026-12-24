@@ -22,7 +22,7 @@ from berth.profile import EffectiveProfile, Option, Task
 
 PLACEHOLDERS = ("port", "model")
 CONTEXT = "context_length"
-"""A placeholder that a template for chat must have and one for images may not."""
+"""A placeholder that a template must have, except one for images, which may not."""
 
 # These are found by exact name, and the value of one is always the next argument.
 _NOT_AN_OPTION = re.compile(r"--[^=]*[=_]")
@@ -67,7 +67,7 @@ _REFUSED = {
 _BLOCKED = {
     "host": _OTHERS,
     "port": "Berth sets it",
-    "ctx-size": "use the setting context_length",
+    **dict.fromkeys(("ctx-size", "embedding-max-length"), "use the setting context_length"),
     "drafter": _DRAFTS,
     "no-drafter": _DRAFTS,
     "log-file": "it could overwrite any file of the account Berth runs as",
@@ -142,14 +142,17 @@ def build_command(
     command: Sequence[str], *, port: int, model: Path, profile: EffectiveProfile
 ) -> list[str]:
     """The arguments that start one engine instance."""
-    if profile.task not in ("chat", "images") or profile.drafting:
-        raise ValueError("mlx-serve is used for chat and images only, and without a draft")
+    if profile.task == "rerank" or profile.drafting:
+        raise ValueError("mlx-serve has no rerank, and is used without a draft")
     values = {"port": str(port), "model": str(model)}
-    if profile.task == "chat":
+    if profile.task != "images":
         if profile.context_length is None:
-            raise ValueError("mlx-serve needs a context length for chat")
+            raise ValueError(f"mlx-serve needs a context length for {profile.task}")
         values[CONTEXT] = str(profile.context_length)
     # Without the first, some drafts inside the model's folder are loaded, which nobody has asked
     # for. Without the last, the engine does not say which requests it is working on.
     own = ["--no-drafter", "--no-plugins", "--metrics"]
+    if profile.task == "embeddings":
+        # The context length in the template is no limit for these.
+        own += ["--embedding-max-length", values[CONTEXT]]
     return [*fill(command, values), *own, *added_options(profile.options)]

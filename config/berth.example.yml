@@ -78,7 +78,7 @@ engines:
   #   formats: [mlx]
   #   overhead_factor: 1.2         # a guess, not measured
   #   overhead_gb: 4               # a guess: 2 for the prefix cache above, 2 for the rest. Enough for the one small chat model tried
-  #   settings: [task, context_length, parallel, idle_unload_s, resident, memory_gb, options]   # task: chat only
+  #   settings: [task, context_length, parallel, idle_unload_s, resident, memory_gb, options]   # task: chat or embeddings
   #   context_length: { default: 16384, max: 131072 }   # for one request, whatever parallel is
   #   start_timeout_s: 300         # the first start of a model after an update of mlx-serve takes longer
 
@@ -86,7 +86,7 @@ engines:
   # task: images.
   # mlx-serve-images:
   #   type: mlx-serve
-  #   tasks: [images]              # [chat] when left out. Never both
+  #   tasks: [images]              # chat and embeddings when left out
   #   command: >-                  # an engine for images has no context length
   #     /usr/local/bin/mlx-serve --host 127.0.0.1 --port {port} --model {model}
   #     --no-w8a8 --log-file off --log-level warn
