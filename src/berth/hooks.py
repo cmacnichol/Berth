@@ -113,13 +113,21 @@ class Hooks:
             alias = parse(await request.read(), _Release, "release").alias
         except ConfigError:
             return error(400, "The body must be a JSON object with an alias.")
+        # Looked up first: once released, a load that the catalog no longer lists is gone.
+        known = self._knows(alias)
         try:
             await self._loads.release(alias, WAIT_S, self._entries.revisions_with_a_path)
         except NotPossible as problem:
             log.info("release refused to the catalog: %s", problem)
             return web.json_response({"state": "refused", "reason": str(problem)}, status=409)
-        log.info("released to the catalog: %r", alias)
+        log.info("released to the catalog: %s", alias if known else "an alias Berth does not know")
         return web.json_response({"state": "released"})
+
+    def _knows(self, alias: str) -> bool:
+        """Whether the alias is the catalog's or a load's. Any other text may not be logged."""
+        return alias in self._entries.checked.models or any(
+            alias in load.files.values() for load in self._loads.state().loads
+        )
 
 
 def state_answer(checked: Checked, state: State) -> dict[str, Any]:

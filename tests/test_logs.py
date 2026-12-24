@@ -47,7 +47,7 @@ def answering(status: int, body: bytes):
     return script
 
 
-@pytest.mark.parametrize("status", [400, 500])
+@pytest.mark.parametrize("status", [400, 401, 500])
 @run_async
 async def test_an_engine_that_answers_with_an_error(
     files: Files, caplog: pytest.LogCaptureFixture, status: int
@@ -58,6 +58,7 @@ async def test_an_engine_that_answers_with_an_error(
     [said] = lines(caplog)
     assert f"POST {CHAT} for coding, {status} after" in said
     assert "the engine answered so" in said
+    assert "key" not in said  # the client's was right
 
 
 @run_async

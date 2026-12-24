@@ -162,9 +162,10 @@ class FrontDoor:
                 )
             return
         operator = request.match_info.handler in self._operator
+        by_engine = ALIAS_HEADER in response.headers
         reason = note.reason
         level = logging.WARNING
-        if status == 401:
+        if status == 401 and not by_engine:
             gave_key = (request.headers.get("Authorization") or "").lower().startswith("bearer")
             said = "its key does not open this" if gave_key else "it has no key"
             reason = f"{said}; it came from {request.remote}"
@@ -172,7 +173,7 @@ class FrontDoor:
                 level = logging.DEBUG  # A browser asks like this before the user signs in.
         elif operator and status < 500 and status != 403:
             level = logging.INFO  # Such as an edit that has to be confirmed.
-        if reason is None and ALIAS_HEADER in response.headers:
+        if reason is None and by_engine:
             reason = "the engine answered so; what it said is not logged"
         code = response.get(CODE)
         log.log(
