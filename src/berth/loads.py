@@ -262,6 +262,10 @@ Action = Prepare | Drop | Look | Start | Stop | Failed | Drain | Forward | Refus
 
 # --- What state reports ---
 
+UNKNOWN = "unknown"
+"""Reported in place of `loaded` while the engine is away: nobody can say if the model is still in
+its memory. No phase of its own, because every rule goes on as if it were."""
+
 
 @dataclass(frozen=True)
 class LoadState:
@@ -277,6 +281,9 @@ class LoadState:
     revisions: Mapping[str, str]
     """By role, of the files the engine was given. They stay when the alias moves."""
     phase: Phase
+    """By the rules, and what the catalog is told: files that may be in use stay protected."""
+    reported: Phase | Literal["unknown"]
+    """What operators and clients are told: the phase, or `UNKNOWN`."""
     preparation: Preparation | None
     waits_for: str | None
     """Why a load that waits has not been started yet."""
@@ -691,7 +698,9 @@ class Loads:
         return State(
             loads=[
                 _load_state(
-                    load, self._waiting_for(load.group) if load.phase is Phase.WAITING else None
+                    load,
+                    self._waiting_for(load.group) if load.phase is Phase.WAITING else None,
+                    away=self._away(load),
                 )
                 for load in self._loads.values()
             ],
@@ -1025,7 +1034,7 @@ def _trouble(status: EngineStatus) -> str | None:
     return status.away or status.blocked
 
 
-def _load_state(load: Load, waits_for: str | None) -> LoadState:
+def _load_state(load: Load, waits_for: str | None, *, away: bool) -> LoadState:
     group = load.group
     current = group.load is load
     return LoadState(
@@ -1038,6 +1047,7 @@ def _load_state(load: Load, waits_for: str | None) -> LoadState:
         files=load.given.aliases,
         revisions=dict(load.given.revisions),
         phase=load.phase,
+        reported=UNKNOWN if away and load.phase is Phase.LOADED else load.phase,
         preparation=load.preparation if load.phase is Phase.PREPARING else None,
         waits_for=waits_for,
         size=load.size,

@@ -1,6 +1,6 @@
 # Design
 
-Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Built so far is the front door with both model sources, `llama-server` and oMLX, the management API, the web UI and all four hooks: see "The catalog source", "Transport", "How Berth answers", "How loads are scheduled", "Engine instances", "Engines that manage themselves", "How the management API works" and "How the web UI works". [plan.md](plan.md) holds the build order.
+Decided in a design session on 2026-12-18 and 2026-12-19. On 2026-12-21 Berth became usable without a catalog and the owner of workloads (see "Who owns what"). Built so far is the front door with both model sources, `llama-server`, `mlx-serve` and oMLX, the management API, the web UI and all four hooks: see "The catalog source", "Transport", "How Berth answers", "How loads are scheduled", "Engine instances", "Engines that manage themselves", "How the management API works" and "How the web UI works". [plan.md](plan.md) holds the build order.
 
 ## Why Berth exists
 
@@ -66,9 +66,9 @@ flowchart TD
 | Topic | Decision | Why |
 |---|---|---|
 | Ownership | Berth owns every engine it fronts: nothing else sends it requests or loads and unloads its models. llama-swap is not used behind it | One owner per process and one place that decides what is in memory. See "Engines that manage themselves" below |
-| Engines in the first release | `llama-server` (one process per model), built in step 1, and oMLX (load and unload through its API), built in step 3. LM Studio, Splash and others later | These two cover both engine kinds |
+| Engines in the first release | `llama-server` (one process per model), built in step 1, and oMLX (load and unload through its API), built in step 3. `mlx-serve` (one process per model) was added on 2026-12-23. LM Studio, Splash and others later | These two cover both engine kinds |
 | Which engine | Berth decides: the workload's engine, else the model's default in Berth, else the host config's default for the format. A name whose engine is missing or cannot serve the format is rejected with the reason | Berth knows the engines, their settings and the memory. The catalog's knowledge of what an artifact works with is a hint in the inventory |
-| Engine type | An engine in the host config gives its `type`, by the names in the [hook contract](hook-contract.md), and the kind follows from it: `llama-server` is one-model, `omlx` multi-model | The type decides the settings and the command options, and matches the catalog's `engines` hints. A separate `kind` could contradict it |
+| Engine type | An engine in the host config gives its `type`, by the names in the [hook contract](hook-contract.md), and the kind follows from it: `llama-server` and `mlx-serve` are one-model, `omlx` multi-model | The type decides the settings and the command options, and matches the catalog's `engines` hints. A separate `kind` could contradict it |
 | Inherited settings | A setting a model default gives is refused, not dropped or lowered, when the workload's engine does not allow it or has a lower maximum | A model would otherwise run with other settings than the ones shown |
 | Problems at start | A file Berth cannot read or understand, a missing key file, or resident models that do not fit together stop it. A name that cannot be served is rejected with the reason and the others are served | One bad workload, or one deleted model file, must not take the whole host down at the next restart |
 | Shared loads | A load is one artifact on one engine with one set of **load settings**: the settings the engine is given when it loads the model (task, context length, draft, GPU layers, and parallel requests on `llama-server`). Names that agree on all three share one load. Idle unload time and the resident mark are not load settings: a shared load is resident if any of its names is, else it keeps the longest idle time. Where Berth itself applies the parallel limit, and for `memory_gb`, the highest value among the names counts. Names that differ in a load setting are separate loads and both count against memory | A workload and its alias should not load the model twice, and neither should two workloads that differ only in idle time |
@@ -84,7 +84,7 @@ flowchart TD
 | Keys | Inference keys and a separate admin key, read from files and checked from step 1. The admin key guards the management API and UI on the client address. The catalog uses neither: it has its own token on the hook listener | Direct clients exist from the first release |
 | Hooks | A generic HTTP contract ([hook-contract.md](hook-contract.md)), used only with the catalog model source. ModelHarbor's host agent is the only implementation built | Berth is usable alone and testable without a catalog |
 | Who answers the hooks | The catalog's agent on the same host, over loopback | No network dependency for a local decision; nothing new connects in to the catalog service |
-| Memory | A declared budget. A load's size = the file bytes of the artifact and its dependencies, from the inventory, × the engine's overhead factor. The factor stands in for context memory until it is measured. An engine profile may state `memory_gb` instead, which replaces the estimate for the whole load, draft included, with no overhead factor. A value below the size of the files is refused. The management API and UI show whether a size is stated or estimated. `llama-server` is started with `--fit off`: by default it changes unset options to fit the memory it finds, which would hide a wrong budget. A multi-model engine gets a fixed pool: it is part of the budget, reserved whether or not it is full, and that engine's models are evicted only against each other. Measured memory may replace the estimate later | Simple, predictable, and the catalog already knows the sizes |
+| Memory | A declared budget. A load's size = the file bytes of the artifact and its dependencies, from the inventory, × the engine's overhead factor, + a fixed amount for the load that the engine may have (see "The fixed part of a load's size"). The factor stands in for context memory until it is measured. An engine profile may state `memory_gb` instead, which replaces the estimate for the whole load, draft included, with no overhead added. A value below the size of the files is refused. The management API and UI show whether a size is stated or estimated. `llama-server` is started with `--fit off`: by default it changes unset options to fit the memory it finds, which would hide a wrong budget. A multi-model engine gets a fixed pool: it is part of the budget, reserved whether or not it is full, and that engine's models are evicted only against each other. Measured memory may replace the estimate later | Simple, predictable, and the catalog already knows the sizes |
 | Eviction | Least recently used idle model first. Never a resident model. Never a model with a request in flight: the new request waits inside the hold | An answer in progress is never cut off |
 | Waiting for a busy model | When a request has waited 30 s for room that only busy models can give, Berth **drains** one that would make room, least recently used first: new requests for it queue, the running ones finish, it is unloaded and the waiting model loads. A model that has just loaded first answers every request that was queued when it became ready: it cannot be drained before the last of them is forwarded. A resident model is never drained for room. The 30 s is set in the host config | Otherwise steady traffic to one model would keep another out for good, or two busy models would swap without answering much |
 | Resident | Loaded when Berth starts and when the mark is set, without waiting for a request. The mark is refused when the resident models together would not fit the budget or their pool. If the load at start fails, the reason is shown and the next request tries again; while the catalog is still copying the files, Berth waits for them. What the resident models take is not available to others, so the UI lists the workloads a new mark would make unavailable and asks before saving it. Unloading by hand is allowed and lasts until the next request or a restart. When the alias has moved to a newer revision, the UI says so and offers **Reload**; Berth never reloads by itself | The point of the mark is that the first request does not wait |
@@ -92,7 +92,7 @@ flowchart TD
 | Idle unload | Per engine profile, default 15 minutes; resident means never | Unloading from memory is Berth's decision; removing files from the serving tier is the catalog's, on a longer clock |
 | Hold limit | Default 120 s, set per deployment. Then `503` with `Retry-After` | Engine starts and loads fit; a large copy does not, and the client gets a clear error instead of a timeout |
 | Parallel requests | Berth counts and limits them itself, on every engine kind. Up to the engine profile's number are forwarded; the rest queue in arrival order inside the hold. No client priorities | Enough for one host with a handful of clients |
-| A dropped request | When a client leaves an answer that is not streamed, its place stays taken until the engine reports it has stopped working on it. Until then it counts as in flight, for the queue, for eviction and for unloading. This is the one case where Berth asks the engine what it is running; for `llama-server` that is `GET /slots` | `llama-server` generates the whole answer anyway. Freeing the place at once would make the next request wait inside the engine, where Berth cannot see it, and make a busy model look idle |
+| A dropped request | When a client leaves an answer that is not streamed, its place stays taken until the engine reports it has stopped working on it. Until then it counts as in flight, for the queue, for eviction and for unloading. This is the one case where Berth asks the engine what it is running; for `llama-server` that is `GET /slots`. for `mlx-serve` its count of running requests (see "What `mlx-serve` does") | `llama-server` generates the whole answer anyway. Freeing the place at once would make the next request wait inside the engine, where Berth cannot see it, and make a busy model look idle |
 | Catalog down | Berth keeps its last inventory on disk. The inventory carries the file paths of every model on the serving tier, so any of them can still be loaded and unloaded without a prepare call, and workloads can still be edited. A model that needs a copy gets `503` | Inference survives a catalog outage |
 | Models and workloads file | One JSON file in the data folder, replaced atomically. Written by hand in step 1. From step 2 only Berth writes it, and edits made elsewhere go in through import | A person can read and write it, a copy is a backup, and there are few enough entries that a database adds nothing |
 | State | Berth reports every workload with the artifact and draft it uses, models loaded and loading, instances, requests in flight and last request time per model. The catalog's agent reads it | The catalog's in-use guard and idle rule need it, and it has no other record of workloads |
@@ -104,6 +104,26 @@ flowchart TD
 | Language | Python 3.12, `uv`, `ruff`, `pytest` | Same toolchain as the catalog; one host with a few streams does not need more |
 | Bodies | Request and response bodies are never stored or logged | Prompts are private |
 | HTTP library | `aiohttp`, as server and client | See "Transport" |
+
+### The fixed part of a load's size
+
+Decided by the owner on 2026-12-23 (issue 37): each engine may have an `overhead_gb`, which is added once to the estimate of each load. The formula is in [configuration.md](configuration.md), "Memory".
+
+**Why.** On oMLX a small model took far more than its files times the factor. These are the four models measured there ("What oMLX does"), with the example's factor of 1.15 and 1.2 GB. The sizes of the files are worked out from Berth's estimates at the time, so they are rounded:
+
+| Model | Files | Measured | Above the files | Factor alone | With 1.2 GB |
+|---|---|---|---|---|---|
+| Embeddings, 0.6B | 1.21 GB | 2.38 GB | 1.17 GB | 1.39 GB | 2.59 GB |
+| Chat, 4-bit | 20.5 GB | 21.3 GB | 0.8 GB | 23.6 GB | 24.8 GB |
+| Chat, 8-bit | 28.0 GB | 28.7 GB | 0.7 GB | 32.2 GB | 33.4 GB |
+| Chat, 8-bit, with a DFlash draft | 60.4 GB | 60.8 GB | 0.4 GB | 69.5 GB | 70.7 GB |
+
+What a load takes above its files does not grow with them here, so an amount fits better than a factor.
+
+- **The factor stays, so large oMLX models are now estimated even higher than before.** How much context was in use is not recorded, and the factor stands in for context memory. It is looked at again once sizes with a long context are measured (issue 28).
+- **The value rests on four models, one version of oMLX and one host.** It is 0 unless the host config sets it. Nothing was measured for `llama-server`, so the example leaves it out there.
+
+Not chosen: **a factor per task**. The one embedding model measured is also the only small one, so nothing shows that the task makes the difference, and a factor that covers it, about 2, would be far too high for a large one. **Measured memory** in place of the estimate stays open (issue 11).
 
 ## Engines that manage themselves
 
@@ -212,12 +232,12 @@ Not chosen:
 | Question | Seen |
 |---|---|
 | A body not marked as JSON | `422`, "Input should be a valid dictionary", and **oMLX logs the whole body, prompt included**, as a warning. `curl -d` sends `application/x-www-form-urlencoded`, for example. Berth therefore always sends `application/json`, whatever the client sent. **A wrong message in a proper JSON body still ends up in oMLX's log**: it writes down the part it cannot use of any request it refuses with `422`, and Berth does not check requests (issue 33). `llama-server` does not look at the type |
-| Sizes | `actual_size` against Berth's estimate with an overhead factor of 1.15: 28.7 GB against 32.2 and 21.3 against 23.6 for the chat models, but **2.38 GB against 1.39** for the 0.6B embedding model |
+| Sizes | `actual_size` against Berth's estimate with an overhead factor of 1.15: 28.7 GB against 32.2 and 21.3 against 23.6 for the chat models, but **2.38 GB against 1.39** for the 0.6B embedding model. Since then an estimate can have a fixed part: "The fixed part of a load's size" |
 | Parallel requests | With 2 in Berth's profile: 2 active in oMLX and 1 queued in Berth, never more than 2 active |
 | Client leaves | Streamed: free in 0.3 s. Not streamed: oMLX stopped at once, and Berth freed the place about 1 s later. While a prompt of about 30,000 tokens was read, which took 10 s: active in oMLX all that time, stopped 0.2 s after the client left, and only then unloaded |
 | Unload after a very long prompt | After a client left a prompt of about 160,000 tokens, the unload took about 16 s. Berth waits 10 s for it, logs one warning and tries again; the memory counts as used until the model is gone, and the next load went ahead then |
 | Unload and load from outside | An unload was out of Berth's state in 1.7 s, and the next request loaded the model again. A load from outside is put beside Berth's model whatever Berth's pool; Berth unloaded it 2 s after it had loaded |
-| Away | Berth logs it, requests wait, and are answered once oMLX is back; it starts in 3 s. Meanwhile Berth's state still shows its model as loaded |
+| Away | Berth logs it, requests wait, and are answered once oMLX is back; it starts in 3 s. Meanwhile Berth's state still showed its model as loaded. Since 2026-12-23 it says `unknown`, as `/v1/models` does ("How loads are scheduled", issue 36) |
 | Stop | Berth's stop let the running answer end and left oMLX running, with no model |
 | Its own files | Options given on its command line are saved in `settings.json` under `--base-path` and apply to later starts. It also finds models in the Hugging Face cache of its `HOME`, and writes `~/.omlx/bin` there whatever `--base-path` says |
 
@@ -350,7 +370,7 @@ On a multi-model engine (issue 10), which holds a model once:
 
 - **A load of a model that is in memory with other load settings** has that one unloaded first, whatever room there is, and starts when it is gone. An idle one goes at once, a busy one is drained after `drain_after_s`, and one that is resident or loading is waited for. When it also needs more room, nothing is unloaded before all of it can be had.
 - **Two aliases of the same files** are one model to the engine, also when one path goes through a link or differs in upper and lower case on a file system that ignores that, so they take turns too.
-- **While the engine is away**, its loads keep their memory counted, and neither idle time nor an unload by hand has an effect before it is back.
+- **While the engine is away**, its loads keep their memory counted, and neither idle time nor an unload by hand has an effect before it is back. State and `/v1/models` report as `unknown` those that were loaded, because nobody can say whether the model is still in memory. One that is loading or unloading keeps that phase: it says what Berth is doing, not that the model can answer. `unknown` is only reported. The scheduler has no such phase, so its rules and what the catalog is told ("The catalog source") do not depend on it.
 
 ## The catalog source
 
@@ -361,7 +381,7 @@ Built on 2026-12-22 (issues 7 and 8). `src/berth/catalog.py` asks the catalog, `
 | When Berth asks for files | For every load, when the load begins and before it waits for room. Until the answer it has the phase `preparing`, takes no memory, and nothing is evicted or drained for it | A copy can take an hour, or be refused. A model that answers must not go for that |
 | Who shares one question | All requests for one load, and nobody else. Berth stops asking when nobody waits any more; the catalog copies on | Which files are needed depends on the load settings, through the draft |
 | A load that is waiting for room when its alias moves | Prepared again | The path may now lead to files of another size |
-| How large a load is | The inventory's bytes of the model, what it always needs and the draft in use, times the overhead factor. Prepare gives no sizes, so when it names other revisions than the inventory, Berth gets the inventory first | Berth looks at none of the catalog's files |
+| How large a load is | The inventory's bytes of the model, what it always needs and the draft in use, with the engine's overhead as in the row "Memory" under "Decisions". Prepare gives no sizes, so when it names other revisions than the inventory, Berth gets the inventory first | Berth looks at none of the catalog's files |
 | How the paths are checked | As text: absolute, on this host, without `..`, and a kind of path the format can have. They go to the engine as an argument of their own, never through a shell | The catalog has verified the file, and a look at it would tell Berth nothing it could do better |
 | When the catalog does not answer | The load uses the inventory's paths, when it has one for every role and none is in doubt. A file is in doubt once prepare has said something else than the inventory: that it copies files for a load that uses it, or that it is another revision now. That holds for every load that uses the file, also after a restart (`src/berth/doubts.py`, kept in the data folder), until prepare says "ready" with the inventory's revision or the inventory has another one. Berth waits for the catalog meanwhile, until the hold ends | An update replaces files in place, so the path in the inventory could lead to half a file, or to another revision whose size and name Berth would report wrongly |
 | Which inventory is used | The latest that can be used whole. One with which the resident models do not fit together is not used and not kept, and the reason is shown; an edit that solves it takes it into use | Berth could not start again with it |
@@ -379,8 +399,11 @@ For the hooks the catalog calls:
 | Until when a load is shown | Until its engine instance is gone or its multi-model engine says that the model is | The files are open until then |
 | Models of an engine that is away | Shown as loaded, and not released | Protecting too much delays an update. Protecting too little breaks a load |
 | A release that some of the loads do not allow | Unloads none | The catalog cannot go on with one left, and loading the others again costs time for nothing |
-| How long a release waits | 3 s, then the answer is "still being unloaded" and the unloading goes on | The catalog asks again anyway, and a call that waits for a slow engine could time out on its side |
+| How long a release waits | 3 s for the unloading and then the disk together. After that the answer says which of the two is not done, and it goes on | The catalog asks again anyway, and a call that waits for a slow engine could time out on its side |
 | Paths in the inventory after a release | In doubt until prepare says "ready", wherever the inventory lists the alias, also as a draft that nothing uses | The catalog has just said that it will replace or remove these files, and could go away in the middle |
+| When a release is answered `200` | Once its doubt is on disk, for every inventory Berth could still load from, also an older one on disk that could not be replaced. A load does not wait for the disk when prepare tells it something | The catalog changes the files after a `200`. If Berth then crashed before it had written the doubt, it would start with the old paths and no doubt about them |
+| A release that cannot be written to disk | Refused, with the reason, though the loads are unloaded by then. The doubt holds while Berth runs. Rejected: `200` with an error in Berth's log, which was so until 2026-12-23, because the catalog would go ahead on a promise that a restart breaks | After a refusal the catalog leaves the files alone and asks again, so nothing is lost but time. The price is that no file of a listed model is updated or removed until Berth's disk can be written, and the catalog shows why |
+| A release while the file of doubts could not be read | `200` when its content is broken: everything is in doubt then, also after a restart. Refused when the file could not be opened, because the next start may read it, without this release | The answer is about what a restart would know |
 | While Berth stops | The catalog gets no answer from the first moment | Without an answer it changes nothing |
 | Where they listen | On an address of their own, with only these two paths, taken before anything is loaded | A mistake in one listener opens nothing on the other |
 
@@ -389,7 +412,7 @@ What this does not cover, all while the catalog does not answer:
 - **An update Berth has not heard of.** It hears of one only from a prepare, an inventory or a release. When the catalog begins to replace a file and goes away before any of them, the inventory still looks right, and Berth loads what is there. Only the catalog can close this. ModelHarbor does since 2026-12-23, with a release before the first file changes ([issue 276](https://github.com/cmacnichol/ModelHarbor/issues/276)).
 - **A release with no change after it.** When the catalog goes away in between, Berth does not load that alias until it is back, though its files are intact.
 - **A refusal** puts nothing in doubt, though its reason can be an update that failed halfway. Most refusals say nothing about the files, and doubting them would stop a good model during an outage.
-- **A doubt that cannot be written to disk** still holds while Berth runs, and is lost when it restarts. Berth logs an error when that happens.
+- **A doubt from prepare that is not on disk**, because Berth crashed before it was written or because it cannot be written, holds while Berth runs and is lost when it restarts. Berth logs an error when it cannot be written. A load does not wait for the disk. A doubt from a release is on disk before the release is answered `200`.
 - "Copying" does not say which file. So a draft that is being copied also puts its model in doubt, until the next prepare of either load says "ready".
 
 And while the catalog does answer, **a "ready" for files that are being removed**. Berth's part is done: a "ready" it was given before the catalog reads state shows there as a load, so the catalog can stop before it touches a file. A "ready" given after that reading Berth cannot tell from any other. Only the catalog can withhold it, for every job that removes or replaces a copy, before it reads state. ModelHarbor does since the same change. Release alone does not help, because a request after it asks prepare again.
@@ -429,14 +452,107 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 | Is the draft used? | `GET /slots` has `speculative` for each slot. A draft with another vocabulary is loaded and not used: `speculative` is false. An answer has `draft_n` under `timings` when it was drafted |
 | Requests running | `GET /slots` shows `is_processing` for each slot. Berth counts for itself and asks only after a dropped request that was not streamed. The answer can take seconds while a prompt is read (4 s seen), and with `--no-slots` it is `501` |
 
+## What `mlx-serve` does
+
+Built on 2026-12-23 (issue 54), for MLX models and chat, with the catalog's models since issue 59: `src/berth/mlx_serve.py` has the command template and `src/berth/mlx_serve_program.py` the rest. **The whole of Berth has run with a fake only.** Its questions to the engine have been tried with a real one, from another machine. The facts below are from two places:
+
+- **Read** on 2026-12-23 in the documentation and source of [mlx-serve](https://github.com/ddalcu/mlx-serve) 26.12.6 (commit a00efdb).
+- **Seen** on the same day on a Mac without Berth, with 26.12.6, one small embedding model, one small chat model (files of 3.6 GB) and a draft for it (issue 55). Times are examples from a few runs.
+
+| Question | Answer | |
+|---|---|---|
+| Health | No answer at first, `503` while it loads and warms up, then `200`. Ready after 2.3 s and 4.7 s the first time, and 0.25 s to 0.45 s later | Seen |
+| | The first load of a model by a new build also compiles its kernels before it is ready | Read |
+| Listen address | Every address, unless `--host` is given. It takes an IPv4 address or `localhost`, no IPv6 | Read |
+| Spelling of options | By exact name, with the value as the next argument. `--name=value` and unknown options end it with exit code 1. Of one given twice, the last counts | Read |
+| Log | A file in its `HOME`, unless `--log-file off`. The output has the model's full path | Read |
+| | Nothing was written to `HOME` with `--log-file off` | Seen |
+| | **Its output has the first 80 characters of each prompt**, and the text of very short answers. With `--log-level warn` it has neither, and still says why a start failed | Seen |
+| `HOME` | Below `~/.mlx-serve` it finds models, plugins, cloud providers, and `model-settings.json`. Without a `HOME` it uses `/tmp` | Read |
+| | **`model-settings.json` goes before the command line**: a context and a draft for the model in it were used in spite of `--ctx-size` | Seen |
+| Environment | More than 100 variables, not all with the prefix `MLX_SERVE_`: options, an API key, a file to write requests to | Read |
+| Drafts | With `--drafter`, a draft made for another model ended the start with exit code 1 | Seen |
+| | Some models bring a draft in the folder `drafter` inside their own, which is loaded by itself unless `--no-drafter` is given | Read |
+| | A Gemma assistant put there was not loaded | Seen |
+| Context | `--ctx-size` is for one request, prompt and answer: two at once each got it whole. A longer prompt gets `400` | Seen |
+| | Above the model's own length it is cut. `/props` has the length in force as `n_ctx` under `default_generation_settings`; its `ctx_size` stays what was asked for | Seen |
+| The `model` field | Any name is answered, and the answer has the name that was sent | Seen |
+| Prefix cache | Kept in memory: 2 GB, or one whole session where that is larger, on several kinds of model. `--prefix-cache-mem` limits it | Read |
+| Memory | An embedding model with files of 1.2 GB took 4.9 GB at its peak. The chat model took 3.1 GB when ready, and 7.3 GB at its peak with prompts of up to 53,000 tokens and a prefix cache of 2 GB | Seen |
+| Requests running | `requests_running` in `GET /metrics.json`, with `--metrics`. **It is counted about every 2 s**, and the last count is given until then: it was 0 for a busy engine and 1 for an idle one. `live_sampled_ms` beside it changes with each count. It has chat requests also while the prompt is read | Seen |
+| | `requests_waiting` has those in the engine's own queue. `live_sampled_ms` is written after both | Read |
+| | It stayed 0 while embeddings were computed | Seen |
+| Client leaves | A chat answer is cancelled within about 20 ms, streamed or not. While the prompt was read it was noticed only about 5 s after the request had come | Seen |
+| | Embeddings were computed to the end | Seen |
+| A chat stream | The role comes at once, before the prompt is read, then a comment line every 5 s. `/v1/responses` starts with `response.created` and `response.in_progress`, and `/v1/completions` with nothing. Berth does not take any of these for the beginning of the answer | Seen |
+| `SIGTERM` | Ended after 1.3 s to 2.5 s, idle or with a chat answer in progress, which it cut off. With embeddings in progress it finished them first: 24.8 s. Exit code 0 | Seen |
+| | It waits up to 30 s for its connections | Read |
+
+What Berth makes of it:
+
+- **One process per model**, `mlx-serve --model <folder>`. Not chosen: its server for a folder of models, which loads and evicts by itself, so that two programs would decide what is in memory.
+- **MLX only.** It can run GGUF models too, with a llama.cpp inside. `llama-server` does that here.
+- **It takes room from the same part of the budget as `llama-server`.** A model on one is evicted for a model on the other. oMLX keeps its pool.
+- **The parallel requests are no load setting**: the engine is not told, and names that differ in it share a load.
+- **A `HOME` of its own**, one folder in Berth's data folder for all its instances. The account's own `~/.mlx-serve` could otherwise change the context, load a draft or a plugin, or send requests to a cloud provider. Berth makes the folder when it is missing and never empties it: with the options the template allows the engine keeps nothing there that it needs again, and Berth deletes no files that it did not write. Not chosen: a new folder for each start, which a crash would leave behind.
+- **A list of variables it gets**, where `llama-server` gets all but its own. Their names have no common prefix, and a program that lacks one fails where it is seen, while an option set by accident does not show.
+- **`--no-drafter` and `--no-plugins` are always passed** too. A draft that nobody asked for would be a second model in memory. Berth's estimate counts every file in the model's folder, also those of such a draft.
+- **Chat or images, and no drafting**, until issues 57 and 58. For images see "Images on `mlx-serve`". Embeddings and drafting are refused with the reason, also when a workload inherits them.
+- **A dropped request keeps its place until the engine is done with it** (issue 56). Berth asks for the engine's count and waits until it has made a new one, because the old one may miss a request that runs. Those in the engine's own queue count too. An engine that gives no count, or makes no new one within 10 s, is not taken for idle: the place stays taken and Berth asks again. With a real one the place was free 1 s after a client had left an answer, and 5 s after it had left while the prompt was read. Not chosen: to take the count at once and only wait longer before the first question, which depends on how often the engine counts.
+- **`--metrics` is always passed**, after the template, so that the template cannot leave it out.
+- **A context that the engine cuts** is one warning in the log and `context_cut_to` in state, as for `llama-server`.
+- **`--log-level warn` is in the example and not demanded.** Berth throws the output away once the engine is ready, and before that no client has sent anything.
+- **Stopping stays at 10 s** before Berth kills it. Berth lets the requests of an engine end first, except when it stops itself and they take too long. Nothing is lost then, because the engine writes nothing to disk.
+- **The catalog's MLX models need nothing of their own** (issue 59). The engine is given the path from prepare, so a new model needs no rescan and unloads nothing else, unlike on oMLX. ModelHarbor does not know the type yet and lists its MLX models for `omlx`. That is only a hint, so Berth serves them here when a workload, model default or `default_engine` names the engine. It has not run with ModelHarbor's own agent, and drafts are issue 58.
+
+### Images on `mlx-serve`
+
+**Decided by the owner on 2026-12-23, and built (issues 70, 71 and 72). It has run with a fake engine only.** Still to do are a trial by hand (issue 69) and a check with a real engine (issue 73).
+
+`mlx-serve` is the first engine for the task `images`: making pictures, from text or by changing a picture the client sends. The facts were read in the source and documentation of 26.12.6 on 2026-12-23:
+
+| Question | Answer |
+|---|---|
+| Endpoints | `POST /v1/images/generations` takes JSON. `POST /v1/images/edits` takes a multipart form only, and is turned into the same JSON inside the engine |
+| Editing | A generations request with `mode: "edit"`, the picture in `image` and more in `ref_images`, both as base64. The model has to be able to: FLUX.2 klein and Qwen-Image-2.1 are, when their files have what it takes |
+| Answer | One PNG, as `{"created":0,"data":[{"b64_json":...}]}`, with no `model`. No handling of `n`, `response_format` or `output_format` was found for generations. The edit form refuses `n` above 1, `response_format: url`, an `output_format` other than `png`, `mask` and `stream` |
+| Streaming | With `stream: true`, events of the types `progress`, `complete` and `error`. They are not OpenAI's |
+| Adapters | `lora_path` and `lora_paths` name files on the engine's disk. They are taken from clients on the same machine only, and every request that comes through Berth looks like one. The engine finds the two names by searching the text of the body, so also inside nested values |
+| Order | One image at a time. More wait in the engine, and its count of running requests has neither |
+| A client that leaves | Noticed before the job starts, between steps and after the last one. The job then ends without an answer, streamed or not |
+| Which models | It goes by `model_type` in `config.json`, by `model_index.json`, or for FLUX.2 by the names in `transformer/`. The FLUX.2 klein 4B 4-bit packs have no `config.json` anywhere |
+| Start | With `--model <folder>`, as for chat. Without the warm-up |
+| Memory | For Qwen-Image-2.1, its tests give a peak above the weights of 4.4 GiB at 1024×1024 and 11.85 GiB at 2048×2048. An edit takes more with each picture. A request it has no room for is refused |
+| `--w8a8` | On by itself with an M5-class GPU and 64 GB of memory. Faster and slightly lossy. A 4-bit model then takes more memory than its files |
+
+What Berth makes of it:
+
+| Question | Choice | Why |
+|---|---|---|
+| Who asks | Clients call Berth directly | The LLM gateway has no image endpoints |
+| Task | One, `images`, for generating and editing | One load does both |
+| First models | FLUX.2 klein 4B, then Qwen-Image-2.1 Turbo. Registered models first, the catalog's in a ticket of their own | |
+| Host config | An `mlx-serve` engine gets a setting `tasks`: `[chat]` unless given, or `[images]`. One for images has no context length, in its template or its settings, and does not offer `context_length`, `parallel` or `drafting`. A workload names that engine and `task: images`. Not chosen: one engine for both, with a context length that means nothing for images | The two need different overheads, and a setting that does nothing is refused |
+| One image at a time | Berth forwards one request per load, and the rest queue in Berth | In the engine's own queue Berth could not see them |
+| Requests and answers | Passed on as they are, `model` aside. The differences from OpenAI are documented. Not chosen: translating the events and fields, or refusing them | Berth stays out of what the engine can do, which changes with its versions |
+| Adapters | A request that has `lora_path` or `lora_paths` anywhere gets `400` from Berth. **This is the one exception to reading only `model`** | Any client with an inference key could otherwise learn which files exist on the host, and have them loaded. The model would also not answer as the one that is registered. A longer name that ends in a quote and one of the two, such as `x\"lora_path`, is refused as well: a search of the text finds it |
+| Memory | The estimate of today, with an `overhead_gb` of its own for the largest image the operator wants. Not chosen: an estimate per request | It needs no new rules. An image that is too large anyway is refused by the engine, whose error the client gets |
+| `--w8a8` | The operator's choice, in the template. The example has `--no-w8a8` until both are measured | The estimate starts from the size of the files |
+| Hold limit | The same as for every model. Looked at again after the trial | How long an image takes there is not known |
+| A dropped request | Its place is free at once, and Berth does not ask the engine | The engine's count leaves images out, and it stops by itself. At worst the next request waits in the engine for a moment, or an unload ends work that nobody waits for |
+| MLX folder check | A folder without `config.json` is also a model when its `transformer/` and `vae/` each hold a `.safetensors` file | Only names are looked at, as before |
+| OpenAI's edit endpoint | The form is passed on. Berth replaces the part `model` and refuses the parts that name adapters. Not chosen: turning it into JSON | The engine does that already |
+| Which forms | Only those that can be read in one way: nothing before the first part or after the last, the boundary nowhere else, and in each part one `Content-Disposition` with the name first and in quotes. Not chosen: a general form parser | The engine takes the boundary at any place and the first `name=` it finds. Where the two read a form differently, a part that Berth has not seen could name a file. The official `openai` client's forms pass (tried with 3.76.1) |
+| Web UI | It sets up workloads for images and makes none | It uses the management API only |
+
 ## Engine instances
 
 Built on 2026-12-22 (issue 5): `src/berth/launcher.py` and `src/berth/processes.py`, behind the interface in `src/berth/instance.py`.
 
-- **More than one engine type** (issue 53). The launcher has what every one-model engine shares: ports, processes, the start timeout, stopping and the cleanup after a crash. What only one type knows is behind `Program` in the same file: its command line and environment, when it is ready, which requests it runs, whether it uses its draft and the context it gives. `src/berth/llama_server_program.py` is the one for `llama-server`, the only type so far. Its settings are a subclass of `OneModelEngine` in `src/berth/host_config.py`, which also says whether the parallel requests are a load setting. All one-model engines share one `instances.json` and the part of the budget that the pools leave.
+- **More than one engine type** (issue 53). The launcher has what every one-model engine shares: ports, processes, the start timeout, stopping and the cleanup after a crash. What only one type knows is behind `Program` in the same file: its command line and environment, when it is ready, which requests it runs, whether it uses its draft and the context it gives. `src/berth/llama_server_program.py` is the one for `llama-server`, `src/berth/mlx_serve_program.py` the one for `mlx-serve`. The settings of each are a subclass of `OneModelEngine` in `src/berth/host_config.py`, which also says whether the parallel requests are a load setting and which tasks the type is used for. All one-model engines share one `instances.json` and the part of the budget that the pools leave.
 - **Ready** means that health answers `200` and that the port belongs to the process Berth started, so another program's answer is never taken for the engine's.
 - **With a draft**, the engine is started with `--model-draft` alone, so that it can recognise the kind of draft. If `GET /slots` then says that it does not draft, it is stopped and started once more with `--spec-type draft-simple`, for an ordinary model. Berth remembers that for the draft until it stops. If the engine does not draft then either, the load fails: never a plain load instead. Berth opens no model file, so it cannot know the kind beforehand. Each of the two starts has the whole start timeout.
-- **A failed start or an unexpected exit** gives a reason that may be shown to a client. What the engine printed until then goes to Berth's log, with the folders of the program and the model files left out. Once it is ready its output is read and thrown away, because it can quote requests.
+- **A failed start or an unexpected exit** gives a reason that may be shown to a client. What the engine printed until then goes to Berth's log, with the folders of the program, the model files and Berth's data left out. Once it is ready its output is read and thrown away, because it can quote requests.
 - **Stopping** asks first (`SIGTERM`) and kills after 10 s, for the whole process group. Windows has no request that `llama-server` answers, so there the process and those it started are ended at once.
 - **After a crash**, `instances.json` in the data folder says which processes were Berth's, by process ID and start time together. At start Berth stops those and no others. Berth holds a lock on `instances.lock` beside it for as long as it runs, so a second Berth on the same data folder does not start. A crash in the moment between starting a process and writing the file leaves a process Berth will not stop.
 - **`psutil`** finds a process's start time, children and ports. The alternative was separate code for each system.
@@ -523,4 +639,4 @@ A later **hosts view** lets one Berth's UI manage the others: it calls their man
 
 ## Host config
 
-See [configuration.md](configuration.md) and [config/berth.example.yml](../config/berth.example.yml). The host config is installed with the host, and edited neither in Berth's UI nor through the catalog: it holds the listen address, key files, the memory budget, the model source, the default engine per format, and each engine's type, endpoint, command template, allowed settings and overhead factor.
+See [configuration.md](configuration.md) and [config/berth.example.yml](../config/berth.example.yml). The host config is installed with the host, and edited neither in Berth's UI nor through the catalog: it holds the listen address, key files, the memory budget, the model source, the default engine per format, and each engine's type, endpoint, command template, allowed settings and memory overhead.

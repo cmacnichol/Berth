@@ -1,7 +1,7 @@
 """Starts and stops the one-model engines, one engine instance per load, as children of Berth.
 
 The interface is in `berth.instance`. What belongs to one engine type only is behind `Program`:
-`berth.llama_server_program` has it for `llama-server`.
+`berth.llama_server_program` has it for `llama-server`, `berth.mlx_serve_program` for `mlx-serve`.
 """
 
 import asyncio
@@ -19,9 +19,10 @@ from typing import Any, Protocol, Self
 import aiohttp
 import psutil
 
-from berth.host_config import HostConfig, LlamaServerEngine, OneModelEngine
+from berth.host_config import HostConfig, LlamaServerEngine, MlxServeEngine, OneModelEngine
 from berth.instance import EngineChanged, EngineError, EngineStatus, LoadsWait
 from berth.llama_server_program import LlamaServerPrograms
+from berth.mlx_serve_program import MlxServePrograms
 from berth.processes import (
     STOP_TIMEOUT_S,
     InstanceFile,
@@ -92,8 +93,10 @@ class OneModelLauncher:
 
     def __init__(self, config: HostConfig, session: aiohttp.ClientSession) -> None:
         self._programs: dict[type[OneModelEngine], Programs] = {
-            LlamaServerEngine: LlamaServerPrograms(session)
+            LlamaServerEngine: LlamaServerPrograms(session),
+            MlxServeEngine: MlxServePrograms(session, config.data_dir),
         }
+        self.data_dir = config.data_dir
         self.file = InstanceFile(config.data_dir)
         self._engines = config.engines
         self._ports: set[int] = set()
@@ -376,9 +379,11 @@ class OneModelInstance:
         """File names say enough about what went wrong. Paths do not go into the log."""
         load = self._load
         draft = load.draft.path if load.draft else None
-        for path in (load.model, load.projector, draft, Path(self._engine.command[0])):
-            if path is not None and path.is_absolute():
-                folder = str(path.parent)
+        files = (load.model, load.real_model, load.projector, draft, load.real_draft)
+        folders = [path.parent for path in (*files, Path(self._engine.command[0])) if path]
+        for path in (*folders, self._launcher.data_dir):
+            if path.is_absolute():
+                folder = str(path)
                 # Also as it reads inside JSON, where a backslash is doubled.
                 for written in (json.dumps(folder)[1:-1], folder):
                     text = text.replace(written, "...")

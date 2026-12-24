@@ -1,0 +1,131 @@
+"""What `berth.launcher` has to know about `mlx-serve`. See `berth.launcher.Program`.
+
+What the engine does is in docs/design.md, "What `mlx-serve` does". Its command line is in
+`berth.mlx_serve`.
+"""
+
+import asyncio
+import json
+import logging
+import os
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+
+from berth.forward import is_ready
+from berth.host_config import MlxServeEngine
+from berth.instance import EngineError
+from berth.mlx_serve import build_command
+from berth.resolve import Resolved
+
+log = logging.getLogger(__name__)
+
+HOME_NAME = "mlx-serve-home"
+
+_ANSWER_TIMEOUT_S = 10
+# The engine counts its requests about every 2 s, and gives the last count until then.
+COUNT_TIMEOUT_S = 10.0
+LOOK_AGAIN_S = 0.25
+
+# It reads more than 100 variables, not all with a prefix of its own: options, keys, tokens and a
+# file to write requests to. So it is given only what a program needs to run, and none of those.
+_PASSED_ON = {
+    *("PATH", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT"),
+    *("USER", "LOGNAME", "LANG", "TZ"),
+}
+
+
+class MlxServePrograms:
+    def __init__(self, session: aiohttp.ClientSession, data_dir: Path) -> None:
+        self.session = session
+        self.home = data_dir / HOME_NAME
+        """The engine's `HOME`. Below it, it looks for models, plugins, settings that go before its
+        arguments, and cloud providers, so it never gets the one of Berth's account."""
+
+    def new(self, engine: MlxServeEngine, load: Resolved) -> "MlxServeProgram":
+        return MlxServeProgram(self, engine, load)
+
+
+class MlxServeProgram:
+    def __init__(self, programs: MlxServePrograms, engine: MlxServeEngine, load: Resolved) -> None:
+        self._programs = programs
+        self._engine = engine
+        self._load = load
+
+    def arguments(self, port: int) -> list[str]:
+        load = self._load
+        return build_command(
+            self._engine.command, port=port, model=load.model, profile=load.profile
+        )
+
+    def environment(self) -> dict[str, str]:
+        """Also makes the `HOME` when it is not there. Without one the engine takes `/tmp`, which
+        everybody can write to."""
+        try:
+            self._programs.home.mkdir(mode=0o700, exist_ok=True)
+        except OSError as error:
+            log.error("the home folder of mlx-serve cannot be made: %s", error.strerror)
+            raise EngineError("the data folder cannot be written") from None
+        kept = {
+            name: value
+            for name, value in os.environ.items()
+            if name.upper() in _PASSED_ON or name.startswith("LC_")
+        }
+        return kept | {"HOME": str(self._programs.home)}
+
+    async def is_ready(self, url: str) -> bool:
+        return await is_ready(url, self._programs.session)
+
+    async def running_requests(self, url: str) -> int:
+        """From a count the engine has made since this was called. The one it has when asked can be
+        2 s old: it may miss a request that runs, and have one that is over."""
+        try:
+            async with asyncio.timeout(COUNT_TIMEOUT_S):
+                _, old = await self._count(url)
+                while True:
+                    await asyncio.sleep(LOOK_AGAIN_S)
+                    running, counted_at = await self._count(url)
+                    if counted_at != old:
+                        return running
+        except TimeoutError:
+            raise EngineError("the engine does not count its requests any more") from None
+
+    async def _count(self, url: str) -> tuple[int, int]:
+        """The requests it had, those in its own queue included, and when it counted them."""
+        gauges = (await self._ask(url + "/metrics.json")).get("gauges")
+        found = [
+            gauges.get(name) if isinstance(gauges, dict) else None
+            for name in ("requests_running", "requests_waiting", "live_sampled_ms")
+        ]
+        if not all(type(number) is int and number >= 0 for number in found):
+            raise EngineError("the engine did not say which requests are running")
+        running, waiting, counted_at = found
+        return running + waiting, counted_at
+
+    async def uses_draft(self, url: str) -> bool:
+        raise EngineError("Berth gives mlx-serve no draft yet")  # refused before any load
+
+    def try_draft_again(self) -> bool:
+        return False
+
+    async def context_length(self, url: str) -> int | None:
+        """The engine cuts a context above the model's own. `n_ctx` is what it gives; its
+        `ctx_size` stays what it was asked for. A load for images has none to ask about."""
+        if self._load.profile.context_length is None:
+            return None
+        given = (await self._ask(url + "/props")).get("default_generation_settings")
+        length = given.get("n_ctx") if isinstance(given, dict) else None
+        return length if type(length) is int and length > 0 else None
+
+    async def _ask(self, url: str) -> dict[str, Any]:
+        """What the engine says about itself, empty when it does not. Never to be logged."""
+        try:
+            async with (
+                asyncio.timeout(_ANSWER_TIMEOUT_S),
+                self._programs.session.get(url) as answer,
+            ):
+                said = json.loads(await answer.read()) if answer.status == 200 else None
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            return {}
+        return said if isinstance(said, dict) else {}

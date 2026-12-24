@@ -13,6 +13,7 @@ from serving import run_async
 from test_front_door import OPERATOR, USER, Door, door, echo
 
 import berth
+from berth.loads import UNKNOWN, Phase
 from berth.profile import EngineProfile
 from berth.web_ui import pages
 
@@ -108,3 +109,18 @@ def test_the_form_has_every_setting_of_an_engine_profile() -> None:
     _, _, settings = SCRIPTS["words.js"].partition("export const SETTINGS = {")
     names = re.findall(r"^  (\w+): \{", settings.partition("\n};")[0], re.MULTILINE)
     assert names == list(EngineProfile.model_fields)
+
+
+def test_the_state_page_has_words_for_whatever_a_load_is_reported_as() -> None:
+    _, _, phases = SCRIPTS["state.js"].partition("const PHASES = {")
+    names = re.findall(r"^  (\w+): \"", phases.partition("\n};")[0], re.MULTILINE)
+    assert sorted(names) == sorted([*Phase, UNKNOWN])
+
+
+def test_the_state_page_says_why_a_load_is_unknown_and_lets_it_be_unloaded() -> None:
+    page = SCRIPTS["state.js"]
+    assert f'load.phase === "{UNKNOWN}" && h("p", {{ class: "attention" }}, cannotTell(' in page
+    _, _, reason = page.partition("function cannotTell(")
+    assert "${engine.waits_for}" in reason.partition("\n}")[0]
+    assert f'["loaded", "{UNKNOWN}"].includes(load.phase)' in page
+    assert f".hull.{UNKNOWN} " in SOURCES["app.css"]

@@ -13,6 +13,8 @@ Every request needs `Authorization: Bearer <key>`, or for the management API a b
 | `POST /v1/responses` | `chat` |
 | `POST /v1/embeddings` | `embeddings` |
 | `POST /v1/rerank` | `rerank` |
+| `POST /v1/images/generations` | `images` |
+| `POST /v1/images/edits` | `images` |
 | `GET /v1/models` | |
 
 The `model` field names a workload or an alias. Berth replaces it with the name the engine knows and passes the rest of the request on as it is. No status is sent before the engine answers.
@@ -26,9 +28,26 @@ Every answer from an engine, an error too, has the header `Berth-Alias` with the
 | Field | Value |
 |---|---|
 | `kind` | `workload` or `alias` |
-| `task` | `chat`, `embeddings` or `rerank`; `null` when the name cannot be served |
+| `task` | `chat`, `embeddings`, `rerank` or `images`; `null` when the name cannot be served |
 | `ready` | Whether the name can be served. When it is `false`, a request gets the reason |
-| `load` | `unloaded`, `preparing` (the catalog makes its files ready), `waiting` (for room in memory), `loading`, `loaded` or `unloading` |
+| `load` | `unloaded`, `preparing` (the catalog makes its files ready), `waiting` (for room in memory), `loading`, `loaded`, `unknown` or `unloading`. `unknown` means that Berth had loaded the model in an engine that it cannot use now, so it cannot tell whether the model is still in memory. Requests wait up to the hold limit |
+
+### Images
+
+Berth passes requests and answers on, so what a request may ask is up to the engine. `mlx-serve` is the only one that makes images. The table is what its source says (26.12.6), and was not seen in a run.
+
+| | OpenAI | `mlx-serve` |
+|---|---|---|
+| The picture | A link or base64 | One PNG as base64, in `data[0].b64_json`. No `usage`, and `created` is `0` |
+| `n`, `response_format`, `output_format` for generating | Followed | Ignored |
+| `stream: true` for generating | Events such as `image_generation.partial_image` | Events of its own with the `type` `progress`, `complete` or `error`, and no partial pictures |
+| Changing a picture | The edits endpoint | That, or JSON on the generations endpoint with `mode: "edit"`, the picture as base64 in `image` and more of them in `ref_images`. The model has to be able to |
+| `mask`, `stream`, `n` above 1, `response_format: url`, or another `output_format` than `png` in an edit form | Followed | `400` from the engine |
+| Settings of its own | | Such as `steps`, `seed`, `guidance_scale` and `negative_prompt` |
+
+**The edits endpoint takes a multipart form only**, as OpenAI's does. Berth reads the part `model`, replaces its value and passes on every other byte. It takes forms as the usual clients write them, and refuses any that the engine might read differently, for example with text before the first part.
+
+**Berth refuses requests that name adapter files**, because the engine would open any file on the host that a client names. In JSON these are `lora_path` and `lora_paths`, at any depth; in a form also `lora_scale` and `lora_scales`. A prompt may contain the words.
 
 ## With the admin key: the management API
 
@@ -36,7 +55,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 
 | Endpoint | What it does |
 |---|---|
-| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
+| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
 | `GET state` | Memory used in each part of the budget, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
@@ -48,11 +67,13 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | `POST import` | Uses such a file **in place of** all entries. What it has that cannot be served is kept, with the reason |
 | `GET files?folder=<path>` | What one folder inside the model folders holds: name, path, `kind` (`folder`, `file` or `link`) and size. Without `folder`, the model folders. A `link` leads out of the model folders, or to nothing, and is not followed |
 
-For the three on a load: `404` when there is no such load, `409` when it cannot be done now, for example while the model is loading, or a reload while its engine can load nothing.
+For the three on a load: `404` when there is no such load, `409` when it cannot be done now, for example while the model is loading, or a reload while its engine can load nothing. An unload or reload of an `unknown` load is accepted, and carried out once Berth can use the engine again.
+
+A load's `phase` in state has the values of `load` above, except `unloaded`. While it is `unknown`, `waits_for` of its engine, below, says why, and its memory still counts as used. Once Berth can use the engine again, the load is `loaded` if the model is still there. If not, the load is gone, and the model is loaded again for requests that wait or when it is resident.
 
 In state, a load is `outdated` when its alias has moved to other files since it was loaded. It goes on answering, and a reload gives it the new files. Berth never reloads by itself. A file replaced under the same path is not noticed, and a changed link only at the next edit or start.
 
-A load's `context_length` is what its profile asks for one request, or `null` where the engine has no such setting. `context_cut_to` is what the engine gives when that is less, else `null`: `llama-server` cuts it to the length the model was trained on. It is known once the model is loaded; `served` of an entry shows what is asked for.
+A load's `context_length` is what its profile asks for one request, or `null` where the engine has no such setting. `context_cut_to` is what the engine gives when that is less, else `null`: `llama-server` and `mlx-serve` cut it to the length the model was made for. It is known once the model is loaded; `served` of an entry shows what is asked for.
 
 `engines` in state lists the engines whose process is not Berth's (oMLX), each with its `name` and:
 
@@ -126,7 +147,8 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 
 | Status | `code` | When |
 |---|---|---|
-| `400` | None | The body is not a JSON object with one `model` name, or cannot be decompressed |
+| `400` | None | The body is not a JSON object with one `model` name, or cannot be decompressed. On the edits endpoint: it is not a form with one part `model` that Berth can read for certain |
+| `400` | None | A request for images names adapter files |
 | `400` | `wrong_task` | The model is for another task than the endpoint |
 | `401` | `invalid_api_key` | No key or session, or one that does not open this endpoint |
 | `404` | `model_not_found` | No workload or alias has this name |

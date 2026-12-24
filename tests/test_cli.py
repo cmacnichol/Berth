@@ -40,6 +40,12 @@ def test_check_lists_what_each_name_gets(files: Files, capsys: pytest.CaptureFix
         "4 names can be served",
     ]
 
+    files.host["engines"]["llama"]["overhead_gb"] = 0.002
+    assert main(["check", "--config", str(files.write())]) == 0
+    assert "coding: coder, llama, chat, context 4096, parallel 1, 0.0035 GB estimated" in (
+        capsys.readouterr().out.splitlines()
+    )
+
 
 @pytest.mark.usefixtures("no_child")
 @pytest.mark.parametrize("command", ["check", "serve"])

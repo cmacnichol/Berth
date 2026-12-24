@@ -32,7 +32,7 @@ def now() -> float:
 async def ask(runner: LoadRunner, name: str, seconds: float = 1, streaming: bool = False) -> str:
     """One request that is answered in `seconds`. Gives the address it went to."""
     async with runner.place(name) as place:
-        place.streaming = streaming
+        place.free_at_once = streaming
         await asyncio.sleep(seconds)
         return place.url
 
@@ -303,7 +303,7 @@ def test_random_traffic_never_overspends_and_leaves_nothing_behind(seed: int) ->
                     asyncio.timeout(chance.choice([None, 3, 40])),
                     runner.place(name) as place,
                 ):
-                    place.streaming = streaming
+                    place.free_at_once = streaming
                     [engine] = [i for i in launcher.instances if i.url == place.url]
                     engine.working_on += 1
                     assert engine.working_on <= engine.load.profile.parallel

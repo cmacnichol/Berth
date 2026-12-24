@@ -89,7 +89,7 @@ To follow a problem:
 | `hold_s` | `120` | How long a request waits before `503`. Above 0 |
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained. 0 or more; at `hold_s` or above, no model is ever drained for room |
 | `memory.budget_gb` | Required | What loaded models may use together, engine pools included. Above 0 |
-| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, and with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down; do not edit them. One Berth per folder |
+| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` template"); do not edit them. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
 | `log_level` | `info` | `info` or `debug`, see [The log](#the-log). It takes a restart |
 | `models.source` | `local` | `local` or `catalog`, see "The catalog source" |
@@ -126,14 +126,16 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 
 | Setting | Engine type | Default | Value |
 |---|---|---|---|
-| `type` | Both | Required | `llama-server` (a one-model engine) or `omlx` (a multi-model engine) |
-| `formats` | Both | Required | List: `gguf`, `mlx` |
-| `overhead_factor` | Both | Required | Memory used for each byte of model file. 1 or more |
-| `settings` | Both | Required | The engine profile settings a workload or model default may use here |
-| `command` | `llama-server` | Required | The command template, below |
-| `ports` | `llama-server` | Required | Range for its engine instances, such as `9100-9119` |
-| `context_length.default`, `context_length.max` | `llama-server` | Required | Tokens for one request |
-| `start_timeout_s` | Both | `300` | How long a load may take. Above 0. May be longer than `hold_s` |
+| `type` | All | Required | `llama-server` or `mlx-serve` (one-model engines), or `omlx` (a multi-model engine) |
+| `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve` only `mlx` |
+| `overhead_factor` | All | Required | Memory used for each byte of model file. 1 or more |
+| `overhead_gb` | All | `0` | Memory a load takes whatever its size, in GB. 0 or more. See "Memory" |
+| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `drafting` and `gpu_layers`. An engine for images has no `context_length` and `parallel` either, and needs `task` |
+| `tasks` | `mlx-serve` | `[chat]` | `[chat]` or `[images]`: what the engine is for. For both, give two engines. See "An `mlx-serve` engine for images" |
+| `command` | One-model | Required | The command template, below |
+| `ports` | One-model | Required | Range for its engine instances, such as `9100-9119` |
+| `context_length.default`, `context_length.max` | One-model | Required | Tokens for one request. Not on an engine for images |
+| `start_timeout_s` | All | `300` | How long a load may take. Above 0. May be longer than `hold_s` |
 | `endpoint` | `omlx` | Required | Loopback URL |
 | `admin_key_file` | `omlx` | None | A file with oMLX's main key and nothing else. Used for its admin endpoints and for every request forwarded to it. Read again while Berth runs |
 | `admin_key_env` | `omlx` | None | In place of the file: the **name** of an environment variable that holds the key. With neither, Berth sends no key |
@@ -170,7 +172,9 @@ When Berth says that oMLX **cannot list its models**, look in oMLX's model folde
 
 ### The command template
 
-Berth splits `command` into arguments itself, without a shell. Quotes group words, and a backslash is an ordinary character. Each placeholder is then filled in inside its argument, so no value can add another argument.
+Berth splits `command` into arguments itself, without a shell. Quotes group words, and a backslash is an ordinary character. Each placeholder is then filled in inside its argument, so no value can add another argument. The rest depends on the engine type.
+
+#### The `llama-server` template
 
 - It must contain `{port}`, `{model}`, `{alias}`, `{total_context}` and `{parallel}`.
 - It must contain `--fit off`.
@@ -192,6 +196,47 @@ Berth splits `command` into arguments itself, without a shell. Quotes group word
 For embeddings and rerank, `llama-server` has to read one input in a single batch, so both batch sizes are what one request gets. A large batch takes more memory: give such a model the context length its inputs need, not the engine's default.
 
 An ordinary smaller model as a draft needs that second argument, and Berth learns it by starting the engine without it first. The first load with such a draft after each start of Berth therefore takes about twice as long.
+
+#### The `mlx-serve` template
+
+- It must contain `{port}`, `{model}` and `{context_length}`, the tokens for one request, and no other placeholder. On an engine for images `{context_length}` is refused. `mlx-serve` does not divide its context among parallel requests, and Berth itself limits those.
+- It must contain `--host` with `localhost` or a loopback IPv4 address: without it, `mlx-serve` listens on every address.
+- It must contain `--log-file off` (or `none`): otherwise it writes a log file.
+- Each option is written `--name value`. `mlx-serve` does not know `--name=value`.
+- None of its commands, such as `serve` or `run`, may follow the program: they serve or download other models.
+- These are refused:
+
+| Refused | Why |
+|---|---|
+| `--api-key`, `--api-key-env`, `--api-key-file`, `--api-key-strict`, `--ablation-profiles`, `--ablation-key-file` | They are, or need, a key, and Berth sends this engine none |
+| `--prefix-cache-disk`, except with `0` or `off`, and `--recall` with its options | They write parts of requests to disk |
+| `--log-level debug` | It writes answers to the engine's output |
+| `--lan-share`, `--lan-discover`, `--lan-name`, `--cache-transfer`, `--cache-transfer-key-file` | They open the engine to others |
+| `--dist` and its options | They run the model on two computers |
+| `--lora`, `--lora-module`, `--glp`, `--glp-alpha` | They change what the model answers |
+| `--drafter`, `--no-drafter` | Berth decides about drafts |
+| `--model-dir` | It serves more than one model |
+| `--idle-evict-secs` | It unloads the model without Berth |
+| `--strict-model-ids` | It refuses the names Berth uses |
+
+After the template Berth adds `--no-drafter`, because `mlx-serve` otherwise loads some drafts it finds inside the model's folder, `--no-plugins`, and `--metrics`, which tells Berth what the engine is working on.
+
+Give it `--log-level warn`. Otherwise it writes the beginning of each prompt to its output. Berth reads that output and throws it away.
+
+The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which Berth makes for its own account only and never empties. Put nothing there: `mlx-serve` would read settings, plugins and cloud providers from it. Of Berth's environment it gets only `PATH`, `TMPDIR`, `USER`, `LOGNAME`, `LANG`, `LC_…`, `TZ` and what Windows needs, so an `MLX_SERVE_…` or `HF_…` variable has no effect.
+
+Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default this cache takes 2 GB, or more on some models with a long context, on top of the model.
+
+#### An `mlx-serve` engine for images
+
+`tasks: [images]` makes it an engine that makes and changes pictures. It is an entry of its own in `engines`, beside one for chat if there is one, because the two need different settings. The [example host config](../config/berth.example.yml) has one.
+
+- It has no `context_length`, and `context_length`, `parallel` and `drafting` are not among its `settings`.
+- A workload has to name the engine and set `task: images`, itself or through its model's default. The default task is `chat`, which this engine refuses.
+- It makes one picture at a time. Further requests for the same load wait in Berth.
+- `overhead_gb` has to cover the largest picture you want: a picture takes memory on top of the model, more for a larger one and for each picture an edit starts from. The engine refuses one it has no room for.
+- `--no-w8a8` keeps the weights in memory as they are in the files. Without it, `mlx-serve` can turn on a faster way by itself on recent Macs, with which a 4-bit model takes more memory than its files.
+
 
 ## Models and workloads file
 
@@ -233,16 +278,16 @@ An ordinary smaller model as a draft needs that second argument, and Berth learn
 - A workload may not have the name of a registered model. When a model of the catalog's gets the name of a workload, the workload keeps it, and the model cannot be asked for by its alias.
 - Every path must be inside a model folder as it is written, and still be inside one once links are followed. For a model folder that is itself a link, its real location counts too. Berth reads names and sizes there and opens no file.
 - In the Hugging Face cache a model's files are links from `snapshots/` into `blobs/`, so the model folder is the repository's folder, `models--<owner>--<name>`, not the snapshot.
-- An MLX folder needs a `config.json` and a `.safetensors` file, and may not contain a link to another folder.
+- An MLX folder needs a `config.json` and a `.safetensors` file, and may not contain a link to another folder. Without a `config.json` it is taken for an image model when its folders `transformer` and `vae` each hold a `.safetensors` file.
 
 ### Engine profile settings
 
 | Setting | Default | Value |
 |---|---|---|
-| `task` | `chat` | `chat`, `embeddings` or `rerank` |
-| `context_length` | The engine's | Tokens one request gets, prompt and answer together. Up to the engine's maximum. `llama-server` only |
-| `parallel` | `1` | Requests at once, 1 to 256 |
-| `drafting` | `false` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX" |
+| `task` | `chat` | `chat`, `embeddings`, `rerank` or `images`. On `mlx-serve` only the one in the engine's `tasks`, and `images` nowhere else |
+| `context_length` | The engine's | Tokens one request gets, prompt and answer together. Up to the engine's maximum. One-model engines only, and not for images |
+| `parallel` | `1` | Requests at once, 1 to 256. Not for images, which are made one at a time |
+| `drafting` | `false` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX". Not on `mlx-serve` |
 | `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts it lists for the engine's type count for that, or for no type. Allowed where `drafting` is |
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |
 | `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
@@ -257,7 +302,7 @@ An ordinary smaller model as a draft needs that second argument, and Berth learn
 
 ### Memory
 
-A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
+A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
 
 - Resident loads must fit together: in their pool on `omlx`, otherwise in the budget less all pools.
 - Any other load must fit in what the resident ones leave.

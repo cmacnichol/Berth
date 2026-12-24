@@ -5,7 +5,9 @@ import asyncio
 import json
 import logging
 import re
+import time
 from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,6 +18,8 @@ from serving import run_async
 from test_catalog_serving import again, edit, start, until_cached
 from test_front_door import CHAT, OPERATOR, USER, Answer, Door, door, echo, stream
 
+from berth import doubts as doubts_module
+from berth import entries as entries_module
 from berth import hooks as hooks_module
 from berth import keys as keys_module
 from berth import load_runner as load_runner_module
@@ -406,6 +410,90 @@ async def test_a_release_with_nothing_loaded_holds_in_an_outage_and_after_a_rest
         await is_served_only_without_the_release(berth)
         catalog.service_is_down = False
         assert (await berth.chat()).status == 200
+
+
+async def does_not_load_after_a_crash(files: Files, catalog: FakeCatalog) -> None:
+    """A second Berth on the data folder as it is now, with the catalog away and then back. The
+    first is not asked to stop, so it writes nothing more for this."""
+    catalog.service_is_down = True
+    async with door(files, FakeEngine(echo)) as later:
+        assert (await later.chat()).error == (503, "model_not_ready")
+        assert later.launcher.instances == []
+        catalog.service_is_down = False
+        assert (await later.chat()).status == 200
+
+
+@run_async
+async def test_a_crash_right_after_a_release_does_not_forget_it(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write = doubts_module.replace_file
+
+    def slowly(path: Path, text: str) -> None:
+        time.sleep(0.5)
+        write(path, text)
+
+    monkeypatch.setattr(doubts_module, "replace_file", slowly)
+    async with stack:
+        berth = await start(stack, files, catalog, hold_s=0.5)
+        await berth.chat()
+        await until_cached(files, catalog)
+        assert await release(berth, "coder") == RELEASED
+        await does_not_load_after_a_crash(files, catalog)
+
+
+@pytest.mark.parametrize("listed_with_a_path", [True, False])
+@run_async
+async def test_a_release_covers_an_older_inventory_that_is_still_on_disk(
+    files: Files,
+    catalog: FakeCatalog,
+    stack: AsyncExitStack,
+    monkeypatch: pytest.MonkeyPatch,
+    listed_with_a_path: bool,
+) -> None:
+    """Berth starts with that one again. The catalog may have taken the path out of its own already,
+    as the contract asks."""
+
+    def fail(*_: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    async with stack:
+        berth = await start(stack, files, catalog, hold_s=0.5)
+        kept = await until_cached(files, catalog)
+        monkeypatch.setattr(entries_module, "write_cache", fail)
+        catalog.artifacts["coder"].commit = B
+        catalog.artifacts["coder"].on_tier = listed_with_a_path
+        await again(berth)
+        assert await release(berth, "coder") == RELEASED
+        assert files.cache.read_bytes() == kept
+        catalog.artifacts["coder"].commit = A
+        catalog.artifacts["coder"].on_tier = True
+        await does_not_load_after_a_crash(files, catalog)
+
+
+@run_async
+async def test_a_release_that_cannot_be_kept_is_refused(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write = doubts_module.replace_file
+
+    def fail(*_: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(doubts_module, "replace_file", fail)
+    async with stack:
+        berth = await start(stack, files, catalog, hold_s=0.5)
+        await berth.chat()
+        assert await release(berth, "coder") == refused(
+            "Berth cannot write catalog-doubts.json in its data folder: No space left on device"
+        )
+        assert berth.launcher.alive() == []  # it was unloaded all the same
+        catalog.service_is_down = True
+        assert (await berth.chat()).error == (503, "model_not_ready")
+        catalog.service_is_down = False
+        monkeypatch.setattr(doubts_module, "replace_file", write)
+        assert await release(berth, "coder") == RELEASED
+        await does_not_load_after_a_crash(files, catalog)
 
 
 @run_async

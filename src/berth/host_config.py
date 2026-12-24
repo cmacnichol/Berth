@@ -6,6 +6,7 @@ Reading it opens this one file and nothing else.
 import ipaddress
 import os
 import re
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Self
@@ -14,9 +15,17 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import BeforeValidator, Field, StringConstraints, ValidationError, model_validator
 
-from berth import llama_server
+from berth import llama_server, mlx_serve
+from berth.command_template import split_command
 from berth.problems import ConfigError, Problem, from_validation
-from berth.profile import ALL_SETTINGS, ContextLimits, EngineSetting, Strict
+from berth.profile import (
+    ALL_SETTINGS,
+    TEXT_TASKS,
+    ContextLimits,
+    EngineSetting,
+    Strict,
+    Task,
+)
 
 ModelFormat = Literal["gguf", "mlx"]
 
@@ -132,10 +141,23 @@ def _loopback_origin(value: Any) -> str:
     return origin
 
 
-def _command(value: Any) -> tuple[str, ...]:
-    command = llama_server.split_command(_text(value))
-    llama_server.check_command(command)
-    return command
+def _command(check: Callable[[Sequence[str]], None]) -> BeforeValidator:
+    """A command template that passes the checks of its engine type."""
+
+    def read(value: Any) -> tuple[str, ...]:
+        command = split_command(_text(value))
+        check(command)
+        return command
+
+    return BeforeValidator(read)
+
+
+def _chat_or_images(value: Any) -> tuple[Task, ...]:
+    if value not in (["chat"], ["images"]):
+        raise ValueError(
+            "must be [chat] or [images]. For both, give two engines: they need different settings"
+        )
+    return tuple(value)
 
 
 AbsolutePath = Annotated[Path, BeforeValidator(_absolute_path)]
@@ -190,7 +212,10 @@ class ContextLength(Strict):
 class _EngineBase(Strict):
     formats: Annotated[list[ModelFormat], Field(min_length=1)]
     overhead_factor: Annotated[float, Field(ge=1)]
+    overhead_gb: Annotated[float, Field(ge=0)] = 0
     settings: list[EngineSetting]
+    # Each engine type also has `tasks`, what Berth can use the engine for: a fixed list, or a
+    # setting.
 
     kind: ClassVar[str]
     known_settings: ClassVar[tuple[EngineSetting, ...]]
@@ -229,14 +254,38 @@ class OneModelEngine(_EngineBase):
 
 class LlamaServerEngine(OneModelEngine):
     type: Literal["llama-server"]
-    command: Annotated[tuple[str, ...], BeforeValidator(_command)]
+    command: Annotated[tuple[str, ...], _command(llama_server.check_command)]
 
     known_settings: ClassVar = ALL_SETTINGS
+    tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
     parallel_is_load_setting: ClassVar[bool] = True
 
     @property
     def listen_host(self) -> str:
         return llama_server.listen_host(self.command)
+
+
+class MlxServeEngine(OneModelEngine):
+    """Berth runs one process per model, not the one that serves a folder of them."""
+
+    type: Literal["mlx-serve"]
+    formats: Annotated[list[Literal["mlx"]], Field(min_length=1)]
+    command: Annotated[tuple[str, ...], _command(mlx_serve.check_command)]
+    context_length: ContextLength | None = None
+    """One for chat needs it, and one for images has none."""
+    tasks: Annotated[tuple[Task, ...], BeforeValidator(_chat_or_images)] = ("chat",)
+
+    known_settings: ClassVar = tuple(
+        name for name in ALL_SETTINGS if name not in ("drafting", "gpu_layers")
+    )
+
+    @property
+    def context(self) -> ContextLimits | None:
+        return super().context if self.context_length is not None else None
+
+    @property
+    def listen_host(self) -> str:
+        return mlx_serve.listen_host(self.command)
 
 
 class OmlxEngine(_EngineBase):
@@ -256,6 +305,7 @@ class OmlxEngine(_EngineBase):
     known_settings: ClassVar = tuple(
         name for name in ALL_SETTINGS if name not in ("context_length", "gpu_layers")
     )
+    tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
 
     @model_validator(mode="after")
     def _one_key(self) -> Self:
@@ -270,7 +320,7 @@ class OmlxEngine(_EngineBase):
 
 LogLevel = Literal["info", "debug"]
 
-Engine = Annotated[LlamaServerEngine | OmlxEngine, Field(discriminator="type")]
+Engine = Annotated[LlamaServerEngine | MlxServeEngine | OmlxEngine, Field(discriminator="type")]
 
 
 class HostConfig(Strict):
@@ -360,6 +410,9 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
             found.append((where, f"there is no engine {name} in engines"))
         elif model_format not in engine.formats:
             found.append((where, f"engine {name} does not serve {model_format}"))
+    for name, engine in config.engines.items():
+        if isinstance(engine, MlxServeEngine):
+            found += [(f"engines.{name}.{at}", why) for at, why in _task_conflicts(engine)]
 
     pools = sum(e.memory_pool_gb for e in config.engines.values() if isinstance(e, OmlxEngine))
     if pools > config.memory.budget_gb:
@@ -371,6 +424,27 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
             )
         )
     return found + _file_conflicts(config) + _port_conflicts(config)
+
+
+def _task_conflicts(engine: MlxServeEngine) -> list[tuple[str, str]]:
+    """What the engine has and its task does not, or the other way round."""
+    found = []
+    [task] = engine.tasks
+    try:
+        mlx_serve.check_task(engine.command, task)
+    except ValueError as problem:
+        found.append(("command", str(problem)))
+    if task != "images":
+        if engine.context_length is None:
+            found.append(("context_length", "is required for an engine for chat"))
+        return found
+    if engine.context_length is not None:
+        found.append(("context_length", "is not for an engine for images, which has no context"))
+    if useless := [name for name in engine.settings if name in ("context_length", "parallel")]:
+        found.append(("settings", f"an engine for images has no {' and no '.join(useless)}"))
+    if "task" not in engine.settings:
+        found.append(("settings", "must contain task: without it nothing can ask for images"))
+    return found
 
 
 def _file_conflicts(config: HostConfig) -> list[tuple[str, str]]:

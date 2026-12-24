@@ -161,6 +161,17 @@ async def test_what_the_entries_show(files: Files) -> None:
 
 
 @run_async
+async def test_an_estimate_with_overhead_gb_is_shown(files: Files) -> None:
+    files.host["engines"]["llama"]["overhead_gb"] = 0.002
+    async with door(files, FakeEngine(echo)) as berth:
+        await berth.chat()
+        served = (await Manager(berth).entries())["workloads"]["coding"]["served"]
+        [load] = (await berth.state())["loads"]
+        for shown in (served, load):
+            assert (shown["size_bytes"], shown["size_stated"]) == (3_500_000, False)
+
+
+@run_async
 async def test_host_name_and_api_version(files: Files) -> None:
     async with door(files, FakeEngine(echo)) as berth:
         host = (await Manager(berth).call("GET", "host")).data
@@ -169,7 +180,8 @@ async def test_host_name_and_api_version(files: Files) -> None:
         assert host["default_engine"] == {"gguf": "llama", "mlx": "omlx"}
         [llama, omlx] = host["engines"]
         assert llama["context_length"] == {"default": 4096, "max": 32768}
-        assert set(llama) == {"name", "formats", "settings", "context_length"}
+        assert set(llama) == {"name", "formats", "settings", "tasks", "context_length"}
+        assert llama["tasks"] == ["chat", "embeddings", "rerank"]
         assert (omlx["formats"], omlx["context_length"]) == (["mlx"], None)
         assert host["max_parallel"] == 256
         # They are what a name gets that states nothing.

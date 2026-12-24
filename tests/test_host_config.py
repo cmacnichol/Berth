@@ -7,11 +7,13 @@ import pytest
 from conftest import Files
 from fake_catalog import FakeCatalog
 
-from berth.host_config import read_host_config
+from berth.host_config import HostConfig, MlxServeEngine, read_host_config
 from berth.launcher import STOP_TIMEOUT_S
+from berth.memory import load_size
 from berth.problems import ConfigError
 from berth.resolve import check
 from berth.serve import CUT_OFF_S, FINISH_S
+from berth.units import gb_to_bytes
 from berth.workloads_file import WorkloadsFile
 
 REPOSITORY = Path(__file__).parent.parent
@@ -42,6 +44,7 @@ def test_defaults(files: Files) -> None:
     assert config.engines["llama"].start_timeout_s == 300
     assert config.engines["llama"].kind == "one-model"
     assert config.engines["omlx"].kind == "multi-model"
+    assert [engine.overhead_gb for engine in config.engines.values()] == [0, 0]
 
 
 def test_all_client_facing_settings(files: Files) -> None:
@@ -95,11 +98,20 @@ def test_all_client_facing_settings(files: Files) -> None:
         ("models.default_engine", {"onnx": "llama"}, "default_engine.onnx: input should be 'gguf'"),
         ("engines", {}, "engines: dictionary should have at least 1 item"),
         ("engines.llama.type", None, "engines.llama: type is required"),
-        ("engines.llama.type", "splash", "engines.llama: type must be llama-server or omlx"),
+        (
+            "engines.llama.type",
+            "splash",
+            "engines.llama: type must be llama-server, mlx-serve or",
+        ),
         ("engines.llama.ports", "9119-9100", "engines.llama.ports: must be a range of ports"),
         ("engines.llama.ports", "8000-8100", "engines.llama.ports: uses a port that listen"),
         ("engines.llama.overhead_factor", 0.9, "overhead_factor: input should be greater than"),
         ("engines.llama.overhead_factor", None, "engines.llama.overhead_factor: is required"),
+        ("engines.llama.overhead_gb", -0.1, "overhead_gb: input should be greater than or equal"),
+        ("engines.omlx.overhead_gb", -1, "engines.omlx.overhead_gb: input should be greater than"),
+        ("engines.omlx.overhead_gb", "1.2 GB", "overhead_gb: input should be a valid number"),
+        ("engines.omlx.overhead_gb", float("inf"), "overhead_gb: input should be a finite number"),
+        ("engines.omlx.overhead_gb", float("nan"), "overhead_gb: input should be a finite number"),
         ("engines.llama.formats", ["exe"], "engines.llama.formats[0]: input should be 'gguf'"),
         ("engines.llama.settings", ["args"], "engines.llama.settings[0]: input should be"),
         ("engines.llama.context_length", None, "engines.llama.context_length: is required"),
@@ -215,16 +227,67 @@ def test_missing_and_binary_files(tmp_path: Path) -> None:
         read_host_config(path)
 
 
-def test_the_example_config_is_valid(tmp_path: Path) -> None:
+@pytest.fixture
+def example(tmp_path: Path) -> HostConfig:
+    return read_example(EXAMPLE, tmp_path)
+
+
+def read_example(file: Path, tmp_path: Path) -> HostConfig:
     # Its paths are those of the inference host; Windows does not call them absolute.
-    text = EXAMPLE.read_text(encoding="utf-8")
+    text = file.read_text(encoding="utf-8")
     text = re.sub(r": (/[^\s#]+)", lambda found: f": {tmp_path.as_posix()}{found[1]}", text)
     text = text.replace("- /opt/models", f"- {tmp_path.as_posix()}/opt/models")
     path = tmp_path / "berth.yml"
     path.write_text(text, encoding="utf-8")
-    config = read_host_config(path)
-    assert list(config.engines) == ["omlx", "llama-server"]
-    assert config.engines["llama-server"].command[0] == "/usr/local/bin/llama-server"
+    return read_host_config(path)
+
+
+def test_the_example_config_is_valid(example: HostConfig) -> None:
+    assert list(example.engines) == ["omlx", "llama-server"]
+    assert example.engines["llama-server"].command[0] == "/usr/local/bin/llama-server"
+
+
+def commented_engine(name: str, tmp_path: Path) -> MlxServeEngine:
+    """One of the engines that are comments in the example, as if its lines were not."""
+    text = EXAMPLE.read_text(encoding="utf-8")
+    block = text.partition(f"  # {name}:\n")[2].partition("\n\n")[0]
+    lines = [f"{name}:", *(line.removeprefix("  # ") for line in block.splitlines())]
+    whole = tmp_path / "whole.yml"
+    whole.write_text(text + "".join(f"  {line}\n" for line in lines), encoding="utf-8")
+    engine = read_example(whole, tmp_path).engines[name]
+    assert isinstance(engine, MlxServeEngine)
+    return engine
+
+
+def test_the_engine_for_images_in_the_example_is_valid_too(tmp_path: Path) -> None:
+    engine = commented_engine("mlx-serve-images", tmp_path)
+    assert engine.tasks == ("images",)
+    assert engine.settings == ["task", "idle_unload_s", "resident", "memory_gb"]
+    assert "--no-w8a8" in engine.command
+
+
+def test_the_mlx_serve_engine_in_the_example_is_valid_too(tmp_path: Path) -> None:
+    engine = commented_engine("mlx-serve", tmp_path)
+    assert engine.settings == list(engine.known_settings)
+    # The one load that was measured: docs/design.md, "What `mlx-serve` does".
+    size = load_size(gb_to_bytes(1.2), engine.overhead_factor, engine.overhead_gb, None).size
+    assert size >= gb_to_bytes(4.9)
+
+
+@pytest.mark.parametrize(
+    ("files_gb", "measured_gb"), [(28.0, 28.7), (20.5, 21.3), (60.4, 60.8), (1.21, 2.38)]
+)
+def test_the_example_covers_what_was_measured_on_omlx(
+    example: HostConfig, files_gb: float, measured_gb: float
+) -> None:
+    """The sizes are in docs/design.md, "What oMLX does"."""
+    omlx = example.engines["omlx"]
+    estimate = load_size(gb_to_bytes(files_gb), omlx.overhead_factor, omlx.overhead_gb, None)
+    assert estimate.size >= gb_to_bytes(measured_gb)
+
+
+def test_the_example_adds_nothing_where_nothing_was_measured(example: HostConfig) -> None:
+    assert "overhead_gb" not in example.engines["llama-server"].model_fields_set
 
 
 def test_the_example_service_gives_berth_time_to_stop() -> None:

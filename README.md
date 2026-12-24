@@ -6,7 +6,7 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Berth serves GGUF models with `llama-server`, and MLX models with oMLX.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows and on macOS, which it is made for, there also with a real oMLX. Berth can also take its models from a catalog. That has been tested on Windows only, not on macOS or with a real oMLX. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
+**Berth serves GGUF models with `llama-server`, and MLX models with oMLX or `mlx-serve`.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows and on macOS, which it is made for, there also with a real oMLX. `mlx-serve` is new and has been tested with a stand-in only, for chat and for making images. Berth can also take its models from a catalog. That has been tested on Windows only, not on macOS or with a real oMLX. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|
@@ -21,7 +21,7 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 | Berth | Left to others |
 |---|---|
-| Starts one `llama-server` process per model and stops it | Downloading, copying, verifying and deleting model files (a catalog such as [ModelHarbor](https://github.com/cmacnichol/ModelHarbor)) |
+| Starts one `llama-server` or `mlx-serve` process per model and stops it | Downloading, copying, verifying and deleting model files (a catalog such as [ModelHarbor](https://github.com/cmacnichol/ModelHarbor)) |
 | Loads and unloads models inside a multi-model engine such as oMLX | Routing between hosts and cloud providers, client keys, spend limits (an LLM gateway) |
 | Holds a request while a model loads | Finding and choosing models to keep (you, or a catalog) |
 | Keeps the workloads: which model, engine and settings each client-facing name gets | Installing engines and defining how they are started (the host config) |

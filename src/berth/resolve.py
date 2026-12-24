@@ -431,7 +431,11 @@ class _Resolver:
         if profile is not None:
             layers.insert(0, Layer(f"workload {name}", profile))
         effective, reasons = resolve_profile(
-            layers, engine=engine_name, allowed=engine.settings, context=engine.context
+            layers,
+            engine=engine_name,
+            allowed=engine.settings,
+            context=engine.context,
+            tasks=engine.tasks,
         )
         if effective is None:
             raise _CannotServe(*reasons)
@@ -501,7 +505,9 @@ class _Resolver:
         if reasons:
             raise _CannotServe(*reasons, *missing)
         try:
-            size = load_size(sum(files.values()), engine.overhead_factor, profile.memory_gb)
+            size = load_size(
+                sum(files.values()), engine.overhead_factor, engine.overhead_gb, profile.memory_gb
+            )
             return size, missing
         except ValueError as error:
             raise _CannotServe(str(error)) from None
@@ -538,7 +544,10 @@ def _of_the_catalog(
         )
     try:
         size = load_size(
-            sum(part.bytes for part in parts), engine.overhead_factor, profile.memory_gb
+            sum(part.bytes for part in parts),
+            engine.overhead_factor,
+            engine.overhead_gb,
+            profile.memory_gb,
         )
     except ValueError as error:
         raise _CannotServe(str(error)) from None

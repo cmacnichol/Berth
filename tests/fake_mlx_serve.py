@@ -1,0 +1,245 @@
+"""A program that starts, answers and fails like `mlx-serve` 26.12.6, as docs/design.md says. The
+first argument says how it behaves; the rest is Berth's command line.
+"""
+
+import base64
+import json
+import os
+import signal
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from mlx_serve_form import read_form
+
+HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
+READY_AT = time.monotonic() + 0.4
+# Some of its options. A name is matched exactly, and a value is the next argument.
+WITH_VALUE = {
+    *("--model", "--host", "--port", "--ctx-size", "--log-file", "--log-level", "--timeout"),
+    *("--prefix-cache-mem", "--prefix-cache-disk", "--max-tokens"),
+}
+# The longest context of the model.
+MODEL_MAX = 16384
+SWITCHES = {"--no-drafter", "--no-plugins", "--metrics", "--no-mtp", "--no-warmup-eager"}
+SWITCHES |= {"--w8a8", "--no-w8a8"}
+
+
+def options() -> dict[str, str]:
+    found = {"--host": "0.0.0.0", "--port": "11234"}
+    rest = list(ARGUMENTS)
+    while rest:
+        name = rest.pop(0)
+        if name in WITH_VALUE and rest:
+            found[name] = rest.pop(0)
+        elif name in SWITCHES:
+            found[name] = "on"
+        else:
+            print(f"unrecognized argument: {name}", file=sys.stderr, flush=True)
+            sys.exit(1)
+    return found
+
+
+def chunk(delta: dict[str, str], model: str, reason: str | None = None) -> bytes:
+    """Written without spaces, as the real one does."""
+    data = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": model,
+        "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
+    }
+    return b"data: " + json.dumps(data, separators=(",", ":")).encode() + b"\n\n"
+
+
+def event(data: dict[str, object]) -> bytes:
+    return b"data: " + json.dumps(data, separators=(",", ":")).encode() + b"\n\n"
+
+
+def edit_request(form: list[tuple[str, bytes]]) -> tuple[dict[str, object], str | None]:
+    """The JSON it makes of a form, or why it refuses the form."""
+    fields = dict(form)
+    images = [data for name, data in form if name == "image" or name.startswith("image[")]
+    for name, usual in (("n", b"1"), ("response_format", b"b64_json"), ("output_format", b"png")):
+        if fields.get(name, b"") not in (b"", usual):
+            return {}, f"{name} is not supported"
+    if fields.get("mask") or fields.get("stream") == b"true":
+        return {}, "mask and stream are not supported"
+    if not fields.get("prompt") or not images:
+        return {}, "a prompt and an image are needed"
+    return {"mode": "edit", "model": fields["model"].decode()}, None
+
+
+class Requests:
+    """Counted now and then, as the real one does every 2 s: until then it gives the last count.
+    `frozen` stops counting once it is ready."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.now = 0
+        self.gauges = {"requests_running": 0, "requests_waiting": 0, "live_sampled_ms": 1}
+
+    def change(self, by: int) -> None:
+        with self.lock:
+            self.now += by
+
+    def count(self) -> None:
+        while HOW != "frozen":
+            time.sleep(0.4)
+            with self.lock:
+                self.gauges = {
+                    "requests_running": min(self.now, 1),
+                    "requests_waiting": max(self.now - 1, 0),
+                    "live_sampled_ms": self.gauges["live_sampled_ms"] + 400,
+                }
+
+
+class Images:
+    """One is made at a time. They are in no count of requests."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.now = 0
+        self.most_at_once = 0
+        self.received: list[dict[str, str]] = []
+
+    def change(self, by: int) -> None:
+        with self.lock:
+            self.now += by
+            self.most_at_once = max(self.most_at_once, self.now)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path not in ("/health", "/seen"):
+            ASKED.append(self.path)
+        if self.path == "/health":
+            loading = HOW == "never-ready" or time.monotonic() < READY_AT
+            status = {"status": "loading" if loading else "ok"}
+            self.answer(503 if loading else 200, status)
+        elif self.path == "/metrics.json" and "--metrics" in OPTIONS:
+            self.answer(200, {"counters": {}, "gauges": REQUESTS.gauges})
+        elif self.path == "/props":
+            asked = int(OPTIONS["--ctx-size"])
+            given = {"n_ctx": min(asked, MODEL_MAX)}
+            settings = {"ctx_size": asked}
+            self.answer(200, {"default_generation_settings": given, "settings": settings})
+        elif self.path == "/seen":
+            seen = {
+                "arguments": ARGUMENTS,
+                "environment": dict(os.environ),
+                "home": sorted(str(path) for path in HOME.rglob("*")),
+                "asked": ASKED,
+                "images": IMAGES.received,
+                "most_images_at_once": IMAGES.most_at_once,
+            }
+            self.answer(200, seen)
+        else:
+            self.answer(404, {"error": {"message": "not found"}})
+
+    def do_POST(self) -> None:
+        """It works on the request until the end, also when the client has left. The real one
+        cancels it, but only after some seconds while it reads the prompt."""
+        if self.path.startswith("/v1/images/"):
+            IMAGES.change(1)
+            try:
+                self.make_image()
+            finally:
+                IMAGES.change(-1)
+            return
+        REQUESTS.change(1)
+        try:
+            self.work()
+        finally:
+            REQUESTS.change(-1)
+
+    def work(self) -> None:
+        """Any name is answered, and the answer carries the name that was sent. `wait` is how long
+        the prompt takes, which is no setting of the real one."""
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        model = request["model"]
+        if self.path != "/v1/chat/completions":
+            self.answer(404, {"error": {"message": "not found"}})
+            return
+        if not request.get("stream"):
+            time.sleep(request.get("wait", 0))
+            message = {"role": "assistant", "content": f"from {os.getpid()}"}
+            choice = {"index": 0, "message": message, "finish_reason": "stop"}
+            self.answer(200, {"object": "chat.completion", "model": model, "choices": [choice]})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        # The role comes at once, before the prompt is read.
+        self.wfile.write(chunk({"role": "assistant", "content": ""}, model))
+        time.sleep(request.get("wait", 0))
+        for number in range(3):
+            self.wfile.write(chunk({"content": str(number)}, model))
+            time.sleep(0.1)
+        self.wfile.write(chunk({}, model, "stop") + b"data: [DONE]\n\n")
+
+    def make_image(self) -> None:
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        kind = self.headers["Content-Type"]
+        IMAGES.received.append(
+            {"path": self.path, "type": kind, "body": base64.b64encode(body).decode()}
+        )
+        if self.path == "/v1/images/edits":
+            request, refused = edit_request(read_form(body, kind))
+        else:
+            request, refused = json.loads(body), None
+        if "--ctx-size" in OPTIONS:
+            refused = "this model does not make images"
+        if refused is not None:
+            self.answer(400, {"error": {"message": refused, "type": "invalid_request_error"}})
+            return
+        picture = base64.b64encode(f"from {os.getpid()}".encode()).decode()
+        data = [{"b64_json": picture}]
+        if not request.get("stream"):
+            time.sleep(request.get("wait", 0))
+            self.answer(200, {"created": 0, "data": data})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        progress = {"type": "progress", "stage": "denoise", "step": 1, "total": 1}
+        self.wfile.write(b": keepalive\n\n" + event(progress))
+        time.sleep(request.get("wait", 0))
+        self.wfile.write(event({"type": "complete", "data": data}))
+
+    def answer(self, status: int, data: object) -> None:
+        body = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+OPTIONS = options()
+REQUESTS = Requests()
+IMAGES = Images()
+ASKED: list[str] = []
+"""What it was asked about itself, other than whether it is ready."""
+HOME = Path(os.environ.get("HOME", "/tmp"))
+MODEL = Path(OPTIONS["--model"])
+if OPTIONS.get("--log-file") not in ("off", "none"):
+    folder = HOME / ".mlx-serve" / "logs"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"mlx-serve-{OPTIONS['--port']}.log").write_text("started")
+print("[args] model:", MODEL, flush=True)
+if (MODEL / "drafter").is_dir() and "--no-drafter" not in OPTIONS:
+    print("loading the drafter", flush=True)
+if HOW == "fails":
+    print("error: cannot load", MODEL / "config.json", file=sys.stderr)
+    print("looked in", HOME / ".mlx-serve" / "models", file=sys.stderr, flush=True)
+    sys.exit(1)
+if HOW == "stubborn":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+threading.Thread(target=REQUESTS.count, daemon=True).start()
+ThreadingHTTPServer((OPTIONS["--host"], int(OPTIONS["--port"])), Handler).serve_forever()

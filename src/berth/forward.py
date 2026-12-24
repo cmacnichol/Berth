@@ -41,8 +41,8 @@ _HOP_BY_HOP = {
 # decompressed the body. `Authorization` holds Berth's own inference key, and `llama-server` also
 # reads a key from `X-Api-Key`, where some clients send theirs a second time. `Content-Type` is
 # replaced: Berth has read the body as JSON whatever the client called it, and oMLX refuses one that
-# is not marked as JSON and writes it, prompt included, to its log. `Accept-Encoding` is replaced
-# too: Berth cannot read a compressed answer.
+# is not marked as JSON and writes it, prompt included, to its log. Only a form keeps its own.
+# `Accept-Encoding` is replaced too: Berth cannot read a compressed answer.
 _NOT_TO_ENGINE = {
     "host",
     "content-type",
@@ -133,6 +133,7 @@ async def forward(
     alias: str,
     streaming: Callable[[], None] = lambda: None,
     engine_headers: Mapping[str, str] = MappingProxyType({}),
+    content_type: str = "application/json",
 ) -> web.StreamResponse:
     """Forward `request` with `body` to the same path on the engine.
 
@@ -145,10 +146,11 @@ async def forward(
     `streaming` is called when the first output of a streamed answer has come. `llama-server` sends
     the status long before that, and pings and progress while it reads the prompt.
 
-    `engine_headers` are added to the client's: the engine's own key.
+    `engine_headers` are added to the client's: the engine's own key. `content_type` is what the
+    body has been read as.
     """
     headers = _passed_on(request.headers, _NOT_TO_ENGINE)
-    headers["Content-Type"] = "application/json"
+    headers["Content-Type"] = content_type
     headers["Accept-Encoding"] = "identity"
     headers.update(engine_headers)
     try:

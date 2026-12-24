@@ -6,7 +6,7 @@ import json
 import logging
 import socket
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,8 @@ from fake_catalog import FakeCatalog
 from fake_omlx import ROLE, FakeOmlx
 from serving import run_async
 from test_front_door import CHAT, OPERATOR, USER, Answer, Door
+from test_hooks import RELEASED, refused, release
+from test_hooks import state as state_for_catalog
 from test_resolve import link
 
 from berth import load_runner as load_runner_module
@@ -25,6 +27,7 @@ from berth.engines import Engines
 from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
 from berth.front_door import FrontDoor
+from berth.hooks import Hooks
 from berth.instance import EngineError
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
@@ -83,6 +86,7 @@ async def berth_with(files: Files, omlx: FakeOmlx) -> AsyncIterator[Door]:
         catalog_of(checked.config, session, keys, "berth.yml") as catalog,
         Engines(checked.config, session, "berth.yml") as engines,
         LoadRunner(checked.config, checked.names, checked.rejected, engines, catalog) as loads,
+        AsyncExitStack() as stack,
     ):
         entries = Entries(checked, loads.set_names, loads.names_with_a_load)
         if catalog is not None:
@@ -92,6 +96,10 @@ async def berth_with(files: Files, omlx: FakeOmlx) -> AsyncIterator[Door]:
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", 0).start()
         door = Door(runner.addresses[0][1], None, loads)  # type: ignore[arg-type]
+        if catalog is not None:
+            address = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
+            door.hooks_port = address.getsockname()[1]
+            await stack.enter_async_context(Hooks(entries, loads, catalog).listening(address))
         try:
             yield door
         finally:
@@ -117,7 +125,9 @@ async def engine_of(berth: Door) -> dict[str, Any]:
 
 
 async def until_engine(berth: Door, **expected: Any) -> dict[str, Any]:
-    async with asyncio.timeout(8):
+    # Longer than ANSWER_S: on Windows, asyncio leaves a connection that comes in just as the fake
+    # stops listening open and unanswered.
+    async with asyncio.timeout(15):
         while True:
             engine = await engine_of(berth)
             if all(engine[name] == value for name, value in expected.items()):
@@ -1221,7 +1231,7 @@ async def test_omlx_is_away_for_a_while(files: Files, omlx: FakeOmlx) -> None:
             assert (await waiting).status == 200
             await until(lambda: len(omlx.in_memory()) == 2)
         await until_engine(berth, answers=False)
-        assert [load["phase"] for load in (await berth.state())["loads"]] == ["loaded"] * 2
+        assert [load["phase"] for load in (await berth.state())["loads"]] == ["unknown"] * 2
 
         omlx.log.clear()
         waiting = asyncio.create_task(berth.chat("other"))
@@ -1230,6 +1240,76 @@ async def test_omlx_is_away_for_a_while(files: Files, omlx: FakeOmlx) -> None:
         async with omlx.running():
             assert (await waiting).status == 200
             await until(lambda: sorted(omlx.log) == ["load other-mlx", "load small-mlx"])
+
+
+async def shown(berth: Door, name: str) -> str:
+    """What `/v1/models` says of its load."""
+    return (await berth.models())[name]["load"]
+
+
+@run_async
+async def test_what_is_reported_while_omlx_is_away_and_when_it_is_back_with_nothing(
+    files: Files, omlx: FakeOmlx
+) -> None:
+    async with omlx.running():
+        pass  # it has a port now
+    async with berth_with(files, omlx) as berth:
+        async with omlx.running():
+            assert (await berth.chat("small")).status == 200
+            before = await berth.state()
+            assert before["loads"][0]["phase"] == await shown(berth, "small") == "loaded"
+        await until_engine(berth, answers=False, waits_for="engine omlx does not answer")
+        away = await berth.state()
+        assert away["loads"] == [before["loads"][0] | {"phase": "unknown"}]
+        assert away["memory"] == before["memory"]  # it still counts
+        assert away["memory"][1]["used_bytes"] == 2_000_000_000
+        for name, load in (("small", "unknown"), ("chat", "unknown"), ("other", "unloaded")):
+            assert await shown(berth, name) == load
+
+        async with omlx.running():
+            seen = set()
+            async with asyncio.timeout(8):
+                while loads := (await berth.state())["loads"]:
+                    seen |= {load["phase"] for load in loads}
+            assert seen <= {"unknown", "unloading"}
+            assert (await engine_of(berth))["answers"]
+            assert await shown(berth, "small") == "unloaded"
+
+
+@run_async
+async def test_a_short_silence_of_omlx_with_the_model_still_there(
+    files: Files, omlx: FakeOmlx
+) -> None:
+    async with both(files, omlx) as berth:
+        assert (await berth.chat("small")).status == 200
+        before = (await berth.state())["loads"]
+        omlx.silent = True
+        await berth.until_loads_are("unknown")
+        assert await shown(berth, "small") == "unknown"
+        omlx.silent = False
+        assert await berth.until_loads_are("loaded") == before
+        assert await shown(berth, "small") == "loaded"
+        assert omlx.log == ["load small-mlx"]
+
+
+@run_async
+async def test_unload_reload_and_cancel_while_omlx_is_away(files: Files, omlx: FakeOmlx) -> None:
+    """They are taken, as the UI offers them, and carried out once it is back."""
+    async with both(files, omlx) as berth:
+        assert (await berth.chat("small")).status == 200
+        omlx.silent = True
+        [load] = await berth.until_loads_are("unknown")
+        for action, draining in (("unload", "unload"), ("cancel", None), ("reload", "reload")):
+            path = f"/api/v1/loads/{load['id']}/{action}"
+            answer = await berth.call("POST", path, headers=OPERATOR)
+            assert answer.status == 202
+            assert answer.data == load | {"draining": draining}
+        assert omlx.log == ["load small-mlx"]
+        omlx.silent = False
+        await until(lambda: len(omlx.log) == 3)
+        assert omlx.log == ["load small-mlx", "unload small-mlx", "load small-mlx"]
+        [again] = await berth.until_loads_are("loaded")
+        assert again["id"] != load["id"]
 
 
 @run_async
@@ -1618,3 +1698,27 @@ async def test_a_failing_list_with_the_catalog_source(
         omlx.list_fails = False
         await until_engine(berth, waits_for=None)
         assert (await berth.chat("other")).status == 200
+
+
+@run_async
+async def test_the_catalog_is_told_that_the_models_of_an_omlx_that_is_away_are_in_use(
+    files: Files, omlx: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    async with all_three(files, omlx, prepared) as berth:
+        assert (await berth.chat("small")).status == 200
+        before = await state_for_catalog(berth)
+        assert [load["alias"] for load in before["loaded"]] == ["small"]
+        omlx.silent = True
+        await berth.until_loads_are("unknown")  # for the operator
+
+        for engine in before["engines"]:
+            engine["reachable"] = engine["name"] != "omlx"
+        assert await state_for_catalog(berth) == before
+        why = "small cannot be unloaded: engine omlx does not answer"
+        assert await release(berth, "small") == refused(why)
+        assert omlx.in_memory() == ["small-mlx"]
+
+        omlx.silent = False
+        await berth.until_loads_are("loaded")
+        assert await release(berth, "small") == RELEASED
+        assert omlx.in_memory() == []

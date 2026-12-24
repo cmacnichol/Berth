@@ -40,6 +40,7 @@ engines:
     formats: [mlx]
     memory_pool_gb: <pool>
     overhead_factor: 1.15
+    overhead_gb: 1.2
     settings: [task, parallel, idle_unload_s, resident, memory_gb]
 YML
 cat > "$T/data/workloads.json" <<JSON
@@ -87,7 +88,7 @@ Write down each result with the oMLX and macOS versions; they are wanted for the
 | Set up well | `state` | Under `engines`: `answers` true, `waits_for` null, no `problems`. Any problem listed is a finding |
 | Cold load | `ask check` | A pause, then `data:` lines with text, ending in `[DONE]`. Note the time to the first byte, and that an empty chunk and one with only the role come before the text |
 | Warm reuse | `ask check` | No pause. `inside` shows one model |
-| Its size | `inside`, against `size_bytes` in `state` | `actual_size` is not above it. If it is, the overhead factor is too low |
+| Its size | `inside`, against `size_bytes` in `state` | `actual_size` is not above it. If it is, `overhead_factor` or `overhead_gb` is too low: note both sizes and the size of the files |
 | Queue | `ask check true 800 & ask check true 800 & ask check true 800 & sleep 3; state; inside; wait` | 2 in flight and 1 queued in Berth, never more than 2 active in oMLX |
 | Eviction | `ask second` | `first` is unloaded, then `second` loads. `inside` never shows both |
 | Guarded unload | `ask second true 800 &`, then at once `ask first; wait` | The answer from `second` is complete. Only then is it unloaded, and `first` loads |
@@ -96,7 +97,7 @@ Write down each result with the oMLX and macOS versions; they are wanted for the
 | Client leaves while the prompt is read | `ask first`, so that it is loaded. `leave first 4000 60` sends a long prompt, a new one each time because oMLX keeps what it has read. Raise 4000 until the first text takes over 5 s. Then `leave first 4000 2; ask second \| tail -3 & follow; wait`: the client leaves after 2 s, before any text, and a request for `second` wants its room | While `inside` shows the request in `first` as active, `state` has it `in_flight` too and `first` stays loaded. Only then is `first` unloaded, and `second` loads and answers. Note how long the request stayed active after the client had left. If text came within the 2 s, raise 4000 and repeat |
 | Unload from outside | `curl -s -X POST $O/admin/api/models/<first>/unload -H "$K"`, then `state`, then `ask first` | The load is gone from `state` within about 2 seconds, and the request loads it again |
 | Load from outside | With `first` loaded: `curl -s -X POST $O/admin/api/models/<second>/load -H "$K"` | Berth logs that it did not load it, and unloads it within a few seconds. `first` still answers. If both do not fit, oMLX may itself refuse or evict; note which |
-| Away | Stop the test oMLX with Ctrl-C, run `ask first &`, start oMLX again within a minute | Berth logs that the engine does not answer. The request waits, and is answered after the restart. Note how long oMLX takes to start |
+| Away | `ask first`, then stop the test oMLX with Ctrl-C. Wait for Berth's log line, then `state; curl -s $B/v1/models -H "$U"`. Run `ask first &`, start oMLX again within a minute, `wait; state` | Berth logs that the engine does not answer. `first` has the `phase` `unknown` in `state`, and `load` is `unknown` in the model list. The request waits, and is answered after the restart. Then the phase is `loaded` again. Note how long oMLX takes to start |
 | Failed load | Only if the owner agrees to a new folder in `$M`: make `$M/broken` with a `config.json` of `{}` and an empty `model.safetensors`, restart the test oMLX, register the folder as `broken` in Berth's UI, and `ask broken` twice | `502` with a reason and no path in it, both times. Note whether oMLX lists such a folder at all |
 | Tokenizer | Cold load and a streamed answer with the build that needs the compatibility tokenizer | Readable text. A failed load gives `502`, and the reason is in oMLX's log |
 | Embeddings | Only with an embedding model: register it with `task: embeddings` and call `/v1/embeddings` | A vector, and `model_type` `embedding` in the status |

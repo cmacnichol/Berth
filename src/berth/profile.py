@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-Task = Literal["chat", "embeddings", "rerank"]
+Task = Literal["chat", "embeddings", "rerank", "images"]
 
 EngineSetting = Literal[
     "task",
@@ -26,6 +26,10 @@ EngineSetting = Literal[
 # Starts with a letter or digit so that it can never read as a command option, and has no
 # comma because `llama-server --alias` splits its value at commas.
 Name = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*$", max_length=128)]
+
+ALL_TASKS: tuple[Task, ...] = get_args(Task)
+TEXT_TASKS: tuple[Task, ...] = ("chat", "embeddings", "rerank")
+ALL_SETTINGS: tuple[EngineSetting, ...] = get_args(EngineSetting)
 
 MAX_PARALLEL = 256  # llama.cpp's LLAMA_MAX_SEQ
 
@@ -107,6 +111,7 @@ def resolve_profile(
     engine: str,
     allowed: Sequence[EngineSetting],
     context: ContextLimits | None,
+    tasks: Sequence[Task] = ALL_TASKS,
 ) -> tuple[EffectiveProfile | None, list[str]]:
     """The profile that applies, taking each setting from the first layer that has it.
 
@@ -127,6 +132,12 @@ def resolve_profile(
             reasons.append(
                 f"engine {engine} does not allow the setting {setting} ({origins[setting]})"
             )
+    task = values.get("task", DEFAULT_TASK)
+    if task not in tasks:
+        origin = origins.get("task", "the default")
+        reasons.append(
+            f"engine {engine} cannot serve the task {task} ({origin}), only {' and '.join(tasks)}"
+        )
     length = values.get("context_length")
     if length is not None and context is not None and length > context.max:
         reasons.append(
@@ -140,7 +151,7 @@ def resolve_profile(
         length = context.default
     return (
         EffectiveProfile(
-            task=values.get("task", DEFAULT_TASK),
+            task=task,
             context_length=length,
             parallel=values.get("parallel", DEFAULT_PARALLEL),
             drafting=values.get("drafting", False),
@@ -152,6 +163,3 @@ def resolve_profile(
         ),
         [],
     )
-
-
-ALL_SETTINGS: tuple[EngineSetting, ...] = get_args(EngineSetting)
