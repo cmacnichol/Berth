@@ -10,9 +10,12 @@ from typing import Any
 
 import pytest
 from conftest import Files, reasons
+from fake_catalog import FakeCatalog
 from fake_omlx import FakeOmlx
 from serving import run_async
 from test_front_door import OPERATOR, Door
+from test_hooks import RELEASED, refused, release
+from test_hooks import state as state_for_catalog
 from test_management import Manager
 from test_mlx_serve import (
     OPTIONS,
@@ -22,15 +25,21 @@ from test_mlx_serve import (
     cleaned,  # noqa: F401  a fixture
     engines,  # noqa: F401  a fixture
     get,
+    in_flight,
     launcher,
+    loaded,
+    prepared,  # noqa: F401  a fixture
     profile,
     running,
+    with_catalog,
 )
 from test_omlx import berth_with
 
+from berth import launcher as launcher_module
 from berth.command_template import split_command
 from berth.instance import EngineError
 from berth.mlx_serve import build_command
+from berth.processes import stop_tree
 from berth.units import gb_to_bytes
 
 DRAFTING = [*SETTINGS, "drafting"]
@@ -319,3 +328,286 @@ async def test_drafting_through_the_management_api(
         refused = await manager.edit("PUT", "workloads/new", body)
         assert refused.status == 422
         assert "drafting is for chat, not for embeddings" in json.dumps(refused.data)
+
+
+# --- With the catalog source ---
+
+
+@pytest.fixture
+def catalog(files: Files, prepared: FakeCatalog) -> FakeCatalog:  # noqa: F811
+    """`small` and its draft are on the serving tier. The workload `fast` drafts, `chat` does
+    not."""
+    files.host["engines"]["quick"]["settings"] = DRAFTING
+    draft_with(files)
+    for name in ("config.json", "model.safetensors"):
+        files.add_file(f"quick-draft/{name}", 1_000)
+    offer(prepared, "quick-draft", ["mlx-serve"], commit="b" * 40)
+    prepared.artifacts["small"].on_tier = True
+    files.cache_inventory(prepared)
+    return prepared
+
+
+def offer(catalog: FakeCatalog, alias: str, types: list[str], **more: Any) -> None:
+    """Another draft of `small`, for these engine types."""
+    catalog.put(alias, alias, listed=False, format="mlx", engines=types, **more)
+    catalog.artifacts["small"].drafts.append(alias)
+
+
+def given_drafts(files: Files) -> set[str | None]:
+    """The draft on the command line of each engine instance."""
+    lines = [process.cmdline() for process in running(files)]
+    assert all(("--drafter" in line) is not ("--no-drafter" in line) for line in lines)
+    return {line[line.index("--drafter") + 1] if "--drafter" in line else None for line in lines}
+
+
+async def until_served(berth: Door, name: str) -> None:
+    """With a hold that can be shorter than the start of an engine."""
+    async with asyncio.timeout(20):
+        while (answer := await berth.chat(name)).status != 200:
+            assert "is still loading" in answer.message
+
+
+DRAFT = {"alias": "quick-draft", "revision": "quick-draft@" + "b" * 40, "role": "draft"}
+
+
+@pytest.mark.parametrize("alias", ["small", "quick-draft"])
+@run_async
+async def test_a_draft_of_the_catalog_from_prepare_to_release(
+    files: Files,
+    engines: FakeOmlx,  # noqa: F811
+    catalog: FakeCatalog,
+    alias: str,
+) -> None:
+    """The model is there, and the request waits for its draft."""
+    draft = catalog.artifacts["quick-draft"]
+    draft.on_tier, draft.copied = False, 250_000
+    async with with_catalog(files, engines, catalog) as berth:
+        asked = asyncio.create_task(chat(berth, "fast", wait=0.6))
+        async with asyncio.timeout(5):
+            while True:
+                [load] = await berth.until_loads_are("preparing")
+                if load["preparing"]["done_bytes"] is not None:
+                    break
+        assert load["preparing"]["done_bytes"] == 1_000 + 250_000
+        data = await state_for_catalog(berth)
+        assert (data["loaded"], data["loading"]) == ([], [])
+        assert running(files) == []
+
+        draft.on_tier = True
+        await berth.until_loads_are("loading")
+        [loading] = (await state_for_catalog(berth))["loading"]
+        assert loading["dependencies"] == [DRAFT]
+        assert await release(berth, alias) == refused("small is loading")
+        await berth.until_loads_are("loaded")
+        while in_flight(berth) != [1]:
+            await asyncio.sleep(0.01)
+        assert await release(berth, alias) == refused("small has a request in flight")
+        assert (await asked)["model"] == "fast"
+        assert set(catalog.prepared()) == {"prepare small quick-draft"}
+        assert given_drafts(files) == {files.path("quick-draft")}
+
+        data = await state_for_catalog(berth)
+        [load] = data["loaded"]
+        assert (load["id"], load["engine"], load["names"]) == (loading["id"], "quick", ["fast"])
+        assert load["revision"] == catalog.artifacts["small"].revision
+        assert load["dependencies"] == [DRAFT]
+        points_to = {one["name"]: (one["draft"], one["engine"]) for one in data["workloads"]}
+        assert points_to["fast"] == ("quick-draft", "quick")
+        assert points_to["chat"] == (None, "quick")
+        counts = {one["alias"]: one["count"] for one in data["requests"]["counts"]}
+        assert counts == {"small": 1, "quick-draft": 1}
+        assert {
+            "name": "quick",
+            "kind": "one-model",
+            "type": "mlx-serve",
+            "reachable": True,
+            "others": [],
+        } in data["engines"]
+
+        assert await release(berth, alias) == RELEASED
+        assert running(files) == []
+        assert (await state_for_catalog(berth))["loaded"] == []
+
+
+@run_async
+async def test_only_the_load_that_uses_the_draft_is_released_with_it(
+    files: Files,
+    engines: FakeOmlx,  # noqa: F811
+    catalog: FakeCatalog,
+) -> None:
+    async with with_catalog(files, engines, catalog) as berth:
+        plain = await chat(berth, "chat")
+        await chat(berth, "fast")
+        assert await drafts(berth) == [None, "quick-draft"]
+        assert await release(berth, "quick-draft") == RELEASED
+        assert await drafts(berth) == [None]
+        assert (await chat(berth, "chat"))["choices"] == plain["choices"]  # the same process
+
+
+@run_async
+async def test_state_has_the_draft_until_the_process_is_gone(
+    files: Files,
+    engines: FakeOmlx,  # noqa: F811
+    catalog: FakeCatalog,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With an engine that does not stop when it is asked to."""
+
+    def stop(process: Any, *, force: bool) -> None:
+        if force:
+            stop_tree(process, force=True)
+
+    monkeypatch.setattr(launcher_module, "STOP_TIMEOUT_S", 1)
+    monkeypatch.setattr(launcher_module, "stop_tree", stop)
+    async with with_catalog(files, engines, catalog) as berth:
+        await chat(berth, "fast")
+        going = asyncio.create_task(release(berth, "quick-draft"))
+        await berth.until_loads_are("unloading")
+        [load] = (await state_for_catalog(berth))["loaded"]
+        assert (load["alias"], load["dependencies"]) == ("small", [DRAFT])
+        assert running(files) and not going.done()
+        assert await going == RELEASED
+        assert running(files) == []
+        assert (await state_for_catalog(berth))["loaded"] == []
+
+
+@pytest.mark.parametrize("alias", ["small", "quick-draft"])
+@run_async
+async def test_a_resident_load_keeps_its_draft(
+    files: Files,
+    engines: FakeOmlx,  # noqa: F811
+    catalog: FakeCatalog,
+    alias: str,
+) -> None:
+    draft_with(files, resident=True)
+    async with with_catalog(files, engines, catalog) as berth:
+        await berth.until_loads_are("loaded")
+        assert await release(berth, alias) == refused("small is resident")
+        assert await drafts(berth) == ["quick-draft"]
+
+
+@run_async
+async def test_a_draft_that_does_not_come(
+    files: Files,
+    engines: FakeOmlx,  # noqa: F811
+    catalog: FakeCatalog,
+) -> None:
+    """The request gets the reason, and never an answer without the draft."""
+    files.host["hold_s"] = 0.5
+    draft = catalog.artifacts["quick-draft"]
+    draft.on_tier = False
+    async with with_catalog(files, engines, catalog) as berth:
+        answer = await berth.chat("fast")
+        assert answer.error == (503, "model_not_ready")
+        assert "being copied" in answer.message
+        draft.refusal = "the draft waits for approval"
+        answer = await berth.chat("fast")
+        assert answer.error == (503, "model_unavailable")
+        assert answer.message == "The model cannot be served: the draft waits for approval."
+        assert running(files) == []
+
+        # Without drafting, nothing is asked about the draft and nothing waits for it.
+        catalog.asked.clear()
+        await until_served(berth, "chat")
+        assert set(catalog.prepared()) == {"prepare small None"}
+        assert given_drafts(files) == {None}
+        [load] = (await state_for_catalog(berth))["loaded"]
+        assert load["dependencies"] == []
+
+
+@pytest.mark.parametrize("on_tier", [True, False])
+@run_async
+async def test_a_draft_from_the_last_inventory_while_the_catalog_is_down(
+    files: Files,
+    engines: FakeOmlx,  # noqa: F811
+    catalog: FakeCatalog,
+    on_tier: bool,
+) -> None:
+    files.host["hold_s"] = 5 if on_tier else 0.5
+    catalog.artifacts["quick-draft"].on_tier = on_tier
+    files.cache_inventory(catalog)
+    catalog.service_is_down = True
+    async with with_catalog(files, engines, catalog) as berth:
+        if on_tier:
+            await chat(berth, "fast")
+            assert given_drafts(files) == {files.path("quick-draft")}
+            [load] = (await state_for_catalog(berth))["loaded"]
+            assert load["dependencies"] == [DRAFT]
+        else:
+            assert (await berth.chat("fast")).error == (503, "model_not_ready")
+            assert running(files) == []
+            await until_served(berth, "chat")
+            assert await drafts(berth) == [None]
+
+
+@pytest.mark.parametrize(
+    ("types", "chosen"),
+    [
+        (["mlx-serve"], True),
+        (["omlx", "mlx-serve"], True),
+        ([], True),  # the catalog does not know
+        (["omlx"], False),
+        (["omlx", "basalt"], False),
+    ],
+)
+def test_the_only_draft_has_to_be_listed_for_this_type(
+    files: Files, catalog: FakeCatalog, types: list[str], chosen: bool
+) -> None:
+    catalog.artifacts["quick-draft"].engines = types
+    files.cache_inventory(catalog)
+    checked = files.check()
+    if chosen:
+        assert checked.names["fast"].draft.alias == "quick-draft"
+    else:
+        said = "workloads.fast: drafting is on and the model has no draft for this engine"
+        assert said in reasons(checked)
+        assert "fast" not in checked.names
+    assert checked.names["chat"].draft is None
+
+    draft_with(files, draft="quick-draft")  # whoever names it knows better
+    assert files.check().names["fast"].draft.alias == "quick-draft"
+
+
+def test_a_draft_for_omlx_is_no_second_one(files: Files, catalog: FakeCatalog) -> None:
+    offer(catalog, "for-omlx", ["omlx"])
+    files.cache_inventory(catalog)
+    assert files.check().names["fast"].draft.alias == "quick-draft"
+
+
+@run_async
+async def test_a_draft_in_the_models_own_files(
+    files: Files,
+    engines: FakeOmlx,  # noqa: F811
+    catalog: FakeCatalog,
+) -> None:
+    """ModelHarbor lists it under the model's own alias, and for `omlx` only. So it has to be
+    named."""
+    for name in ("config.json", "model.safetensors"):
+        files.add_file(f"assistant-mtp/{name}", 1_000)
+    answer = catalog.inventory()
+    [small] = [one for one in answer["models"] if one["alias"] == "small"]
+    small["drafts"] = [
+        {
+            "alias": "small",
+            "revision": small["revision"],
+            "engines": ["omlx"],
+            "bytes": 100_000,
+            "on_serving_tier": True,
+            "file": files.path("assistant-mtp"),
+        }
+    ]
+    files.cache.write_text(json.dumps(answer))
+    assert "the model has no draft for this engine" in reasons(files.check())
+    draft_with(files, draft="small")
+    catalog.service_is_down = True  # the fake's own answers do not know such a draft
+    async with with_catalog(files, engines, catalog) as berth:
+        await chat(berth, "fast")
+        assert given_drafts(files) == {files.path("assistant-mtp")}
+        data = await state_for_catalog(berth)
+        [load] = data["loaded"]
+        assert load["dependencies"] == [
+            {"alias": "small", "revision": small["revision"], "role": "draft"}
+        ]
+        assert [one["count"] for one in data["requests"]["counts"]] == [1]
+        assert await loaded(berth) == {"small": "quick"}
+        assert await release(berth, "small") == RELEASED
