@@ -59,7 +59,7 @@ A changed file is read only when the service is removed and installed again. oML
 
 After a crash the engines are therefore gone before Berth starts again, and Berth finds nothing to clean up. Why this and not Berth's own cleanup: [design.md](design.md), "Engine instances".
 
-A crash can also leave a core dump, which holds keys and requests. With systemd's own limit for them, 0, Ubuntu wrote none for Berth or an engine; with `LimitCORE=infinity` it wrote both. Add `LimitCORE=0` on a host that has raised `DefaultLimitCORE`.
+A crash can also leave a core dump, which holds keys and requests. **Add `LimitCORE=0` to the unit unless you want them.** systemd itself sets no limit, so without it the host decides: on Ubuntu, where services got a limit of 0, neither Berth nor an engine left a dump, and with `LimitCORE=infinity` both did.
 
 Tried on Ubuntu 24.04 with systemd 255, with the example as it is and a fake engine: `systemd-analyze verify`, a start at boot, a stop during an answer, restarts, a crash, an engine killed for lack of memory, and the other two values of `KillMode`. The longest stop, with an answer that does not end and an engine that has to be killed, took 42 s. Not tried yet: a real `llama-server` (issue 29).
 
