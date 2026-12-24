@@ -26,6 +26,8 @@ class Artifact:
     commit: str = "a" * 40
     on_tier: bool = True
     engines: list[str] = field(default_factory=lambda: ["llama-server"])
+    suggested: list[str] | None = field(default_factory=list)
+    """None is an older catalog, which does not send it."""
     needs: list[tuple[str, str]] = field(default_factory=list)
     """The role and alias of what it always needs."""
     drafts: list[str] = field(default_factory=list)
@@ -151,6 +153,7 @@ class FakeCatalog:
             "bytes": one.bytes,
             "format": one.format,
             "engines": one.engines,
+            **({"suggested_engines": one.suggested} if one.suggested is not None else {}),
             "on_serving_tier": ready,
             **({"files": files} if ready else {}),
             "dependencies": [

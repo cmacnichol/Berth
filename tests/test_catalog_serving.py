@@ -492,6 +492,11 @@ async def test_the_management_api_shows_the_catalogs_models(
             "size_bytes": 1_000_000,
             "on_serving_tier": True,
             "engines": ["llama-server"],
+            "suggested_engines": [],
+            "engine_by_default": dict.fromkeys(
+                ("chat", "embeddings", "rerank", "images"),
+                {"engine": "llama", "engine_from": "host"},
+            ),
             "dependencies": {
                 "mmproj": {"alias": "eyes", "revision": f"eyes@{revision}", "size_bytes": 5}
             },

@@ -22,6 +22,10 @@ export const tokens = (number) => `${number.toLocaleString("en")} tokens`;
 
 export const clock = (iso) => new Date(iso).toLocaleTimeString();
 
+// The engine of a name, and that the catalog's suggestion chose it.
+export const engineOf = (one) =>
+  one.engine_from === "catalog" ? `${one.engine} (suggested in the catalog)` : one.engine;
+
 // What a request for a name gets, in one line.
 export function served(one) {
   return [

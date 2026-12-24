@@ -49,6 +49,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 ## Open questions
 
 - Where step 5 keeps the LLM gateway's admin key, and whether the sync belongs in Berth once several hosts offer the same workload name.
+- How Berth learns of an engine type the user set to Does not work in ModelHarbor, when it was the only one listed ([design.md](design.md), "Which engine"). It needs a new field in inventory.
 - How ModelHarbor describes more than one serving tier, one per inference host (its issue 134). Needed before a second host uses it. ModelHarbor closed that issue as not planned on 2026-12-23, because no second inference host is planned.
 - Measured memory in place of the declared estimate. It is shown since issue 77, and no rule uses it.
 - Whether a workload may name a second artifact to fall back to while the first is made ready.
@@ -58,6 +59,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2026-12-23 | With the catalog source, Berth follows the engine type the user set to Works in ModelHarbor when neither the workload nor the model default names an engine (issue 80): [design.md](design.md), "Which engine". A model that the catalog lists only for types Berth cannot run, such as `basalt`, is now unavailable instead of going to `default_engine`. The API and the UI show what chose the engine. Tested with a fake catalog and fake engines on Windows only, not with ModelHarbor's own agent. |
 | 2026-12-23 | An engine profile can give an engine any of its options in the new setting `options`, except a blocked list, in the web UI too. The owner decided it: [configuration.md](configuration.md), "Engine options", and [design.md](design.md), the section of the same name. An engine takes them only when its `settings` in the host config list `options`. The command template may now have `--log-prompts-dir`. Tested with a real `llama-server` on Windows, not on macOS, and with a fake `mlx-serve` and a fake oMLX only. On oMLX they are settings it saves for a model, which Berth may now change and puts back: [design.md](design.md), "Engine options on oMLX". |
 | 2026-12-23 | **Existing host configs need a change**: the command of a `llama-server` engine must have `--cache-ram`, the limit of its prompt cache in MiB, and Berth adds it to the size of each chat load. The owner decided it: [configuration.md](configuration.md), "The prompt cache of `llama-server`", and [design.md](design.md), the section of the same name, with what was read and measured. Without the option each instance could take 8 GiB that Berth did not count. Not tried on macOS. |
 | 2026-12-23 | State and the State page show the measured memory of each load and of each part of the budget, beside what Berth reserves, and name the models in oMLX that Berth did not load (issue 77): [http-api.md](http-api.md), `GET state`, and [design.md](design.md), "Measured memory". The page says "reserved" where it said "used". No rule uses a measured number, and the hook contract is unchanged. Tested with fake engines on Windows only. |

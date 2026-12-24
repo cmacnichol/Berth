@@ -6,8 +6,9 @@ opens the last inventory instead, looks at no model file and asks the catalog no
 """
 
 import os
+import re
 import shutil
-from collections.abc import Hashable, Mapping
+from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -40,8 +41,15 @@ from berth.memory import (
     residents_that_do_not_fit,
 )
 from berth.model_files import FileMissing, FileProblem, Measured, ModelFolders, can_be
-from berth.problems import ConfigError, Problem, place
-from berth.profile import EffectiveProfile, EngineProfile, Layer, resolve_profile
+from berth.problems import ENGINE_TYPES, ConfigError, Problem, place
+from berth.profile import (
+    DEFAULT_TASK,
+    EffectiveProfile,
+    EngineProfile,
+    Layer,
+    Task,
+    resolve_profile,
+)
 from berth.units import gb_to_bytes
 from berth.workloads_file import (
     FILE_NAME,
@@ -51,6 +59,9 @@ from berth.workloads_file import (
     WorkloadsFile,
     read_workloads_file,
 )
+
+EngineFrom = Literal["workload", "model_default", "catalog", "host"]
+"""What an engine was chosen by: `catalog` is a suggestion, `host` is `default_engine`."""
 
 
 @dataclass(frozen=True)
@@ -87,6 +98,10 @@ class Resolved:
     dependencies: Mapping[str, str] = field(default_factory=dict)
     """The catalog's alias of each file the model always needs, by role. The draft is not one."""
     format: ModelFormat | None = None
+    engine_from: EngineFrom = "host"
+    next_engine: str | None = None
+    """Where the catalog's suggestions now send this name, when it has a load on another engine and
+    stays there until that is unloaded."""
 
     @property
     def aliases(self) -> dict[str, str]:
@@ -202,7 +217,8 @@ class Checked:
     """Models of the catalog that cannot be served by their alias, with the reasons. The catalog
     lists every model it has, so that is no mistake in Berth's files."""
     kept: frozenset[str] = frozenset()
-    """Names that have a load, and whose next one could not be served any more."""
+    """Names that have a load, and whose next one could not be served any more or would be on
+    another engine."""
 
     @property
     def from_catalog(self) -> bool:
@@ -370,8 +386,10 @@ def _add(
 ) -> None:
     try:
         checked.names[name], reasons = resolver.resolve(
-            name, entry.alias, entry.engine, entry.profile
+            name, entry.alias, entry.engine, entry.profile, keep.get(name)
         )
+        if checked.names[name].next_engine is not None:
+            checked.kept |= {name}
     except _CannotServe as error:
         reasons = list(error.reasons)
         if name in keep:
@@ -417,9 +435,17 @@ class _Resolver:
         return f"there is no registered model with the alias {alias}"
 
     def resolve(
-        self, name: str, alias: str, engine_name: str | None, profile: EngineProfile | None
+        self,
+        name: str,
+        alias: str,
+        named: str | None,
+        profile: EngineProfile | None,
+        loaded: Resolved | None,
     ) -> tuple[Resolved, list[str]]:
-        """Also says which files are missing now, when their sizes are known from before."""
+        """Also says which files are missing now, when their sizes are known from before.
+
+        `named` is the workload's engine, and `loaded` what the name has a load with.
+        """
         model = self._models.get(alias)
         if model is None:
             raise _CannotServe(self.unknown(alias))
@@ -427,10 +453,22 @@ class _Resolver:
             raise _CannotServe(f"it is a {model.format} model, which Berth cannot serve")
         default = self._file.model_defaults.get(alias, ModelDefault())
 
-        engine_name, engine = self._engine(model.format, engine_name, default.engine)
         layers = [Layer(f"default of model {alias}", default.profile)]
         if profile is not None:
             layers.insert(0, Layer(f"workload {name}", profile))
+        engine_name, engine_from = _choose_engine(
+            self._config, model, named, default.engine, _task(one.profile for one in layers)
+        )
+        next_engine = None
+        if (
+            loaded is not None
+            and engine_from in ("catalog", "host")
+            and loaded.engine != engine_name
+            and model.format in self._config.engines[loaded.engine].formats
+        ):
+            next_engine = engine_name
+            engine_name, engine_from = loaded.engine, loaded.engine_from
+        engine = self._config.engines[engine_name]
         effective, reasons = resolve_profile(
             layers,
             engine=engine_name,
@@ -443,7 +481,8 @@ class _Resolver:
         if effective is None:
             raise _CannotServe(*reasons)
         if isinstance(model, CatalogModel):
-            return _of_the_catalog(name, model, engine_name, engine, effective), []
+            served = _of_the_catalog(name, model, engine_name, engine, effective)
+            return replace(served, engine_from=engine_from, next_engine=next_engine), []
         draft = _choose_draft(model, effective)
         size, missing = self._size(model, draft, engine, effective)
         resolved = Resolved(
@@ -458,25 +497,9 @@ class _Resolver:
             size=size,
             real_draft=self._measured[draft.path, model.format].real if draft else None,
             format=model.format,
+            engine_from=engine_from,
         )
         return resolved, missing
-
-    def _engine(
-        self, model_format: ModelFormat, workload: str | None, default: str | None
-    ) -> tuple[str, Engine]:
-        """The workload's engine, else the model's default, else the host's for the format."""
-        name = workload or default or self._config.models.default_engine.get(model_format)
-        if name is None:
-            raise _CannotServe(
-                f"no engine: the workload and the model name none, and the host config has no "
-                f"default engine for {model_format}"
-            )
-        engine = self._config.engines.get(name)
-        if engine is None:
-            raise _CannotServe(f"there is no engine {name} in the host config")
-        if model_format not in engine.formats:
-            raise _CannotServe(f"engine {name} does not serve {model_format}")
-        return name, engine
 
     def _size(
         self,
@@ -518,6 +541,84 @@ class _Resolver:
             return size, missing
         except ValueError as error:
             raise _CannotServe(str(error)) from None
+
+
+def _task(profiles: Iterable[EngineProfile]) -> Task:
+    """What a load is for, by the first profile that says it."""
+    return next((one.task for one in profiles if one.task is not None), DEFAULT_TASK)
+
+
+def _choose_engine(
+    config: HostConfig,
+    model: RegisteredModel | CatalogModel,
+    workload: str | None,
+    default: str | None,
+    task: Task,
+) -> tuple[str, EngineFrom]:
+    """The workload's engine, else the model default's, else one of a type the user suggested in
+    the catalog, else the host's for the format. Every choice of an engine is made here."""
+    chosen: EngineFrom
+    if workload is not None:
+        name, chosen = workload, "workload"
+    elif default is not None:
+        name, chosen = default, "model_default"
+    else:
+        name, chosen = _engine_for(config, model, task)
+    engine = config.engines.get(name)
+    if engine is None:
+        raise _CannotServe(f"there is no engine {name} in the host config")
+    if model.format not in engine.formats:
+        raise _CannotServe(f"engine {name} does not serve {model.format}")
+    return name, chosen
+
+
+def _engine_for(
+    config: HostConfig, model: RegisteredModel | CatalogModel, task: Task
+) -> tuple[str, EngineFrom]:
+    """The engine of a model when Berth's own entries name none."""
+    host = next((e for f, e in config.models.default_engine.items() if f == model.format), None)
+    if isinstance(model, CatalogModel):
+        suggested = [
+            name
+            for name, engine in config.engines.items()
+            if engine.type in model.suggested_engines
+            and model.format in engine.formats
+            and task in engine.tasks
+        ]
+        if suggested:
+            return host if host in suggested else suggested[0], "catalog"
+        # What the catalog lists is partly its guess, so it only counts when none of it can run.
+        if model.engines and not set(model.engines) & set(ENGINE_TYPES):
+            raise _CannotServe(
+                f"no engine: the catalog lists it for {_type_names(model.engines)} only, which "
+                "Berth cannot run"
+            )
+    if host is None:
+        raise _CannotServe(
+            f"no engine: the workload and the model name none, and the host config has no "
+            f"default engine for {model.format}"
+        )
+    return host, "host"
+
+
+def _type_names(types: Iterable[str]) -> str:
+    """The catalog's words, without anything that cannot be the name of a type."""
+    names = [one for one in dict.fromkeys(types) if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", one)]
+    return ", ".join(names) or "other engines"
+
+
+def engines_by_default(
+    checked: Checked, model: RegisteredModel | CatalogModel
+) -> dict[Task, tuple[str, EngineFrom] | None]:
+    """The engine of a model when neither a workload nor its default names one, for each task. None
+    when there is none."""
+    found: dict[Task, tuple[str, EngineFrom] | None] = {}
+    for task in get_args(Task):
+        try:
+            found[task] = _choose_engine(checked.config, model, None, None, task)
+        except _CannotServe:
+            found[task] = None
+    return found
 
 
 def _of_the_catalog(
@@ -640,12 +741,15 @@ def with_recorded_draft[E: (ModelDefault, Workload)](checked: Checked, alias: st
     if model is None or not drafting or any(one.profile.draft is not None for one in layers):
         return entry
     if isinstance(model, CatalogModel):
-        named = next((one.engine for one in layers if one.engine is not None), None)
-        name = named or next(
-            (e for f, e in checked.config.models.default_engine.items() if f == model.format), None
-        )
-        engine = checked.config.engines.get(name) if name is not None else None
-        usable = _usable(model, engine) if engine is not None else []
+        named = entry.engine if isinstance(entry, Workload) else None
+        by_default = default.engine if isinstance(entry, Workload) else entry.engine
+        try:
+            name, _ = _choose_engine(
+                checked.config, model, named, by_default, _task(one.profile for one in layers)
+            )
+        except _CannotServe:
+            return entry
+        usable = _usable(model, checked.config.engines[name])
     else:
         usable = list(model.drafts)
     if len(usable) != 1:
