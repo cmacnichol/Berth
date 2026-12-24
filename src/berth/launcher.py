@@ -73,7 +73,7 @@ class Program(Protocol):
 
     async def uses_draft(self, url: str) -> bool:
         """Whether the engine uses the load's draft. Asked once it is ready, and only for a load
-        with a draft. Raises EngineError when it does not say."""
+        with a draft. Raises EngineError when it does not say, or with why it does not."""
         ...
 
     def try_draft_again(self) -> bool:

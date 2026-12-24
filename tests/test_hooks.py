@@ -23,7 +23,7 @@ from berth import entries as entries_module
 from berth import hooks as hooks_module
 from berth import keys as keys_module
 from berth import load_runner as load_runner_module
-from berth.instance import EngineStatus, OtherModel
+from berth.instance import EngineError, EngineStatus, OtherModel
 
 
 @pytest.fixture(autouse=True)
@@ -109,6 +109,7 @@ async def test_the_whole_answer(files: Files, catalog: FakeCatalog, stack: Async
             "resident": False,
         }
         assert isinstance(data.pop("host"), str)
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", data["requests"].pop("since"))
         assert data == {
             "memory": {"budget_bytes": 10_000_000, "used_bytes": 1_950_000},
             "engines": [
@@ -134,6 +135,13 @@ async def test_the_whole_answer(files: Files, catalog: FakeCatalog, stack: Async
             "loaded": data["loaded"],
             "loading": [],
             "rejected": [],
+            "requests": {
+                "counts": [
+                    {"alias": "coder", "revision": f"coder@{A}", "count": 1},
+                    {"alias": "eyes", "revision": f"eyes@{A}", "count": 1},
+                    {"alias": "fast", "revision": f"fast@{B}", "count": 1},
+                ]
+            },
         }
 
 
@@ -290,6 +298,128 @@ async def test_an_engine_that_is_away_keeps_its_models_protected(
         await berth.until_loads_are()
         assert await release(berth, "small") == RELEASED
         assert (await state(berth))["loaded"] == []
+
+
+# --- The count of requests ---
+
+
+async def counts(berth: Door) -> dict[str, int]:
+    """By revision, which has the alias in it here."""
+    found = (await state(berth))["requests"]["counts"]
+    assert all(one.keys() == {"alias", "revision", "count"} for one in found)
+    assert all(one["revision"].startswith(f"{one['alias']}@") for one in found)
+    by_revision = {one["revision"]: one["count"] for one in found}
+    assert len(by_revision) == len(found)
+    return by_revision
+
+
+async def broken(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+    writer.write(
+        b"HTTP/1.1 500 Oh\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+    )
+    await writer.drain()
+
+
+async def silent(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+    """Closes the connection without an answer."""
+
+
+@run_async
+async def test_a_request_counts_whatever_the_engine_answers(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack
+) -> None:
+    with_parts(files, catalog)
+    async with stack:
+        berth = await start(stack, files, catalog)
+        assert (await state(berth))["requests"]["counts"] == []
+        for script, status in ((echo, 200), (broken, 500), (silent, 502)):
+            berth.launcher.engine.script = script
+            assert (await berth.chat()).status == status
+        assert len(berth.launcher.engine.received) == 3
+        assert await counts(berth) == {f"coder@{A}": 3, f"eyes@{A}": 3, f"fast@{B}": 3}
+
+        # Without the draft it is another load, of the same model.
+        berth.launcher.engine.script = echo
+        assert (await berth.chat("coder")).status == 200
+        assert await counts(berth) == {f"coder@{A}": 4, f"eyes@{A}": 4, f"fast@{B}": 3}
+
+
+@run_async
+async def test_a_request_that_no_engine_got_is_not_counted(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack
+) -> None:
+    async with stack:
+        berth = await start(stack, files, catalog, hold_s=2)
+        engine = berth.launcher.engine
+        assert (await berth.chat("nobody")).status == 404
+        assert (await berth.chat("coding", "/v1/embeddings")).error == (400, "wrong_task")
+        berth.launcher.start_error = EngineError("the engine ended with exit code 3")
+        assert (await berth.chat()).error == (502, "load_failed")
+        berth.launcher.start_error = None
+        assert await counts(berth) == {}
+
+        engine.script = stream
+        body = b'{"model": "coding", "stream": true}'
+        url = f"http://127.0.0.1:{berth.port}{CHAT}"
+        async with berth.session.post(url, data=body, headers=USER) as answer:
+            await answer.content.readany()
+            assert await counts(berth) == {f"coder@{A}": 1}  # from when the engine has it
+            gone = asyncio.create_task(berth.chat())
+            async with asyncio.timeout(5):
+                while (await state(berth))["loaded"][0]["queued"] != 1:
+                    await asyncio.sleep(0.01)
+            gone.cancel()
+            await asyncio.gather(gone, return_exceptions=True)
+            assert (await berth.chat()).status == 503  # it waited too long
+            engine.go_on.set()
+            await answer.content.read()
+        assert len(engine.received) == 1
+        assert await counts(berth) == {f"coder@{A}": 1}
+
+
+@run_async
+async def test_the_counts_stay_when_loads_and_workloads_go_and_revisions_change(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack
+) -> None:
+    async with stack:
+        berth = await start(stack, files, catalog)
+        since = (await state(berth))["requests"]["since"]
+        assert (await berth.chat()).status == 200
+        catalog.artifacts["coder"].commit = B
+        await again(berth)
+        assert (await berth.chat()).status == 200
+        assert await counts(berth) == {f"coder@{A}": 2}  # still the load it had
+
+        assert await release(berth, "coder") == RELEASED
+        assert await counts(berth) == {f"coder@{A}": 2}
+        assert (await berth.chat()).status == 200
+        assert await counts(berth) == {f"coder@{A}": 2, f"coder@{B}": 1}
+
+        assert (await edit(berth, "DELETE", "workloads/coding")).status == 200
+        assert await release(berth, "coder") == RELEASED
+        data = await state(berth)
+        assert (data["loaded"], data["requests"]["since"]) == ([], since)
+        assert await counts(berth) == {f"coder@{A}": 2, f"coder@{B}": 1}
+
+
+@run_async
+async def test_a_restart_counts_from_0(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack
+) -> None:
+    async with stack:
+        berth = await start(stack, files, catalog)
+        assert (await berth.chat()).status == 200
+        assert await counts(berth) == {f"coder@{A}": 1}
+        before = (await state(berth))["requests"]["since"]
+        await asyncio.sleep(1.1)  # `since` is in whole seconds
+        async with door(files, FakeEngine(echo)) as later:
+            now = (await state(later))["requests"]
+            assert now["counts"] == []
+            assert now["since"] > before
+            await asyncio.sleep(1.1)
+            assert (await later.chat()).status == 200
+            assert (await state(later))["requests"]["since"] == now["since"]
+            assert await counts(later) == {f"coder@{A}": 1}
 
 
 # --- Release ---

@@ -16,7 +16,7 @@ from fake_omlx import FakeOmlx
 from serving import run_async
 from test_front_door import CHAT, OPERATOR, USER, Answer, Door
 from test_management import Manager
-from test_mlx_serve import OPTIONS, add_engine, chat, get, in_flight, loaded, profile
+from test_mlx_serve import OPTIONS, SETTINGS, add_engine, chat, get, in_flight, loaded, profile
 from test_mlx_serve import running as processes
 from test_omlx import berth_with
 
@@ -47,9 +47,9 @@ def add_reader(files: Files, **settings: Any) -> None:
 def test_the_command_line() -> None:
     """The context length of the template is no limit for embeddings, so they get it once more."""
     command = split_command(f"mlx-serve {OPTIONS} --embedding-max-length 1")
-    chat_command = build_command(command, port=9300, model=Path("m"), profile=profile())
+    chat_command = build_command(command, port=9300, model=Path("m"), draft=None, profile=profile())
     wanted = profile(task="embeddings", options=(("no-warmup-eager", True),))
-    assert build_command(command, port=9300, model=Path("m"), profile=wanted) == [
+    assert build_command(command, port=9300, model=Path("m"), draft=None, profile=wanted) == [
         *chat_command,
         *("--embedding-max-length", "8192", "--no-warmup-eager"),
     ]
@@ -105,6 +105,10 @@ def test_an_engine_can_be_for_one_of_them(
         ),
         ({"tasks": ["embeddings"], "context_length": None}, "engines.quick.context_length: is req"),
         (
+            {"tasks": ["embeddings"], "settings": ["task", "drafting"]},
+            "engines.quick.settings: an engine for embeddings has no drafting",
+        ),
+        (
             {
                 "tasks": ["embeddings"],
                 "command": f"mlx-serve {OPTIONS}".replace("--ctx-size {context_length}", ""),
@@ -132,9 +136,13 @@ def test_the_other_task_is_another_load(files: Files) -> None:
 
 
 def test_no_drafting_for_them(files: Files) -> None:
-    add_engine(files)
+    """Whoever says it, also on an engine that drafts for chat."""
+    add_engine(files, settings=[*SETTINGS, "drafting"])
     add_reader(files, drafting=True)
-    assert "engine quick does not allow the setting drafting" in reasons(files.check())
+    said = "drafting is for chat, not for embeddings; turn it off"
+    assert f"workloads.search: {said}" in reasons(files.check())
+    files.store["workloads"]["search"]["profile"] = {"drafting": False}
+    assert files.check().names["search"].draft is None
 
 
 # --- Behind the whole of Berth ---

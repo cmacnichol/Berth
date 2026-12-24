@@ -68,8 +68,7 @@ _BLOCKED = {
     "host": _OTHERS,
     "port": "Berth sets it",
     **dict.fromkeys(("ctx-size", "embedding-max-length"), "use the setting context_length"),
-    "drafter": _DRAFTS,
-    "no-drafter": _DRAFTS,
+    **dict.fromkeys(("drafter", "no-drafter"), "use the setting drafting"),
     "log-file": "it could overwrite any file of the account Berth runs as",
     "idle-evict-secs": "Berth decides when a model is unloaded",
     "strict-model-ids": "the engine would refuse the names Berth gives its models",
@@ -139,19 +138,26 @@ def listen_host(command: Sequence[str]) -> str:
 
 
 def build_command(
-    command: Sequence[str], *, port: int, model: Path, profile: EffectiveProfile
+    command: Sequence[str],
+    *,
+    port: int,
+    model: Path,
+    draft: Path | None,
+    profile: EffectiveProfile,
 ) -> list[str]:
     """The arguments that start one engine instance."""
-    if profile.task == "rerank" or profile.drafting:
-        raise ValueError("mlx-serve has no rerank, and is used without a draft")
+    if profile.task == "rerank":
+        raise ValueError("mlx-serve has no rerank")
     values = {"port": str(port), "model": str(model)}
     if profile.task != "images":
         if profile.context_length is None:
             raise ValueError(f"mlx-serve needs a context length for {profile.task}")
         values[CONTEXT] = str(profile.context_length)
     # Without the first, some drafts inside the model's folder are loaded, which nobody has asked
-    # for. Without the last, the engine does not say which requests it is working on.
-    own = ["--no-drafter", "--no-plugins", "--metrics"]
+    # for. It overrides --drafter, so only one of them is given.
+    own = ["--no-drafter"] if draft is None else ["--drafter", str(draft)]
+    # Without the last, the engine does not say which requests it is working on.
+    own += ["--no-plugins", "--metrics"]
     if profile.task == "embeddings":
         # The context length in the template is no limit for these.
         own += ["--embedding-max-length", values[CONTEXT]]

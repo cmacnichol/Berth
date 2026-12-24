@@ -282,7 +282,7 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 | `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve` only `mlx` |
 | `overhead_factor` | All | Required | Memory used for each byte of model file. 1 or more |
 | `overhead_gb` | All | `0` | Memory a load takes whatever its size, in GB. 0 or more. See "Memory" |
-| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `drafting` and `gpu_layers`. An engine for images has no `context_length` and `parallel` either. One whose `tasks` leave out `chat` needs `task` |
+| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images has no `context_length` and `parallel` either |
 | `tasks` | `mlx-serve` | `[chat, embeddings]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`. Images need an engine of their own: see "An `mlx-serve` engine for images". `mlx-serve` has no rerank |
 | `command` | One-model | Required | The command template, below |
 | `ports` | One-model | Required | Range for its engine instances, such as `9100-9119` |
@@ -383,14 +383,18 @@ It needs a `llama-server` from 2025-10-09 or later. Before 2026-07-07 the limit 
 | `--lan-share`, `--lan-discover`, `--lan-name`, `--cache-transfer`, `--cache-transfer-key-file` | They open the engine to others |
 | `--dist` and its options | They run the model on two computers |
 | `--lora`, `--lora-module`, `--glp`, `--glp-alpha` | They change what the model answers |
-| `--drafter`, `--no-drafter` | Berth decides about drafts |
+| `--drafter`, `--no-drafter` | The profile's `drafting` decides |
 | `--model-dir` | It serves more than one model |
 | `--idle-evict-secs` | It unloads the model without Berth |
 | `--strict-model-ids` | It refuses the names Berth uses |
 
-After the template Berth adds `--no-drafter`, because `mlx-serve` otherwise loads some drafts it finds inside the model's folder, `--no-plugins`, and `--metrics`, which tells Berth what the engine is working on. The `options` of the profile come last, so they override the template.
+After the template Berth adds `--no-plugins`, and `--metrics`, which tells Berth what the engine is working on. With `drafting` on it also adds `--drafter <path>`. With it off it adds `--no-drafter`, because `mlx-serve` otherwise loads some drafts it finds inside the model's folder. The `options` of the profile come last, so they override the template.
 
 For `task: embeddings` Berth also adds `--embedding-max-length <context_length>`. **The context length is then what each input of a request may use**, not the whole request: a longer one gets `400` from the engine, and nothing is cut off. An input can never be longer than the model allows. When the profile asks for more, State shows the model's length as `context_cut_to`. Berth does not check that the model was made for embeddings.
+
+**`drafting` stands for a draft model only**: a DFlash draft or a Gemma assistant, given by its folder. `mlx-serve` also drafts with parts of the model's own files (MTP) and with repeated text of the prompt (PLD). Neither loads a second model, and both are on by default, whatever `drafting` says. `--no-mtp` and `--no-pld` turn them off, in the template or as `options` of a profile.
+
+A Gemma assistant cannot be used with a mixture-of-experts model, and with a model that has its own MTP only when that is off. `mlx-serve` would load it and not use it, so Berth lets the load fail with that reason.
 
 Give it `--log-level warn`. Otherwise it writes the beginning of each prompt to its output. Berth reads that output and throws it away.
 
@@ -458,7 +462,7 @@ Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default thi
 | `task` | `chat` | `chat`, `embeddings`, `rerank` or `images`. On `mlx-serve` only those in the engine's `tasks`, which can never have `rerank`, and `images` nowhere else |
 | `context_length` | The engine's | Tokens one request gets, prompt and answer together. For embeddings on `mlx-serve`, tokens each input gets. Up to the engine's maximum. One-model engines only, and not for images |
 | `parallel` | `1` | Requests at once, 1 to 256. Not for images, which are made one at a time |
-| `drafting` | `false` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX". Not on `mlx-serve` |
+| `drafting` | `false` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX", for `mlx-serve` "The `mlx-serve` template" |
 | `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts it lists for the engine's type count for that, or for no type. Allowed where `drafting` is |
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |
 | `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
@@ -506,7 +510,7 @@ Blocked for `mlx-serve`:
 | `model…` | Berth decides which files the engine loads |
 | `port`, `idle-evict-secs`, `strict-model-ids` | Berth sets or needs these itself |
 | `ctx-size`, `embedding-max-length` | Use the setting `context_length` |
-| `drafter`, `no-drafter` | Berth decides about drafts |
+| `drafter`, `no-drafter` | Use the setting `drafting` |
 | `api-key…`, `ablation-…` | They are, or need, a key |
 | `log-file` | It could overwrite any file of the account Berth runs as |
 

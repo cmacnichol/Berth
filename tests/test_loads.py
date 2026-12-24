@@ -58,6 +58,8 @@ class Host:
         self.starting: list[Load] = []
         self.stopping: list[Load] = []
         self.placed: list[Request] = []
+        self.hands_over = True
+        """Whether a request with a place goes to its engine. Its client can have left by then."""
         self.refused: dict[Request, Exception] = {}
         self.unknown: set[str] = set()
         """Aliases that a multi-model engine finds only once it has nothing in memory."""
@@ -105,6 +107,8 @@ class Host:
                 case Forward(request, load):
                     assert request.load is load
                     self.placed.append(request)
+                    if self.hands_over:
+                        self.loads.handed_over(request)
                 case Refuse(request, error):
                     self.refused[request] = error
                 case Measure():
@@ -193,6 +197,12 @@ class Host:
         if finish:
             self.finish(request)
         return request
+
+    def counts(self) -> dict[str, int]:
+        """The requests of each artifact, by its revision, which has the alias in it here."""
+        counts = self.loads.state().requests
+        assert all(revision.startswith(f"{alias}@") for alias, revision in counts)
+        return {revision: count for (_, revision), count in counts.items()}
 
     def phases(self) -> dict[str, str]:
         return {load.alias: load.phase for load in self.loads.state().loads}
@@ -308,6 +318,126 @@ def test_registered_models_have_no_revision() -> None:
     berth = Host(model("a"))
     berth.serve("a")
     assert berth.load("a").revisions == {}
+
+
+# --- How many requests each artifact has had ---
+
+
+def test_a_request_counts_for_every_artifact_of_its_load() -> None:
+    coder = replace(
+        model("a", revision="r1", draft="d"),
+        projector=MODELS / "eyes.gguf",
+        dependencies={"mmproj": "eyes"},
+        revisions={"model": "a@r1", "mmproj": "eyes@r7", "draft": "d@r2"},
+    )
+    berth = Host(coder)
+    assert berth.counts() == {}
+    berth.serve("a")
+    assert berth.loads.state().requests == {
+        ("a", "a@r1"): 1,
+        ("eyes", "eyes@r7"): 1,
+        ("d", "d@r2"): 1,
+    }
+    berth.serve("a")
+    assert berth.counts() == {"a@r1": 2, "eyes@r7": 2, "d@r2": 2}
+
+
+def test_an_artifact_that_a_load_has_twice_counts_once() -> None:
+    """A draft that is bundled with its model has the model's alias and revision."""
+    berth = Host(model("a", revision="r1", draft="a"))
+    berth.serve("a")
+    assert berth.counts() == {"a@r1": 1}
+
+
+def test_a_request_without_a_place_is_not_counted() -> None:
+    berth = Host(
+        model("a", revision="r1"), model("big", 11, revision="r1"), rejected={"bad": ["it is"]}
+    )
+    for name, error in {"nobody": UnknownName, "bad": Rejected}.items():
+        with pytest.raises(error):
+            berth.ask(name)
+    assert isinstance(berth.refused[berth.ask("big")], Rejected)
+    failed = berth.ask("a")
+    berth.loads.failed(berth.starting.pop(), "it did not start")
+    berth.decide()
+    assert isinstance(berth.refused[failed], LoadFailed)
+    assert berth.counts() == {}
+
+    running, left, expired = berth.ask("a"), berth.ask("a"), berth.ask("a")
+    berth.settle()
+    berth.finish(left)
+    berth.wait(120)
+    assert isinstance(berth.refused[expired], HoldExpired)
+    berth.finish(running)
+    assert berth.placed == [running]
+    assert berth.counts() == {"a@r1": 1}
+
+
+def test_a_place_alone_is_not_counted() -> None:
+    berth = Host(model("a", revision="r1"))
+    berth.hands_over = False
+    berth.serve("a")
+    assert berth.counts() == {}
+
+
+def test_the_counts_outlive_the_load() -> None:
+    berth = Host(model("a", revision="r1"), model("b", revision="r1"))
+    berth.serve("a")
+    berth.serve("b")  # which evicts it
+    assert berth.log[-2:] == ["stop a", "start b"]
+    assert berth.counts() == {"a@r1": 1, "b@r1": 1}
+    berth.loads.reload(berth.load("b").id)
+    berth.decide()
+    berth.settle()
+    assert berth.log[-2:] == ["stop b", "start b"]
+    assert berth.counts() == {"a@r1": 1, "b@r1": 1}
+    berth.serve("b")
+    berth.wait(900)
+    berth.settle()
+    assert berth.phases() == {}
+    assert berth.counts() == {"a@r1": 1, "b@r1": 2}
+
+
+def test_the_counts_outlive_the_workload() -> None:
+    berth = Host(model("work", 4, alias="a", revision="r1"))
+    berth.serve("work")
+    berth.rename(model("work", 4, alias="b", revision="r1"))
+    berth.serve("work")
+    assert berth.counts() == {"a@r1": 1, "b@r1": 1}
+    berth.rename()
+    berth.wait(900)
+    berth.settle()
+    assert berth.phases() == {}
+    assert berth.counts() == {"a@r1": 1, "b@r1": 1}
+
+
+def test_an_older_load_counts_for_the_older_revision() -> None:
+    berth = Host(model("a", revision="r1", draft="d"))
+    berth.serve("a")
+    berth.rename(model("a", revision="r2", draft="d"))
+    berth.serve("a")
+    assert berth.counts() == {"a@r1": 2, "d@r1": 2}
+    berth.loads.unload(berth.load("a").id)
+    berth.decide()
+    berth.serve("a")
+    assert berth.counts() == {"a@r1": 2, "d@r1": 2, "a@r2": 1, "d@r2": 1}
+
+
+def test_two_loads_of_one_revision_share_a_count() -> None:
+    berth = Host(
+        model("a", 4, revision="r1"),
+        model("wide", 4, alias="a", revision="r1", context_length=8192),
+    )
+    berth.serve("a")
+    berth.serve("wide")
+    assert berth.phases() == {"a": "loaded"} and len(berth.loads.state().loads) == 2
+    assert berth.counts() == {"a@r1": 2}
+
+
+def test_registered_models_are_not_counted() -> None:
+    berth = Host(model("a", draft="d"))
+    berth.serve("a")
+    assert berth.counts() == {}
 
 
 # --- Admission ---

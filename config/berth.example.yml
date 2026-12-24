@@ -79,7 +79,7 @@ engines:
   #   formats: [mlx]
   #   overhead_factor: 1.2         # a guess, not measured
   #   overhead_gb: 4               # a guess: 2 for the prefix cache above, 2 for the rest. Enough for the one small chat model tried
-  #   settings: [task, context_length, parallel, idle_unload_s, resident, memory_gb, options]   # task: chat or embeddings
+  #   settings: [task, context_length, parallel, drafting, idle_unload_s, resident, memory_gb, options]   # task: chat or embeddings
   #   context_length: { default: 16384, max: 131072 }   # for one request, whatever parallel is
   #   start_timeout_s: 300         # the first start of a model after an update of mlx-serve takes longer
 

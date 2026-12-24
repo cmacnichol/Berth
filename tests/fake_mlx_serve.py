@@ -20,6 +20,7 @@ READY_AT = time.monotonic() + 0.4
 WITH_VALUE = {
     *("--model", "--host", "--port", "--ctx-size", "--log-file", "--log-level", "--timeout"),
     *("--prefix-cache-mem", "--prefix-cache-disk", "--max-tokens", "--embedding-max-length"),
+    *("--drafter", "--draft-block-size"),
 }
 # The longest context of the model, and its longest input for an embedding.
 MODEL_MAX = 16384
@@ -40,6 +41,34 @@ def options() -> dict[str, str]:
             print(f"unrecognized argument: {name}", file=sys.stderr, flush=True)
             sys.exit(1)
     return found
+
+
+def find_draft() -> Path | None:
+    """`--no-drafter` overrides `--drafter`. Without either, one in the model's folder counts."""
+    if "--no-drafter" in OPTIONS:
+        return None
+    if "--drafter" in OPTIONS:
+        return Path(OPTIONS["--drafter"])
+    own = MODEL / "drafter"
+    return own if own.is_dir() else None
+
+
+def load_draft() -> str:
+    """Which kind it has loaded. The name of a draft's folder says what the draft is. A model that
+    `skips` drafts is served without one."""
+    draft = find_draft()
+    if draft is None or HOW == "skips":
+        if draft is not None:
+            print("[plugin] the drafter at", draft, "is skipped: served without it", flush=True)
+        return "none"
+    if draft.name.startswith("other"):
+        print("Drafter checkpoint at", draft, "is incompatible with target", file=sys.stderr)
+        sys.exit(1)
+    return "assistant" if draft.name.startswith("assistant") else "dflash"
+
+
+def own_mtp() -> bool:
+    return HOW == "has-mtp" and "--no-mtp" not in OPTIONS
 
 
 def chunk(delta: dict[str, str], model: str, reason: str | None = None) -> bytes:
@@ -138,10 +167,16 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/props":
             asked = int(OPTIONS["--ctx-size"])
             given = {"n_ctx": min(asked, MODEL_MAX)}
-            settings = {"ctx_size": asked}
+            settings: dict[str, object] = {"ctx_size": asked}
+            if HOW != "older":
+                settings |= {
+                    "drafter": DRAFT,
+                    "mtp": {"loaded": own_mtp(), "default_on": own_mtp()},
+                }
             self.answer(200, {"default_generation_settings": given, "settings": settings})
         elif self.path == "/v1/models":
             meta = {"context_length": 512, "embedding_max_length": longest_input()}
+            meta |= {"is_moe": HOW == "has-experts", "drafter_loaded": DRAFT != "none"}
             row = {"id": MODEL.name, "object": "model", "loaded": True, "meta": meta}
             others = [{"id": "found", "object": "model", "loaded": False}]
             self.answer(200, {"object": "list", "data": [*others, row]})
@@ -151,6 +186,7 @@ class Handler(BaseHTTPRequestHandler):
                 "environment": dict(os.environ),
                 "home": sorted(str(path) for path in HOME.rglob("*")),
                 "asked": ASKED,
+                "draft": DRAFT,
                 "images": IMAGES.received,
                 "most_images_at_once": IMAGES.most_at_once,
                 "embeddings_done": EMBEDDINGS.done,
@@ -276,8 +312,7 @@ if OPTIONS.get("--log-file") not in ("off", "none"):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"mlx-serve-{OPTIONS['--port']}.log").write_text("started")
 print("[args] model:", MODEL, flush=True)
-if (MODEL / "drafter").is_dir() and "--no-drafter" not in OPTIONS:
-    print("loading the drafter", flush=True)
+DRAFT = load_draft()
 if HOW == "fails":
     print("error: cannot load", MODEL / "config.json", file=sys.stderr)
     print("looked in", HOME / ".mlx-serve" / "models", file=sys.stderr, flush=True)

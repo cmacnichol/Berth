@@ -107,7 +107,8 @@ class Hooks:
             log.info("the catalog asked for state while prepare had not answered yet")
             reason = "Berth waits for prepare to answer, and cannot say yet what it will load."
             return error(503, reason, UNAVAILABLE)
-        return web.json_response(state_answer(self._entries.checked, state, others))
+        since = self._loads.counts_since
+        return web.json_response(state_answer(self._entries.checked, state, others, since))
 
     async def _release(self, request: web.Request) -> web.Response:
         try:
@@ -131,7 +132,9 @@ class Hooks:
         )
 
 
-def state_answer(checked: Checked, state: State, others: Others) -> dict[str, Any]:
+def state_answer(
+    checked: Checked, state: State, others: Others, counts_since: datetime
+) -> dict[str, Any]:
     status = state.engines
     return {
         "host": socket.gethostname(),
@@ -156,6 +159,13 @@ def state_answer(checked: Checked, state: State, others: Others) -> dict[str, An
         "rejected": [
             {"name": name, "reason": "; ".join(reasons)} for name, reasons in state.rejected.items()
         ],
+        "requests": {
+            "since": _time(counts_since),
+            "counts": [
+                {"alias": alias, "revision": revision, "count": count}
+                for (alias, revision), count in sorted(state.requests.items())
+            ],
+        },
     }
 
 

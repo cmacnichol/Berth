@@ -78,7 +78,7 @@ def test_the_command_line() -> None:
     check_command(command)
     model = Path("painter")
     wanted = profile(task="images", context_length=None, parallel=1)
-    assert build_command(command, port=9300, model=model, profile=wanted) == [
+    assert build_command(command, port=9300, model=model, draft=None, profile=wanted) == [
         *("mlx-serve", "--host", "127.0.0.1", "--port", "9300", "--model", "painter"),
         *("--log-file", "off", "--no-w8a8", "--no-drafter", "--no-plugins", "--metrics"),
     ]
@@ -113,9 +113,8 @@ def test_an_engine_for_images_beside_one_for_chat(files: Files) -> None:
         ),
         *(
             ({"settings": [*SETTINGS, name]}, f"an engine for images has no {name}")
-            for name in ("context_length", "parallel")
+            for name in ("context_length", "parallel", "drafting")
         ),
-        ({"settings": [*SETTINGS, "drafting"]}, "this engine type has no drafting"),
         ({"settings": ["memory_gb"]}, "engines.pictures.settings: must contain task"),
         ({"tasks": ["chat"]}, "engines.pictures.command: must contain {context_length}"),
         ({"tasks": ["chat"]}, "engines.pictures.context_length: is required"),
@@ -557,6 +556,35 @@ async def test_a_model_of_the_catalog_from_prepare_to_release(
             assert running(files)
             assert await release(berth, "painter") == RELEASED
             assert running(files) == []
+
+
+@run_async
+async def test_an_edit_that_berth_refuses_after_the_wait_is_not_counted(
+    files: Files, studio: FakeOmlx, catalog_studio: FakeCatalog
+) -> None:
+    """The engine's name for the model is only known then, and cannot go into every form."""
+    catalog_studio.put("one--b1", "painter", format="mlx", bytes=3_000, engines=["omlx"])
+    files.store["model_defaults"]["one--b1"] = files.store["model_defaults"]["painter"]
+    files.store["workloads"] = {"draw": {"alias": "one--b1"}}
+    files.cache_inventory(catalog_studio)
+    async with catalog_studio.running():
+        files.host["catalog"]["url"] = catalog_studio.url
+        async with opened(files, studio) as berth:
+            form = (
+                '--XX\r\nContent-Disposition: form-data; name="model"\r\n\r\ndraw\r\n'
+                '--XX\r\nContent-Disposition: form-data; name="image"; filename="in.png"\r\n\r\n'
+                'pixels\r\n--XX\r\nContent-Disposition: form-data; name="prompt"\r\n\r\nhi\r\n'
+                "--XX--\r\n"
+            )
+            for boundary, status, count in (("b1", 400, []), ("b2", 200, [1])):
+                headers = USER | {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+                body = form.replace("XX", boundary).encode()
+                answer = await berth.call("POST", EDIT, body, headers)
+                assert answer.status == status, answer.data
+                assert status == 200 or "a part of the model's name" in answer.message
+                data = await state_for_catalog(berth)
+                assert [load["alias"] for load in data["loaded"]] == ["one--b1"]
+                assert [one["count"] for one in data["requests"]["counts"]] == count
 
 
 @run_async
