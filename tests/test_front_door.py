@@ -26,7 +26,7 @@ from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
 from berth.front_door import INFERENCE_PATHS, FrontDoor
 from berth.hooks import Hooks
-from berth.instance import EngineError
+from berth.instance import EngineError, Measured
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
 from berth.resolve import Resolved
@@ -572,11 +572,21 @@ async def test_state_and_unload(files: Files) -> None:
         state = await berth.state()
         assert state["loads"] == []
         assert state["memory"] == [
-            {"engine": None, "capacity_bytes": 6_000_000, "used_bytes": 0},
-            {"engine": "omlx", "capacity_bytes": 4_000_000, "used_bytes": 0},
+            {
+                "engine": None,
+                "capacity_bytes": 6_000_000,
+                "used_bytes": 0,
+                "measured_bytes": 0,
+            },
+            {
+                "engine": "omlx",
+                "capacity_bytes": 4_000_000,
+                "used_bytes": 0,
+                "measured_bytes": None,
+            },
         ]
         assert state["engines"] == [
-            {"name": "omlx", "answers": True, "waits_for": None, "problems": []}
+            {"name": "omlx", "answers": True, "waits_for": None, "problems": [], "others": []}
         ]
         assert state["workloads"][0] == {
             "name": "coding",
@@ -664,3 +674,43 @@ async def test_an_error_in_berth_itself_is_a_500_that_says_nothing(
         assert "ValueError" in caplog.text
         assert "front_door.py" in caplog.text
         monkeypatch.undo()
+
+
+# --- Measured memory ---
+
+
+@run_async
+async def test_state_has_measured_memory_beside_what_is_reserved(files: Files) -> None:
+    files.store["workloads"]["search"] = {"alias": "coder", "profile": {"task": "embeddings"}}
+    async with door(files, FakeEngine(echo)) as berth:
+        await berth.chat()
+        # Far more than the budget: it is shown, and changes nothing.
+        berth.launcher.instances[0].measured = Measured(50_000_000, "now")
+        state = await berth.state()
+        [load] = state["loads"]
+        assert load["measured"] == {"bytes": 50_000_000, "when": "now"}
+        assert state["memory"][0]["measured_bytes"] == 50_000_000
+        assert state["memory"][0]["used_bytes"] == load["size_bytes"] < 6_000_000
+
+        await berth.call("POST", "/v1/embeddings", b'{"model":"search"}')
+        assert len(berth.launcher.alive()) == 2  # the other one was not evicted for it
+        state = await berth.state()
+        assert [load["measured"] is None for load in state["loads"]] == [False, True]
+        assert state["memory"][0]["measured_bytes"] is None  # not known of one, so not of both
+
+        berth.launcher.instances[1].measured = Measured(1_000_000, "now")
+        assert (await berth.state())["memory"][0]["measured_bytes"] == 51_000_000
+
+
+@run_async
+async def test_a_measurement_that_fails_is_not_known_and_logged_without_its_text(
+    files: Files, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with door(files, FakeEngine(echo)) as berth:
+        await berth.chat()
+        berth.launcher.instances[0].measured = OSError("/private/path")
+        [load] = (await berth.state())["loads"]
+        assert (load["phase"], load["measured"]) == ("loaded", None)
+        assert (await berth.chat()).status == 200
+    assert "cannot be measured: OSError" in caplog.text
+    assert "/private/path" not in caplog.text

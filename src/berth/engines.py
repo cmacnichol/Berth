@@ -8,7 +8,13 @@ from typing import Self
 import aiohttp
 
 from berth.host_config import HostConfig, OmlxEngine
-from berth.instance import EngineChanged, EngineInstance, EngineStatus, LoadsWait
+from berth.instance import (
+    EngineChanged,
+    EngineInstance,
+    EngineMemory,
+    EngineStatus,
+    LoadsWait,
+)
 from berth.launcher import OneModelLauncher
 from berth.omlx import Omlx
 from berth.resolve import Resolved
@@ -52,3 +58,6 @@ class Engines:
 
     def watch(self, changed: EngineChanged, waiting: LoadsWait) -> Mapping[str, EngineStatus]:
         return {name: engine.watch(changed, waiting) for name, engine in self._attached.items()}
+
+    def memory(self) -> Mapping[str, EngineMemory]:
+        return {name: engine.memory for name, engine in self._attached.items()}

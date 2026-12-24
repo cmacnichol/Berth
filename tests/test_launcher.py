@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import ctypes
 import json
 import os
 import random
@@ -695,3 +696,58 @@ async def test_loads_on_real_processes(host: Host, monkeypatch: pytest.MonkeyPat
         await waiting
         assert host.engines() == ["coder"]
     assert host.running() == []
+
+
+# --- Measured memory ---
+
+
+@run_async
+async def test_an_instance_is_measured_while_its_process_runs(host: Host) -> None:
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        assert await instance.measure() is None
+        await instance.start()
+        measured = await instance.measure()
+        assert measured is not None and measured.when == "now"
+        assert 1_000_000 < measured.size < 1_000_000_000  # a Python program
+        await instance.stop()
+        assert await instance.measure() is None
+
+
+def test_memory_counts_the_processes_that_one_started() -> None:
+    block = "import sys; held = bytearray(b'x' * 60_000_000)"
+    child = f"{block}; print('ready', flush=True); sys.stdin.read()"
+    parent = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
+    with subprocess.Popen(
+        [sys.executable, "-c", parent], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as process:
+        assert process.stdin is not None and process.stdout is not None
+        try:
+            assert process.stdout.readline().strip() == b"ready"
+            alone = psutil.Process(process.pid).memory_info().rss
+            assert processes_module.memory_of(process.pid) > max(alone, 60_000_000)
+        finally:
+            process.stdin.close()  # ends the child, and so the parent
+    assert processes_module.memory_of(process.pid) is None
+
+
+def test_the_macos_structure_has_the_size_and_place_of_the_real_one() -> None:
+    assert ctypes.sizeof(processes_module._Usage) == 96
+    assert processes_module._Usage.physical_footprint.offset == 72
+
+
+def test_on_macos_the_larger_number_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    resident = psutil.Process().memory_info().rss
+    monkeypatch.setattr(processes_module.sys, "platform", "darwin")
+    for footprint, larger in ((10**15, True), (1, False), (None, False)):
+        monkeypatch.setattr(processes_module, "_footprint", lambda pid, size=footprint: size)
+        size = processes_module._memory_of_one(psutil.Process())
+        assert size == 10**15 if larger else resident / 2 < size < 10**12
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="only macOS has it")
+def test_the_footprint_on_macos() -> None:
+    held = bytearray(b"x" * 100_000_000)
+    size = processes_module._footprint(os.getpid())
+    assert size is not None and len(held) < size < 10**12
+    assert processes_module._footprint(2**30) is None

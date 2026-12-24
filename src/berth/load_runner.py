@@ -27,8 +27,10 @@ from berth.host_config import HostConfig
 from berth.instance import (
     EngineError,
     EngineInstance,
+    EngineMemory,
     EngineStatus,
     Launcher,
+    Measured,
     NeedsEmptyEngine,
 )
 from berth.loads import (
@@ -91,6 +93,19 @@ class Place:
     free_at_once: bool = False
     """Set this once a streamed answer has begun, and for images from the start. If the client then
     leaves, the place is free at once. Until it is set, the engine is asked first."""
+
+
+@dataclass(frozen=True)
+class Measurements:
+    """What the models take, as far as it is known. Only shown: no rule uses it."""
+
+    loads: Mapping[str, Measured]
+    """By load ID."""
+    engines: Mapping[str, EngineMemory]
+    """By multi-model engine."""
+
+    def of_engine(self, name: str) -> EngineMemory:
+        return self.engines.get(name, EngineMemory())
 
 
 class LoadRunner:
@@ -213,6 +228,22 @@ class LoadRunner:
 
     def state(self) -> State:
         return self._loads.state()
+
+    async def measure(self) -> Measurements:
+        """Never fails: what cannot be measured is left out."""
+        instances = dict(self._instances)
+        found = await asyncio.gather(
+            *(instance.measure() for instance in instances.values()), return_exceptions=True
+        )
+        for load_id, one in zip(instances, found, strict=True):
+            if isinstance(one, Exception):
+                log.error("load %s: it cannot be measured: %s", short(load_id), where(one))
+        loads = {
+            load_id: one
+            for load_id, one in zip(instances, found, strict=True)
+            if isinstance(one, Measured)
+        }
+        return Measurements(loads, self._launcher.memory())
 
     async def state_for_catalog(self, limit_s: float) -> State:
         """The state, with a load for every "ready" the catalog said before this was called.

@@ -9,7 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from berth.host_config import HostConfig
-from berth.instance import EngineChanged, EngineError, EngineStatus, LoadsWait
+from berth.instance import (
+    EngineChanged,
+    EngineError,
+    EngineMemory,
+    EngineStatus,
+    LoadsWait,
+    Measured,
+)
 from berth.memory import load_size
 from berth.profile import EffectiveProfile
 from berth.resolve import DraftFile, Resolved, with_files, without_files
@@ -172,6 +179,7 @@ class FakeInstance:
         self.state = "new"
         self.working_on = 0
         self.asked = 0
+        self.measured: Measured | Exception | None = None
         self._gone: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
 
     async def start(self) -> None:
@@ -210,6 +218,11 @@ class FakeInstance:
             raise EngineError("the engine does not answer")
         return self.working_on
 
+    async def measure(self) -> Measured | None:
+        if isinstance(self.measured, Exception):
+            raise self.measured
+        return self.measured
+
     def die(self, reason: str) -> None:
         self.state = "gone"
         self._gone.set_result(reason)
@@ -242,6 +255,9 @@ class FakeLauncher:
     def watch(self, changed: EngineChanged, waiting: LoadsWait) -> dict[str, EngineStatus]:
         self.changed, self.waiting = changed, waiting
         return dict(self.engines)
+
+    def memory(self) -> dict[str, EngineMemory]:
+        return {}
 
     def measure(self) -> None:
         """What the processes that exist take, whatever Berth believes."""

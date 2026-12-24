@@ -25,8 +25,10 @@ from berth.instance import (
     EngineChanged,
     EngineError,
     EngineInstance,
+    EngineMemory,
     EngineStatus,
     LoadsWait,
+    Measured,
     NeedsEmptyEngine,
 )
 from berth.keys import BadKey, key_in_file, one_key
@@ -93,6 +95,8 @@ class _InMemory:
     pinned: bool
     times_out: bool
     """oMLX unloads it by itself after a time without requests."""
+    size: int | None
+    """By how much its process grew when it loaded the model. None while it loads one."""
 
 
 class Omlx:
@@ -126,6 +130,11 @@ class Omlx:
         self._looking = asyncio.Lock()
         self._watching: list[asyncio.Task[None]] = []
         self._waiting: LoadsWait = lambda _: False
+        self.memory = EngineMemory()
+        """What it said at the last look, and nothing while it is away."""
+        self._sizes: dict[str, int | None] = {}
+        """By oMLX's name, also from the last look."""
+        self._looked_at = 0.0
         self._stranger = False
         """It has a model in memory that Berth did not load."""
         self._list_fails = False
@@ -223,13 +232,14 @@ class Omlx:
         asked = _now()
         self._key_problem = self._read_key()
         try:
-            here, guard_from = await self._in_memory()
+            here, guard_from, used = await self._in_memory()
             if self._settings_read is None or asked >= self._settings_read + SETTINGS_EVERY_S:
                 self._settings_problems = await self._check_settings()
                 self._model_problems = await self._check_models()
                 self._settings_read = asked
         except _Away as away:
             self._settings_read = None
+            self.memory, self._sizes = EngineMemory(), {}
             self._report(EngineStatus(away=str(away), problems=self._problems([], None)))
             return False
 
@@ -247,6 +257,8 @@ class Omlx:
             self.release(model)
         strangers = [one for one in here if one.id not in before and one.id not in self._models]
         self._stranger = bool(strangers)
+        self.memory = EngineMemory(used, {one.id: one.size for one in strangers})
+        self._sizes, self._looked_at = {one.id: one.size for one in here}, asked
         problems = self._problems(here, guard_from)
         status = EngineStatus(blocked=self._blocked(), refuses=self._refuses(), problems=problems)
         self._report(status, lost)
@@ -382,6 +394,12 @@ class Omlx:
 
     def has(self, model: "OmlxModel") -> bool:
         return model in self._models.values()
+
+    def size_of(self, model: "OmlxModel") -> int | None:
+        """Not from before the model was ready: that would be of an earlier load of it."""
+        if model.ready_at is None or model.ready_at >= self._looked_at or not self.has(model):
+            return None
+        return self._sizes.get(model.model)
 
     async def find(self, load: Resolved) -> tuple[Listed | None, Listed | None]:
         """What oMLX has under the load's folder, and under its draft's.
@@ -527,7 +545,7 @@ class Omlx:
 
         That unloads every model it has, so it is done only while there is none.
         """
-        here, _ = await self._in_memory()
+        here, *_ = await self._in_memory()
         if here:
             return False
         log.info("engine %s: asked to look at its model folders again", self.name)
@@ -556,7 +574,7 @@ class Omlx:
                         return
                     # It answers 400, "not loaded", also while the model is still loading.
                     if status == 400:
-                        here, _ = await self._in_memory()
+                        here, *_ = await self._in_memory()
                         if all(one.id != name for one in here):
                             return
                     await asyncio.sleep(RETRY_S)
@@ -569,13 +587,14 @@ class Omlx:
 
     async def working_on(self, name: str) -> int:
         try:
-            here, _ = await self._in_memory()
+            here, *_ = await self._in_memory()
         except _Away as away:
             raise EngineError(str(away)) from None
         return sum(one.working_on for one in here if one.id == name)
 
-    async def _in_memory(self) -> tuple[list[_InMemory], int | None]:
-        """The models loaded or loading, and from how many bytes its memory guard unloads some.
+    async def _in_memory(self) -> tuple[list[_InMemory], int | None, int | None]:
+        """The models loaded or loading, from how many bytes its memory guard unloads some, and how
+        many its process has now.
 
         With the guard off it says "enabled" all the same, and gives 0, which means no limit.
         """
@@ -586,7 +605,8 @@ class Omlx:
             active = answer["active_models"]
             here = [_in_memory(one) for one in active["models"]]
             guard = active.get("memory_pressure") or {}
-            return here, (int(guard["soft_bytes"]) or None) if guard.get("enabled") else None
+            guard_from = (int(guard["soft_bytes"]) or None) if guard.get("enabled") else None
+            return here, guard_from, _size(guard.get("current_bytes"))
         except (KeyError, TypeError, AttributeError, ValueError):
             raise self._unclear() from None
 
@@ -814,6 +834,10 @@ class OmlxModel:
     async def running_requests(self) -> int:
         return await self._engine.working_on(self.model)
 
+    async def measure(self) -> Measured | None:
+        size = self._engine.size_of(self)
+        return Measured(size, "load") if size is not None else None
+
 
 def _in_memory(one: dict[str, Any]) -> _InMemory:
     working_on = int(one["active_requests"]) + int(one["waiting_requests"])
@@ -826,7 +850,14 @@ def _in_memory(one: dict[str, Any]) -> _InMemory:
         working_on=working_on,
         pinned=bool(one["pinned"]),
         times_out=one["ttl_remaining_seconds"] is not None,
+        size=_size(one.get("actual_size")),
     )
+
+
+def _size(value: Any) -> int | None:
+    """It says 0 for what it does not know. A size is only shown, so a wrong one is no reason to
+    stop using oMLX."""
+    return value if type(value) is int and value > 0 else None
 
 
 def _of_model(name: str, action: str) -> str:

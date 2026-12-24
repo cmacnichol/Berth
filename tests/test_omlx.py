@@ -1260,7 +1260,9 @@ async def test_what_is_reported_while_omlx_is_away_and_when_it_is_back_with_noth
             assert before["loads"][0]["phase"] == await shown(berth, "small") == "loaded"
         await until_engine(berth, answers=False, waits_for="engine omlx does not answer")
         away = await berth.state()
-        assert away["loads"] == [before["loads"][0] | {"phase": "unknown"}]
+        assert away["loads"] == [before["loads"][0] | {"phase": "unknown", "measured": None}]
+        for part in (*away["memory"], *before["memory"]):
+            del part["measured_bytes"]
         assert away["memory"] == before["memory"]  # it still counts
         assert away["memory"][1]["used_bytes"] == 2_000_000_000
         for name, load in (("small", "unknown"), ("chat", "unknown"), ("other", "unloaded")):
@@ -1282,12 +1284,13 @@ async def test_a_short_silence_of_omlx_with_the_model_still_there(
 ) -> None:
     async with both(files, omlx) as berth:
         assert (await berth.chat("small")).status == 200
-        before = (await berth.state())["loads"]
+        before = (await until_measured(berth, 1_000))["loads"]
         omlx.silent = True
         await berth.until_loads_are("unknown")
         assert await shown(berth, "small") == "unknown"
         omlx.silent = False
-        assert await berth.until_loads_are("loaded") == before
+        await berth.until_loads_are("loaded")
+        assert (await until_measured(berth, 1_000))["loads"] == before
         assert await shown(berth, "small") == "loaded"
         assert omlx.log == ["load small-mlx"]
 
@@ -1391,6 +1394,7 @@ async def test_an_omlx_that_is_set_up_well_has_no_problems(
             "answers": True,
             "waits_for": None,
             "problems": [],
+            "others": [],
         }
 
 
@@ -1722,3 +1726,126 @@ async def test_the_catalog_is_told_that_the_models_of_an_omlx_that_is_away_are_i
         await berth.until_loads_are("loaded")
         assert await release(berth, "small") == RELEASED
         assert omlx.in_memory() == []
+
+
+# --- Measured memory ---
+
+
+async def until_measured(berth: Door, bytes_: int) -> dict[str, Any]:
+    """The state, once the only load has this size."""
+    async with asyncio.timeout(5):
+        while True:
+            state = await berth.state()
+            sizes = [load["measured"] for load in state["loads"]]
+            if sizes == [{"bytes": bytes_, "when": "load"}]:
+                return state
+            await asyncio.sleep(0.01)
+
+
+@run_async
+async def test_the_sizes_omlx_gives_are_shown(files: Files, omlx: FakeOmlx) -> None:
+    omlx.known["small-mlx"].takes = 2_400_000_000
+    omlx.takes = 3_500_000_000  # more than its pool, which changes nothing
+    omlx.load_s = 0.3
+    async with both(files, omlx) as berth:
+        waiting = asyncio.create_task(berth.chat("small"))
+        [load] = await berth.until_loads_are("loading")
+        await asyncio.sleep(0.1)  # looks at it meanwhile
+        [load] = (await berth.state())["loads"]
+        assert (load["phase"], load["measured"]) == ("loading", None)
+        assert (await waiting).status == 200
+
+        state = await until_measured(berth, 2_400_000_000)
+        [pool] = [room for room in state["memory"] if room["engine"] == "omlx"]
+        assert (pool["used_bytes"], pool["measured_bytes"]) == (2_000_000_000, 3_500_000_000)
+        assert state["memory"][0]["measured_bytes"] == 0  # none of it is in the other part
+        assert omlx.log == ["load small-mlx"]
+
+
+@run_async
+async def test_a_size_that_moves_is_not_a_change_of_the_engine(
+    files: Files, omlx: FakeOmlx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with both(files, omlx) as berth:
+        await berth.chat("small")
+        await until_measured(berth, 1_000)
+        changes: list[str] = []
+        decide = berth.loads._loads.engine_is
+
+        def engine_is(engine: str, *more: Any) -> None:
+            changes.append(engine)
+            decide(engine, *more)
+
+        monkeypatch.setattr(berth.loads._loads, "engine_is", engine_is)
+        for size in (6_000, 7_000, 8_000):
+            omlx.takes = size
+            async with asyncio.timeout(5):
+                while (await berth.state())["memory"][1]["measured_bytes"] != size:
+                    await asyncio.sleep(0.01)
+        assert changes == []
+
+
+@run_async
+async def test_a_new_load_does_not_show_the_size_of_the_one_before(
+    files: Files, omlx: FakeOmlx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with both(files, omlx) as berth:
+        await berth.chat("small")
+        [load] = (await until_measured(berth, 1_000))["loads"]
+        omlx.known["small-mlx"].takes = 2_000
+        # From here on oMLX is looked at only when something asks for it.
+        monkeypatch.setattr(omlx_module, "LOOK_EVERY_S", 60)
+        await asyncio.sleep(0.1)
+        await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+        await berth.until_loads_are()
+        await berth.chat("small")
+        [again] = (await berth.state())["loads"]
+        assert again["measured"] != {"bytes": 1_000, "when": "load"}
+
+
+@run_async
+async def test_models_that_berth_did_not_load_are_named(files: Files, omlx: FakeOmlx) -> None:
+    async with omlx.running():
+        await omlx.load_from_outside("other-mlx")
+        stranger = omlx.known["other-mlx"]
+        stranger.active, stranger.takes = 1, 700_000_000  # busy, so it stays
+        async with berth_with(files, omlx) as berth:
+            engine = await until_engine(
+                berth, others=[{"model": "other-mlx", "measured_bytes": 700_000_000}]
+            )
+            assert "did not load" in engine["waits_for"]
+            stranger.active = 0
+            await until_engine(berth, others=[], waits_for=None)
+            await berth.chat("small")
+            await until_measured(berth, 1_000)
+            assert (await engine_of(berth))["others"] == []  # Berth's own is not one of them
+
+
+@pytest.mark.parametrize("wrong", [0, None, "1.2 GB", -5, 1.5, True])
+@run_async
+async def test_a_size_that_cannot_be_used_is_not_known(
+    files: Files, omlx: FakeOmlx, wrong: Any
+) -> None:
+    omlx.takes = omlx.known["small-mlx"].takes = wrong
+    async with both(files, omlx) as berth:
+        assert (await berth.chat("small")).status == 200
+        await asyncio.sleep(0.1)
+        state = await berth.state()
+        assert [load["measured"] for load in state["loads"]] == [None]
+        assert state["memory"][1]["measured_bytes"] is None
+        assert (await engine_of(berth))["answers"]
+
+
+@run_async
+async def test_nothing_is_known_while_omlx_is_away(files: Files, omlx: FakeOmlx) -> None:
+    async with omlx.running():
+        pass  # it has a port now
+    async with berth_with(files, omlx) as berth:
+        async with omlx.running():
+            await berth.chat("small")
+            await until_measured(berth, 1_000)
+        await until_engine(berth, answers=False)
+        state = await berth.state()
+        assert [(load["phase"], load["measured"]) for load in state["loads"]] == [("unknown", None)]
+        assert state["memory"][1]["measured_bytes"] is None
+        assert state["memory"][1]["used_bytes"] == 2_000_000_000  # still reserved
