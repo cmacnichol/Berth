@@ -6,7 +6,7 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Berth serves GGUF models with `llama-server`, and MLX models with oMLX or `mlx-serve`.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows and on macOS, which it is made for, there also with a real oMLX, and on Linux with `llama-server` on the CPU. `mlx-serve` is new and has been tested with a stand-in only, for chat with and without a draft, embeddings and making images. Berth can also take its models from a catalog. That has been tested on Windows only, not on macOS or with a real oMLX. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
+**Berth serves GGUF models with `llama-server`, and MLX models with oMLX or `mlx-serve`.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows and on macOS, which it is made for, there also with a real oMLX, and on Linux with `llama-server` on the CPU. `mlx-serve` is new: a real one has only answered two chat requests on macOS, and the rest, drafts, embeddings and making images, has been tested with a stand-in. Berth can also take its models from a catalog. That has been tested on Windows only, not on macOS or with a real oMLX. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|
