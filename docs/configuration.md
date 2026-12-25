@@ -331,6 +331,7 @@ Berth splits `command` into arguments itself, without a shell. Quotes group word
 - It must contain `{port}`, `{model}`, `{alias}`, `{total_context}` and `{parallel}`.
 - It must contain `--fit off`.
 - It must contain `--cache-ram` (or `-cram`) once, with a whole number of MiB, 0 or more. See "The prompt cache of `llama-server`" below.
+- Behind the LLM gateway, add `--sse-ping-interval 10`. The gateway ends a stream that is silent for 15 s, and `llama-server` is silent for 30 s while it reads a long prompt ([design.md](design.md), "What the LLM gateway does with Berth's answers").
 - `--host`, when given, must be a loopback address.
 - These are refused, in every spelling `llama-server` accepts: `--api-key` and `--api-key-file` (the engine would refuse Berth's requests), `--kv-unified` (the context would not be split per request), `--no-slots` (Berth asks which requests are running), `--log-file` (it would write parts of requests to disk), and every option that names a draft or a kind of drafting, such as `--model-draft`, `--hf-repo-draft` and `--spec-type` (the profile's `drafting` decides).
 
@@ -347,7 +348,7 @@ Berth splits `command` into arguments itself, without a shell. Quotes group word
 | Draft, with `drafting` on | `--model-draft <path>`, and `--spec-type draft-simple` when the engine does not use the draft without it |
 | `options` | `--<name> <value>` for each, or `--<name>` when the value is `true`. Last, so they override the template |
 
-For embeddings and rerank, `llama-server` has to read one input in a single batch, so both batch sizes are what one request gets. A large batch takes more memory: give such a model the context length its inputs need, not the engine's default. Berth also adds `--cache-ram 0` for these two tasks, which overrides the template's: they have no use for the prompt cache, and older versions of `llama-server` fill it all the same.
+For embeddings and rerank, `llama-server` has to read one input in a single batch, so both batch sizes are what one request gets. A large batch takes more memory, up to many times the size of a small model, and Berth's estimate does not have it ([design.md](design.md), "Measured memory"). Give such a model the context length its inputs need, not the engine's default, and a `memory_gb` when that is long. Berth also adds `--cache-ram 0` for these two tasks, which overrides the template's: they have no use for the prompt cache, and older versions of `llama-server` fill it all the same.
 
 An ordinary smaller model as a draft needs that second argument, and Berth learns it by starting the engine without it first. The first load with such a draft after each start of Berth therefore takes about twice as long.
 

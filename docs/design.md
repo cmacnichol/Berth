@@ -224,6 +224,16 @@ Not in `EngineStatus`: a change of that has the loads decided anew, and these nu
 - The number is what Windows gives as the working set of the engine's process, plus the 8 MB of the console host that Windows starts beside it. In the one case where both were read at once, the sum was exact.
 - With a mapped file it is higher by up to 0.8 GB. Windows can take the pages of the file back, so not all of it is needed.
 - **The estimate was too low for the long context**, by up to two thirds, because it does not depend on the context. That is issue 11.
+- On 2026-12-25 a 9B chat model of 5.48 GB, 1 × 4096, with `--cache-ram 1024` and a mapped file took 11.5 GB on the CPU build and 5.8 GB on the ROCm build. The reserved size was 7.65 GB. The CPU build keeps most weights twice: 5219 MiB mapped, and 4312 MiB that it repacks for the processor. So the estimate was too low by half there (issue 11).
+- **Embeddings and rerank with a long context take many times the files**, on the same day, because Berth raises the batch to the context length. Sizes in GB, after inputs of up to 5138 tokens for embeddings and 6102 for rerank:
+
+  | Model | Context | Reserved | CPU build | ROCm build |
+  |---|---|---|---|---|
+  | Embeddings, 0.44 | 8192 | 0.53 | 5.94 | 0.91 |
+  | Rerank, 0.037 | 8192 | 0.04 | 1.81 | 0.61 |
+  | The same rerank model | 512 | 0.04 | 0.06 | 0.26 |
+
+  What is on the graphics card is not in the numbers of the ROCm build. State `memory_gb` for such a model (issue 11).
 
 **Seen on Linux on the same day**, with a real `llama-server` b13683 on the CPU, a chat model of 0.145 GB and `--cache-ram 0`. Sizes in GB. The reserved size was 0.174 each time:
 
@@ -447,13 +457,28 @@ Not run: a draft that cannot be loaded, and a VLM MTP draft. Also rerank, a load
 
 ## What the LLM gateway does with Berth's answers
 
-From reading the gateway's source, not from a run ([research](research/2026-12-18-llm-gateway-manifest.md)):
+Seen on 2026-12-25 with `tests/gateway_trial.py` (issue 13): a throwaway gateway of the version in use, with its own limits, on Windows with Docker. Behind it were a real Berth with a fake engine, and that engine alone. The cases of up to 60 s ran twice with the same result, except one connection that failed the first time. What its source says is in the [research](research/2026-12-18-llm-gateway-manifest.md).
 
-- A client that names a model directly gets Berth's error as it is. On one of the gateway's own routes, any status of 400 or above from Berth makes it try that route's fallback, so a `503` may not reach the client.
-- The gateway gives each attempt 180 s by default, which has to cover the hold and, without streaming, the whole answer.
-- Its 15-second limit on a silent stream starts at a streaming `200`. Berth therefore sends no status until the engine answers, never an early `200`. This covers the hold but not the prompt: `llama-server` itself sends `200` before it processes the prompt (see "What `llama-server` does").
+| Question | Seen |
+|---|---|
+| How long it waits for an answer | 180 s for each attempt (`PROVIDER_TIMEOUT_MS`), then the client gets `504`. For a stream the limit ends with the status: one that went on for 210 s came through whole. **For an answer that is not streamed it covers the hold, the load and the whole answer** |
+| A stream that is silent after its `200` | `502` after 15 s (`STREAM_WARMUP_MS`). **One comment line within the 15 s is enough**, and comment lines reach the client. The first one after 20 s is too late |
+| Silence in the middle of a stream | After 180 s (`STREAM_IDLE_TIMEOUT_MS`) the client gets an event with the error `stream_idle_timeout`. Comment lines every 10 s kept a stream open for 210 s |
+| Berth's `503` and `502` | The client gets the status at once, with a text of the gateway's own. **`code`, the reason and `Retry-After` are lost.** The gateway does not try again by itself |
+| Berth's `400` and `404` | Passed on with `code` and the message |
+| A route of the gateway with a fallback | Any error from Berth, a time limit, or an answer that breaks off before the client has any of it: the fallback is asked at once. When that fails too, the client gets the status of the first. Once a part of the answer is sent, there is no fallback |
+| An answer that breaks off | In a stream that has begun, an event with the error `stream_interrupted`. Otherwise `503`, or `502` for a stream that ends right after its `200` |
+| A client that leaves | The gateway closes its request to Berth at once, streamed or not, also while Berth holds it |
+| The three limits raised, in a run of its own | 210 s came through in every case. **After 300 s in which nothing came, the gateway gave up all the same**, with `503`, or `stream_interrupted` in a stream that had begun. None of the three settings changes that |
 
-All of this is in [plan.md](plan.md) as unverified.
+What follows for Berth:
+
+- **The hold limit of 120 s fits.** After a hold that long, 60 s are left for the answer when it is not streamed. A longer hold limit needs a higher `PROVIDER_TIMEOUT_MS`, and one near 300 s or above is of no use behind the gateway.
+- **Berth sends no status until the engine answers**, never an early `200`, because the 15 s begin with it.
+- **A long prompt on `llama-server` needs `--sse-ping-interval` below 15**, such as 10: it sends `200` before it processes the prompt, and its default of 30 s is too late ([configuration.md](configuration.md), "The `llama-server` template"). oMLX sends something every 10 s and `mlx-serve` every 5 s.
+- **`Retry-After` helps only clients that call Berth directly.** For the others a fallback on the gateway's route is the way.
+
+By its source, not seen: after a `401` from Berth the gateway leaves out that key and model for 5 minutes. So give it a new inference key before the old one is taken out of Berth's file.
 
 ## Transport
 
@@ -621,7 +646,7 @@ ModelHarbor's agent still reads oMLX itself, and its check before a removal stop
 
 ## What `llama-server` does
 
-Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM Studio ships in its llama.cpp 2.27.1 runtime (it reports `b1-1a064ab`). That is LM Studio's own build. Seen again on 2026-12-22 on macOS 27.2 on Apple silicon with Homebrew's `llama-server` 1.2.0 (build 13368, `b13368-7b923e60a`), a chat model in two GGUF shards and a small embedding model: `tests/test_real_llama_server.py` passes, and the rows marked macOS were seen there. Seen again on 2026-12-24 on Ubuntu 24.04 with llama.cpp's own x64 build b13683, on a processor without SSSE3, SSE4 or AVX: the same tests pass, and the rows marked Linux were seen there.
+Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM Studio ships in its llama.cpp 2.27.1 runtime (it reports `b1-1a064ab`). That is LM Studio's own build. Seen again on 2026-12-22 on macOS 27.2 on Apple silicon with Homebrew's `llama-server` 1.2.0 (build 13368, `b13368-7b923e60a`), a chat model in two GGUF shards and a small embedding model: `tests/test_real_llama_server.py` passes, and the rows marked macOS were seen there. Seen again on 2026-12-24 on Ubuntu 24.04 with llama.cpp's own x64 build b13683, on a processor without SSSE3, SSE4 or AVX: the same tests pass, and the rows marked Linux were seen there. Seen again on 2026-12-25 on Windows 11 with LM Studio's 2.27.1 (CPU) and 2.86.1 (ROCm, `59b7165`): the same tests pass.
 
 | Question | Seen |
 |---|---|
@@ -636,9 +661,9 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 | Is `--ctx-size` split across `--parallel`? | Yes: 4096 with 4 parallel gives each request 1024. Berth passes context length × parallel requests. Each share is rounded up to a multiple of 256 (1000 became 1024) |
 | When is it not split? | With `--kv-unified`, or when `--parallel` is left out (it then takes 4): every request may use the whole 4096, but all share it. Berth always passes `--parallel` |
 | Embeddings | Needs `--embeddings`. Without it a chat model answers `501`, and an embedding model crashed the process at start |
-| Rerank | Needs `--rerank`; without it `501`. Run with an embedding model only, so the scores were not checked |
-| Long inputs for either | One input must fit in `--ubatch-size`, 512 by default, or it gets `500`, with b13683 `400`. Berth passes the context length as both `--batch-size` and `--ubatch-size` ([configuration.md](configuration.md)). Inputs over 2048 tokens have not been run: the only GGUF embedding model at hand was trained on 2048 |
-| A context above the model's own (macOS) | **Taken without an error, and cut to the model's length**: `--ctx-size 8192` for a model trained on 2048 gives its slot 2048 in `GET /slots`. A longer input then gets `400` with `exceed_context_size_error`. Berth reads `n_ctx` there once the engine is ready; when it is below the profile's, it logs one warning and reports it as `context_cut_to` in state. An input above the whole context gets `500`, "increase the physical batch size" |
+| Rerank | Needs `--rerank`; without it `501`. Run on 2026-12-25 through Berth with a small rerank model (37 MB, trained on 8192), on Windows with both builds: the right document came first of four, `top_n` is kept to, and documents of 2321 and 6102 tokens are taken |
+| Long inputs for either | One input must fit in `--ubatch-size`, 512 by default, or it gets `500`, with b13683 `400`. Berth passes the context length as both `--batch-size` and `--ubatch-size` ([configuration.md](configuration.md)). Inputs over 2048 tokens were run on 2026-12-25 on Windows with both builds, through Berth with a context of 8192 and an embedding model trained on that: 2404 and 5138 tokens gave a vector, also in a list, and 8551 got `500`, "increase the physical batch size". It costs memory: see "Measured memory" |
+| A context above the model's own (macOS) | **Taken without an error, and cut to the model's length**: `--ctx-size 8192` for a model trained on 2048 gives its slot 2048 in `GET /slots`. A longer input then gets `400` with `exceed_context_size_error`. Berth reads `n_ctx` there once the engine is ready; when it is below the profile's, it logs one warning and reports it as `context_cut_to` in state. An input above the whole context gets `500`, "increase the physical batch size". On Windows with 2.27.1 too: a profile of 8192 was cut to 2048 and reported as `context_cut_to`. Embedding inputs of 2605 and 6005 tokens got `400` with `exceed_context_size_error` |
 | Endpoints | `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings` and `/v1/rerank` all answer |
 | Another task's request | An engine started for embeddings or rerank answers chat with `500`. Berth's own `400` is clearer |
 | The `model` field | Ignored: any name is answered. Chat answers carry the `--alias` name, embeddings repeat the name in the request |
@@ -654,7 +679,7 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 
 ## What `mlx-serve` does
 
-Built on 2026-12-23 (issue 54), for MLX models and chat, with the catalog's models since issue 59, embeddings since issue 57 and drafts since issue 58: `src/berth/mlx_serve.py` has the command template and `src/berth/mlx_serve_program.py` the rest. **The whole of Berth has run with a fake only.** Its questions to the engine have been tried with a real one, from another machine. The facts below are from two places:
+Built on 2026-12-23 (issue 54), for MLX models and chat, with the catalog's models since issue 59, embeddings since issue 57 and drafts since issue 58: `src/berth/mlx_serve.py` has the command template and `src/berth/mlx_serve_program.py` the rest. **The whole of Berth has run with a fake only.** Its questions to the engine have been tried with a real one, from another machine. The check of these facts behind Berth is [mlx-serve-check.md](mlx-serve-check.md), not run yet. The facts below are from two places:
 
 - **Read** on 2026-12-23 in the documentation and source of [mlx-serve](https://github.com/ddalcu/mlx-serve) 26.12.6 (commit a00efdb).
 - **Seen** on the same day on a Mac without Berth, with 26.12.6, one small embedding model, one small chat model (files of 3.6 GB) and a draft for it (issue 55). Times are examples from a few runs.
@@ -723,7 +748,7 @@ What Berth makes of it:
 
 ### Images on `mlx-serve`
 
-**Decided by the owner on 2026-12-23, and built (issues 70, 71 and 72). It has run with a fake engine only.** Still to do are a trial by hand (issue 69) and a check with a real engine (issue 73).
+**Decided by the owner on 2026-12-23, and built (issues 70, 71 and 72). It has run with a fake engine only.** Still to do are a trial by hand (issue 69) and a check with a real engine (issue 73); both are in [mlx-serve-images-check.md](mlx-serve-images-check.md).
 
 `mlx-serve` is the first engine for the task `images`: making pictures, from text or by changing a picture the client sends. The facts were read in the source and documentation of 26.12.6 on 2026-12-23:
 
@@ -734,6 +759,7 @@ What Berth makes of it:
 | Answer | One PNG, as `{"created":0,"data":[{"b64_json":...}]}`, with no `model`. No handling of `n`, `response_format` or `output_format` was found for generations. The edit form refuses `n` above 1, `response_format: url`, an `output_format` other than `png`, `mask` and `stream` |
 | Streaming | With `stream: true`, events of the types `progress`, `complete` and `error`. They are not OpenAI's |
 | Adapters | `lora_path` and `lora_paths` name files on the engine's disk. They are taken from clients on the same machine only, and every request that comes through Berth looks like one. The engine finds the two names by searching the text of the body, so also inside nested values |
+| Size of a picture | Which field of the request sets it was not noted. The trial shows it |
 | Order | One image at a time. More wait in the engine, and its count of running requests has neither |
 | A client that leaves | Noticed before the job starts, between steps and after the last one. The job then ends without an answer, streamed or not |
 | Which models | It goes by `model_type` in `config.json`, by `model_index.json`, or for FLUX.2 by the names in `transformer/`. The FLUX.2 klein 4B 4-bit packs have no `config.json` anywhere |

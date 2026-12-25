@@ -2,7 +2,7 @@
 
 A Berth with made-up models, to look at the web UI and try every page without an engine, a model or a catalog. One command starts it and Ctrl-C removes it. It takes a few hundred MB of memory and almost no disk space.
 
-The Berth is the real one, with the real management API and scheduler. Around it are the fake engines and the fake catalog of the tests. So the demo shows how the UI behaves, and says nothing about real engines: for that there are [smoke-test.md](smoke-test.md) and [omlx-check.md](omlx-check.md).
+The Berth is the real one, with the real management API and scheduler. Around it are the fake engines and the fake catalog of the tests. So the demo shows how the UI behaves, and says nothing about real engines: for that there are [smoke-test.md](smoke-test.md), [omlx-check.md](omlx-check.md) and [mlx-serve-check.md](mlx-serve-check.md).
 
 Run on Windows on 2026-12-24, in a Chromium browser. Not run on macOS or Linux yet.
 
