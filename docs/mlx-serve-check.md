@@ -6,7 +6,7 @@ What the steps expect comes from three places, and each step says which:
 
 - *(read)*: from the documentation or source of `mlx-serve` 26.12.6. Nobody has seen it.
 - *(seen)*: seen with a real `mlx-serve` 26.12.6 on a Mac, but without Berth ([design.md](design.md), "What `mlx-serve` does").
-- No mark: what Berth does. It has run with a fake engine only, except the load of one small chat model, two answers and a stop.
+- No mark: what Berth does. It has run with a fake engine only, except short chat answers by two models and one stop.
 
 Anything else than what is expected is a finding: write it down, and go on with the next step.
 
