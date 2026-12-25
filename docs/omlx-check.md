@@ -1,10 +1,17 @@
 # oMLX check
 
-A check by hand that Berth works with a real oMLX. **Run once, on 2026-12-22, with oMLX 0.8.8** ([issue 28](https://github.com/cmacnichol/Berth/issues/28)); what was seen is in [design.md](design.md), "What oMLX does". The steps "Tokenizer" and "Failed load" were not run. Section 3 was run on the same day, except "A draft that cannot be loaded". "The state hook" in section 2 and sections 4 and 5 are newer and have not been run.
+A check by hand that Berth works with a real oMLX ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). What was seen is in [design.md](design.md), "What oMLX does".
+
+| Run | With | Not run |
+|---|---|---|
+| 2026-12-22, sections 1 to 3 | oMLX 0.8.8, two chat models of 19 and 26 GB, one of 60 GB with a DFlash draft, and an embedding model | "Tokenizer", "Failed load", "A draft that cannot be loaded" |
+| 2026-12-25, all sections | oMLX 0.8.9, a small chat model, one of 3.6 GB with a Gemma assistant as its draft, and an embedding model. For section 5 a test ModelHarbor at 1d7d11b | "Tokenizer" (no such model on the Mac), "Client leaves while the prompt is read" |
+
+Every step that was run passed. Two small defects turned up beside them (issues [118](https://github.com/cmacnichol/Berth/issues/118) and [119](https://github.com/cmacnichol/Berth/issues/119)), and one between Berth and ModelHarbor ([issue 120](https://github.com/cmacnichol/Berth/issues/120)).
 
 **The owner approved it on 2026-12-22**, to be run directly on the Mac when the macOS testing is done ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). The approval covers the check as this page describes it: a second, separate oMLX, not the installed one. The step "Client leaves while the prompt is read" was added afterwards, and the owner approved it too, on the same day. Any change to the inference host itself, such as its services, firewall, installed engines or LLM gateway, still needs an approval of its own. Section 3, "Drafting", was approved on the same day, with the same two chat models, and then with a third one of 60 GB and its DFlash draft. "A draft that cannot be loaded" needs a new folder among the models and has not been run. Other models need the owner's yes.
 
-**The owner approved the rest on 2026-12-25**: "The state hook", sections 4 and 5, and the steps that need a broken folder. Such a folder goes into a model folder made for the test, never into the catalog's serving tier. The test ModelHarbor of section 5 has data of its own and copies of small models, and is removed afterwards. Models that are already on the host may be used. Before anything is downloaded or unloaded, the owner is asked again.
+**The owner approved the rest on 2026-12-25**, for the run of that day: "The state hook", sections 4 and 5, and the steps that need a broken folder. Such a folder goes into a model folder made for the test, never into the catalog's serving tier. The test ModelHarbor of section 5 has data of its own and copies of small models, and is removed afterwards. Models that are already on the host may be used. Before anything is downloaded or unloaded, the owner is asked again.
 
 The check starts a second oMLX of its own, on another port and with its own data folder, and does not touch the installed service. That matters: Berth unloads every model it did not load itself, so it must never be pointed at an oMLX that others still use.
 
@@ -100,7 +107,7 @@ Write down each result with the oMLX and macOS versions; they are wanted for the
 | Unload from outside | `curl -s -X POST $O/admin/api/models/<first>/unload -H "$K"`, then `state`, then `ask first` | The load is gone from `state` within about 2 seconds, and the request loads it again |
 | Load from outside | With `first` loaded: `curl -s -X POST $O/admin/api/models/<second>/load -H "$K"` | Berth logs that it did not load it, and unloads it within a few seconds. `first` still answers. If both do not fit, oMLX may itself refuse or evict; note which. What the catalog is told meanwhile is a step of its own: "The state hook" below |
 | Away | `ask first`, then stop the test oMLX with Ctrl-C. Wait for Berth's log line, then `state; curl -s $B/v1/models -H "$U"`. Run `ask first &`, start oMLX again within a minute, `wait; state` | Berth logs that the engine does not answer. `first` has the `phase` `unknown` in `state`, and `load` is `unknown` in the model list. The request waits, and is answered after the restart. Then the phase is `loaded` again. Note how long oMLX takes to start |
-| Failed load | Only when `$M` is a folder made for the test: make `$M/broken` with a `config.json` of `{}` and an empty `model.safetensors`, restart the test oMLX, register the folder as `broken` in Berth's UI, and `ask broken` twice | `502` with a reason and no path in it, both times. Note whether oMLX lists such a folder at all |
+| Failed load | Only when `$M` is a folder made for the test: make `$M/broken`, a copy of a small model with its weight file cut off after some MB (`cp -c` for the copy, then `truncate -s 50m`), restart the test oMLX, register the folder as `broken` in Berth's UI, and `ask broken` twice | `502` with a reason and no path in it, both times. With empty weights, or a `config.json` of `{}`, oMLX does not list the folder, and the reason is that it does not find the model. That is another case |
 | Tokenizer | Cold load and a streamed answer with the build that needs the compatibility tokenizer | Readable text. A failed load gives `502`, and the reason is in oMLX's log |
 | Embeddings | Only with an embedding model: register it with `task: embeddings` and call `/v1/embeddings` | A vector, and `model_type` `embedding` in the status |
 | Stop | Ctrl-C in Berth's terminal while `ask first` runs | The answer is complete, Berth prints `stopped`, `inside` shows no model, and oMLX still runs |
@@ -162,7 +169,7 @@ Stop Berth, add `drafting` to `settings` in `$T/berth.yml`, start Berth again, a
 | Back to plain | `ask plain`, then `omlx-models` | The model is loaded again, the switch is off, and the log shows no draft for that load |
 | Switching under a running answer | `ask fast true 2000 &`, then at once `ask plain; wait`. Then the same the other way round | Both answers are complete. The settings change only after the first one has ended |
 | A draft that does not fit | `ask bad` twice | `502` with a reason and no path in it, both times, and never an answer. `inside` shows no model |
-| A draft that cannot be loaded | Only when `$M` is a folder made for the test: make `$M/broken-draft` with a copy of the draft's `config.json` and an empty `model.safetensors`, restart the test oMLX, register it as another draft and ask for it | `502`, saying that the engine loaded the model without its draft. `inside` shows no model. Note `drafter_error` in `omlx-models` if it can be caught |
+| A draft that cannot be loaded | Only when `$M` is a folder made for the test: make `$M/broken-draft`, a copy of the draft with its weight file cut off, restart the test oMLX, register it as another draft and ask for it | `502`, saying that the engine loaded the model without its draft. `inside` shows no model. Note `drafter_error` in `omlx-models` if it can be caught |
 | Changed by hand | With `plain` loaded, turn SpecPrefill on for `<target>` on the test oMLX's own page, with `<small>` as its draft. Wait a minute, look at `state`, unload `plain` and `ask plain`. Turn it off again | A problem under `engines`, then `502` with the reason, and an answer after it is off |
 
 ## 4. Engine options
@@ -187,17 +194,17 @@ turboquant-kv-enabled = true
 
 ## 5. A new model
 
-Berth empties oMLX for a new model only with the catalog source ([design.md](design.md), "Emptying oMLX for a new model"), so it also needs a test ModelHarbor service and agent with data of their own, which this page does not set up. They must not be the installed ones. `<new>` is a model whose files the test catalog has not put on its serving tier yet, and the test oMLX's `--model-dir` is that tier's library folder.
+Berth empties oMLX for a new model only with the catalog source ([design.md](design.md), "Emptying oMLX for a new model"), so it also needs a test ModelHarbor service and agent with data of their own, which this page does not set up. They must not be the installed ones. On 2026-12-25 their models came from a small web server on the same Mac that answered like the model hub, so nothing was downloaded. `<new>` is a model whose files the test catalog has not put on its serving tier yet, and the test oMLX's `--model-dir` is that tier's library folder.
 
 | Step | Do | Expected |
 |---|---|---|
 | A new model | With `first` loaded and idle, ask for `<new>` | `first` is unloaded, oMLX's log shows one new scan, and `<new>` answers. The next request for `first` loads it again beside `<new>` when both fit |
 | While another answers | `ask first true 2000 &`, then ask for `<new>`, and look at `state` | The answer from `first` is complete. Until then `<new>` shows `waits_for` in `state` |
 | Beside a resident model | Mark `first` resident, then ask for another new model | `502` with the reason, and nothing is unloaded |
-| Not in oMLX's folders | Start the test oMLX with another `--model-dir` that has only `first` in it, load `first`, and ask for `<new>` twice | `502` both times. `first` is unloaded for the first request only |
+| Not in oMLX's folders | Start the test oMLX with only one of the catalog's two folders as `--model-dir`, `mlx-views` for example, with `first` a model in it and `<new>` one in the other. Load `first`, and ask for `<new>` twice | `502` both times. `first` is unloaded for the first request only |
 
 ## 6. Clean up
 
 Stop the test oMLX with Ctrl-C. The test wrote only to `local/omlx-check` (and `$M/broken` and `$M/broken-draft`, if made), which can be deleted. The installed oMLX was not touched.
 
-What was seen goes into [design.md](design.md), "What oMLX does", and what it settles leaves [plan.md](plan.md), "Unverified".
+A test oMLX also writes one small file in `~/.omlx/bin` at each start, wherever its data is. What was seen goes into [design.md](design.md), "What oMLX does", and what it settles leaves [plan.md](plan.md), "Unverified".

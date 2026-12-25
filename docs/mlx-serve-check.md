@@ -1,12 +1,20 @@
 # `mlx-serve` check
 
-A check by hand that Berth works with a real `mlx-serve`, alone and beside `llama-server` and oMLX ([issue 61](https://github.com/cmacnichol/Berth/issues/61)). **It has not been run. The owner approved it on 2026-12-25**, with a second oMLX of its own and with models that are already on the host. Before anything is downloaded, or a model of an installed engine is unloaded, the owner is asked again. Making images is a page of its own: [mlx-serve-images-check.md](mlx-serve-images-check.md).
+A check by hand that Berth works with a real `mlx-serve`, alone and beside `llama-server` and oMLX ([issue 61](https://github.com/cmacnichol/Berth/issues/61)). Making images is a page of its own: [mlx-serve-images-check.md](mlx-serve-images-check.md).
+
+**Run on 2026-12-25** on macOS 27.2.1, with `mlx-serve` 26.12.6, Homebrew's `llama-server` 1.2.0 (build 13368) and oMLX 0.8.9, and models that were already on the Mac. All steps passed but one. What was seen is in [design.md](design.md), "What `mlx-serve` does", and the sizes are in "Measured memory" there.
+
+- **Failed: 3.3.** Berth did not notice that the context for embeddings was cut ([issue 117](https://github.com/cmacnichol/Berth/issues/117)).
+- **Changed**: no DFlash draft on the Mac fits one of its models, so `TARGET` and `DRAFT` were a Gemma model and its assistant, and 4.2 expected `assistant`. In section 5 `gguf` had a stated size.
+- **Not run**: 4.8, for want of a draft for the mixture-of-experts model.
+
+The owner had approved it on the same day, with a second oMLX of its own and with models that are already on the host. For another run the owner is asked again, and before anything is downloaded or a model of an installed engine is unloaded.
 
 What the steps expect comes from three places, and each step says which:
 
-- *(read)*: from the documentation or source of `mlx-serve` 26.12.6. Nobody has seen it.
+- *(read)*: from the documentation or source of `mlx-serve` 26.12.6. Nobody had seen it before the run above.
 - *(seen)*: seen with a real `mlx-serve` 26.12.6 on a Mac, but without Berth ([design.md](design.md), "What `mlx-serve` does").
-- No mark: what Berth does. It has run with a fake engine only, except short chat answers by two models and one stop.
+- No mark: what Berth does.
 
 Anything else than what is expected is a finding: write it down, and go on with the next step.
 
@@ -300,7 +308,7 @@ def chat(name, text, stream, max_tokens, leave_after):
 
 
 def ask(name, stream="true", max_tokens=200, leave_after=None):
-    chat(name, "Count from one to one thousand in words.", stream == "true", max_tokens, leave_after)
+    chat(name, "List every whole number from 1 to 3000, separated by commas. Do not stop early and do not skip any.", stream == "true", max_tokens, leave_after)
 
 
 def long(name, items, leave_after=None):
@@ -361,7 +369,7 @@ long() { check long "$@"; }
 instances() { pgrep -fl "port 191[0-9][0-9] "; }
 follow() { check follow "$@"; }
 peaks() { touch "$T/watching"; check watch & sleep 2; ( "$@" ); rm "$T/watching"; wait; }
-raw() { curl -sN http://127.0.0.1:18080/v1/chat/completions -H "Authorization: Bearer check-inference-key" -d "{\"model\":\"$1\",\"stream\":true,\"max_tokens\":200,\"messages\":[{\"role\":\"user\",\"content\":\"Count from one to one thousand in words.\"}]}"; }
+raw() { curl -sN http://127.0.0.1:18080/v1/chat/completions -H "Authorization: Bearer check-inference-key" -d "{\"model\":\"$1\",\"stream\":true,\"max_tokens\":200,\"messages\":[{\"role\":\"user\",\"content\":\"List every whole number from 1 to 3000, separated by commas. Do not stop early and do not skip any.\"}]}"; }
 ```
 
 | Name | What it does |
@@ -409,7 +417,6 @@ Keep a copy of "Results", at the end of this page, in `local/` and fill it in wh
 date +%F; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.memsize; git rev-parse --short HEAD; "$MLX_SERVE" --version; "$LLAMA" --version; omlx --version
 ```
 
-That `mlx-serve` knows `--version` is not recorded. If it does not, write down the release it was taken from.
 
 ## 2. Chat
 
@@ -499,7 +506,7 @@ check workload chat mlx-chat parallel=2; check workload chat-2 mlx-chat parallel
 Call the sizes `g` (`gguf`), `c` (`chat`, the same for `chat-2`) and `o` (`on-omlx`), and `d` the difference between `g` and `c`. The three have to fit, and a fourth must not:
 
 - `POOL` is `o` plus 1, rounded up.
-- `BUDGET` is `POOL + g + c + d + 0.5`. `d + 0.5` has to be less than the smaller of `g` and `c`; otherwise take models that are closer in size. The host needs this much memory free.
+- `BUDGET` is `POOL + g + c + d + 0.5`. `d + 0.5` has to be less than the smaller of `g` and `c`. The fixed part of `mlx-serve` alone can make `c` too large for that beside a small GGUF model: then give `gguf` a size close to `c`, with `memory_gb=5` for example at the end of its line above. The host needs this much memory free.
 
 Stop Berth, and set both. `GUARD` is a number of GB clearly above the pool:
 
