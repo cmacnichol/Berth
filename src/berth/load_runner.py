@@ -394,7 +394,7 @@ class LoadRunner:
         if self._closed:
             return
         # A timer may fire a little early.
-        for action in self._loads.decide(max(self._now(), planned)):
+        for action in self._loads.decide(max(self._now(), planned), datetime.now(UTC)):
             self._carry_out(action)
         if self._timer is not None:
             self._timer.cancel()

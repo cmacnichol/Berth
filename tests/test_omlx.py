@@ -1699,7 +1699,9 @@ async def test_what_is_reported_while_omlx_is_away_and_when_it_is_back_with_noth
             assert before["loads"][0]["phase"] == await shown(berth, "small") == "loaded"
         await until_engine(berth, answers=False, waits_for="engine omlx does not answer")
         away = await berth.state()
-        assert away["loads"] == [before["loads"][0] | {"phase": "unknown", "measured": None}]
+        assert 800 < before["loads"][0]["unloads_in_s"] <= 900
+        not_known = {"phase": "unknown", "measured": None, "unloads_in_s": None}
+        assert away["loads"] == [before["loads"][0] | not_known]
         for part in (*away["memory"], *before["memory"]):
             del part["measured_bytes"]
         assert away["memory"] == before["memory"]  # it still counts
@@ -1729,7 +1731,10 @@ async def test_a_short_silence_of_omlx_with_the_model_still_there(
         assert await shown(berth, "small") == "unknown"
         omlx.silent = False
         await berth.until_loads_are("loaded")
-        assert (await until_measured(berth, 1_000))["loads"] == before
+        after = (await until_measured(berth, 1_000))["loads"]
+        # The time without a request goes on meanwhile. All the rest is as before.
+        assert 800 < after[0].pop("unloads_in_s") < before[0].pop("unloads_in_s") <= 900
+        assert after == before
         assert await shown(berth, "small") == "loaded"
         assert omlx.log == ["load small-mlx"]
 

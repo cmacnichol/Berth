@@ -9,6 +9,7 @@ import socket
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -413,7 +414,11 @@ async def test_an_engine_that_fails(files: Files) -> None:
         answer = await berth.chat()
         assert answer.error == (502, "load_failed")
         assert "exit code 3" in answer.message
-        assert (await berth.state())["failed"]["coding"] == "the engine ended with exit code 3"
+        state = await berth.state()
+        assert state["failed"]["coding"] == "the engine ended with exit code 3"
+        assert state["failed_at"].keys() == state["failed"].keys()
+        failed_at = datetime.fromisoformat(state["failed_at"]["coding"])
+        assert timedelta(0) <= datetime.now(UTC) - failed_at < timedelta(seconds=10)
 
         berth.launcher.start_error = None
         answer = await berth.chat()  # the next request tries again
@@ -421,6 +426,8 @@ async def test_an_engine_that_fails(files: Files) -> None:
         assert answer.message == "The engine did not answer."
         [load] = await berth.until_loads_are("loaded")
         assert load["in_flight"] == 0
+        state = await berth.state()
+        assert state["failed"] == state["failed_at"] == {}
 
 
 @pytest.mark.usefixtures("quick_questions")

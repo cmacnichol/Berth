@@ -2,7 +2,7 @@
 
 import random
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import count
 from typing import Any
 
@@ -87,7 +87,7 @@ class Host:
 
     def decide(self) -> None:
         looks: list[Load] = []
-        for action in self.loads.decide(self.now):
+        for action in self.loads.decide(self.now, self.time_of_day()):
             match action:
                 case Look(load, new_files):
                     self.log += [f"new files of {load.given.alias}"] if new_files else []
@@ -120,6 +120,10 @@ class Host:
         state = self.state()
         for room in (*state.rooms, *state.maxima):
             assert room.used <= room.capacity
+        assert state.failed_at.keys() == state.failed.keys()
+        for one in state.loads:
+            idle = one.reported is Phase.LOADED and not (one.in_flight or one.draining)
+            assert (one.unloads_in_s is not None) == (idle and not one.resident)
         self.looks += looks
         for load in looks if self.answers_looks else []:
             alias = load.given.alias
@@ -154,6 +158,9 @@ class Host:
             self.decide()
         self.now = end
         self.decide()
+
+    def time_of_day(self) -> datetime:
+        return NOON + timedelta(seconds=self.now)
 
     def ask(self, name: str) -> Request:
         request = self.loads.arrive(name, self.now, NOON)
@@ -822,6 +829,16 @@ def test_only_what_was_loaded_is_reported_as_unknown_while_the_engine_is_away() 
     assert seen() == before
 
 
+def test_nobody_can_say_when_an_idle_load_is_unloaded_while_its_engine_is_away() -> None:
+    berth = attached(pooled("a", idle_unload_s=60))
+    berth.serve("a")
+    engine_is(berth, AWAY)
+    berth.wait(50)
+    assert berth.load("a").unloads_in_s is None
+    engine_is(berth, EngineStatus())
+    assert berth.load("a").unloads_in_s == 10
+
+
 def test_an_engine_that_was_started_again_loads_for_those_waiting_and_its_residents() -> None:
     berth = attached(pooled("a"), pooled("b", 1), pooled("r", 1, resident=True))
     berth.settle()
@@ -850,9 +867,11 @@ def test_a_model_that_something_else_unloads_is_forgotten_and_not_loaded_at_once
     berth = attached(pooled("a", resident=True))
     berth.settle()
     running, queued = berth.ask("a"), berth.ask("a")
+    berth.wait(3)
     engine_is(berth, EngineStatus(), "a")
     berth.finish(running)
     berth.settle()
+    assert berth.state().failed_at == {"a": NOON + timedelta(seconds=3)}
     assert isinstance(berth.refused[queued], LoadFailed)
     assert berth.log == ["start a", "stop a"]
     berth.serve("a")
@@ -938,6 +957,58 @@ def test_an_idle_load_is_unloaded_after_its_own_time() -> None:
     assert berth.log[3:] == []
     berth.wait(1)
     assert berth.log[3:] == ["stop a"]
+
+
+def test_state_says_when_an_idle_load_is_unloaded() -> None:
+    berth = Host(model("a", idle_unload_s=60))
+    first = berth.ask("a")
+    assert berth.load("a").unloads_in_s is None  # it is loading
+    berth.settle()
+    berth.wait(500)
+    assert berth.load("a").unloads_in_s is None  # it is busy
+    berth.finish(first)
+    assert berth.load("a").unloads_in_s == 60
+    berth.wait(45)
+    assert berth.load("a").unloads_in_s == 15
+    berth.serve("a")
+    assert berth.load("a").unloads_in_s == 60
+    berth.wait(59.5)
+    assert berth.load("a").unloads_in_s == 0.5
+    berth.wait(0.5)
+    assert berth.log == ["start a", "stop a"]
+    assert berth.load("a").unloads_in_s is None
+
+
+def test_the_time_to_the_idle_unload_follows_an_edit() -> None:
+    berth = Host(model("a", idle_unload_s=600))
+    berth.serve("a")
+    berth.wait(100)
+    berth.rename(model("a", idle_unload_s=300))
+    assert berth.load("a").unloads_in_s == 200  # its last use is still the request
+    berth.rename(model("a", idle_unload_s=1000))
+    assert berth.load("a").unloads_in_s == 900
+    berth.rename(model("a", idle_unload_s=300))
+    berth.wait(199)
+    assert berth.log == ["start a"]
+    berth.wait(1)
+    assert berth.log == ["start a", "stop a"]
+
+
+def test_names_that_share_a_load_have_the_time_of_the_longest() -> None:
+    short, long = model("a", idle_unload_s=60), model("work", alias="a", idle_unload_s=300)
+    berth = Host(short, long)
+    berth.serve("a")
+    berth.wait(50)
+    assert berth.load("a").unloads_in_s == 250
+    berth.rename(short)
+    assert berth.load("a").unloads_in_s == 10
+    berth.rename(short, replace(long, profile=replace(long.profile, resident=True)))
+    assert berth.load("a").unloads_in_s is None
+    berth.rename(short, long)
+    assert berth.load("a").unloads_in_s == 250
+    berth.rename(long)
+    berth.wait(250)
+    assert berth.log == ["start a", "stop a"]
 
 
 def test_a_long_answer_is_not_idle() -> None:
@@ -1124,9 +1195,31 @@ def test_a_failed_resident_load_is_shown_and_tried_again_on_the_next_request() -
     berth.wait(1000)
     assert berth.log == ["start r"]
     assert berth.state().failed == {"r": "bad file"}
+    assert berth.state().failed_at == {"r": NOON}
     berth.serve("r")
     assert berth.log == ["start r", "start r"]
-    assert berth.state().failed == {}
+    assert berth.state().failed == berth.state().failed_at == {}
+
+
+def test_a_failure_has_its_own_time_for_every_name_until_a_load_works() -> None:
+    berth = Host(model("a"), model("work", alias="a"), model("b"))
+    berth.wait(10)
+    berth.ask("a")
+    berth.wait(5)
+    berth.loads.failed(berth.starting.pop(), "bad file")
+    berth.decide()
+    first = NOON + timedelta(seconds=15)
+    assert berth.state().failed_at == {"a": first, "work": first}
+    berth.wait(100)
+    berth.ask("work")
+    assert berth.state().failed_at == {"a": first, "work": first}  # until this one has ended
+    berth.wait(5)
+    berth.loads.failed(berth.starting.pop(), "bad file")  # the same again is another failure
+    berth.decide()
+    second = NOON + timedelta(seconds=120)
+    assert berth.state().failed_at == {"a": second, "work": second}
+    berth.serve("a")
+    assert berth.state().failed == berth.state().failed_at == {}
 
 
 # --- Unload and reload by hand ---
@@ -1268,10 +1361,12 @@ def test_an_engine_that_ends_is_forgotten_and_not_restarted() -> None:
     running, queued = berth.ask("r"), berth.ask("r")
     [load] = [request.load for request in berth.placed]
     assert load is not None
+    berth.wait(7)
     berth.loads.exited(load, "the engine stopped", berth.now)
     berth.decide()
     berth.settle()
     berth.wait(1000)
+    assert berth.state().failed_at == {"r": NOON + timedelta(seconds=7)}
     assert isinstance(berth.refused[queued], LoadFailed)
     berth.finish(running)
     assert berth.log == ["start r", "stop r"]

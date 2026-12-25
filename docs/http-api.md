@@ -56,7 +56,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | Endpoint | What it does |
 |---|---|
 | `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
-| `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
+| `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons, and when it failed (`failed_at`). `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads` | Loads a model without a request: [below](#loading-a-model-without-a-request) |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
@@ -103,6 +103,10 @@ A load's `context_length` is what its profile asks for one request, or `null` wh
 | `loading_s` | From the start on the engine until it could answer, with what the engine does to warm up. The same time as "ready after" in the log. Only the last start counts, when one had to be repeated with the engine empty |
 
 A phase the load has not been in is `null`, the current one has the time so far, and one that is over changes no more. When a load goes back to preparing or waiting, the new time is added to what it had.
+
+`unloads_in_s` of a load is how many seconds are left until it is unloaded because nobody uses it, if no request comes before. It is a fraction too, and follows an edit of the idle unload time at once. Names that share a load have the longest of their times. It is `null` for a load that is resident, has a request in flight, is drained, is not loaded, or whose engine is away. The load can go earlier: when its room is needed, by hand, or for the catalog.
+
+`failed` has the reason for each name whose last load failed, and `failed_at` the time by the same names, such as `2026-12-25T12:00:00+00:00`. A load counts as failed when the engine could not load the model, when it ended or lost the model by itself, and when the catalog refused. Both stay until a load for the name has worked. They also go when the name is deleted or leads to another load, and when Berth ends.
 
 `by_command` of a load is `true` while a `POST loads` has asked for it and it is still `preparing` or `waiting`: then `cancel` can take that back.
 

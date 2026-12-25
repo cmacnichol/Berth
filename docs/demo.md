@@ -40,13 +40,13 @@ The host has a memory budget of 110 GB, 40 GB of it as the memory pool of oMLX. 
 | `deep-think` | `llama-3.3-70b-q4` | A split model that fits only when most others are evicted. Nobody asks for it by itself |
 | `vision` | `gemma-3-27b-q4` | A model with a projector |
 | `quick-answers` | `phi-4-14b-q4` | Engine options. The engine gives a shorter context length than the profile asks for |
-| `search-embeddings` | `minilm-l6-f16` | A resident model, for embeddings, that takes more memory than is reserved for it |
+| `search-embeddings` | `minilm-l6-f16` | A resident model, for embeddings, that takes more memory than is reserved for it. State says that it is never unloaded for idleness |
 | `search-rerank` | `bge-reranker-v2-m3-q8` | Rerank |
 | `chat`, `chat-no-thinking` | `qwen3-30b-a3b-4bit` | Two workloads on oMLX that switch one model back and forth |
-| `summaries` | `gemma-3-12b-4bit` | A stated memory size, and unloading after 5 minutes idle |
+| `summaries` | `gemma-3-12b-4bit` | A stated memory size, and unloading after 5 minutes idle. State shows the time that is left |
 | `long-embeddings` | `qwen3-embedding-4b-4bit` | Embeddings on oMLX. Not loaded until asked for |
 | `pictures` | `flux-schnell-4bit` | Images on `mlx-serve`. Not loaded until asked for |
-| `damaged` | `damaged-7b-q4` | A load that fails |
+| `damaged` | `damaged-7b-q4` | A load that fails. State shows why and when |
 | `too-large` | `mixtral-8x22b-q3` | Unavailable: larger than the memory budget |
 | `moved` | `moved-13b-q4` | Unavailable: its file is not there |
 | `old-chat` | `removed-7b-q4` | Unavailable: its model is not registered, but still has a model default |
@@ -65,7 +65,7 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
   uv run python tests/demo_berth.py --ask deep-think --wait 20
   ```
 
-- **Load a model without a request**: "Load" on `long-embeddings` under Workloads. "Load" on `deep-think` waits as above, and State offers "Cancel load" meanwhile. "Load" on `damaged` fails, and State says why.
+- **Load a model without a request**: "Load" on `long-embeddings` under Workloads. "Load" on `deep-think` waits as above, and State shows how long it has waited and then been loading, and offers "Cancel load" until it loads. "Load" on `damaged` fails, and State says why.
 - **Unload or reload a busy model**: "Unload" on `coding`. It waits for the requests in flight and can be cancelled.
 - **Unload an idle model**: "Unload" on `vision`. It stays away until asked for again, with `--ask vision`.
 - **Register a model**: choose `mistral-small-24b-q4.gguf`, then create a workload for it.

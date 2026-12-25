@@ -10,6 +10,7 @@ import asyncio
 import socket
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -220,6 +221,7 @@ class Management:
                 "loads": [_load(load, measured.loads.get(load.id)) for load in state.loads],
                 "rejected": state.rejected,
                 "failed": state.failed,
+                "failed_at": {name: _time(at) for name, at in state.failed_at.items()},
                 "engines": [
                     {
                         "name": name,
@@ -534,7 +536,7 @@ def _measured_in(room: RoomState, state: State, measured: Measurements) -> int |
 
 
 def _load(load: LoadState, measured: Measured | None) -> dict[str, Any]:
-    at = load.last_request_at
+    at, left = load.last_request_at, load.unloads_in_s
     return {
         "id": load.id,
         "names": load.names,
@@ -567,5 +569,10 @@ def _load(load: LoadState, measured: Measured | None) -> dict[str, Any]:
         "context_cut_to": load.context_cut_to,
         "in_flight": load.in_flight,
         "queued": load.queued,
-        "last_request_at": at.isoformat(timespec="seconds") if at is not None else None,
+        "last_request_at": _time(at) if at is not None else None,
+        "unloads_in_s": round(left, 3) if left is not None else None,
     }
+
+
+def _time(at: datetime) -> str:
+    return at.isoformat(timespec="seconds")

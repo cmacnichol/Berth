@@ -2,7 +2,7 @@
 
 import { call } from "./api.js";
 import { h, list } from "./dom.js";
-import { clock, count, measuredAt, size, sized, tokens } from "./words.js";
+import { clock, count, dated, exactly, measuredAt, roughly, size, sized, tokens } from "./words.js";
 
 export const PHASES = {
   preparing: "Waiting for its files",
@@ -11,6 +11,13 @@ export const PHASES = {
   loaded: "Loaded",
   unknown: "Not known",
   unloading: "Unloading",
+};
+
+// The same for a load that is not in memory yet, with how long it has been so.
+const SO_FAR = {
+  preparing: (time) => `Waiting for its files for ${time}`,
+  waiting: (time) => `Waiting for ${time} to be loaded`,
+  loading: (time) => `Loading for ${time}`,
 };
 
 const title = (load) =>
@@ -53,7 +60,13 @@ export function statePage({ host, state, entries }, act) {
         "ul",
         { class: "rows" },
         Object.entries(state.failed).map(([name, reason]) =>
-          h("li", null, h("h3", null, name), h("p", { class: "reason" }, reason)),
+          h(
+            "li",
+            null,
+            h("h3", null, name),
+            h("p", { class: "reason" }, reason),
+            h("p", { class: "hint" }, `Failed at ${dated(state.failed_at[name])}`),
+          ),
         ),
       ),
     ],
@@ -255,7 +268,8 @@ function loadRow(load, engines, act) {
     h(
       "dl",
       { class: "facts" },
-      fact("Phase", PHASES[load.phase]),
+      fact("Phase", SO_FAR[load.phase]?.(roughly(load.times[`${load.phase}_s`])) ?? PHASES[load.phase]),
+      load.phase === "loaded" && fact("Loading took", exactly(load.times.loading_s)),
       fact("Model", load.draft ? `${load.alias} with draft ${load.draft}` : load.alias),
       fact("Engine", load.engine),
       fact("Reserved memory", sized(load)),
@@ -263,6 +277,7 @@ function loadRow(load, engines, act) {
       fact("In flight", String(load.in_flight)),
       fact("Queued", String(load.queued)),
       fact("Last request", load.last_request_at ? clock(load.last_request_at) : "None yet"),
+      load.phase === "loaded" && !load.draining && fact("Idle unload", idleUnload(load), "idle"),
     ),
     load.preparing && h("p", { class: "attention" }, prepares(load.preparing)),
     load.waits_for && h("p", null, `Not loaded yet: ${load.waits_for}.`),
@@ -298,7 +313,13 @@ function loadRow(load, engines, act) {
   );
 }
 
-const fact = (name, value) => h("div", null, h("dt", null, name), h("dd", null, value));
+// Always there for a loaded one, so that the page does not jump each time a request comes or ends.
+function idleUnload({ resident, unloads_in_s: left }) {
+  if (resident) return "Never, it is resident";
+  return left === null ? "Not while it is busy" : `In ${roughly(left)} without a request`;
+}
+
+const fact = (name, value, look) => h("div", { class: look }, h("dt", null, name), h("dd", null, value));
 
 function prepares({ done_bytes: done, total_bytes: total, problem }) {
   if (problem) return `Its files are not ready: ${problem}.`;

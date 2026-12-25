@@ -975,7 +975,8 @@ function loadButton(context, name, one, next) {
   const place = { id: `load-${name}`, "data-next": next };
   const its = loads.filter((load) => load.names.includes(name));
   const load = its.find((each) => each.phase !== "unloading") ?? its[0]; // the next one, if both are there
-  if (load) return h("span", { ...place, class: "phase", tabindex: "-1" }, PHASES[load.phase]);
+  // The class has the phase, so that a new one is a new element: with the focus on it, it is read out.
+  if (load) return h("span", { ...place, class: `phase ${load.phase}`, tabindex: "-1" }, PHASES[load.phase]);
   if (!one.served || one.reasons.length || rejected[name]) return null;
   const onclick = () => context.load(name);
   return h("button", { ...place, type: "button", "aria-label": `Load ${name}`, onclick }, "Load");

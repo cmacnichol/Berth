@@ -223,9 +223,16 @@ class Group:
     overdue: bool = False
     """It has waited long enough to have a busy load drained."""
     failure: str | None = None
+    """Why its last load failed. Set it with `failed_for`."""
+    failed_at: datetime | None = None
+    """The time of day of that, which the `decide` after it gives."""
     refused: bool = False
     """`failure` is the catalog's reason not to make the files ready."""
     last_request_at: datetime | None = None
+
+    def failed_for(self, reason: str | None) -> None:
+        """None once a load has worked."""
+        self.failure, self.failed_at = reason, None
 
     @property
     def waited_from(self) -> float:
@@ -371,6 +378,9 @@ class LoadState:
     be above the parallel limit."""
     queued: int
     last_request_at: datetime | None
+    unloads_in_s: float | None
+    """Until it is unloaded because no request has come. None for a load that is not idle, is not
+    unloaded for that, or whose engine is away."""
     resident: bool
     draining: Literal["unload", "reload", "room"] | None
     outdated: bool
@@ -408,6 +418,8 @@ class State:
     """Names that cannot be served, with the reasons."""
     failed: dict[str, str]
     """Names whose last load failed. The next request tries again."""
+    failed_at: dict[str, datetime]
+    """When, for each name in `failed`."""
     engines: dict[str, EngineStatus]
     """The multi-model engines."""
     requests: dict[tuple[str, str], int]
@@ -655,7 +667,7 @@ class Loads:
             load.group.load = load.group.wanted_since = None
             load.group.commands.clear()
             load.group.refused = True
-            load.group.failure = reason
+            load.group.failed_for(reason)
             self._refuse_queue(load.group, Rejected(reason))
 
     def _is_preparing(self, load: Load) -> bool:
@@ -692,7 +704,7 @@ class Loads:
         load.needs_empty = False
         self._look_again(load.given.engine)
         self._memory_changed()
-        load.group.failure = None
+        load.group.failed_for(None)
         load.group.commands.clear()
 
     def failed(self, load: Load, reason: str) -> None:
@@ -873,8 +885,9 @@ class Loads:
 
     # What to do.
 
-    def decide(self, now: float) -> list[Action]:
-        """Everything to do now. Call it after each event and at `next_time`."""
+    def decide(self, now: float, at: datetime) -> list[Action]:
+        """Everything to do now. Call it after each event and at `next_time`. `at` is the time of
+        day, which is only reported: when something failed, in that event or in this."""
         for group in self._groups.values():
             self._expire_holds(group, now)
             self._renew(group, now)
@@ -889,17 +902,19 @@ class Loads:
             self._forward(group, now)  # a drain that is no longer needed has been taken back
         for load in list(self._loads.values()):
             if load.phase is Phase.LOADED and not load.in_flight:
-                expired = not load.resident and now >= load.last_used + load.group.idle_unload_s
                 if self._away(load):
                     continue  # nobody can be asked to unload it
+                idle_until = self._idle_until(load)
                 if load.by_hand is not None:
                     self._unload(load, now, f"{load.by_hand} by hand")
                 elif load.for_room:
                     self._unload(load, now, "its room is needed")
-                elif expired and not load.group.queue:
+                elif idle_until is not None and now >= idle_until and not load.group.queue:
                     self._unload(load, now, f"idle for {load.group.idle_unload_s:g} s")
         for key, group in list(self._groups.items()):
             self._renew(group, now)
+            if group.failure is not None and group.failed_at is None:
+                group.failed_at = at
             if not group.names and not group.queue and group.load is None:
                 del self._groups[key]
         if not self._somebody_needs_memory():
@@ -924,8 +939,8 @@ class Loads:
                 stuck = group.overdue or self._status_of(load).blocked is not None
                 if self._drain_after_s is not None and not stuck:
                     times.append(group.waited_from + self._drain_after_s)
-            elif load.phase is Phase.LOADED and not load.resident and not load.in_flight:
-                times.append(load.last_used + group.idle_unload_s)
+            elif (idle_until := self._idle_until(load)) is not None:
+                times.append(idle_until)
         return min(times, default=None)
 
     def state(self, now: float) -> State:
@@ -935,6 +950,7 @@ class Loads:
                     load,
                     now,
                     self._waiting_for(load.group) if load.phase is Phase.WAITING else None,
+                    self._idle_until(load),
                     away=self._away(load),
                 )
                 for load in self._loads.values()
@@ -963,11 +979,24 @@ class Loads:
                 for name, group in self._names.items()
                 if group.failure is not None
             },
+            failed_at={
+                name: group.failed_at
+                for name, group in self._names.items()
+                if group.failed_at is not None
+            },
             engines=dict(self._status),
             requests=dict(self._requests),
         )
 
     # The rules.
+
+    def _idle_until(self, load: Load) -> float | None:
+        """When it is unloaded because nobody uses it, if no request comes before. None when it is
+        not idle, or something else decides how long it stays."""
+        idle = load.phase is Phase.LOADED and not load.in_flight
+        if not idle or load.resident or load.draining or self._away(load):
+            return None
+        return load.last_used + load.group.idle_unload_s
 
     def _expire_holds(self, group: Group, now: float) -> None:
         for request in [request for request in group.queue if now >= request.deadline]:
@@ -1417,7 +1446,7 @@ class Loads:
         load.last_used = now
 
     def _fail(self, load: Load, reason: str) -> None:
-        load.group.failure = reason
+        load.group.failed_for(reason)
         self._actions.append(Failed(load, reason))
         self._refuse_queue(load.group, LoadFailed(reason))
 
@@ -1498,7 +1527,9 @@ def _trouble(status: EngineStatus) -> str | None:
     return status.away or status.blocked
 
 
-def _load_state(load: Load, now: float, waits_for: str | None, *, away: bool) -> LoadState:
+def _load_state(
+    load: Load, now: float, waits_for: str | None, idle_until: float | None, *, away: bool
+) -> LoadState:
     group = load.group
     current = group.load is load
     seconds = load.seconds(now)
@@ -1526,6 +1557,7 @@ def _load_state(load: Load, now: float, waits_for: str | None, *, away: bool) ->
         in_flight=len(load.in_flight),
         queued=len(group.queue) if current else 0,
         last_request_at=group.last_request_at,
+        unloads_in_s=None if idle_until is None else max(0.0, idle_until - now),
         resident=load.resident,
         draining="room" if load.for_room and load.by_hand is None else load.by_hand,
         outdated=current and bool(group.names) and _files(load.given) != _files(group.spec),

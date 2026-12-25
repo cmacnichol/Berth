@@ -157,6 +157,29 @@ def test_a_page_that_would_look_the_same_is_not_drawn_again() -> None:
     assert "node.isEqualNode(now[i])" in part("dom.js", "export function refreshed(", "\n}\n")
 
 
+def test_words_that_change_are_changed_in_place() -> None:
+    """Else a time that goes on would take the focus and give it back, and a screen reader would
+    read the element that has it out again."""
+    refreshed = part("dom.js", "export function refreshed(", "\n}\n")
+    assert "if (sameElements(now, drawn)) return copyWords(now, drawn);\n  show(" in refreshed
+    same = part("dom.js", "function sameElements(", "\n}\n")
+    assert "one.cloneNode(false).isEqualNode(others[i].cloneNode(false))" in same
+    assert "replace" not in part("dom.js", "function copyWords(", "\n}\n")
+
+
+def test_the_state_page_shows_the_times_that_state_has() -> None:
+    row = part("state.js", "function loadRow(", "\n}\n")
+    so_far = part("state.js", "const SO_FAR = {", "\n};")
+    assert re.findall(r"^  (\w+): \(time\)", so_far, re.MULTILINE) == [
+        *(Phase.PREPARING, Phase.WAITING, Phase.LOADING)
+    ]
+    assert "roughly(load.times[`${load.phase}_s`])" in row
+    assert 'load.phase === "loaded" && fact("Loading took", exactly(load.times.loading_s))' in row
+    assert "dated(state.failed_at[name])" in SCRIPTS["state.js"]
+    left = part("state.js", "function idleUnload(", "\n}\n")
+    assert "unloads_in_s: left" in left and "roughly(left)" in left
+
+
 def test_the_state_page_has_words_for_whatever_a_load_is_reported_as() -> None:
     _, _, phases = SCRIPTS["state.js"].partition("const PHASES = {")
     names = re.findall(r"^  (\w+): \"", phases.partition("\n};")[0], re.MULTILINE)

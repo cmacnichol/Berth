@@ -28,12 +28,35 @@ export function show(container, ...children) {
 }
 
 // As `show`, but leaves everything alone when the new content would look the same. A page that
-// refreshes itself is then not read out again, and a text selected on it stays selected.
+// refreshes itself is then not read out again, and a text selected on it stays selected. When only
+// words differ, such as a time that goes on, they change in place: the focus does not move at all.
 export function refreshed(container, ...children) {
   const drawn = [...h("div", null, children).childNodes];
   const now = container.childNodes;
   if (drawn.length === now.length && drawn.every((node, i) => node.isEqualNode(now[i]))) return;
+  if (sameElements(now, drawn)) return copyWords(now, drawn);
   show(container, drawn);
+}
+
+// Whether both have the same elements with the same attributes. The old buttons then stay, so what a
+// button does may depend on nothing but its `id`.
+function sameElements(some, others) {
+  return (
+    some.length === others.length &&
+    [...some].every((one, i) =>
+      one.nodeType === Node.TEXT_NODE
+        ? others[i].nodeType === Node.TEXT_NODE
+        : one.cloneNode(false).isEqualNode(others[i].cloneNode(false)) &&
+          sameElements(one.childNodes, others[i].childNodes),
+    )
+  );
+}
+
+function copyWords(to, from) {
+  [...to].forEach((one, i) => {
+    if (one.nodeType !== Node.TEXT_NODE) copyWords(one.childNodes, from[i].childNodes);
+    else if (one.data !== from[i].data) one.data = from[i].data;
+  });
 }
 
 // As `show`, for the fields of a form. A list that has the focus stays, if it would come back the

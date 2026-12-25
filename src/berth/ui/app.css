@@ -122,6 +122,7 @@ html:has(.notice.in-view:not([hidden])) { scroll-padding-top: 6rem; } /* what ge
 .rows > li > * { grid-column: 1; }
 .rows > li > .actions { grid-column: 2; grid-row: 1 / span 9; align-self: start; margin: 0; }
 .facts { display: flex; flex-wrap: wrap; gap: 0.25rem 2rem; margin: 0.5rem 0; }
+.facts .idle { min-width: 17rem; } /* for each of its texts, so that no line breaks elsewhere when a request comes */
 .facts dt { font-size: 0.875rem; color: var(--soft); }
 .facts dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
@@ -218,4 +219,5 @@ th, td { padding: 0.35rem 0.75rem 0.35rem 0; text-align: left; vertical-align: t
   .rows > li { grid-template-columns: minmax(0, 1fr); }
   .rows > li > .actions { grid-column: 1; grid-row: auto; margin-top: 0.75rem; }
   .facts { display: grid; grid-template-columns: 1fr 1fr; }
+  .facts .idle { grid-column: 1 / -1; min-width: 0; }
 }
