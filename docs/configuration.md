@@ -216,6 +216,7 @@ To follow a problem:
 - **A load** is named by the first 8 characters of its `id` in [state](http-api.md), with its alias and engine.
 - **A key that is refused** is logged with the address the request came from, which is the reverse proxy's when there is one. A browser that has not signed in yet shows only at `debug`.
 - **An error that the engine answers** is logged with its status only, because the text can quote the request. The client has the text. An error that an engine sends inside a streamed answer that began with `200` is passed on and not logged.
+- **A reason that the catalog gives** has `...` where Berth left something out: a folder, an address, or a name that it does not know. The catalog has the whole reason.
 - **An engine that ends after it was ready** leaves only its exit code. Its output can quote requests, so Berth does not keep it.
 
 **At no level**: request and response bodies, keys, engine commands and addresses, folders, or a model name that Berth does not know. An engine that the service manager runs has a log of its own with rules of its own: oMLX writes down the part it cannot use of a request it refuses with `422`. `llama-server` writes prompts to disk when it is given an option for that ("Engine options").

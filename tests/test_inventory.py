@@ -94,6 +94,20 @@ def test_what_is_no_inventory(data: bytes) -> None:
         read_inventory(data)
 
 
+def test_an_inventory_that_cannot_be_used_is_not_quoted(catalog: FakeCatalog) -> None:
+    """Only the names of its form are repeated, and the roles that Berth knows."""
+    private = "/srv/models/x.gguf"
+    answer = catalog.inventory()
+    answer["models"][0]["files"][private] = "x"
+    with pytest.raises(InventoryProblem, match=r"models\[0\]\.files: ") as stop:
+        read_inventory(json.dumps(answer).encode())
+    assert private not in str(stop.value)
+    for twice, expected in ((private, "has a name twice"), ("models", 'has "models" twice')):
+        with pytest.raises(InventoryProblem, match=expected) as stop:
+            read_inventory(f'{{"{twice}": [], "{twice}": []}}'.encode())
+        assert private not in str(stop.value)
+
+
 def test_where_an_alias_has_a_path(catalog: FakeCatalog) -> None:
     """As a model, as what one needs and as a draft, chosen or not."""
     coder = catalog.artifacts["coder"]

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import time
+from collections.abc import Container
 from pathlib import Path
 from typing import Any, Literal, NoReturn
 
@@ -54,12 +55,16 @@ class _NotAccepted(ValueError):
     pass
 
 
+class _Twice(_NotAccepted):
+    """The message is the name."""
+
+
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result = dict(pairs)
     if len(result) != len(pairs):
         names = [name for name, _ in pairs]
         twice = next(name for name in names if names.count(name) > 1)
-        raise _NotAccepted(f'has "{twice}" twice in one group')
+        raise _Twice(twice)
     return result
 
 
@@ -81,8 +86,14 @@ def read_workloads_file(path: Path) -> WorkloadsFile:
     raise ConfigError([Problem(path.name, reason)])
 
 
-def parse[T: BaseModel](data: bytes, form: type[T], where: str) -> T:
-    """JSON text as one of the classes above, or ConfigError with every problem found."""
+def parse[T: BaseModel](
+    data: bytes, form: type[T], where: str, names: Container[str] | None = None
+) -> T:
+    """JSON text as one of the classes above, or ConfigError with every problem found.
+
+    With `names`, the problems repeat no other name from the text. Without, the text is of the
+    person who reads them.
+    """
     try:
         return form.model_validate(
             json.loads(
@@ -93,10 +104,13 @@ def parse[T: BaseModel](data: bytes, form: type[T], where: str) -> T:
         reason = "is not UTF-8 text"
     except json.JSONDecodeError as error:
         reason = f"is not valid JSON at line {error.lineno}, column {error.colno}: {error.msg}"
+    except _Twice as error:
+        name = f'"{error}"' if names is None or str(error) in names else "a name"
+        reason = f"has {name} twice in one group"
     except _NotAccepted as error:
         reason = str(error)
     except ValidationError as error:
-        raise ConfigError(from_validation(where, error)) from None
+        raise ConfigError(from_validation(where, error, names)) from None
     except (ValueError, RecursionError):  # such as a number with thousands of digits
         reason = "is not valid JSON"
     raise ConfigError([Problem(where, reason)])

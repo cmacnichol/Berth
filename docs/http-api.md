@@ -215,7 +215,7 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 | `502` | None | The engine did not answer a request that was forwarded to it |
 | `503` | `model_not_ready` | The hold limit passed. The message says what the request waited for, such as an engine that does not answer or a copy with its progress. With `Retry-After: 10`, or the catalog's number while it copies. A load goes on, and so does a copy |
 | `503` | `model_not_ready` | At once, without a hold: the model is not loaded and its engine, an oMLX that cannot list its models, can load nothing now. With `Retry-After: 10` |
-| `503` | `model_unavailable` | The name cannot be served, can never fit, or the catalog refuses to make its files ready, with its reason. No `Retry-After`: trying again is no use |
+| `503` | `model_unavailable` | The name cannot be served, can never fit, or the catalog refuses to make its files ready, with its reason. In that reason, `...` stands for what Berth does not repeat, such as a folder or an address. No `Retry-After`: trying again is no use |
 | `503` | `shutting_down` | Berth is stopping. With `Retry-After: 10` |
 
 When the engine ends in the middle of an answer, Berth cuts the connection, so that the answer does not look complete.

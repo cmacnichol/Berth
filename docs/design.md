@@ -582,7 +582,7 @@ Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and e
 |---|---|---|
 | Unknown name | `404` | What OpenAI clients expect |
 | A model that can never fit, or cannot be served for another reason | `503` with the reason and no `Retry-After`. It is listed under `rejected` in state, and in `/v1/models` with `ready: false` | Trying again does not help until the configuration changes. A name that vanished from the list would look like a typing error |
-| The catalog refuses | The same `503`, with the catalog's reason | The same meaning for the client |
+| The catalog refuses | The same `503`, with the catalog's reason, as far as it may be shown ("The catalog's words") | The same meaning for the client |
 | The engine fails to start, or dies while loaded | `502` for the requests that wait. The load is forgotten and the next request tries again | No restart loop |
 | `Retry-After` | 10 s after the hold limit and while Berth stops. The catalog's number when a copy is running | |
 | `/v1/models` | The OpenAI list plus one object, `berth`, for each name | A client that does not know the object ignores it |
@@ -594,7 +594,7 @@ Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and e
 | When a streamed answer has begun | With its first output. The status, pings, progress events (`return_progress`) and the opening events of `/v1/responses` do not count | `llama-server` sends all of these before it has read the prompt, and may still be busy with it when a client leaves then. oMLX's empty chunks and its first chat chunk, which has only the role, do not count either |
 | Stopping | Requests that wait get `503`, running answers get 30 s, then the engine instances are stopped. A second signal skips the 30 s | An answer in progress is not cut off by a restart |
 
-**What is never logged or answered**: request and response bodies, keys, engine commands, addresses and folders. aiohttp's own errors for a request it cannot parse quote the request, a key included, so only their type is logged. For an error in Berth itself, the log has the type and the place in the code, not the message. A model name that Berth does not know is not logged either: a client can put anything there. All of this holds for `log_level: debug` too.
+**What is never logged or answered**: request and response bodies, keys, engine commands, addresses and folders. aiohttp's own errors for a request it cannot parse quote the request, a key included, so only their type is logged. For an error in Berth itself, the log has the type and the place in the code, not the message. A model name that Berth does not know is not logged either: a client can put anything there. What the catalog says goes through a filter: "The catalog's words". All of this holds for `log_level: debug` too.
 
 **What is logged** is in [configuration.md](configuration.md), "The log". Choices made on 2026-12-23, when the owner asked for enough to troubleshoot with and no prompts:
 
@@ -710,6 +710,20 @@ ModelHarbor's agent still reads oMLX itself, and its check before a removal stop
 | One model asked for and unloaded again and again for 45 s, while its update ran | No load failed. **For 5 s, 187 quick requests were refused with `503`** instead of being held: ModelHarbor still took the model for loaded and answered prepare with a refusal (issue 120). For a second model, at the same time, every request was answered |
 
 Not tried: the service going away between a release and the change of the files, with a real engine. It was run on Windows with a fake one.
+
+### The catalog's words
+
+Built on 2026-12-25: `src/berth/plain_text.py`. The reason of a refusal is free text. In ModelHarbor it can be the raw error of a transfer that failed, with folders, addresses and whatever else the error holds. It goes to the log twice, with the load and with the request, to `failed` in state, and to the client. Until then only some folders were taken out of it.
+
+| Question | Choice | Why |
+|---|---|---|
+| What is let through | Plain words, numbers with a unit, names of model files (`.gguf`, `.safetensors`, `.json`) without their folder, and the aliases of the load and of the last inventory. `...` stands for the rest. When nothing is left, Berth says that there is a reason it does not show. Not chosen: a longer list of what is taken out, because it is never complete. A folder can have spaces, a key looks like anything, and an address can be any name. Nor was: a fixed sentence whenever something had to go, because "no room for `model.gguf`" helps without the folder | What Berth does not recognise stays out. A reason that loses a harmless word is still readable, and the catalog has all of it |
+| Words with a hyphen or a slash | Left out, like `coder-large` when it is no alias that Berth knows, except four that reasons use: `read-only`, `one-time`, `high-water` and `input/output` | Most of them are names of hosts, accounts and models, or parts of a path |
+| A folder with spaces | In quotation marks, all of it is left out. Without, everything up to its last `/` or `\` | An error of the system quotes its paths |
+| Does a client get less than the operator? | No, the log, state and the client have the same text. Not chosen: only "the catalog refuses" for the client | It says whether waiting for an approval helps. The client can list the aliases in it anyway, and the log may not hold more either |
+| An answer that Berth cannot use | The problem names the fields of the contract and the roles Berth knows. For any other name in the answer, the place ends before it, or it says "a name" | The catalog could have put a path where a role belongs. This text too is in the log, in state, and in a client's answer when the hold ends |
+
+What the filter cannot tell from a plain word is shown: the name of a host or an account that is one word of letters, what follows the last space of a folder without quotation marks, and a key of up to 20 letters and nothing else. Names that the contract defines are shown as they come: an alias, a revision, a format, the role of a dependency and the time of the inventory.
 
 ## What `llama-server` does
 

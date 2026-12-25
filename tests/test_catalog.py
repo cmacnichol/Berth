@@ -4,6 +4,7 @@ as ModelHarbor's agent does, on a real socket."""
 import asyncio
 import json
 import logging
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -105,15 +106,32 @@ async def test_a_copy_and_a_refusal(files: Files, catalog: FakeCatalog) -> None:
             await berth.catalog.prepare(berth.load, "1")
 
 
+LEAKS = [
+    ("GET http://catalog.example.lan:8190/files?token=abc123 failed", "GET ... failed"),
+    ("cannot connect to 192.0.2.20:8190", "cannot connect to ..."),
+    ("cannot open \\\\nas.example.lan\\models\\model.gguf", "cannot open .../model.gguf"),
+    ("cannot open file:///srv/models/model.gguf", "cannot open .../model.gguf"),
+    ("~/models/hf/model.gguf is gone", ".../model.gguf is gone"),
+    ("[/srv/models/model.gguf] is gone", "[.../model.gguf] is gone"),
+    ("the key sk-test-1234567890 is not valid", "the key ... is not valid"),
+    ("no room for /srv/my models/hf/model.gguf", "no room for .../model.gguf"),
+]
+"""A reason with something private in it, and what is shown of it."""
+PRIVATE = re.compile(r"://|token|abc123|192|8190|nas|example|srv|models|hf|my|~|sk-|1234567890")
+
+
 @pytest.mark.parametrize(
     ("reason", "shown"),
     [
-        ("no room on /srv/store/hf/x for a.gguf", "no room on .../x for a.gguf"),
-        ("'C:\\ai\\models\\a.gguf' is in the way", "'...\\a.gguf' is in the way"),
-        ("example/coder-GGUF is retired", "example/coder-GGUF is retired"),
-        ("two\nlines\x1b[31m", "two lines [31m"),
+        *LEAKS,
+        ("no room on /srv/store/hf/x for a.gguf", "no room on ... for a.gguf"),
+        ("'C:\\ai\\models\\a.gguf' is in the way", "'.../a.gguf' is in the way"),
+        ("coder is retired", "coder is retired"),
+        ("it is retired", "it is retired"),
+        ("two\nlines\x1b[31m", "two lines ..."),
         ("  ", "the catalog gives no reason"),
-        ("x" * 400, "x" * 300 + "..."),
+        ("/srv/models: 192.0.2.20", "the catalog gives a reason that Berth does not show"),
+        ("word " * 100, "word " * 59 + "word..."),
     ],
 )
 @run_async
@@ -124,7 +142,28 @@ async def test_a_reason_is_shown_without_folders_and_on_one_line(
     async with catalog.running(), asking(files, catalog) as berth:
         with pytest.raises(Refused) as stop:
             await berth.catalog.prepare(berth.load, "1")
-    assert str(stop.value).replace(".../", "...\\") == shown.replace(".../", "...\\")
+    assert str(stop.value) == shown
+
+
+@run_async
+async def test_a_reason_keeps_the_aliases_that_berth_knows(
+    files: Files, catalog: FakeCatalog
+) -> None:
+    """Those of the load at once, and any other once the inventory has it."""
+    catalog.put("team/writer-7b", "writer.gguf")
+    catalog.put("quick-1b", "quick.gguf", listed=False)
+    catalog.artifacts["coder"].drafts.append("quick-1b")
+    files.store["workloads"]["coding"]["profile"] = {"drafting": True}
+    catalog.artifacts["coder"].refusal = "coder, 'quick-1b' and team/writer-7b, not other-7b"
+    async with catalog.running(), asking(files, catalog) as berth:
+        with pytest.raises(Refused) as stop:
+            await berth.catalog.prepare(berth.load, "1")
+        assert str(stop.value) == "coder, 'quick-1b' and ... not ..."
+        berth.catalog.watch(berth.use)
+        await until(lambda: berth.used)
+        with pytest.raises(Refused) as stop:
+            await berth.catalog.prepare(berth.load, "1")
+        assert str(stop.value) == "coder, 'quick-1b' and team/writer-7b, not ..."
 
 
 READY = {"state": "ready", "files": {"model": "/x.gguf"}, "revisions": {"model": "r"}}
@@ -177,6 +216,32 @@ async def test_anything_else_is_no_answer(
     assert caplog.text.count(expected) == 1  # once, and not for every request
     for private in (TOKEN, "PRIVATE", str(files.root)):
         assert private not in caplog.text + str(stop.value)
+
+
+NAMES = ("/srv/models/x.gguf", "sk-test-1234567890", "http://192.0.2.20:8190/?token=abc123")
+"""That a catalog could send where Berth expects a role, or a name of its own."""
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("where", ["a role of files", "a role of revisions", "twice"])
+@run_async
+async def test_an_answer_that_cannot_be_used_is_not_quoted(
+    files: Files, catalog: FakeCatalog, caplog: pytest.LogCaptureFixture, where: str, name: str
+) -> None:
+    bodies = {
+        "a role of files": json.dumps(READY | {"files": {name: "x"}}),
+        "a role of revisions": json.dumps(READY | {"files": {}, "revisions": {name: 1}}),
+        "twice": f'{{"state": "ready", "{name}": 1, "{name}": 2}}',
+    }
+    async with catalog.running(), asking(files, catalog) as berth:
+        catalog.answers["prepare"] = answer(200, bodies[where].encode())
+        with pytest.raises(NoAnswer) as stop:
+            await berth.catalog.prepare(berth.load, "1")
+    said = str(stop.value)
+    assert said.startswith("the catalog's answer cannot be used: prepare: ")
+    assert berth.catalog.status.problem == said
+    assert said in caplog.text
+    assert name not in caplog.text
 
 
 @run_async
