@@ -6,14 +6,14 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Berth serves GGUF models with `llama-server`, and MLX models with oMLX or `mlx-serve`.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows and on macOS, which it is made for, there also with a real oMLX, and on Linux with `llama-server` on the CPU. `mlx-serve` is new: a real one has only answered two chat requests on macOS, and the rest, drafts, embeddings and making images, has been tested with a stand-in. Berth can also take its models from a catalog. That has been tested on Windows only, not on macOS or with a real oMLX. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
+**Berth serves GGUF models with `llama-server`, and MLX models with oMLX or `mlx-serve`.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows and on macOS, which it is made for, there also with a real oMLX, and on Linux with `llama-server` on the CPU. `mlx-serve` is new: a real one has only answered a few chat requests on macOS, and the rest, drafts, embeddings and making images, has been tested with a stand-in. Berth can also take its models from a catalog. That has been tested on Windows, and has served two models on macOS, but not yet with a real oMLX. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|
 | 1 | Front door with `llama-server` only, models and workloads from a hand-written file | Built, run on Windows and macOS |
 | 2 | Management API and a small web UI to register models and edit workloads | Built, run on Windows and macOS |
 | 3 | oMLX: load and unload through its API, inside the shared memory budget | Built and run with a real oMLX, drafting included |
-| 4 | An optional catalog (ModelHarbor) as the source of models | In part: Berth asks the catalog; the catalog cannot ask Berth yet |
+| 4 | An optional catalog (ModelHarbor) as the source of models | Built, tested on Windows. On macOS, two models served so far |
 | 5 | Sync workload names to the LLM gateway | Not started |
 | 6 | One UI for the Berths of several inference hosts | Not started |
 
@@ -56,7 +56,7 @@ A request for a loaded model calls no hook, so a loaded model keeps answering wh
 
 **With a catalog**: the catalog supplies the models, and Berth still owns the workloads. Berth asks it two things over a small HTTP contract: which models exist (**inventory**), and to make one model's files ready (**prepare**). The catalog reads Berth's **state** and may ask it to **release** a model. The contract is in [docs/hook-contract.md](docs/hook-contract.md).
 
-[ModelHarbor](https://github.com/cmacnichol/ModelHarbor) is the catalog Berth is built against. Its inventory and prepare work with Berth. What it still has to change before the two are used together for real is in [docs/plan.md](docs/plan.md), build step 4.
+[ModelHarbor](https://github.com/cmacnichol/ModelHarbor) is the catalog Berth is built against. Its inventory and prepare work with Berth, and what Berth needed from it for real use is built. What has not been tried yet is in [docs/plan.md](docs/plan.md), "Unverified".
 
 ## Configuration
 
@@ -117,7 +117,7 @@ Conventions and guardrails for contributors and coding agents are in [AGENTS.md]
 | [docs/demo.md](docs/demo.md) | Trying the web UI with made-up models and fake engines |
 | [docs/design.md](docs/design.md) | Every decision and why |
 | [docs/hook-contract.md](docs/hook-contract.md) | The contract with the catalog |
-| [docs/research/](docs/research/) | Research behind the design: llama-swap, the LLM gateway, existing projects, ModelHarbor's earlier design. Read from documentation and source, not from runs |
+| [docs/research/](docs/research/) | Research behind the design: llama-swap, the LLM gateway, existing projects, metrics, ModelHarbor's earlier design. Read from documentation and source, not from runs |
 | [CONTEXT.md](CONTEXT.md) | Glossary |
 
 ## Licence

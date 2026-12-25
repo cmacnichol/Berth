@@ -35,7 +35,7 @@ Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connec
 | `KeepAlive` | `SuccessfulExit` false | Berth is not started again after a crash. launchd does not end `llama-server` then; the new Berth does |
 | `UserName` | An account of its own, see [Files and accounts](#files-and-accounts) | Berth, and the engines it starts, run as root |
 
-`ExitTimeOut` and `KeepAlive` were tried on macOS 27 with a LaunchAgent: a stop during an answer, a restart and a crash. The example itself, a LaunchDaemon that starts at boot under its own account, has not been run yet.
+`ExitTimeOut` and `KeepAlive` were tried on macOS 27 with a LaunchAgent: a stop during an answer, a restart and a crash. A LaunchDaemon with the same values, under an account of its own, runs on the inference host since 2026-12-23. A start at boot has not been seen yet.
 
 | To | Run |
 |---|---|
@@ -271,7 +271,7 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 - **`models.folders`** is not used, and neither are the models in `workloads.json`. Both may stay for a change back.
 - **Changing the source** keeps every workload and model default. They are matched by alias: one whose alias the other source does not have is unavailable, with the reason, until it does or is pointed elsewhere. An alias that both have can stand for different models, so look through the workloads after a change. It takes a restart.
 - **`berth check`** uses the last inventory and asks the catalog nothing, so before the first `berth serve` it reports that there is none. A model of the catalog's that cannot be served is printed as a `note` and is no problem; a workload that points to it is one.
-- For oMLX, the catalog's MLX models have to be inside one of oMLX's model folders, by the same path: Berth compares the path from prepare with oMLX's as text and follows no link.
+- For oMLX, the catalog's MLX models have to be inside one of oMLX's model folders, by the same path: Berth compares the path from prepare with oMLX's as text and follows no link. With ModelHarbor these are two folders: `models/hf`, and `models/mlx-views` for the builds that oMLX would not find in it.
 
 ### Engines
 
