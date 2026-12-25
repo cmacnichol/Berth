@@ -49,6 +49,7 @@ from berth.omlx_options import (
     not_set,
     settings_of,
     shown,
+    used_at_load,
 )
 from berth.omlx_settings import SettingsBefore
 from berth.problems import ConfigError, Problem, place
@@ -643,8 +644,9 @@ class Omlx:
             raise EngineError("oMLX does not use a draft with this kind of model")
         if ignored := not_set(saved, options):
             raise EngineError(f"oMLX does not use {shown(ignored)} as given with this model")
-        if settings:
+        if used_at_load(settings):
             self._failed.discard(name)
+        if settings:
             log.info("engine %s: set %s for %s", self.name, ", ".join(sorted(settings)), name)
         return status
 

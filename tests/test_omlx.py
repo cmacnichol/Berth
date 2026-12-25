@@ -40,6 +40,7 @@ from berth.omlx_options import (
     is_taken,
     option_problem,
     settings_of,
+    used_at_load,
 )
 from berth.problems import ConfigError
 from berth.serve import Stop, catalog_of, run
@@ -1143,6 +1144,34 @@ async def test_a_failure_with_other_settings_is_over(
             await why_not(berth, name)
         assert options.log == ["load other-mlx", "fail small-mlx", "fail small-mlx"]
         assert [one.partition(", ")[2] for one in caplog.messages if FAILS in one] == [FAILS] * 2
+
+
+@run_async
+async def test_a_failure_is_not_over_with_other_settings_for_sampling(
+    files: Files, options: FakeOmlx, caplog: pytest.LogCaptureFixture
+) -> None:
+    """oMLX goes on refusing the model, because it would load it the same way again."""
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 5
+    give(files, "cold", temperature=0)
+    give(files, "warm", temperature=0.9)
+    options.broken.add("small-mlx")
+    async with both(files, options) as berth:
+        assert (await berth.chat("other")).status == 200
+        for name in ("cold", "warm", "cold"):
+            await why_not(berth, name)
+        assert [one["temperature"] for _, one, _ in options.written if one] == [0, 0.9, 0]
+        assert options.log == ["load other-mlx", "fail small-mlx"]
+        said = [one.partition(", ")[2] for one in caplog.messages if FAILS in one]
+        assert said == [FAILS, FAILED_BEFORE, FAILED_BEFORE]
+
+
+def test_which_settings_omlx_uses_at_the_load() -> None:
+    for name in ("dflash_enabled", "turboquant_kv_bits", "lora_adapter", "mtp_fixed_depth"):
+        assert used_at_load([name]), name
+        assert used_at_load(["temperature", name]), name
+    # Its thinking budget and its other settings for the answer are used with each request.
+    assert not used_at_load(["temperature", "top_k", "max_tokens", "thinking_budget_enabled"])
+    assert not used_at_load([])
 
 
 @run_async

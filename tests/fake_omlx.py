@@ -296,10 +296,12 @@ class FakeOmlx:
             if used and not (Path(draft) / "config.json").is_file():
                 return _detail(422, f"Draft model has no config.json: {draft}")
 
-        before, model.settings = model.draft, now
+        saved, before = model.settings or SETTINGS, model.draft
+        model.settings = now
         self.written.append((model.id, sent, model.in_memory))
         used_at_load = any("dflash" in one or "turboquant" in one for one in sent)
-        if before != model.draft or used_at_load:
+        kept = "turboquant_kv_enabled"
+        if before != model.draft or saved[kept] != now[kept]:
             model.failed = False
         reload = model.loaded and (before != model.draft or used_at_load)
         unloaded = reload and not model.active
