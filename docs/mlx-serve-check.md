@@ -1,6 +1,6 @@
 # `mlx-serve` check
 
-A check by hand that Berth works with a real `mlx-serve`, alone and beside `llama-server` and oMLX ([issue 61](https://github.com/cmacnichol/Berth/issues/61)). **It has not been run, and the owner has not approved it.** Making images is a page of its own: [mlx-serve-images-check.md](mlx-serve-images-check.md).
+A check by hand that Berth works with a real `mlx-serve`, alone and beside `llama-server` and oMLX ([issue 61](https://github.com/cmacnichol/Berth/issues/61)). **It has not been run. The owner approved it on 2026-12-25**, with a second oMLX of its own and with models that are already on the host. Before anything is downloaded, or a model of an installed engine is unloaded, the owner is asked again. Making images is a page of its own: [mlx-serve-images-check.md](mlx-serve-images-check.md).
 
 What the steps expect comes from three places, and each step says which:
 

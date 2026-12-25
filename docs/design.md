@@ -66,7 +66,7 @@ flowchart TD
 | Topic | Decision | Why |
 |---|---|---|
 | Ownership | Berth owns every engine it fronts: nothing else sends it requests or loads and unloads its models. llama-swap is not used behind it | One owner per process and one place that decides what is in memory. See "Engines that manage themselves" below |
-| Engines in the first release | `llama-server` (one process per model), built in step 1, and oMLX (load and unload through its API), built in step 3. `mlx-serve` (one process per model) was added on 2026-12-23. LM Studio, Splash and others later | These two cover both engine kinds |
+| Engines in the first release | `llama-server` (one process per model), built in step 1, and oMLX (load and unload through its API), built in step 3. `mlx-serve` (one process per model) was added on 2026-12-23. Splash (issue 111) and Basalt (issue 89) come after the first release. LM Studio will not be one (owner, 2026-12-25) | These two cover both engine kinds. The engines here cover GGUF and MLX, so LM Studio would add none that Berth cannot serve |
 | Which engine | Berth decides: the workload's engine, else the model's default in Berth, else an engine of a type the user suggested in the catalog, else the host config's default for the format. The rules are in "Which engine" below. A name whose engine is missing or cannot serve the format is rejected with the reason | Berth knows the engines, their settings and the memory. The catalog's knowledge of what an artifact works with is a hint in the inventory |
 | Engine type | An engine in the host config gives its `type`, by the names in the [hook contract](hook-contract.md), and the kind follows from it: `llama-server` and `mlx-serve` are one-model, `omlx` multi-model | The type decides the settings and the command options, and matches the catalog's `engines` hints. A separate `kind` could contradict it |
 | Inherited settings | A setting a model default gives is refused, not dropped or lowered, when the workload's engine does not allow it or has a lower maximum | A model would otherwise run with other settings than the ones shown |
@@ -87,6 +87,7 @@ flowchart TD
 | Memory | A declared budget. A load's size = the file bytes of the artifact and its dependencies, from the inventory, × the engine's overhead factor, + a fixed amount for the load that the engine may have (see "The fixed part of a load's size"), + the prompt cache of a chat load on `llama-server` (see "The prompt cache of `llama-server`"). The factor stands in for context memory until it is measured. An engine profile may state `memory_gb` instead, which replaces the estimate for the whole load, draft included, with no overhead added. A value below the size of the files is refused. The management API and UI show whether a size is stated or estimated. `llama-server` is started with `--fit off`: by default it changes unset options to fit the memory it finds, which would hide a wrong budget. A multi-model engine gets a fixed pool: it is part of the budget, reserved whether or not it is full, and for room in the budget that engine's models are evicted only against each other. When the host config gives it a maximum in place of the pool, it shares the budget with the other engines (see "Sharing the budget with oMLX"). What the models really take is shown beside it and does not replace it (see "Measured memory"). A load can also be held back until the host has enough free memory (see "Free memory") | Simple, predictable, and the catalog already knows the sizes |
 | Eviction | Least recently used idle model first. Never a resident model. Never a model with a request in flight: the new request waits inside the hold | An answer in progress is never cut off |
 | Waiting for a busy model | When a request has waited 30 s for room that only busy models can give, Berth **drains** one that would make room, least recently used first: new requests for it queue, the running ones finish, it is unloaded and the waiting model loads. A model that has just loaded first answers every request that was queued when it became ready: it cannot be drained before the last of them is forwarded. A resident model is never drained for room. The 30 s is set in the host config | Otherwise steady traffic to one model would keep another out for good, or two busy models would swap without answering much |
+| A second model for a workload | None. A workload names one model, and its requests wait for that one or get an error (owner, 2026-12-25). Not chosen: answering with another model while the first is made ready | The client would get another model without knowing it. Whoever wants that sets a fallback on the LLM gateway's route, which is used when Berth answers with an error |
 | Resident | Loaded when Berth starts and when the mark is set, without waiting for a request. The mark is refused when the resident models together would not fit the budget, their pool or their engine's maximum. If the load at start fails, the reason is shown and the next request tries again; while the catalog is still copying the files, Berth waits for them. What the resident models take is not available to others, so the UI lists the workloads a new mark would make unavailable and asks before saving it. Unloading by hand is allowed and lasts until the next request or a restart. When the alias has moved to a newer revision, the UI says so and offers **Reload**; Berth never reloads by itself | The point of the mark is that the first request does not wait |
 | Unload and Reload by hand | A busy model, resident or not, is drained: running answers finish, new requests queue, then it is unloaded, or loaded again on the alias's current revision. The UI shows how many requests it waits for and offers Cancel. After an unload, queued requests load the model again | The user asked for it, and an answer in progress is still never cut off. The catalog's release is refused instead, because the catalog can ask again |
 | Load by hand | `POST loads` loads a model without a request, and makes room exactly as a request does: idle models are evicted, and busy ones drained after 30 s. Nobody waits for it, so the hold limit does not apply and there is no other one. **Cancel** takes it back until the load has started. The model is not resident: it is unloaded after its idle time, also when no request ever came. Decided by the owner on 2026-12-24. Not chosen: evicting idle models only, which could leave the load waiting for good behind steady traffic; and a time limit of its own, because Cancel is there and the load is shown while it waits | A model can be got ready before it is needed, and its load be timed, without a request whose answer nobody wants |
@@ -124,7 +125,7 @@ What a load takes above its files does not grow with them here, so an amount fit
 - **The factor stays, so large oMLX models are now estimated even higher than before.** How much context was in use is not recorded, and the factor stands in for context memory. It is looked at again once sizes with a long context are measured (issue 28).
 - **The value rests on four models, one version of oMLX and one host.** It is 0 unless the host config sets it. Nothing was measured for `llama-server`, so the example leaves it out there.
 
-Not chosen: **a factor per task**. The one embedding model measured is also the only small one, so nothing shows that the task makes the difference, and a factor that covers it, about 2, would be far too high for a large one. **Measured memory** in place of the estimate stays open (issue 11).
+Not chosen: **a factor per task**. The one embedding model measured is also the only small one, so nothing shows that the task makes the difference, and a factor that covers it, about 2, would be far too high for a large one. **Measured memory** in place of the estimate: see "Measured memory".
 
 ### The prompt cache of `llama-server`
 
@@ -197,7 +198,7 @@ Built on 2026-12-23: `src/berth/omlx_options.py` has the rules, `src/berth/omlx_
 
 ### Measured memory
 
-Built on 2026-12-23 (issue 77): state and the State page show what the models take beside what Berth reserves for them. **It never replaces the reserved size.** A measured size moves with every request, so a short peak could evict a model that is needed again a second later. Whether it should replace the estimate is open (issue 11). It is there so that an operator sees when an estimate is wrong, and since 2026-12-24 for one rule, "Free memory" below.
+Built on 2026-12-23 (issue 77): state and the State page show what the models take beside what Berth reserves for them. **It never replaces the reserved size.** A measured size moves with every request, so a short peak could evict a model that is needed again a second later. **The owner decided on 2026-12-25 what comes after the first release** (issue 112, not built): Berth remembers the highest memory it measured for a load with the same settings, and reserves that or the estimate, whichever is larger. A stated `memory_gb` always wins, with a warning when more is measured. Today the number is there so that an operator sees when an estimate is wrong, and since 2026-12-24 for one rule, "Free memory" below.
 
 | Question | Choice | Why |
 |---|---|---|
@@ -223,8 +224,8 @@ Not in `EngineStatus`: a change of that has the loads decided anew, and these nu
 
 - The number is what Windows gives as the working set of the engine's process, plus the 8 MB of the console host that Windows starts beside it. In the one case where both were read at once, the sum was exact.
 - With a mapped file it is higher by up to 0.8 GB. Windows can take the pages of the file back, so not all of it is needed.
-- **The estimate was too low for the long context**, by up to two thirds, because it does not depend on the context. That is issue 11.
-- On 2026-12-25 a 9B chat model of 5.48 GB, 1 × 4096, with `--cache-ram 1024` and a mapped file took 11.5 GB on the CPU build and 5.8 GB on the ROCm build. The reserved size was 7.65 GB. The CPU build keeps most weights twice: 5219 MiB mapped, and 4312 MiB that it repacks for the processor. So the estimate was too low by half there (issue 11).
+- **The estimate was too low for the long context**, by up to two thirds, because it does not depend on the context. Issue 112 is meant to correct that.
+- On 2026-12-25 a 9B chat model of 5.48 GB, 1 × 4096, with `--cache-ram 1024` and a mapped file took 11.5 GB on the CPU build and 5.8 GB on the ROCm build. The reserved size was 7.65 GB. The CPU build keeps most weights twice: 5219 MiB mapped, and 4312 MiB that it repacks for the processor. So the estimate was too low by half there (issue 112).
 - **Embeddings and rerank with a long context take many times the files**, on the same day, because Berth raises the batch to the context length. Sizes in GB, after inputs of up to 5138 tokens for embeddings and 6102 for rerank:
 
   | Model | Context | Reserved | CPU build | ROCm build |
@@ -233,7 +234,7 @@ Not in `EngineStatus`: a change of that has the loads decided anew, and these nu
   | Rerank, 0.037 | 8192 | 0.04 | 1.81 | 0.61 |
   | The same rerank model | 512 | 0.04 | 0.06 | 0.26 |
 
-  What is on the graphics card is not in the numbers of the ROCm build. State `memory_gb` for such a model (issue 11).
+  What is on the graphics card is not in the numbers of the ROCm build. State `memory_gb` for such a model, until issue 112 is built.
 
 **Seen on Linux on the same day**, with a real `llama-server` b13683 on the CPU, a chat model of 0.145 GB and `--cache-ram 0`. Sizes in GB. The reserved size was 0.174 each time:
 
@@ -263,7 +264,7 @@ Not in `EngineStatus`: a change of that has the loads decided anew, and these nu
 - **It was not too low with a mapped file and a long context.** The resident size of `llama-server` had the file and its GPU buffers: a little more than the footprint and the mapped pages together. That of `mlx-serve` has only a part of its GPU buffers, so both numbers are needed. An engine that maps its file and whose GPU buffers are not in the resident size would still be shown too low. None of these does.
 - What oMLX says of its process was 0.14 GB below the footprint. By its source it leaves out graphics memory that it has let go of and the system has not taken back, which was 128 MB. Without a model in memory the two were nearly the same.
 - oMLX's number for the model was 1.51 while its process had grown by 1.73 after the first answer. It stayed the same after the long prompt, as expected.
-- The estimate for `llama-server` was too low every time, and by almost two thirds with the longest context (issue 11). For `mlx-serve` its fixed part was far more than this model had after its answers. While it worked it took more: up to about 2.4 GB.
+- The estimate for `llama-server` was too low every time, and by almost two thirds with the longest context (issue 112). For `mlx-serve` its fixed part was far more than this model had after its answers. While it worked it took more: up to about 2.4 GB.
 
 ### Free memory
 
@@ -889,7 +890,7 @@ Sessions belong to a host name, not to a port: two Berths opened under one host 
 
 Each host runs its own Berth with its own workloads, because the same workload name usually needs a different model, engine and settings on each machine. Clients use one name, and the LLM gateway chooses the host.
 
-A later **hosts view** lets one Berth's UI manage the others: it calls their management APIs with their admin keys. An edit goes straight to the Berth that owns it, so there is no shared database and no sync, and every host works when the others are down. Until then, use each host's UI, with export and import.
+A **hosts view** could let one Berth's UI manage the others. It is not planned until there is a second inference host (owner, 2026-12-25). This is how it would work: it calls their management APIs with their admin keys. An edit goes straight to the Berth that owns it, so there is no shared database and no sync, and every host works when the others are down. Until then, use each host's UI, with export and import.
 
 ## Host config
 

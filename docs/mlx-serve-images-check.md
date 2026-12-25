@@ -1,6 +1,6 @@
 # `mlx-serve` image check
 
-Two checks by hand of image models on `mlx-serve`. **Neither has been run, and the owner has not approved them.**
+Two checks by hand of image models on `mlx-serve`. **Neither has been run, and the owner has not approved them.** They wait until after the first release (owner, 2026-12-25).
 
 - **Part 1, the trial**: `mlx-serve` alone, without Berth ([issue 69](https://github.com/cmacnichol/Berth/issues/69)). It comes first, because its results change what part 2 has to use and expect.
 - **Part 2**: Berth with the same models ([issue 73](https://github.com/cmacnichol/Berth/issues/73)). It uses the set-up of [mlx-serve-check.md](mlx-serve-check.md), section 1. The rest of that page is not needed for it.

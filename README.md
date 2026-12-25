@@ -15,7 +15,7 @@ Berth is a front door for the inference engines on one host. A client asks for a
 | 3 | oMLX: load and unload through its API, inside the shared memory budget | Built and run with a real oMLX, drafting included |
 | 4 | An optional catalog (ModelHarbor) as the source of models | Built, tested on Windows. On macOS, two models served so far |
 | 5 | Sync workload names to the LLM gateway | Not started |
-| 6 | One UI for the Berths of several inference hosts | Not started |
+| 6 | One UI for the Berths of several inference hosts | Not planned until there is a second host |
 
 ## What it will and will not do
 
