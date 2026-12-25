@@ -23,7 +23,7 @@ Everything listens on `127.0.0.1`. The keys are fixed and public, so do not make
 | Option | What it does |
 |---|---|
 | `--catalog` | Takes the models from a catalog instead of the local model source |
-| `--trouble` | oMLX and the catalog come and go: see "Trouble" |
+| `--trouble` | oMLX and the catalog come and go, and the GPU limit is too low: see "Trouble" |
 | `--quiet` | Sends no requests. Only the resident model is loaded |
 | `--port 18200` | Uses this port and the 39 above it, instead of 18100 |
 | `--ask NAME` | Sends one request to the demo that runs, and prints the status. With `--wait 20` the answer takes 20 s |
@@ -85,7 +85,7 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
 
 ## Trouble
 
-With `--trouble` oMLX has an idle timeout of its own, which Berth warns about, and this repeats every 90 s:
+With `--trouble` the memory budget is above a made-up GPU limit of macOS, and oMLX has an idle timeout of its own. Berth warns about both. And this repeats every 90 s:
 
 1. 30 s in order.
 2. 30 s with a model in oMLX that Berth did not load and somebody uses.

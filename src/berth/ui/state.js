@@ -31,6 +31,7 @@ export function statePage({ host, state, entries }, act) {
       h("section", { class: "notice bad" }, h("h2", null, "This host"), list(entries.problems)),
     state.catalog && !state.catalog.answers && catalogNotice(state.catalog),
     state.engines.map(engineNotice),
+    gpuLimitNotice(state.host_memory),
     state.memory.map((room) => quay(room, state)),
     state.memory_maxima.map(sharing),
     hostMemory(state.host_memory),
@@ -121,6 +122,12 @@ function engineNotice(engine) {
     ],
     engine.problems.length > 0 && list(engine.problems),
   );
+}
+
+// Only on a Mac whose GPU may not use all of the memory budget. The text is that of `berth check`.
+function gpuLimitNotice({ gpu_limit_warning: warning }) {
+  if (warning === null) return null;
+  return h("section", { class: "notice attention" }, h("h2", null, "GPU limit"), h("p", null, warning));
 }
 
 const other = ({ model, measured_bytes: bytes }) =>

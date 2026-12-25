@@ -302,6 +302,20 @@ Built on 2026-12-24. The owner decided that low free memory holds a load back, a
 
 The scheduler stays pure: it asks for a measurement (`Measure`) and is told the answer, as with `Look`. The time between the measurement and the moment a model has taken its memory cannot be closed: another program may grow in it. What oMLX has is also from Berth's last look, up to 2 s before. `keep_free_gb` is for both.
 
+### The GPU limit of macOS
+
+Built on 2026-12-25 (issue 123). macOS limits the memory of the GPU, and `memory.budget_gb` knows nothing of it. With a budget above the limit, Berth may start loads that the GPU has no memory for, so `berth check` and the State page warn. What the operator sees and can do is in [configuration.md](configuration.md), "The GPU limit of macOS".
+
+| Question | Choice | Why |
+|---|---|---|
+| What comes of it | Only a warning. No load is refused or unloaded for it, and the scheduler is not told of the limit | Nobody has seen whether the limit counts for all programs together or for each by itself. Berth runs several engines side by side, so with the second a budget above the limit could still be right. That is also why the text says that models **may** not get all of the budget |
+| How it is read | `sysctlbyname` of the system's C library. Not chosen: running `/usr/sbin/sysctl`, as oMLX does by its source (0.8.9) | It takes no program, no time limit and no text to understand. The call gives a number of 32 or 64 bits, and Berth takes either |
+| When it is read | Once at `berth check` and once when Berth starts. Not chosen: each time state is asked for | It changes only when an operator changes it, and no request waits for it. The price: after a change the warning stays until Berth is restarted |
+| No limit is set (`0`) | Berth estimates the default as three quarters of the memory, and the text calls it an estimate | The setting does not say what the default is. That it is about three quarters is what oMLX's source says. The exact number would need Metal |
+| The number in the warning | Rounded down to 0.1 GB | The setting is in MiB and the budget in GB. 102400 MiB are 107.37 GB: rounded up, a budget of the number shown would get the warning again |
+| Where the text is made | In `src/berth/memory.py`, for `berth check` and for state, which has it beside the limit | Both say the same, and the UI does not repeat the estimate |
+| It cannot be read, or makes no sense | No warning, and `null` in state | It is only shown |
+
 ### Sharing the budget with oMLX
 
 Built on 2026-12-24 (issue 60). With `memory_max_gb` in place of `memory_pool_gb`, the loads of an oMLX count in the same part of the budget as those of the one-model engines, up to that maximum. How to set it is in [configuration.md](configuration.md), "Sharing the budget with oMLX".

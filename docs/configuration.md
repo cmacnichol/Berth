@@ -6,7 +6,7 @@ What Berth reads: the **host config**, a YAML file installed with the host, and 
 
 | Command | What it does | Exit code |
 |---|---|---|
-| `berth check --config <path>` | Checks both files, prints each problem, then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
+| `berth check --config <path>` | Checks both files, prints each problem, a note when the memory budget is above [the GPU limit of macOS](#the-gpu-limit-of-macos), then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
 | `berth serve --config <path>` | Makes the same checks, reads the key files, then listens and serves until it is asked to stop. What it answers is in [http-api.md](http-api.md) | `0` after a stop, `1` when it cannot start |
 | `berth --version` | Prints the version | `0` |
 
@@ -242,7 +242,7 @@ To follow a problem:
 | `keys.inference_file`, `keys.admin_file` | Required | Two different files, see "Key files". They must exist; `berth check` does not read them |
 | `hold_s` | `120` | How long a request waits before `503`. Above 0 |
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
-| `memory.budget_gb` | Required | What loaded models may use together on all engines, pools included. Above 0 |
+| `memory.budget_gb` | Required | What loaded models may use together on all engines, pools included. Above 0. On a Mac see "The GPU limit of macOS" |
 | `memory.keep_free_gb` | None | How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
 | `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` template"); do not edit them. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
@@ -579,3 +579,16 @@ The budget is what you allow the models. It cannot know that a model takes more 
 - A smaller load may start before one that waits for free memory, until something has been unloaded for that one.
 - When the system does not say how much is free, the budget alone counts, and the log has a warning.
 - Look at the free memory on the State page before you set it, with and without a model loaded. The number is there without the setting too. It is the system's: memory on a separate graphics card is not in it, so leave the setting out on such a host.
+
+### The GPU limit of macOS
+
+macOS limits how much memory the GPU may use. The setting is `iogpu.wired_limit_mb`, in MiB, and `0` means that none is set. Then the system's own default applies, about three quarters of the memory. Berth reads the setting, once at `berth check` and once when `berth serve` starts, and never changes it.
+
+**When `memory.budget_gb` is above the limit**, `berth check` prints a note with both numbers, and the State page shows the same. With `0` the limit is Berth's estimate from the memory of the host, and the text says so. Models may then not get all of the budget: nobody has seen yet whether the limit counts for all programs together or for each by itself.
+
+It is only a warning. Berth loads and unloads as without it, and `berth check` does not fail because of it. To end it, do one of these:
+
+- Lower `memory.budget_gb` to the number that the warning gives for the GPU.
+- Raise the limit: `sudo sysctl iogpu.wired_limit_mb=<MiB>`. 1 GB of the budget is about 954 MiB. Leave some memory for the system, and restart Berth, which reads the limit again then. The new limit lasts until the Mac restarts.
+
+On Windows and Linux, and when the setting cannot be read, there is no warning.

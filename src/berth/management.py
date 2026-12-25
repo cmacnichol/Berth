@@ -41,8 +41,10 @@ from berth.loads import (
     UnknownName,
 )
 from berth.logs import REQUEST
+from berth.memory import above_gpu_limit
 from berth.model_files import FileProblem, ModelFolders
 from berth.problems import ConfigError
+from berth.processes import gpu_limit
 from berth.profile import (
     DEFAULT_IDLE_UNLOAD_S,
     DEFAULT_PARALLEL,
@@ -95,6 +97,8 @@ class Management:
         self._loads = loads
         self._sessions = sessions
         self._catalog = catalog
+        self._gpu_limit = gpu_limit()
+        """As it was when Berth started."""
 
     def routes(self) -> list[tuple[str, str, Handler]]:
         routes: list[tuple[str, str, Handler]] = [
@@ -173,7 +177,8 @@ class Management:
     async def _show_state(self, request: web.Request) -> web.Response:
         measured = await self._loads.measure()  # first, so that all the rest is of one moment
         checked = self._entries.checked
-        keep = checked.config.memory.keep_free_gb
+        memory = checked.config.memory
+        keep = memory.keep_free_gb
         state = self._loads.state()
         workloads = []
         for name, workload in checked.file.workloads.items():
@@ -215,6 +220,10 @@ class Management:
                     "total_bytes": measured.host_total,
                     "available_bytes": measured.host_available,
                     "keep_free_bytes": gb_to_bytes(keep) if keep is not None else None,
+                    "gpu_limit_bytes": self._gpu_limit,
+                    "gpu_limit_warning": above_gpu_limit(
+                        gb_to_bytes(memory.budget_gb), self._gpu_limit, measured.host_total
+                    ),
                 },
                 "workloads": workloads,
                 "loads": [_load(load, measured.loads.get(load.id)) for load in state.loads],

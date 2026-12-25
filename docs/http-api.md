@@ -114,6 +114,8 @@ A load has `measured` beside `size_bytes`: `null` when it is not known, else `by
 |---|---|
 | `total_bytes`, `available_bytes` | What it has, and what it can still give to programs. `null` when the system does not say |
 | `keep_free_bytes` | `memory.keep_free_gb` of the host config, or `null` without it: then no load is held back for free memory ([configuration.md](configuration.md), "Free memory") |
+| `gpu_limit_bytes` | What macOS lets the GPU use, as it was when Berth started. `0` when no limit is set, so that the default of macOS applies. `null` on another system, and when Berth cannot read it |
+| `gpu_limit_warning` | The warning that the memory budget is above that, as a text for the operator, or `null`. Nothing goes by it ([configuration.md](configuration.md), "The GPU limit of macOS") |
 
 `engines` in state lists the engines whose process is not Berth's (oMLX), each with its `name` and:
 
