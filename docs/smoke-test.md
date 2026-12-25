@@ -94,6 +94,7 @@ Open `http://127.0.0.1:18080` in a browser. To see the pages with many models, a
 | Wrong key | Sign in with `smoke-inference-key` | "That is not the admin key." |
 | Sign in | Use `smoke-admin-key` | The State page, with the memory budget |
 | Create | Under Workloads, make `smoke-two` for `smoke-model` with 2 requests at once | It is listed with its engine, settings and memory size |
+| Load | Unload what is loaded under State, then choose Load beside `smoke-chat` under Workloads | The page says that the load has begun, and `smoke-chat` shows "Loading", then "Loaded" |
 | Unload while busy | Run the chat request, and choose Unload under State while it streams | The load says how many requests it waits for and offers to cancel. The answer still ends in `data: [DONE]` |
 | Ask first | Under Models, delete `smoke-model` | Berth names the two workloads that would become unavailable. Cancel |
 | Keyboard | Do one of these with Tab, Enter and Escape only | The focus is always visible and never lost |

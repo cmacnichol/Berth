@@ -77,6 +77,8 @@ p.attention { color: var(--amber); }
 .notice.good { background: var(--green-ground); border-color: var(--green); }
 .notice.bad { background: var(--red-ground); border-color: var(--red); }
 .notice.attention { background: var(--amber-ground); border-color: var(--amber); }
+.notice.in-view { position: sticky; top: 0.5rem; z-index: 1; }
+html:has(.notice.in-view:not([hidden])) { scroll-padding-top: 6rem; } /* what gets the focus is not under it */
 
 /* The quay: as long as the memory budget, each hull as long as the memory it takes */
 .quay { margin: 1.5rem 0; }
@@ -125,6 +127,7 @@ p.attention { color: var(--amber); }
 
 /* Buttons */
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+.phase { align-self: center; padding-inline: 0.5rem; color: var(--soft); }
 button, .button {
   display: inline-block;
   min-height: 2.5rem;

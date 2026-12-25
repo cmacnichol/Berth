@@ -3,6 +3,7 @@
 import { call, entryPath, Refused } from "./api.js";
 import { ask, h, list, show, showFields } from "./dom.js";
 import { chooseFile } from "./files.js";
+import { PHASES } from "./state.js";
 import { count, engineOf, SECTIONS, served, SETTINGS, size } from "./words.js";
 
 // --- Sending an edit ---
@@ -488,6 +489,7 @@ export function workloadsPage(context) {
               h(
                 "p",
                 { class: "actions" },
+                loadButton(context, name, one, `w-${name}`),
                 h("a", { class: "button", href: editing("workloads", name), "aria-label": `Edit ${name}` }, "Edit"),
                 deleteButton(name, () =>
                   remove(
@@ -627,6 +629,7 @@ export function modelsPage(context) {
               h(
                 "p",
                 { class: "actions" },
+                loadButton(context, alias, one, `m-${alias}`),
                 h("a", { class: "button", href: editing("models", alias), "aria-label": `${catalog ? "Model default of" : "Edit"} ${alias}` }, catalog ? "Model default" : "Edit"),
                 h(
                   "a",
@@ -963,6 +966,19 @@ const heading = (text, href, action) =>
 
 const deleteButton = (name, onclick) =>
   h("button", { type: "button", id: `delete-${name}`, "aria-label": `Delete ${name}`, onclick }, "Delete");
+
+// The phase of the load that a name has is in place of the button, with its id: so the focus stays
+// there after a click. When neither is left, it goes to `next`, the name's link.
+function loadButton(context, name, one, next) {
+  const { loads, rejected } = context.store.state;
+  const place = { id: `load-${name}`, "data-next": next };
+  const its = loads.filter((load) => load.names.includes(name));
+  const load = its.find((each) => each.phase !== "unloading") ?? its[0]; // the next one, if both are there
+  if (load) return h("span", { ...place, class: "phase", tabindex: "-1" }, PHASES[load.phase]);
+  if (!one.served || one.reasons.length || rejected[name]) return null;
+  const onclick = () => context.load(name);
+  return h("button", { ...place, type: "button", "aria-label": `Load ${name}`, onclick }, "Load");
+}
 
 const reasonsOf = (one) => one.reasons.map((reason) => h("p", { class: "reason" }, `Unavailable: ${reason}`));
 

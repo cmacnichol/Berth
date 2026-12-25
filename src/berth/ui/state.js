@@ -4,7 +4,7 @@ import { call } from "./api.js";
 import { h, list } from "./dom.js";
 import { clock, count, measuredAt, size, sized, tokens } from "./words.js";
 
-const PHASES = {
+export const PHASES = {
   preparing: "Waiting for its files",
   waiting: "Waiting to be loaded",
   loading: "Loading",
@@ -44,11 +44,11 @@ export function statePage({ host, state, entries }, act) {
             ? "The catalog lists no models."
             : nothing
             ? ["Berth has no models yet. ", h("a", { href: "#/models/new" }, "Register a model")]
-            : "Nothing is loaded. A model loads when a request asks for it.",
+            : "Nothing is loaded. A model loads when a request asks for it, or with Load under Workloads or Models.",
         ),
     Object.keys(state.failed).length > 0 && [
       h("h2", null, "Failed at the last load"),
-      h("p", { class: "hint" }, "The next request tries again."),
+      h("p", { class: "hint" }, "The next request tries again, and so does Load under Workloads or Models."),
       h(
         "ul",
         { class: "rows" },
@@ -286,13 +286,14 @@ function loadRow(load, engines, act) {
         { class: "attention" },
         `${load.alias} has moved to other files. This load still has the earlier ones.`,
       ),
-    mayAct &&
+    (mayAct || load.by_command) &&
       h(
         "p",
         { class: "actions" },
         canAct && load.names.length > 0 && button("reload", "Reload", load.outdated ? "main" : ""),
         canAct && button("unload", "Unload", ""),
         byHand && button("cancel", `Cancel ${load.draining}`, ""),
+        load.by_command && button("cancel", "Cancel load", ""), // only while it is not started yet
       ),
   );
 }

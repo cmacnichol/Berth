@@ -33,6 +33,16 @@ const context = {
   },
   failed: (error) => say(error.message, "bad"),
   reopen: () => open(),
+  async load(name) {
+    try {
+      const { phase } = await call("POST", "loads", { body: { model: name } });
+      const isThere = ["loaded", "unknown"].includes(phase); // since the page was drawn
+      say(isThere ? `${name} is loaded already.` : `The load of ${name} has begun.`, "good", true);
+    } catch (error) {
+      say(error.message, "bad", true);
+    }
+    refresh();
+  },
 };
 
 function page() {
@@ -87,9 +97,11 @@ window.addEventListener("hashchange", () => {
   refresh();
 });
 
-function say(message, look = "good") {
-  at("said").textContent = message;
-  at("said").className = `notice ${look}`;
+// `ofLoad`: about a load, asked for anywhere in a long list. It stays in view, with the way to State.
+function say(message, look = "good", ofLoad = false) {
+  const link = ofLoad ? [" ", h("a", { href: "#/state" }, "Go to State")] : [];
+  at("said").replaceChildren(message, ...link);
+  at("said").className = `notice ${look}${ofLoad ? " in-view" : ""}`;
   at("said").hidden = !message;
 }
 
