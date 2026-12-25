@@ -282,18 +282,26 @@ class FrontDoor:
         checked = self._entries.checked
         workloads, names = checked.file.workloads, checked.names
         state = self._loads.state()
+        lengths = {
+            name: served.profile.context_length
+            for name, served in names.items()
+            if name not in state.rejected
+        }
         phases: dict[str, str] = {}
         for load in state.loads:
             for name in load.names:
                 # Beside one that is unloading, the next one may be loading already.
                 if name not in phases or load.phase is not Phase.UNLOADING:
                     phases[name] = load.reported
+                if load.phase is Phase.LOADED and load.context_cut_to and name in lengths:
+                    lengths[name] = load.context_cut_to
         models = [
             {
                 "id": name,
                 "object": "model",
                 "created": 0,  # The field is required. Berth does not know.
                 "owned_by": "berth",
+                "max_model_len": lengths.get(name),
                 "berth": {
                     "kind": "workload" if name in workloads else "alias",
                     "task": names[name].profile.task if name in names else None,

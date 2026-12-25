@@ -416,6 +416,8 @@ async def test_what_berth_says_about_it(files: Files, studio: FakeOmlx) -> None:
             "ready": True,
             "load": "unloaded",
         }
+        listed = (await berth.call("GET", "/v1/models")).data["data"]
+        assert {one["id"]: one["max_model_len"] for one in listed}["draw"] is None
         engines = (await berth.call("GET", "/api/v1/host", headers=OPERATOR)).data["engines"]
         shown = {one["name"]: one for one in engines}
         assert shown["quick"]["settings"] == CHAT_SETTINGS

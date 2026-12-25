@@ -586,6 +586,7 @@ Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and e
 | The engine fails to start, or dies while loaded | `502` for the requests that wait. The load is forgotten and the next request tries again | No restart loop |
 | `Retry-After` | 10 s after the hold limit and while Berth stops. The catalog's number when a copy is running | |
 | `/v1/models` | The OpenAI list plus one object, `berth`, for each name | A client that does not know the object ignores it |
+| The context length in `/v1/models` | `max_model_len` beside `id`, for every name. `null` where Berth has none to give, so also for oMLX. Not chosen: asking oMLX for the length it lists | oMLX gives its own in a field of that name, so a client may know it already. The list calls no engine |
 | Operator endpoints | Under `/api/v1/`, apart from the clients' `/v1/`. An unload names a load by its `id`, not a model | The management API (step 2) goes there too. One name can have two loads at once |
 | Which key opens what | An inference key opens the clients' endpoints and the admin key the operator's, never both. A key in both files opens only the clients' | A key pasted into the wrong file must not give operator access |
 | Key files | Read again at most once a second, when a request comes. A file that cannot be read leaves the last keys valid, an empty one lets nobody in | No restart to change a key. Replacing a file must not lock clients out for a moment |
