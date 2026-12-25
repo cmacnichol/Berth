@@ -92,7 +92,30 @@ export function statePage({ host, state, entries }, act) {
         ),
       ),
     ],
+    h("h2", null, "Recent events"),
+    state.events.length > 0
+      ? [
+          h("p", { class: "hint" }, "The latest ones, newest first. The same event again counts up in its line. Berth forgets them when it ends."),
+          h("ul", { class: "events" }, state.events.map(eventLine)),
+        ]
+      : h("p", { class: "empty" }, "None since Berth started."),
   ];
+}
+
+// Every line has the same elements. So an event that counts up, or that pushes the oldest one out,
+// changes only words. Nothing here takes the focus, and nothing is read out by itself.
+function eventLine({ at, times, since, engine, text }) {
+  return h(
+    "li",
+    null,
+    h("span", { class: "hint" }, dated(at)),
+    " ",
+    h("span", null, text),
+    " ",
+    h("span", { class: "hint" }, engine),
+    " ",
+    h("span", { class: "hint" }, times > 1 ? `${count(times, "time")} since ${dated(since)}` : ""),
+  );
 }
 
 function catalogNotice(catalog) {

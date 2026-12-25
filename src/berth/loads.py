@@ -7,6 +7,7 @@ docs/design.md, "Decisions" and "How loads are scheduled".
 """
 
 import math
+import re
 import uuid
 from collections import Counter
 from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
@@ -15,6 +16,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
+from berth.events import Event, Events, called, plain
 from berth.host_config import HostConfig
 from berth.instance import EngineStatus
 from berth.memory import (
@@ -174,7 +176,9 @@ class Load:
     """Why it cannot have the room in the budget that it needs: an engine that shares the budget
     gives none back now."""
     told_short: bool = False
-    """That has been logged."""
+    """That has been logged, and is an event."""
+    told_no_room: bool = False
+    """That it waits for room in the budget is an event."""
     claims_memory: Literal["no", "yes", "paused"] = "no"
     """Something was unloaded for it, and the host's free memory is kept for it until it starts.
     Paused while it keeps no turn: others may take that memory, and it is kept again once the load
@@ -183,8 +187,8 @@ class Load:
     """Its group's when it was started, for when it has to wait again."""
     by_hand: ByHand | None = None
     """The user drains it."""
-    for_room: bool = False
-    """Berth drains it because a request waits for its room."""
+    room_for: "Load | None" = None
+    """Berth drains it, because this load waits for its room."""
     unloaded_for: str = ""
     """Why it is being unloaded, for the log."""
 
@@ -200,7 +204,7 @@ class Load:
 
     @property
     def draining(self) -> bool:
-        return self.by_hand is not None or self.for_room
+        return self.by_hand is not None or self.room_for is not None
 
     @property
     def resident(self) -> bool:
@@ -457,6 +461,8 @@ class State:
     """The multi-model engines."""
     requests: dict[tuple[str, str], int]
     """How many each of the catalog's artifacts has had, by alias and revision."""
+    events: list[Event]
+    """The last ones, newest first."""
 
 
 # --- The scheduler ---
@@ -542,6 +548,9 @@ class Loads:
         self._loads: dict[str, Load] = {}
         self._actions: list[Action] = []
         self._requests: Counter[tuple[str, str]] = Counter()
+        self._events = Events()
+        self._in_trouble: set[str] = set()
+        """The multi-model engines whose trouble is an event, so that its end is one too."""
 
     # What happened. Each is followed by `decide`.
 
@@ -713,6 +722,10 @@ class Loads:
             load.group.refused = True
             load.group.failed_for(reason)
             self._refuse_queue(load.group, Rejected(reason))
+            words = plain(reason, {*self._names, *self._rejected, *load.given.aliases.values()})
+            text = f"{_called(load)} is refused by the catalog: {words}"
+            # A size or a time in it may be another one each time it is asked.
+            self._happened(load, text, same=re.sub(r"\d+", "", text))
 
     def _is_preparing(self, load: Load) -> bool:
         return load.id in self._loads and load.phase is Phase.PREPARING
@@ -742,6 +755,8 @@ class Loads:
 
     def ready(self, load: Load, now: float, context_cut_to: int | None = None) -> None:
         load.enter(Phase.LOADED, now)
+        seconds = f"{load.took[Phase.LOADING]:.1f} s"
+        self._happened(load, f"{_called(load)} is loaded after {seconds}", same="loaded")
         load.context_cut_to = context_cut_to
         load.last_used = now
         load.first = set(load.group.queue)
@@ -759,6 +774,7 @@ class Loads:
         del self._loads[load.id]
         load.group.load = None
         load.group.commands.clear()
+        self._happened(load, f"{_called(load)} could not be loaded: {reason}")
         self._fail(load, reason)
 
     def needs_empty_engine(self, load: Load, reason: str, now: float) -> None:
@@ -777,7 +793,7 @@ class Loads:
         """The instance of a loaded load ended by itself."""
         if load.phase is Phase.LOADED:
             self._fail(load, reason)
-            self._unload(load, now, "its engine instance is gone")
+            self._unload(load, now, "its engine instance is gone", event=reason)
 
     def stopped(self, load: Load) -> None:
         """The instance is gone and its memory is free."""
@@ -800,7 +816,13 @@ class Loads:
         )
 
     def engine_is(
-        self, engine: str, status: EngineStatus, lost: Iterable[Load], now: float
+        self,
+        engine: str,
+        status: EngineStatus,
+        lost: Iterable[Load],
+        now: float,
+        *,
+        at_start: bool = False,
     ) -> None:
         """What Berth sees of a multi-model engine now. The model of each load in `lost` has left
         its memory without Berth.
@@ -808,9 +830,13 @@ class Loads:
         When the engine was away, it has most likely been started again: the requests that wait
         stay, and the model is loaded for them, or because it is resident. Otherwise something
         else unloaded it, and loading it again at once could go on for ever.
+
+        `at_start` is for what is known when Berth begins to watch it, which is no event.
         """
         was_away = self._status[engine].away is not None
         had_trouble = _trouble(self._status[engine]) is not None
+        if not at_start:
+            self._tell_of_engine(engine, self._status[engine], status)
         self._status[engine] = status
         if had_trouble and _trouble(status) is None:
             # It has most likely looked at its folders when it started, or could not say before
@@ -829,6 +855,16 @@ class Loads:
             self._unload(load, now, "its engine was away and has it no longer")
             if wanted:
                 load.group.wanted_since = now
+
+    def _tell_of_engine(self, engine: str, before: EngineStatus, now: EngineStatus) -> None:
+        trouble = _trouble(now)
+        if trouble is not None and trouble != _trouble(before):
+            self._in_trouble.add(engine)
+            self._events.happened(trouble, engine)
+        elif trouble is None and engine in self._in_trouble:
+            self._in_trouble.remove(engine)
+            ended = "answers again" if before.away is not None else "can load models again"
+            self._events.happened(f"engine {engine} {ended}", engine)
 
     def waits_in(self, engine: str) -> bool:
         """Whether a load waits for room in this multi-model engine."""
@@ -945,7 +981,7 @@ class Loads:
 
     def decide(self, now: float, at: datetime) -> list[Action]:
         """Everything to do now. Call it after each event and at `next_time`. `at` is the time of
-        day, which is only reported: when something failed, in that event or in this."""
+        day, which is only reported: of what has failed or happened, in that event or in this."""
         for group in self._groups.values():
             self._expire_holds(group, now)
             self._renew(group, now)
@@ -964,9 +1000,11 @@ class Loads:
                     continue  # nobody can be asked to unload it
                 idle_until = self._idle_until(load)
                 if load.by_hand is not None:
-                    self._unload(load, now, f"{load.by_hand} by hand")
-                elif load.for_room:
-                    self._unload(load, now, "its room is needed")
+                    event = "by hand" if load.by_hand == "unload" else "by hand, to load it again"
+                    self._unload(load, now, f"{load.by_hand} by hand", event=event)
+                elif load.room_for is not None:
+                    event = self._why_it_makes_way(load, load.room_for)
+                    self._unload(load, now, "its room is needed", event=event)
                 elif idle_until is not None and now >= idle_until and not load.group.queue:
                     self._unload(load, now, f"idle for {load.group.idle_unload_s:g} s")
         for key, group in list(self._groups.items()):
@@ -977,6 +1015,7 @@ class Loads:
                 del self._groups[key]
         if not self._somebody_needs_memory():
             self._host = None  # the next load to wait gets a measurement of its own
+        self._events.at(at)
         actions, self._actions = self._actions, []
         return actions
 
@@ -1044,6 +1083,7 @@ class Loads:
             },
             engines=dict(self._status),
             requests=dict(self._requests),
+            events=self._events.newest_first(),
         )
 
     # The rules.
@@ -1139,7 +1179,7 @@ class Loads:
         loads = self._in_memory(part)
         if part is not None and _trouble(self._status[part]) is not None:
             for load in loads:
-                load.for_room = False
+                load.room_for = None
             if self._status[part].refuses:
                 self._refuse_waiting(part)
             return
@@ -1149,7 +1189,7 @@ class Loads:
                 self._refuse_waiting(engine)
         for load in loads:
             if load.given.engine in shut:
-                load.for_room = False
+                load.room_for = None
         here = [load for load in loads if load.given.engine not in shut]
         going = [
             load
@@ -1162,10 +1202,11 @@ class Loads:
             for load in sorted(here, key=lambda load: load.last_used)
             if load.phase is Phase.LOADED and not load.resident and load.by_hand is None
         ]
-        idle = [load for load in others if not load.in_flight and not load.for_room]
-        busy = [load for load in others if load.for_room or (load.in_flight and not load.first)]
+        idle = [load for load in others if not load.in_flight and load.room_for is None]
+        busy = [load for load in others if load.room_for or (load.in_flight and not load.first)]
 
-        drained: list[Load] = []
+        drained: dict[Load, Load] = {}
+        """With the load that needs the room of each."""
         waiting = [
             load
             for load in self._loads.values()
@@ -1226,6 +1267,7 @@ class Loads:
             ):
                 why = "; ".join(_trouble(self._status[one]) or "" for one in sorted(shut))
                 load.no_room = f"the model is waiting for room that it cannot have now: {why}"
+                self._tell_of_no_room(load, why)
                 continue
             same_model = [other for other in loads if self._excludes(other, load)]
             replaced = [
@@ -1254,6 +1296,8 @@ class Loads:
                     if for_host is None:
                         continue
                 elif group.overdue:
+                    if not fits:
+                        self._tell_of_no_room(load)
                     evicted, for_host = [], []
                     # The idle ones are evicted once this is done, if it still takes them.
                     chosen = _to_drain(
@@ -1267,20 +1311,25 @@ class Loads:
                         chosen += in_use
                     elif claimed:
                         self._claim_again(load)
-                    drained += chosen
+                    drained |= dict.fromkeys(chosen, load)
                     for room in rooms:
                         room.available += room.total(chosen)
                 else:
+                    if not fits:
+                        self._tell_of_no_room(load)
                     continue
             else:
                 for_host = self._idle_for_host(load, ())
                 if for_host is None:
                     continue
             for victim in evicted:
-                self._unload(victim, now, f"its room is needed for {load.given.alias}")
+                event = self._why_it_makes_way(victim, load)
+                self._unload(victim, now, f"its room is needed for {load.given.alias}", event=event)
             for victim in for_host:
-                why = f"the host has too little free memory for {load.given.alias}"
-                self._unload(victim, now, why)
+                why = "the host has too little free memory for"
+                self._unload(
+                    victim, now, f"{why} {load.given.alias}", event=f"{why} {_called(load)}"
+                )
             if evicted or for_host:
                 load.claims_memory = "yes"
                 idle = [one for one in idle if one.phase is Phase.LOADED]
@@ -1303,12 +1352,13 @@ class Loads:
                 group.wanted_since = group.short_since = None
                 group.overdue = False
                 self._actions.append(Start(load))
+                self._happened(load, f"{_called(load)} is loading on {engine}")
             elif load.needs_empty:
                 held.add(engine)
         for load in others:
-            if load in drained and not load.for_room:
+            if load in drained and load.room_for is None:
                 self._actions.append(Drain(load))
-            load.for_room = load in drained
+            load.room_for = drained.get(load)
 
     def _shut(self, part: str | None) -> set[str]:
         """The engines that share the budget and give the others no room now, whatever is unloaded
@@ -1435,6 +1485,8 @@ class Loads:
         if not load.told_short:
             load.told_short = True
             self._actions.append(Short(load, load.short_of_memory))
+            text = f"{_called(load)} waits: {load.short_of_memory}"
+            self._happened(load, text, same="short of memory")
         return None
 
     def _refuse_waiting(self, engine: str) -> None:
@@ -1489,9 +1541,36 @@ class Loads:
             return "the model is in use with other load settings"
         return "the model is waiting for room in memory"
 
-    def _unload(self, load: Load, now: float, why: str) -> None:
+    def _why_it_makes_way(self, load: Load, other: Load) -> str:
+        """Why `load` is unloaded for `other`, for the event."""
+        name = _called(other)
+        if other.needs_empty and self._excludes(load, other):
+            return f"its engine has to be empty before it can look for {name}"
+        if self._excludes(load, other):
+            how = (
+                "with other load settings"
+                if load.given.alias == other.given.alias
+                else "under another alias"
+            )
+            return f"its engine holds a model once, and {name} needs it {how}"
+        return f"its room is needed for {name}"
+
+    def _tell_of_no_room(self, load: Load, why: str = "") -> None:
+        """Once for each load, though its reason to wait can change many times a minute."""
+        if not load.told_no_room:
+            load.told_no_room = True
+            because = f": {why}" if why else ""
+            self._happened(load, f"{_called(load)} waits for room in memory{because}")
+
+    def _happened(self, load: Load, text: str, *, same: str | None = None) -> None:
+        given = load.given
+        self._events.happened(text, given.engine, load.group.names, given.alias, same=same)
+
+    def _unload(self, load: Load, now: float, why: str, *, event: str | None = None) -> None:
+        """`why` is for the log, and for the event too when that has no words of its own."""
         load.enter(Phase.UNLOADING, now)
         load.unloaded_for = why
+        self._happened(load, f"{_called(load)} is unloaded: {event or why}")
         load.group.load = None
         if load.by_hand == "reload" and load.group.names:
             load.group.wanted_since = now
@@ -1521,6 +1600,10 @@ class Loads:
             for load in self._loads.values()
             if load.phase not in NOT_IN_MEMORY and self._room(load.given) == room
         ]
+
+
+def _called(load: Load) -> str:
+    return called(load.group.names, load.given.alias)
 
 
 def _total(loads: Iterable[Load]) -> int:
@@ -1556,10 +1639,10 @@ def _least_recent(loads: Sequence[Load], enough: Callable[[Sequence[Load]], bool
 
 def _to_drain(busy: Sequence[Load], enough: Callable[[Sequence[Load]], bool]) -> list[Load]:
     """Which busy loads to drain. Ones already draining stay so, and one more is better than two."""
-    already = [load for load in busy if load.for_room]
+    already = [load for load in busy if load.room_for]
     if enough(already):
         return _least_recent(already, enough)
-    others = [load for load in busy if not load.for_room]
+    others = [load for load in busy if not load.room_for]
     alone = [load for load in others if enough([*already, load])]
     return already + (alone[:1] or _least_recent(others, lambda some: enough([*already, *some])))
 
@@ -1632,6 +1715,6 @@ def _load_state(
         last_request_at=group.last_request_at,
         unloads_in_s=None if idle_until is None else max(0.0, idle_until - now),
         resident=load.resident,
-        draining="room" if load.for_room and load.by_hand is None else load.by_hand,
+        draining="room" if load.room_for and load.by_hand is None else load.by_hand,
         outdated=current and bool(group.names) and _files(load.given) != _files(group.spec),
     )

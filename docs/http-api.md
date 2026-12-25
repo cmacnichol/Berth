@@ -56,7 +56,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | Endpoint | What it does |
 |---|---|
 | `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
-| `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons, and when it failed (`failed_at`). `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
+| `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons, and when it failed (`failed_at`). The last `events`, `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads` | Loads a model without a request: [below](#loading-a-model-without-a-request) |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
@@ -124,6 +124,20 @@ Only output counts for `last_output_s`: the status, pings, comments, progress an
 The list has no text of a request or an answer, no address and no key.
 
 `failed` has the reason for each name whose last load failed, and `failed_at` the time by the same names, such as `2026-12-25T12:00:00+00:00`. A load counts as failed when the engine could not load the model, when it ended or lost the model by itself, and when the catalog refused. Both stay until a load for the name has worked. They also go when the name is deleted or leads to another load, and when Berth ends.
+
+`events` has the last 50 things that happened to loads and to multi-model engines, newest first. The same event again counts up in its entry, which moves to the front. Requests are no events. The list is empty when Berth starts, and is not kept.
+
+| Field | Value |
+|---|---|
+| `at` | When it happened, the last time |
+| `times` | How often it has happened since `since` |
+| `since` | The first time. The same as `at` when `times` is 1 |
+| `names` | The names that the load had then. Empty for an engine, and for a load that no name used any more |
+| `alias` | The load's alias, or `null` for an engine |
+| `engine` | The engine's name |
+| `text` | What happened, in a sentence for people, such as `writer is unloaded: its room is needed for coding`. The words may change from one version of Berth to the next |
+
+There is no path, address, key or command in it. Of the catalog's reason for a refusal it has only plain words, numbers and names that Berth knows, with `...` for the rest; `failed` has more of it. What counts as the same event, and how the list differs from the log, is in [design.md](design.md), "The last events".
 
 `by_command` of a load is `true` while a `POST loads` has asked for it and it is still `preparing` or `waiting`: then `cancel` can take that back.
 

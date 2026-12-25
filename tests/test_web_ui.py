@@ -14,6 +14,7 @@ from serving import run_async
 from test_front_door import OPERATOR, USER, Door, door, echo
 
 import berth
+from berth.events import Event
 from berth.loads import UNKNOWN, Phase, RequestState
 from berth.profile import EngineProfile
 from berth.web_ui import pages
@@ -219,6 +220,29 @@ def test_a_running_request_can_be_stopped_while_somebody_waits_for_it() -> None:
     act = part("app.js", "async function act(", "\n}\n")
     _, _, failed = act.partition("catch (error)")
     assert 'classList.add("in-view")' in failed
+
+
+def test_the_state_page_ends_with_the_events_in_lines_that_all_have_the_same_elements() -> None:
+    """Then an event that counts up, or pushes the oldest one out, changes only words."""
+    line = part("state.js", "function eventLine(", "\n}\n")
+    taken, _, drawn = line.partition(") {\n")
+    fields = re.findall(r"\w+", taken)
+    # The sentence has the names already.
+    assert {*fields, "names", "alias"} == {field.name for field in dataclasses.fields(Event)}
+    assert all(re.search(rf"\b{name}\b", drawn) for name in fields)
+    assert "&&" not in drawn and drawn.count('h("span"') == drawn.count("h(") - 1 == 4
+    assert re.search(r"times > 1 \? .+ : \"\"\),", drawn)
+
+    page = part("state.js", "export function statePage(", "\n}\n")
+    assert page.index('"Recent events"') > page.index('"Unavailable"')
+    assert "state.events.map(eventLine)" in page
+
+
+def test_nothing_that_refreshes_itself_is_read_out_by_itself() -> None:
+    for name in ("state.js", "dom.js"):
+        assert not re.search(r'aria-live|"(alert|status|log)"', SCRIPTS[name])
+    main = re.search(r"<main[^>]*>", SOURCES["index.html"])
+    assert main and "aria-live" not in main[0] and "role" not in main[0]
 
 
 def test_a_question_gives_the_focus_back_when_the_page_was_drawn_again_behind_it() -> None:

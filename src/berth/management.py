@@ -29,6 +29,7 @@ from berth.entries import (
     NoSuchEntry,
     Stale,
 )
+from berth.events import Event
 from berth.instance import Measured
 from berth.inventory import CatalogModel
 from berth.load_runner import LoadRunner, Measurements
@@ -238,6 +239,7 @@ class Management:
                     for name, engine in state.engines.items()
                 ],
                 "catalog": self._catalog_state(),
+                "events": [asdict(one) | _times(one) for one in state.events],
             }
         )
 
@@ -606,6 +608,10 @@ def _request(one: RequestState) -> dict[str, Any]:
         "client_left": one.client_left,
         "stopped": one.stopped,
     }
+
+
+def _times(event: Event) -> dict[str, str]:
+    return {"at": _time(event.at), "since": _time(event.since)}
 
 
 def _time(at: datetime) -> str:

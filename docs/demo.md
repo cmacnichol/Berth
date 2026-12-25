@@ -72,6 +72,7 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
   ```
 
 - **Load a model without a request**: "Load" on `long-embeddings` under Workloads. "Load" on `deep-think` waits as above, and State shows how long it has waited and then been loading, and offers "Cancel load" until it loads. "Load" on `damaged` fails, and State says why.
+- **Recent events**: at the end of the State page. After the start they say which models were loaded and that `damaged` failed. After "Draining and evicting" they say for which load each model had to go. "Load" on `damaged` again counts up in the lines that are there.
 - **Stop a running request**: "Stop" beside a request of `code-review`. Berth asks first. The answers for it are not streamed, so the line says that the engine may still work on it, until its place is free. One of `coding` with output is gone at once. Or ask for `vision` as above and stop that: the command says that the answer broke off.
 - **Unload or reload a busy model**: "Unload" on `coding`. It waits for the requests in flight and can be cancelled.
 - **Unload an idle model**: "Unload" on `vision`. It stays away until asked for again, with `--ask vision`.
@@ -86,7 +87,7 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
 
 - `phi-4-14b-q4` and `llama-3.3-70b-q4` are not on the serving tier. The first request has them copied, at 0.5 GB/s: about 20 s for `quick-answers` at the start. `deep-think` takes 85 s.
 - "Load" on `deep-think` shows the progress of the copy under State, and can be cancelled there until the copy is done and the model starts to load.
-- `damaged-7b-q4` is retired, so the catalog refuses it.
+- `damaged-7b-q4` is retired, so the catalog refuses it. The recent events have its reason.
 - `gemma-3-12b-4bit` has its engine suggested in the catalog. `mlx-serve` is set to Does not work there for it, and for the draft of `qwen3-30b-a3b-4bit`.
 - After a minute `gemma-3-27b-q4` has another revision, so the load that `vision` has is outdated.
 
@@ -97,6 +98,8 @@ With `--trouble` oMLX has an idle timeout of its own, which Berth warns about, a
 1. 30 s in order.
 2. 30 s with a model in oMLX that Berth did not load and somebody uses.
 3. 30 s in which oMLX does not answer, so its loads are not known, and neither does the catalog's service.
+
+The recent events on the State page count how often oMLX has come and gone, each time in the same lines.
 
 ## Changing the data
 
