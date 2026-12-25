@@ -172,7 +172,7 @@ Not measured: macOS, a cache that reaches 8 GiB, one with a draft, and embedding
 Decided by the owner on 2026-12-23: a profile may give `llama-server` any of its options, except a blocked list. On the same day the owner asked for the same on the other engines, and `mlx-serve` got it. oMLX has it in another form: "Engine options on oMLX". Before, a profile had only Berth's own settings, and each new one needed a change of Berth. The rules are in [configuration.md](configuration.md), "Engine options".
 
 - **Why a blocked list.** Among the options are some that let a model run commands on the host (`--tools`, `--mcp-servers-json`), open the engine to others (`--host`, `--connect`), or load other files. The admin key would then be enough to run commands on the inference host, and the provisioning repo has decided that operators cannot. Not chosen: **all options**, for that reason, and **only a list of allowed ones**, which would have to grow with every wish.
-- **The risk that stays**: an option that a later `llama-server` adds is allowed until someone puts it on the list. The list was made from all options in the source of commit 1d113fe07 (2026-12-23), and has to be looked at again with each version. The list for `mlx-serve` was made in the same way, from commit 9b6e8e1, and the one for oMLX from commit dca25f1 (0.8.9). Beside it is a list of the settings oMLX loads with, for the reason of a failed load. It has to be looked at again too: with a name missing there, a new failure is reported as one from before.
+- **The risk that stays**: an option that a later `llama-server` adds is allowed until someone puts it on the list. The list was made from all options in its source, and has to be looked at again with each version. The lists for `mlx-serve` and oMLX were made in the same way. From which source each was made, and when, is in the code beside the list (`BLOCKED_FROM`), and is shown beside the engine's version: "The versions of Berth and its engines" below. Beside the list for oMLX is a list of the settings oMLX loads with, for the reason of a failed load. It has to be looked at again too: with a name missing there, a new failure is reported as one from before.
 - **No value may look like an option.** After an option that takes no value the engine reads the next argument as an option, so `{"mlock": "--tools"}` would get past a check of the names.
 - **Only long names**, so that each option has few spellings to check.
 - **The host config has the last word**: without `options` in the engine's `settings`, no profile can use them. Existing host configs therefore mean the same.
@@ -196,6 +196,23 @@ Built on 2026-12-23: `src/berth/omlx_options.py` has the rules, `src/berth/omlx_
 | `false` | A value like any other | Several settings are on by default |
 
 **What stays behind**: an option that no profile gives any more stays in oMLX until Berth loads that model again, and for good when Berth is removed before that.
+
+### The versions of Berth and its engines
+
+Built on 2026-12-25 (issue 130), so that an operator notices when an engine is newer than the source its list of blocked options was made from. The State page shows both side by side, and Berth's own version. What the values are is in [http-api.md](http-api.md), `engine_versions`.
+
+| Question | Choice | Why |
+|---|---|---|
+| Where the version comes from | From the running engine: `build_info` in `GET /props` of `llama-server`, `server_version` in `GET /props` of `mlx-serve`, `version` in `GET /api/status` of oMLX. All three were read, not seen. Not chosen: running the engine's command with `--version` | Berth does not run an engine's command a second time, and a wrapper in the command could give another version |
+| When a one-model engine is asked | Once for each start, when the load is ready, in a task of its own | No request waits for the answer. A failed question is not repeated before the next load |
+| When oMLX is asked | Once a minute, and when it answers again after it was away, apart from the looks | An update restarts it. A restart that Berth does not notice is seen within the minute |
+| What is kept | A text of up to 64 characters that can be printed. Nothing else of the answer, and none of it is logged | An engine's answer is not to be trusted, and a `/props` also has paths |
+| How long | Until another version is seen, in memory only. Not chosen: a file in the data folder | It is only shown, and after a restart of Berth the engine may be another one |
+| Where it is | Beside the measured memory of the engines, not in `EngineStatus` | Each change of that has the loads decided anew |
+| In the management API | In state, for every engine. Not chosen: `GET host`, which the UI asks for only when it opens | A version that is learnt later has to reach the page |
+| Is one of them wrong? | Berth does not say | The versions have different forms, and two of the lists were made from a commit |
+
+The UI asks for `GET host` again after signing in. Berth ends every session when it restarts, so a page that stays open over an update shows the new version of Berth too.
 
 ### Measured memory
 
@@ -301,6 +318,20 @@ Built on 2026-12-24. The owner decided that low free memory holds a load back, a
 | Who goes first | A load that waits for free memory keeps no turn. Once something is unloaded for it, the memory is kept for it, also from loads on other engines, until it starts, nobody waits for it, its engine is in trouble, or the host is short again. It is also not kept while the load has no turn for the budget, for example because it needs the room of an oMLX that is away; it is kept again once the load has its turn and the host has enough | When it can start is not up to Berth before that, and it would hold up loads that fit |
 
 The scheduler stays pure: it asks for a measurement (`Measure`) and is told the answer, as with `Look`. The time between the measurement and the moment a model has taken its memory cannot be closed: another program may grow in it. What oMLX has is also from Berth's last look, up to 2 s before. `keep_free_gb` is for both.
+
+### The GPU limit of macOS
+
+Built on 2026-12-25 (issue 123). macOS limits the memory of the GPU, and `memory.budget_gb` knows nothing of it. With a budget above the limit, Berth may start loads that the GPU has no memory for, so `berth check` and the State page warn. What the operator sees and can do is in [configuration.md](configuration.md), "The GPU limit of macOS".
+
+| Question | Choice | Why |
+|---|---|---|
+| What comes of it | Only a warning. No load is refused or unloaded for it, and the scheduler is not told of the limit | Nobody has seen whether the limit counts for all programs together or for each by itself. Berth runs several engines side by side, so with the second a budget above the limit could still be right. That is also why the text says that models **may** not get all of the budget |
+| How it is read | `sysctlbyname` of the system's C library. Not chosen: running `/usr/sbin/sysctl`, as oMLX does by its source (0.8.9) | It takes no program, no time limit and no text to understand. The call gives a number of 32 or 64 bits, and Berth takes either |
+| When it is read | Once at `berth check` and once when Berth starts. Not chosen: each time state is asked for | It changes only when an operator changes it, and no request waits for it. The price: after a change the warning stays until Berth is restarted |
+| No limit is set (`0`) | Berth estimates the default as three quarters of the memory, and the text calls it an estimate | The setting does not say what the default is. That it is about three quarters is what oMLX's source says. The exact number would need Metal |
+| The number in the warning | Rounded down to 0.1 GB | The setting is in MiB and the budget in GB. 102400 MiB are 107.37 GB: rounded up, a budget of the number shown would get the warning again |
+| Where the text is made | In `src/berth/memory.py`, for `berth check` and for state, which has it beside the limit | Both say the same, and the UI does not repeat the estimate |
+| It cannot be read, or makes no sense | No warning, and `null` in state | It is only shown |
 
 ### Sharing the budget with oMLX
 

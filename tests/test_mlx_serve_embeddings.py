@@ -224,7 +224,7 @@ async def test_an_answer_and_what_the_engine_got(files: Files, library: FakeOmlx
         got = await seen(berth)
         at = got["arguments"].index("--embedding-max-length")
         assert got["arguments"][at + 1] == "4096"  # the engine's default
-        assert got["asked"] == ["/v1/models"]  # its limit, once
+        assert got["asked"] == ["/v1/models", "/props"]  # its limit and its version, once
 
 
 @run_async

@@ -31,6 +31,7 @@ export function statePage({ host, state, entries }, act) {
       h("section", { class: "notice bad" }, h("h2", null, "This host"), list(entries.problems)),
     state.catalog && !state.catalog.answers && catalogNotice(state.catalog),
     state.engines.map(engineNotice),
+    gpuLimitNotice(state.host_memory),
     state.memory.map((room) => quay(room, state)),
     state.memory_maxima.map(sharing),
     hostMemory(state.host_memory),
@@ -79,7 +80,41 @@ export function statePage({ host, state, entries }, act) {
         ),
       ),
     ],
+    versions(host.berth_version, state.engine_versions),
   ];
+}
+
+// Both versions of an engine side by side, without a judgement: they can have different forms.
+function versions(berth, engines) {
+  const from = ({ version, commit, date }) =>
+    `${version ? `${version} (commit ${commit})` : `commit ${commit}`}, ${date}`;
+  const row = (name, version, list) =>
+    h("tr", null, h("th", { scope: "row" }, name), h("td", null, version), h("td", null, list));
+  return h(
+    "section",
+    null,
+    h("h2", null, "Versions"),
+    h(
+      "table",
+      null,
+      h(
+        "thead",
+        null,
+        h("tr", null, ["Program", "Version", "Blocked options read from"].map((text) => h("th", { scope: "col" }, text))),
+      ),
+      h(
+        "tbody",
+        null,
+        row("Berth", berth, ""),
+        engines.map((one) => row(one.name, one.version ?? "Not known", from(one.blocked_options_from))),
+      ),
+    ),
+    h(
+      "p",
+      { class: "hint" },
+      "An engine that Berth starts itself says its version when it loads a model. Berth refuses some options of each engine, and which ones was read from the version in the last column: a newer engine can have more.",
+    ),
+  );
 }
 
 function catalogNotice(catalog) {
@@ -121,6 +156,12 @@ function engineNotice(engine) {
     ],
     engine.problems.length > 0 && list(engine.problems),
   );
+}
+
+// Only on a Mac whose GPU may not use all of the memory budget. The text is that of `berth check`.
+function gpuLimitNotice({ gpu_limit_warning: warning }) {
+  if (warning === null) return null;
+  return h("section", { class: "notice attention" }, h("h2", null, "GPU limit"), h("p", null, warning));
 }
 
 const other = ({ model, measured_bytes: bytes }) =>

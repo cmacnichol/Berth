@@ -173,6 +173,11 @@ class Launcher(Protocol):
         """What each multi-model engine last said about its memory, by the engine's name."""
         ...
 
+    def versions(self) -> Mapping[str, str]:
+        """The version each engine gave last, by the engine's name. One that has not given any is
+        not in it. It is only shown, so it is not in `EngineStatus` either."""
+        ...
+
     async def look_inside(self, limit_s: float) -> "OthersNow":
         """Ask every multi-model engine at the same time what it has in its memory now. Returns
         once all have answered, and after `limit_s` at the latest.

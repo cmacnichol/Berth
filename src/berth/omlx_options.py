@@ -15,10 +15,12 @@ from typing import Any
 
 from berth.command_template import why_blocked
 from berth.profile import Option
+from berth.versions import MadeFrom
 
 # What an engine profile may not give in `options`. Anything else goes to oMLX, also what a later
 # version adds, so this list has to be looked at again with each version. It was made from
-# `ModelSettingsRequest` in omlx/admin/routes.py on 2026-12-23 (0.8.9, commit dca25f1).
+# `ModelSettingsRequest` in omlx/admin/routes.py.
+BLOCKED_FROM = MadeFrom(version="0.8.9", commit="dca25f1", date="2026-12-23")
 _DRAFTS = "use the setting drafting"
 _LOADED = "Berth decides when a model is loaded and unloaded"
 _NAMES = "it is about oMLX's own names and pages"

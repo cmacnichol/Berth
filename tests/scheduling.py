@@ -253,6 +253,7 @@ class FakeLauncher:
         self.instances: list[FakeInstance] = []
         self.engines: dict[str, EngineStatus] = {}
         """What is known of the multi-model engines at the start."""
+        self.known_versions: dict[str, str] = {}
         self.others: Others = {}
         self.look_inside_s = 0.0
         """How long they take to say what they have."""
@@ -273,6 +274,9 @@ class FakeLauncher:
 
     def memory(self) -> dict[str, EngineMemory]:
         return {}
+
+    def versions(self) -> dict[str, str]:
+        return self.known_versions
 
     async def look_inside(self, limit_s: float) -> OthersNow:
         late = self.look_inside_s > limit_s

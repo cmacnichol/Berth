@@ -29,6 +29,7 @@ from berth.profile import (
     Task,
 )
 from berth.units import gb_to_bytes
+from berth.versions import MadeFrom
 
 ModelFormat = Literal["gguf", "mlx"]
 
@@ -226,6 +227,7 @@ class _EngineBase(Strict):
     # setting.
 
     kind: ClassVar[str]
+    blocked_options_from: ClassVar[MadeFrom]
     known_settings: ClassVar[tuple[EngineSetting, ...]]
     parallel_is_load_setting: ClassVar[bool] = False
     """Whether the engine is given the parallel requests when it loads a model. Otherwise only Berth
@@ -281,6 +283,7 @@ class LlamaServerEngine(OneModelEngine):
     type: Literal["llama-server"]
     command: Annotated[tuple[str, ...], _command(llama_server.check_command)]
 
+    blocked_options_from: ClassVar = llama_server.BLOCKED_FROM
     known_settings: ClassVar = ALL_SETTINGS
     tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
     parallel_is_load_setting: ClassVar[bool] = True
@@ -306,6 +309,7 @@ class MlxServeEngine(OneModelEngine):
     """One for images has none, and any other needs it."""
     tasks: Annotated[tuple[Task, ...], BeforeValidator(_mlx_serve_tasks)] = ("chat", "embeddings")
 
+    blocked_options_from: ClassVar = mlx_serve.BLOCKED_FROM
     known_settings: ClassVar = tuple(name for name in ALL_SETTINGS if name != "gpu_layers")
 
     @property
@@ -340,6 +344,7 @@ class OmlxEngine(_EngineBase):
     start_timeout_s: Seconds = 300
 
     kind: ClassVar[str] = "multi-model"
+    blocked_options_from: ClassVar = omlx_options.BLOCKED_FROM
     known_settings: ClassVar = tuple(
         name for name in ALL_SETTINGS if name not in ("context_length", "gpu_layers")
     )

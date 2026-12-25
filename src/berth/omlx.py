@@ -56,6 +56,7 @@ from berth.problems import ConfigError, Problem, place
 from berth.profile import Task
 from berth.resolve import Resolved
 from berth.units import gb_to_bytes
+from berth.versions import version_in
 
 log = logging.getLogger(__name__)
 
@@ -161,6 +162,9 @@ class Omlx:
         self._waiting: LoadsWait = lambda _: False
         self.memory = EngineMemory()
         """What it said at the last look, and nothing while it is away."""
+        self.version: str | None = None
+        """What it said last, also while it is away."""
+        self._version_read: float | None = None
         self._sizes: dict[str, int | None] = {}
         """By oMLX's name, also from the last look."""
         self._looked_at = 0.0
@@ -212,6 +216,7 @@ class Omlx:
         self._watching = [
             asyncio.create_task(self._watch()),
             asyncio.create_task(self._watch_list()),
+            asyncio.create_task(self._watch_version()),
         ]
         return self._status
 
@@ -260,6 +265,25 @@ class Omlx:
             except Exception as error:
                 log.error("engine %s: its list failed: %s", self.name, where(error))
 
+    async def _watch_version(self) -> None:
+        """Apart from the looks, so that no load waits for it. Asked again when oMLX has been away,
+        because it may have been updated then. An answer without a version changes nothing."""
+        while True:
+            read = self._version_read
+            due = read is None or _now() >= read + SETTINGS_EVERY_S
+            if self._status.away is None and due:
+                self._version_read = _now()
+                try:
+                    _, answer = await self._call("GET", "/api/status")
+                    self.version = version_in(answer, "version") or self.version
+                except _Away:
+                    pass  # the next look says so, if it is
+                except Exception as error:
+                    log.error(
+                        "engine %s: could not ask for its version: %s", self.name, where(error)
+                    )
+            await asyncio.sleep(LOOK_EVERY_S)
+
     async def look(self) -> None:
         """Compare what oMLX has in memory with what Berth loaded, and report the difference.
 
@@ -283,7 +307,7 @@ class Omlx:
                 self._model_problems = await self._check_models()
                 self._settings_read = asked
         except _Away as away:
-            self._settings_read = None
+            self._settings_read = self._version_read = None
             self.memory, self._sizes = EngineMemory(), {}
             if isinstance(away, _NotRunning):
                 self.may_have_others = False

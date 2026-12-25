@@ -121,6 +121,10 @@ class FakeOmlx:
     notices_s: float = 0.1
     """How long it goes on after its client has left. It looks every 2 s."""
     port: int = 0
+    version: Any = "0.8.9"
+    version_s: float = 0
+    """How long it takes to say that."""
+    version_status: int = 200
     takes: Any = 5_000
     """The size it gives for its whole process."""
     on_disk: dict[str, Model] = field(default_factory=dict)
@@ -185,6 +189,7 @@ class FakeOmlx:
         app.router.add_get("/admin/api/models", self._list)
         app.router.add_put("/admin/api/models/{id}/settings", self._change)
         app.router.add_get("/admin/api/activity", self._activity)
+        app.router.add_get("/api/status", self._status)
         app.router.add_get("/admin/api/global-settings", self._settings)
         app.router.add_post("/admin/api/reload", self._reload)
         app.router.add_post("/admin/api/models/{id}/load", self._load)
@@ -216,6 +221,11 @@ class FakeOmlx:
         if request.headers.get("Authorization") != f"Bearer {self.key}":
             return _detail(401, "Invalid API key")
         return await handler(request)
+
+    async def _status(self, request: web.Request) -> web.Response:
+        await asyncio.sleep(self.version_s)
+        said = {"status": "ok", "version": self.version, "default_model": "/private/model"}
+        return web.json_response(said, status=self.version_status)
 
     async def _list(self, request: web.Request) -> web.Response:
         await asyncio.sleep(self.list_s)

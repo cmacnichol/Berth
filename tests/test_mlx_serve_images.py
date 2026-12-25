@@ -261,7 +261,10 @@ async def test_a_picture_and_what_the_engine_got(files: Files, studio: FakeOmlx)
         assert base64.b64decode(got["images"][0]["body"]) == body.replace(b"draw", b"painter")
         assert got["images"][0]["type"] == "application/json"
         assert "--ctx-size" not in got["arguments"]
-        assert got["asked"] == []  # neither its context nor what it is running
+        # Once for its version, and neither for its context nor for what it is running.
+        assert got["asked"] == ["/props"]
+        versions = {one["name"]: one["version"] for one in (await berth.state())["engine_versions"]}
+        assert versions["pictures"] == "26.12.6"
 
 
 @run_async
@@ -364,7 +367,7 @@ async def test_the_place_of_a_client_that_leaves_is_free_at_once(
         dropped.cancel()
         await asyncio.sleep(0.2)
         assert in_flight(berth) == [0]
-        assert (await seen(berth))["asked"] == []
+        assert (await seen(berth))["asked"] == ["/props"]  # its version, and no count
 
 
 @run_async

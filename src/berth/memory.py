@@ -4,7 +4,7 @@ import math
 from collections.abc import Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
 
-from berth.units import gb_to_bytes, show_gb
+from berth.units import GB, MIB, gb_to_bytes, show_gb
 
 
 @dataclass(frozen=True)
@@ -102,3 +102,39 @@ def loads_that_never_fit[K: Hashable](
                 f"{show_gb(left)} of {show_gb(room)}{note}"
             )
     return reasons
+
+
+_SETTING = "iogpu.wired_limit_mb"
+
+
+def above_gpu_limit(budget: int, limit: int | None, total: int | None) -> str | None:
+    """The warning that models may not get all of the budget on a Mac, or None. `limit` is what
+    macOS lets the GPU use, and 0 when none is set; `total` is the memory of the host.
+
+    No decision goes by this: docs/design.md, "The GPU limit of macOS"."""
+    if limit is None:
+        return None
+    if limit:
+        there = f"macOS lets the GPU use {_rounded_down(limit)} ({_SETTING} is {limit // MIB})."
+        change = "raise"
+    elif total is not None:
+        limit = total * 3 // 4
+        there = (
+            f"no limit for the GPU is set on this Mac ({_SETTING} is 0). Then the default of macOS "
+            "applies, about three quarters of the memory. Berth estimates that at "
+            f"{_rounded_down(limit)} here."
+        )
+        change = "set"
+    else:
+        return None
+    if budget <= limit:
+        return None
+    return (
+        f"The memory budget is {budget / GB:g} GB, and {there} Models may not get all of the "
+        f"budget. Lower memory.budget_gb in the host config, or {change} {_SETTING}."
+    )
+
+
+def _rounded_down(size: int) -> str:
+    """So that a budget of the number shown is not above it."""
+    return f"{size // (GB // 10) / 10:g} GB"
