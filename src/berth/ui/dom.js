@@ -21,19 +21,31 @@ export function show(container, ...children) {
   container.replaceChildren(
     ...children.flat(Infinity).filter((child) => child != null && child !== false),
   );
-  if (!focused) return;
+  if (focused) focusAgain(container, focused);
+}
+
+function focusAgain(container, focused) {
   const ids = [focused.id, focused.dataset.next].filter(Boolean);
   const next = ids.map((id) => document.getElementById(id)).find(Boolean);
   (next ?? container.querySelector("h1"))?.focus({ preventScroll: true });
 }
 
-// As `show`, but leaves everything alone when the new content would look the same. A page that
-// refreshes itself is then not read out again, and a text selected on it stays selected.
+// As `show`, but leaves alone each child that would look the same. A page that refreshes itself is
+// then not read out again, and a text selected on it stays selected. An element with `data-keep`
+// stays in any case, and the same is done with its children: a field in it keeps what was typed and
+// the cursor, and a screen reader is told of a new text in it. Its own attributes never change.
 export function refreshed(container, ...children) {
+  const focused = container.contains(document.activeElement) ? document.activeElement : null;
   const drawn = [...h("div", null, children).childNodes];
-  const now = container.childNodes;
-  if (drawn.length === now.length && drawn.every((node, i) => node.isEqualNode(now[i]))) return;
-  show(container, drawn);
+  const now = [...container.childNodes];
+  drawn.forEach((node, i) => {
+    if (!now[i]) container.append(node);
+    else if (node.isEqualNode(now[i])) return;
+    else if (node.dataset?.keep !== undefined && node.id === now[i].id) refreshed(now[i], ...node.childNodes);
+    else now[i].replaceWith(node);
+  });
+  for (const extra of now.slice(drawn.length)) extra.remove();
+  if (focused && !focused.isConnected) focusAgain(container, focused);
 }
 
 // As `show`, for the fields of a form. A list that has the focus stays, if it would come back the
@@ -53,6 +65,32 @@ export function showFields(container, ...children) {
 
 export function list(items) {
   return h("ul", null, items.map((item) => h("li", null, item)));
+}
+
+// Puts a text on the clipboard, and resolves to whether it is there. Browsers give a page
+// `navigator.clipboard` only over HTTPS or on the same computer, and can refuse it there too. The
+// older way works without, in a click. It copies what is selected, so `shownIn` is selected for it.
+export async function copied(text, shownIn) {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // The older way is left.
+  }
+  let done = false;
+  const put = (event) => {
+    event.clipboardData.setData("text/plain", text); // and not the link that is selected
+    event.preventDefault();
+    done = true;
+  };
+  getSelection().selectAllChildren(shownIn);
+  document.addEventListener("copy", put);
+  document.execCommand("copy");
+  document.removeEventListener("copy", put);
+  getSelection().removeAllRanges();
+  return done;
 }
 
 // A question in front of the page. Resolves to whether the answer was yes; Escape means no.
