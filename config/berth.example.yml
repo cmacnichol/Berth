@@ -77,8 +77,8 @@ engines:
   #     --log-file off --log-level warn --prefix-cache-mem 2GB
   #   ports: 9120-9139
   #   formats: [mlx]
-  #   overhead_factor: 1.2         # a guess, not measured
-  #   overhead_gb: 4               # a guess: 2 for the prefix cache above, 2 for the rest. Enough for the one small chat model tried
+  #   overhead_factor: 1.1         # with the next line, enough for three chat models of 1 to 16 GB with
+  #   overhead_gb: 5               # two prompts of 27,000 tokens at once and the prefix cache above (docs/design.md)
   #   settings: [task, context_length, parallel, drafting, idle_unload_s, resident, memory_gb, options]   # task: chat or embeddings
   #   context_length: { default: 16384, max: 131072 }   # for one request, whatever parallel is
   #   start_timeout_s: 300         # the first start of a model after an update of mlx-serve takes longer

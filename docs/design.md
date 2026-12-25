@@ -124,6 +124,7 @@ What a load takes above its files does not grow with them here, so an amount fit
 
 - **The factor stays, so large oMLX models are now estimated even higher than before.** How much context was in use is not recorded, and the factor stands in for context memory. It is looked at again once sizes with a long context are measured (issue 28).
 - **The value rests on four models, one version of oMLX and one host.** It is 0 unless the host config sets it. Nothing was measured for `llama-server`, so the example leaves it out there.
+- **For `mlx-serve` the example has a factor of 1.1 and 5 GB since 2026-12-25.** With three chat models the engine took up to 2.8, 5.1 and 5.7 GB above files of 1.0, 3.6 and 15.6 GB, with two prompts of about 27,000 tokens at once and a prefix cache of 2 GB. The 1.2 and 4 GB of before were too low for the middle one, and far too high for a large one. It holds for prompts of that length: longer ones take more ("Measured memory", issue 112).
 
 Not chosen: **a factor per task**. The one embedding model measured is also the only small one, so nothing shows that the task makes the difference, and a factor that covers it, about 2, would be far too high for a large one. **Measured memory** in place of the estimate: see "Measured memory".
 
@@ -180,7 +181,7 @@ Decided by the owner on 2026-12-23: a profile may give `llama-server` any of its
 
 ### Engine options on oMLX
 
-Built on 2026-12-23: `src/berth/omlx_options.py` has the rules, `src/berth/omlx_settings.py` the file, and `src/berth/omlx.py` carries them out. **Read in the source of 0.8.9 and tested with the fake only.** oMLX takes no options with a load. It has one set of saved settings for each model, which every load uses. **The owner decided on 2026-12-23 that Berth may change them**, for the options of a profile, and told that this replaces what was set by hand and makes workloads take turns. Not chosen: leaving them to oMLX's own page, which gives every workload of a model the same.
+Built on 2026-12-23: `src/berth/omlx_options.py` has the rules, `src/berth/omlx_settings.py` the file, and `src/berth/omlx.py` carries them out. **Read in the source of 0.8.9, and run with a real one of that version** ("What oMLX does"). oMLX takes no options with a load. It has one set of saved settings for each model, which every load uses. **The owner decided on 2026-12-23 that Berth may change them**, for the options of a profile, and told that this replaces what was set by hand and makes workloads take turns. Not chosen: leaving them to oMLX's own page, which gives every workload of a model the same.
 
 | Question | Choice | Why |
 |---|---|---|
@@ -266,6 +267,22 @@ Not in `EngineStatus`: a change of that has the loads decided anew, and these nu
 - oMLX's number for the model was 1.51 while its process had grown by 1.73 after the first answer. It stayed the same after the long prompt, as expected.
 - The estimate for `llama-server` was too low every time, and by almost two thirds with the longest context (issue 112). For `mlx-serve` its fixed part was far more than this model had after its answers. While it worked it took more: up to about 2.4 GB.
 
+**Seen on macOS 27.2.1 on 2026-12-25**, with [mlx-serve-check.md](mlx-serve-check.md), section 6: the most that Berth measured in each phase, five times a second. The long prompt had about 27,000 tokens, each load had 2 requests at once and a context of 32768. `mlx-serve` had a prefix cache of 2 GB, a factor of 1.2 and 4 GB more. Sizes in GB:
+
+| Load | Files | Reserved | Loading | Short answer | Long prompt | Two at once |
+|---|---|---|---|---|---|---|
+| Chat, `mlx-serve` | 1.02 | 5.23 | 1.07 | 1.21 | 3.35 | 3.82 |
+| Chat, `mlx-serve` | 3.58 | 8.30 | 1.66 | 3.26 | 8.33 | **8.67** |
+| Chat, mixture of experts, `mlx-serve` | 15.64 | 22.77 | 16.30 | 16.01 | 20.60 | 21.37 |
+| Embeddings, `mlx-serve`, 200 inputs of 300 words | 1.21 | 5.45 | 1.43 | 2.71 | | |
+| Chat, `llama-server` | 0.81 | 2.05 | 1.87 | 1.90 | 2.03 | **2.49** |
+| Chat, oMLX, its whole process | 1.02 | 2.37 | | 1.97 | 1.97 | **5.23** |
+
+- Bold is above what was reserved. Long prompts in parallel do that on every engine, because no estimate knows them (issue 112).
+- The system's own peak of the footprint was 3.64 for the first row, so the measurement missed nothing.
+- The draft of the second model added nothing to be seen in answers of 4000 tokens: 3.43 and 3.57 GB.
+- Free memory was back after the unload.
+
 ### Free memory
 
 Built on 2026-12-24. The owner decided that low free memory holds a load back, and does not only show, and that idle models are unloaded for a load that has waited long enough. The estimates are guesses, and the budget knows nothing of other programs, so several engines side by side could together take more than the host has. How it behaves is in [configuration.md](configuration.md), "Free memory".
@@ -305,7 +322,7 @@ Built on 2026-12-24 (issue 60). With `memory_max_gb` in place of `memory_pool_gb
 | Two oMLX engines that share | Each has its own maximum, and together the maxima may be above the budget | A maximum reserves nothing |
 | State | The parts of the budget still add up to it, and the maximum is shown beside them | What the catalog is told as used is the sum of the parts, and stays true |
 
-Not run with a real oMLX ([plan.md](plan.md), "Unverified").
+**Seen on macOS on 2026-12-25** with a real oMLX 0.8.9, `llama-server` and `mlx-serve` in a budget of 16 GB, a maximum of 16 and oMLX's memory guard at 30 GB: three models answered at the same time, an idle model in oMLX was unloaded for one on `mlx-serve`, one on `llama-server` for one in oMLX, and a busy one was drained and finished its answer first. oMLX's process had 0.5 GB before its first model and 0.8 GB after its last one was unloaded, which no size counts.
 
 ## Which engine
 
@@ -323,7 +340,7 @@ Issue 80. The order, approved by the owner on 2026-12-23:
 
 ## Engines that manage themselves
 
-A multi-model engine such as oMLX has behaviour of its own that overlaps with Berth: it loads a model when a request names it, and has its own eviction, memory guard, idle timeout and pinning. Built on 2026-12-22 (issue 10): `src/berth/omlx.py` talks to oMLX, `src/berth/engines.py` puts all engines behind the interface in `src/berth/instance.py`. **It has been tested with a fake oMLX only**; [omlx-check.md](omlx-check.md) is the check with a real one.
+A multi-model engine such as oMLX has behaviour of its own that overlaps with Berth: it loads a model when a request names it, and has its own eviction, memory guard, idle timeout and pinning. Built on 2026-12-22 (issue 10): `src/berth/omlx.py` talks to oMLX, `src/berth/engines.py` puts all engines behind the interface in `src/berth/instance.py`. [omlx-check.md](omlx-check.md) is the check with a real one; what it showed is in "What oMLX does".
 
 | Question | Choice | Why |
 |---|---|---|
@@ -363,7 +380,7 @@ Two loads of one model there can differ in `task` and in the draft. A real oMLX 
 
 ### Drafting on oMLX
 
-Built on 2026-12-22 (issue 1): `src/berth/omlx_drafts.py` has the rules and `src/berth/omlx.py` carries them out. **Tested with the fake only.**
+Built on 2026-12-22 (issue 1): `src/berth/omlx_drafts.py` has the rules and `src/berth/omlx.py` carries them out. Run with a real oMLX and both kinds of draft ("What oMLX does").
 
 oMLX has no draft in the call that loads a model. It is a saved setting of the model, so Berth can only choose the draft for each load by changing that setting. **The owner decided on 2026-12-22 that Berth may, within these limits:**
 
@@ -455,7 +472,20 @@ Drafting, on the same day: refusals with the same two chat models, neither of wh
 | Switching during a running answer | In both directions the answer was complete, and the settings changed only after it had ended |
 | The time a switch takes | From plain to drafted about 5 s, **from drafted to plain about 13 s**. oMLX expects the draft's estimate to come free as well, waits 6 s for it in vain ("Settle barrier timed out", 56.28 of 56.54 GB) and then cleans up by force. That is 9 s, just under the 10 s after which Berth logs a slow unload |
 
-Not run: a draft that cannot be loaded, and a VLM MTP draft. Also rerank, a load that the memory guard stops, a model that needs the compatibility tokenizer, a load that fails, and a model folder that is a link.
+**Seen on 2026-12-25** with oMLX 0.8.9, on macOS 27.2.1, with a small chat model (1 GB), a chat model of 3.6 GB with its Gemma assistant, and an embedding model. What was seen with 0.8.8 held. New:
+
+| Question | Seen |
+|---|---|
+| A load that fails | With cut-off weights: `502` twice, without a path. A folder with empty weights or a `config.json` of `{}` is not listed at all. While another model was loaded, the reason spoke of an earlier failure that there was not (issue 119) |
+| A VLM MTP draft | Works: Berth set `vlm_mtp_enabled` and the draft, 88% of the drafted tokens were accepted, and a plain load turned it off again. With the draft 2.76 GB, 5.54 reserved |
+| A draft that cannot be used | A DFlash draft for another model, and one with cut-off weights: `502`, "cannot use its draft and loaded it without; its own log says why", and no model left in memory |
+| Two loads of one model, 3 requests for each at once | All six were answered, with one switch between the drafts |
+| Engine options | Written, put back, put back after a restart of Berth, and left alone where the setting had been changed by hand meanwhile. An unknown one gives `502` with its name |
+| A list that fails ("When oMLX cannot list its models") | A folder that lost its `config.json` while oMLX ran made the list fail with `500` for all models. New loads were refused at once with `503`, `Retry-After` and the reason, loaded ones went on answering, and none was unloaded. After the last unload one rescan repaired the list. For up to 2 s before it, requests were still refused (issue 118) |
+| Models that are not Berth's | State named them with their paths, also one whose load Berth had given up while oMLX went on with it: there was no moment without it. Until Berth's next look, up to 2.7 s, oMLX loads a model again by itself that was unloaded from outside |
+| A pool and the whole process | With two long prompts at once oMLX's process had 5.2 GB for a small model, in a pool of 4 and with a memory guard of 20. The pool limits what Berth loads, and only the guard limits what oMLX takes |
+
+Not run: rerank, a load that the memory guard stops, and a model that needs the compatibility tokenizer.
 
 ## What the LLM gateway does with Berth's answers
 
@@ -666,7 +696,20 @@ ModelHarbor's agent still reads oMLX itself, and its check before a removal stop
 - **A small vision model with its projector, on `llama-server`**: the answer about a page image came after 13.1 s with the load, and after 1.5 s the next time. The engine's process held 2.2 GB.
 - **An MLX chat model of 17 GB, on `mlx-serve`**: its files were copied to the serving tier for the request, while Berth held it. The answer of 32 tokens came after 59.8 s with the copy and the load, and the next one after 0.6 s. The host's wired memory rose by 17.4 GB, where Berth counted 24.8.
 
-Not tried with a real engine and ModelHarbor's own agent: a release, a removal or an update of a model that Berth has loaded, Berth with the agent away, and oMLX.
+**Seen on macOS on 2026-12-25** with a test ModelHarbor, service and agent at 1d7d11b with data of their own, and `llama-server`, `mlx-serve` and oMLX 0.8.9 behind a test Berth at 37baae2:
+
+| Question | Seen |
+|---|---|
+| A model that is new to oMLX | Held while it was copied, then one rescan, then the answer. Idle models were unloaded for it, a busy one finished its answer first, and beside a resident one it was refused with the reason. **Every rescan came from Berth**: oMLX's log had as many as Berth had asked for |
+| What ModelHarbor protects | The loaded model and its draft, and what a workload points to. The draft was free again once the model ran without it |
+| An update the user started | An idle model was released, unloaded, replaced, and loaded from the new revision with the next request. A busy one was refused with "has a request in flight", finished, and went on answering as `outdated` until the next try |
+| An update that starts by itself | It waits while the model is loaded. ModelHarbor's inventory leaves the model out meanwhile, and **Berth went on answering for it**, with its name in the model list. Unload it, or reload it in Berth, and the update goes through |
+| A removal | The same rules. A build that two engines had loaded at once was unloaded from both. oMLX's list went on working after the files and the folder of links were gone |
+| A folder of links (`mlx-views`) | oMLX, with that folder as its second model folder, and `mlx-serve` both load a build from it |
+| The service or the agent away | Loaded models answer, and models on the serving tier load from the kept inventory, also after a restart of Berth. One that still has to be copied gets `503` at the end of the hold |
+| One model asked for and unloaded again and again for 45 s, while its update ran | No load failed. **For 5 s, 187 quick requests were refused with `503`** instead of being held: ModelHarbor still took the model for loaded and answered prepare with a refusal (issue 120). For a second model, at the same time, every request was answered |
+
+Not tried: the service going away between a release and the change of the files, with a real engine. It was run on Windows with a fake one.
 
 ## What `llama-server` does
 
@@ -703,7 +746,7 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 
 ## What `mlx-serve` does
 
-Built on 2026-12-23 (issue 54), for MLX models and chat, with the catalog's models since issue 59, embeddings since issue 57 and drafts since issue 58: `src/berth/mlx_serve.py` has the command template and `src/berth/mlx_serve_program.py` the rest. **Behind Berth, a real one has only given short chat answers** ("Measured memory" and "The catalog source"). The rest has run with a fake. Berth's questions to the engine have been tried with a real one, from another machine. The check of these facts behind Berth is [mlx-serve-check.md](mlx-serve-check.md), not run yet. The facts below are from two places:
+Built on 2026-12-23 (issue 54), for MLX models and chat, with the catalog's models since issue 59, embeddings since issue 57 and drafts since issue 58: `src/berth/mlx_serve.py` has the command template and `src/berth/mlx_serve_program.py` the rest. **All of it but images has run behind Berth with a real one on 2026-12-25**, by [mlx-serve-check.md](mlx-serve-check.md); what that showed is below the table. The facts below are from two places:
 
 - **Read** on 2026-12-23 in the documentation and source of [mlx-serve](https://github.com/ddalcu/mlx-serve) 26.12.6 (commit a00efdb).
 - **Seen** on the same day on a Mac without Berth, with 26.12.6, one small embedding model, one small chat model (files of 3.6 GB) and a draft for it (issue 55). Times are examples from a few runs.
@@ -747,6 +790,22 @@ Built on 2026-12-23 (issue 54), for MLX models and chat, with the catalog's mode
 | A chat stream | The role comes at once, before the prompt is read, then a comment line every 5 s. `/v1/responses` starts with `response.created` and `response.in_progress`, and `/v1/completions` with nothing. Berth does not take any of these for the beginning of the answer | Seen |
 | `SIGTERM` | Ended after 1.3 s to 2.5 s, idle or with a chat answer in progress, which it cut off. With embeddings in progress it finished them first: 24.8 s. Exit code 0 | Seen |
 | | It waits up to 30 s for its connections | Read |
+
+**Seen behind Berth on 2026-12-25**, with a small chat model, one of 3.6 GB with its Gemma assistant, and an embedding model:
+
+| Question | Seen |
+|---|---|
+| Load and unload | Ready after 0.3 s to 1.7 s. An unload took 2 s, and waited for a running answer |
+| A client that leaves | A streamed answer: the place was free at once. One that was not streamed: after 3 s. While a prompt of 86,000 tokens was read: about 5 s after the client had left |
+| A context above the model's own | Cut to the model's length for chat, with `context_cut_to` and one warning. For embeddings Berth did not notice (issue 117) |
+| A prompt or input above the context | `400` with both numbers |
+| Embeddings nobody waits for | Computed to the end: 1 in flight for 20 s after the client had left. An unload waited for it. When Berth stopped, it killed the engine after 10 s |
+| A Gemma assistant | `drafter` is `assistant`, `default_on` of `mtp` false, and it is used, also without `no-mtp`. With it 4000 tokens took as long as without it, 17.3 s |
+| A draft for another model, a broken model, an unknown option | `502` with exit code 1 and no path, each time, and no process left |
+| After a crash of Berth | One engine ran on, and the next start ended it |
+| A model or draft of the catalog's | Also from a folder of links, which ModelHarbor makes for some builds, and with a draft that the user had set to Works for `mlx-serve` |
+| Beside `llama-server` and oMLX | Three answers at the same time inside one budget. An idle model on one engine made room for one on another, and a busy one finished first |
+| The log | No prompt, answer, key or path. The account got no `~/.mlx-serve` |
 
 What Berth makes of it:
 
@@ -881,7 +940,7 @@ Built on 2026-12-22 (issue 16). `src/berth/management.py` has the endpoints, `sr
 | Sessions | Random, kept in memory, tied to the admin key they began with | A key that is taken back ends them. After a restart the user signs in again |
 | The cross-site check | `Origin` must be Berth's own address for every request with a session that changes something. The cookie is also `HttpOnly` and `SameSite=Strict` | Other services under the same domain count as the same site, so `SameSite` alone does not stop them |
 
-**Not tried for real.** The warning about two workloads that switch one oMLX model, and the refusal when the other load is resident, were seen in the UI and with requests, with a fake oMLX. Reload for a newer catalog revision has been tested with a fake catalog.
+**Not tried for real**: the warning about two workloads that switch one oMLX model, and the refusal when the other load is resident. They were seen in the UI and with requests, with a fake oMLX. The switch itself, and a reload for a newer catalog revision, ran with a real oMLX and ModelHarbor on 2026-12-25.
 
 ### How the web UI works
 
