@@ -7,28 +7,19 @@ only its `model` field is read. One for images is also refused when it names ada
 
 import asyncio
 import logging
-import math
 from collections.abc import Awaitable, Callable
 
 import aiohttp
 from aiohttp import web
 
-from berth.answers import ENGINE, INVALID, SERVER, UNAVAILABLE, error, sentence
+from berth.answers import INVALID, SERVER, error, refusal, sentence
 from berth.catalog import Catalog
 from berth.entries import Entries
 from berth.forward import ALIAS_HEADER, MAX_REQUEST_BYTES, forward, new_app
 from berth.image_form import ModelPart, find_model_part
 from berth.keys import Access, KeyRing
-from berth.load_runner import LoadRunner, ShuttingDown
-from berth.loads import (
-    CannotLoadNow,
-    HoldExpired,
-    LoadFailed,
-    Phase,
-    Rejected,
-    RequestRefused,
-    UnknownName,
-)
+from berth.load_runner import LoadRunner
+from berth.loads import Phase, RequestRefused, UnknownName
 from berth.logs import CODE, REQUEST, RequestNote, short, where
 from berth.management import ROOT, Management, cross_site
 from berth.model_field import BadRequestBody, ModelField, find_model
@@ -52,9 +43,6 @@ INFERENCE_PATHS: dict[str, Task] = {
     EDITS_PATH: "images",
 }
 MODELS_PATH = "/v1/models"
-
-RETRY_AFTER_S = 10
-"""How long to wait before asking again, unless the catalog has said how long for a copy."""
 
 _READING = ("GET", "HEAD")
 
@@ -284,7 +272,7 @@ class FrontDoor:
         except RequestRefused as problem:
             if not isinstance(problem, UnknownName):  # which quotes the name
                 note.reason = str(problem)
-            return _refusal(problem)
+            return refusal(problem)
         except BadRequestBody as problem:  # The name the engine knows does not go into the form.
             note.reason = str(problem)
             return error(400, sentence(str(problem)), INVALID)
@@ -327,31 +315,6 @@ def _asked(request: web.Request) -> str:
         return "an unknown endpoint"
     name = request[REQUEST].name
     return f"{request.method} {resource.canonical}{f' for {name}' if name else ''}"
-
-
-def _refusal(refused: RequestRefused) -> web.Response:
-    retry = {"Retry-After": str(RETRY_AFTER_S)}
-    reason = str(refused)
-    match refused:
-        case UnknownName():
-            return error(404, sentence(reason), INVALID, "model_not_found")
-        case HoldExpired():
-            message = f"The model is not ready yet: {reason}. Try again later."
-            if refused.retry_after_s is not None:
-                retry = {"Retry-After": str(math.ceil(refused.retry_after_s))}
-            return error(503, message, UNAVAILABLE, "model_not_ready", retry)
-        case CannotLoadNow():
-            message = f"The model cannot be loaded now: {reason}. Try again later."
-            return error(503, message, UNAVAILABLE, "model_not_ready", retry)
-        case ShuttingDown():
-            return error(503, "Berth is stopping.", UNAVAILABLE, "shutting_down", retry)
-        case LoadFailed():
-            message = f"The model could not be loaded, or its engine stopped: {reason}."
-            return error(502, message, ENGINE, "load_failed")
-        case Rejected():
-            message = f"The model cannot be served: {reason}."
-            return error(503, message, UNAVAILABLE, "model_unavailable")
-    return error(503, sentence(reason), UNAVAILABLE)
 
 
 def _http_error(problem: web.HTTPException) -> web.Response:

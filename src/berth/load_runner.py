@@ -248,6 +248,17 @@ class LoadRunner:
             raise
         self._leave(request)
 
+    def load(self, name: str) -> tuple[str, bool]:
+        """Load what `name` stands for, without a request and without waiting for it. Gives the
+        load's id, and whether there was none before. Raises RequestRefused, as `place` does."""
+        if self._refusing:
+            raise ShuttingDown("Berth is stopping")
+        load, is_new = self._loads.load(name, self._now())
+        if is_new:
+            log.info("%s is asked for by hand", _named(load))
+        self._step()
+        return load.id, is_new
+
     def unload(self, load_id: str) -> None:
         """Raises NotPossible. A busy load is drained first; `state` shows what it waits for."""
         self._loads.unload(load_id)
@@ -260,13 +271,13 @@ class LoadRunner:
         self._step()
 
     def cancel(self, load_id: str) -> None:
-        """Take back an unload or reload that is still waiting. Raises NotPossible."""
+        """Take back a load, unload or reload that is still waiting. Raises NotPossible."""
         self._loads.cancel(load_id)
-        log.info("load %s: unload or reload taken back by hand", short(load_id))
+        log.info("load %s: what was asked for by hand is taken back", short(load_id))
         self._step()
 
     def state(self) -> State:
-        return self._loads.state()
+        return self._loads.state(self._now())
 
     async def measure(self) -> Measurements:
         """Never fails: what cannot be measured is left out."""
@@ -299,7 +310,7 @@ class LoadRunner:
             self._all_shown(limit_s), self._launcher.look_inside(limit_s)
         )
         # Both in one moment: else a model whose load fails in between could be in neither.
-        return self._loads.state(), others()
+        return self.state(), others()
 
     async def _all_shown(self, limit_s: float) -> None:
         """Wait until every question to prepare that is open now shows in the loads.
@@ -340,7 +351,7 @@ class LoadRunner:
             raise NotPossible(str(problem)) from None
 
     def names_with_a_load(self) -> set[str]:
-        return {name for load in self._loads.state().loads for name in load.names}
+        return {name for load in self.state().loads for name in load.names}
 
     def _engine_changed(
         self, engine: str, status: EngineStatus, gone: Sequence[EngineInstance]
@@ -504,7 +515,7 @@ class LoadRunner:
                     )
                     now = Preparation(problem="Berth failed to ask the catalog")
                 if given is not None:
-                    self._loads.prepared(load, given, new_files=copying)
+                    self._loads.prepared(load, given, self._now(), new_files=copying)
                     return self._step()
                 self._loads.preparing(load, now)
             await asyncio.sleep(retry_s)
@@ -584,7 +595,7 @@ class LoadRunner:
             self._instances.pop(load.id, None)
             if isinstance(error, NeedsEmptyEngine):
                 log.debug("%s could not be loaded beside others: %s", _named(load), reason)
-                self._loads.needs_empty_engine(load, reason)
+                self._loads.needs_empty_engine(load, reason, self._now())
             else:
                 self._loads.failed(load, reason)
             self._step()

@@ -31,6 +31,7 @@ from berth.loads import (
     Request,
     Short,
     Start,
+    State,
     Stop,
     UnknownName,
 )
@@ -116,7 +117,7 @@ class Host:
                     self.measuring = 1
                 case Short(load, reason):
                     self.short.append(f"{load.given.alias}: {reason}")
-        state = self.loads.state()
+        state = self.state()
         for room in (*state.rooms, *state.maxima):
             assert room.used <= room.capacity
         self.looks += looks
@@ -133,7 +134,7 @@ class Host:
         self.measuring, self.measured = 0, self.measured + 1
         has: dict[str, int] = {}
         engines: dict[str, int] = {}
-        for load in self.loads.state().loads:
+        for load in self.state().loads:
             if load.phase not in NOT_IN_MEMORY:
                 takes = round(self.takes_gb.get(load.alias, load.size / GB) * GB)
                 has[load.id] = 0 if load.phase is Phase.LOADING else takes
@@ -159,10 +160,20 @@ class Host:
         self.decide()
         return request
 
+    def command(self, name: str) -> bool:
+        """The user has it loaded, without a request. Whether that begins a new load."""
+        _, is_new = self.loads.load(name, self.now)
+        self.decide()
+        return is_new
+
+    def cancel(self, alias: str) -> None:
+        self.loads.cancel(self.load(alias).id)
+        self.decide()
+
     def is_prepared(self, alias: str) -> None:
         """The catalog has the files of this alias ready."""
         load = self.preparing.pop(alias)
-        self.loads.prepared(load, at_paths(load.given))
+        self.loads.prepared(load, at_paths(load.given), self.now)
         self.decide()
 
     def finish(self, *requests: Request, dropped: bool = False) -> None:
@@ -200,15 +211,18 @@ class Host:
 
     def counts(self) -> dict[str, int]:
         """The requests of each artifact, by its revision, which has the alias in it here."""
-        counts = self.loads.state().requests
+        counts = self.state().requests
         assert all(revision.startswith(f"{alias}@") for alias, revision in counts)
         return {revision: count for (_, revision), count in counts.items()}
 
+    def state(self) -> State:
+        return self.loads.state(self.now)
+
     def phases(self) -> dict[str, str]:
-        return {load.alias: load.phase for load in self.loads.state().loads}
+        return {load.alias: load.phase for load in self.state().loads}
 
     def load(self, alias: str) -> Any:
-        [load] = [load for load in self.loads.state().loads if load.alias == alias]
+        [load] = [load for load in self.state().loads if load.alias == alias]
         return load
 
 
@@ -244,7 +258,7 @@ def test_another_load_setting_is_another_load_with_its_own_memory(setting: dict[
     berth.ask("a")
     berth.ask("work")
     assert berth.log == ["start a", "start a"]
-    assert berth.loads.state().rooms[0].used == 8 * GB
+    assert berth.state().rooms[0].used == 8 * GB
 
 
 def test_a_shared_load_keeps_the_longest_idle_time() -> None:
@@ -333,7 +347,7 @@ def test_a_request_counts_for_every_artifact_of_its_load() -> None:
     berth = Host(coder)
     assert berth.counts() == {}
     berth.serve("a")
-    assert berth.loads.state().requests == {
+    assert berth.state().requests == {
         ("a", "a@r1"): 1,
         ("eyes", "eyes@r7"): 1,
         ("d", "d@r2"): 1,
@@ -430,7 +444,7 @@ def test_two_loads_of_one_revision_share_a_count() -> None:
     )
     berth.serve("a")
     berth.serve("wide")
-    assert berth.phases() == {"a": "loaded"} and len(berth.loads.state().loads) == 2
+    assert berth.phases() == {"a": "loaded"} and len(berth.state().loads) == 2
     assert berth.counts() == {"a@r1": 2}
 
 
@@ -487,7 +501,7 @@ def test_a_load_that_can_never_fit_is_refused_with_the_reason() -> None:
     assert isinstance(berth.refused[request], Rejected)
     reason = "needs 11 GB and the resident models leave 10 GB of 10 GB"
     assert str(berth.refused[request]) == reason
-    assert berth.loads.state().rejected == {"big": [reason]}
+    assert berth.state().rejected == {"big": [reason]}
     assert berth.log == ["start a"]  # nothing was unloaded for it
 
 
@@ -522,7 +536,7 @@ def test_unknown_and_rejected_names() -> None:
         berth.ask("nobody")
     with pytest.raises(Rejected, match="one reason; another"):
         berth.ask("broken")
-    assert berth.loads.state().rejected == {"broken": ["one reason", "another"]}
+    assert berth.state().rejected == {"broken": ["one reason", "another"]}
 
 
 def test_an_engine_pool_is_reserved_and_its_models_compete_only_with_each_other() -> None:
@@ -540,7 +554,7 @@ def test_an_engine_pool_is_reserved_and_its_models_compete_only_with_each_other(
     berth.serve("a")
     berth.serve("n")
     assert berth.log == ["start m", "start a", "stop m", "start n"]
-    assert {room.engine: room.capacity for room in berth.loads.state().rooms} == {
+    assert {room.engine: room.capacity for room in berth.state().rooms} == {
         None: 6 * GB,
         "omlx": 4 * GB,
     }
@@ -793,7 +807,7 @@ def test_only_what_was_loaded_is_reported_as_unknown_while_the_engine_is_away() 
     berth.ask("c")
 
     def seen() -> dict[str, tuple[str, str]]:
-        return {load.alias: (load.phase, load.reported) for load in berth.loads.state().loads}
+        return {load.alias: (load.phase, load.reported) for load in berth.state().loads}
 
     before = seen()
     assert before == {
@@ -1109,10 +1123,10 @@ def test_a_failed_resident_load_is_shown_and_tried_again_on_the_next_request() -
     berth.decide()
     berth.wait(1000)
     assert berth.log == ["start r"]
-    assert berth.loads.state().failed == {"r": "bad file"}
+    assert berth.state().failed == {"r": "bad file"}
     berth.serve("r")
     assert berth.log == ["start r", "start r"]
-    assert berth.loads.state().failed == {}
+    assert berth.state().failed == {}
 
 
 # --- Unload and reload by hand ---
@@ -1244,7 +1258,7 @@ def test_a_failed_start_refuses_those_waiting_and_the_next_request_tries_again()
     berth.loads.failed(berth.starting.pop(), "bad file")
     berth.decide()
     assert all(isinstance(berth.refused[request], LoadFailed) for request in requests)
-    assert berth.loads.state().rooms[0].used == 0
+    assert berth.state().rooms[0].used == 0
     berth.serve("a")
 
 
@@ -1355,16 +1369,14 @@ def test_state_tells_waiting_loading_and_loaded_apart() -> None:
     berth.ask("a")
     berth.ask("b")
     berth.ask("c")
-    seen = {
-        load.alias: (load.phase, load.in_flight, load.queued) for load in berth.loads.state().loads
-    }
+    seen = {load.alias: (load.phase, load.in_flight, load.queued) for load in berth.state().loads}
     assert seen == {
         "a": (Phase.LOADED, 1, 1),
         "b": (Phase.LOADING, 0, 1),
         "c": (Phase.WAITING, 0, 1),
     }
     assert berth.load("a").last_request_at == NOON
-    assert berth.loads.state().rooms[0].used == 10 * GB
+    assert berth.state().rooms[0].used == 10 * GB
 
 
 def test_the_checked_files_can_be_scheduled(files: Files) -> None:
@@ -1378,7 +1390,7 @@ def test_the_checked_files_can_be_scheduled(files: Files) -> None:
     berth.serve("coder")
     berth.serve("chat")
     assert berth.log == ["start coder", "start small"]
-    assert set(berth.loads.state().rejected) == {"broken", "huge", "huge-model"}
+    assert set(berth.state().rejected) == {"broken", "huge", "huge-model"}
 
 
 @pytest.mark.parametrize(("overhead_gb", "both"), [(0.0015, True), (0.0016, False)])
@@ -1412,7 +1424,7 @@ def test_a_budget_that_is_shared_has_room_for_any_mix_of_models() -> None:
     berth.serve("m")
     berth.serve("b")
     assert berth.log == ["start a", "stop a", "start m", "start b"]
-    state = berth.loads.state()
+    state = berth.state()
     assert [(room.engine, room.capacity, room.used) for room in state.rooms] == [
         (None, 20 * GB, 20 * GB)
     ]
@@ -1505,7 +1517,7 @@ def test_other_engines_go_on_in_the_room_that_is_left_while_one_is_away() -> Non
     berth.serve("b")
     berth.serve("c")  # not `m`, though it was used the longest ago
     assert berth.log == ["start m", "start a", "start b", "stop a", "start c"]
-    assert berth.loads.state().rooms[0].used == 20 * GB  # what it had loaded still counts
+    assert berth.state().rooms[0].used == 20 * GB  # what it had loaded still counts
     assert berth.load("m").reported == "unknown"
 
 
@@ -1571,7 +1583,7 @@ def test_the_whole_maximum_counts_while_the_engine_may_have_models_of_others(
     berth.wait(40)
     assert berth.log == ["start m", "start a"]  # nothing more is unloaded for `b`: it is no use
     assert (status.away or status.blocked) in berth.load("b").waits_for
-    [most] = berth.loads.state().maxima
+    [most] = berth.state().maxima
     assert (most.used, most.counts_in_full) == (4 * GB, True)
     berth.serve("c")  # in the room of `a`, because unloading `m` gives none
     assert berth.log == ["start m", "start a", "stop a", "start c"]
@@ -1697,7 +1709,7 @@ def test_two_engines_share_the_budget_each_up_to_its_own_maximum() -> None:
         model("a", 10),
         config=host(budget_gb=25, engines=engines),
     )
-    assert [(room.engine, room.capacity) for room in berth.loads.state().rooms] == [
+    assert [(room.engine, room.capacity) for room in berth.state().rooms] == [
         (None, 20 * GB),
         ("own", 5 * GB),
     ]
@@ -1757,7 +1769,7 @@ def test_random_events_in_a_shared_budget(seed: int) -> None:
     status = EngineStatus()
 
     def check(started: list[Load], stopped: list[Load]) -> None:
-        in_memory = [one for one in berth.loads.state().loads if one.phase not in NOT_IN_MEMORY]
+        in_memory = [one for one in berth.state().loads if one.phase not in NOT_IN_MEMORY]
         stays = [one for one in in_memory if one.phase is not Phase.UNLOADING]
         if status.may_have_others and any(one.given.engine == "llama" for one in started):
             assert sum(one.size for one in in_memory if one.engine == "llama") <= 8 * GB
@@ -1779,7 +1791,7 @@ def test_random_events_in_a_shared_budget(seed: int) -> None:
         memory and what those take that keep their turn."""
         berth.wait(2)  # measured now, and decided by that
         berth.decide()
-        loads = berth.loads.state().loads
+        loads = berth.state().loads
         stays = [one for one in loads if one.phase in (Phase.LOADING, Phase.LOADED)]
         waits = {one.id: one for one in loads if one.phase is Phase.WAITING}
         short = [one for one in waits.values() if "too little free memory" in one.waits_for]

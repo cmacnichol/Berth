@@ -47,7 +47,7 @@ def test_prepare_comes_before_eviction_and_is_shared() -> None:
     waiting = [berth.ask("b"), berth.ask("work")]
     assert berth.log == ["prepare a", "start a", "prepare b"]
     assert berth.phases() == {"a": "loaded", "b": "preparing"}
-    assert berth.loads.state().rooms[0].used == 6 * GB
+    assert berth.state().rooms[0].used == 6 * GB
     berth.is_prepared("b")
     assert berth.log[3:] == ["stop a"]  # only now there is something to make room for
     berth.settle()
@@ -113,13 +113,13 @@ def test_a_refusal_stands_until_the_next_request() -> None:
         assert isinstance(berth.refused[request], Rejected)
         assert str(berth.refused[request]) == "it is retired"
     assert berth.phases() == {}
-    assert berth.loads.state().failed == {"a": "it is retired"}
+    assert berth.state().failed == {"a": "it is retired"}
     berth.wait(1000)
     assert berth.log == ["prepare a"]
     berth.ask("a")
     berth.is_prepared("a")
     berth.settle()
-    assert berth.loads.state().failed == {}
+    assert berth.state().failed == {}
 
 
 def test_a_moved_alias_keeps_its_load_and_the_next_one_gets_the_new_files() -> None:
@@ -234,7 +234,7 @@ def start_needs_empty(berth: Host, alias: str) -> None:
     """The start of `alias` finds out, with others in memory."""
     [load] = [load for load in berth.starting if load.given.alias == alias]
     berth.starting.remove(load)
-    berth.loads.needs_empty_engine(load, "it needs the engine empty")
+    berth.loads.needs_empty_engine(load, "it needs the engine empty", berth.now)
     berth.decide()
 
 
@@ -384,7 +384,7 @@ def test_a_resident_model_that_is_not_there_is_not_tried_without_end() -> None:
     berth.is_prepared("r")
     berth.wait(100)
     assert berth.log == ["prepare r"]
-    assert berth.loads.state().failed == {"r": "it is not there"}
+    assert berth.state().failed == {"r": "it is not there"}
 
 
 def test_new_models_that_wait_together_share_one_empty_engine() -> None:
@@ -414,7 +414,7 @@ def test_files_are_new_to_the_engine_only_once() -> None:
     request = berth.ask("n2")
     for alias in ("n1", "n2"):
         load = berth.preparing.pop(alias)
-        berth.loads.prepared(load, at_paths(load.given), new_files=True)
+        berth.loads.prepared(load, at_paths(load.given), berth.now, new_files=True)
     berth.decide()
     berth.not_there = {"n2"}
     berth.settle()

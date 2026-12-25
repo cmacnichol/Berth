@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
 READY_AT = time.monotonic() + 0.4
 busy = 0
+posts = 0
 
 
 def drafting() -> bool:
@@ -54,7 +55,8 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(200, {})
         elif path == "/seen":
             names = [name for name in os.environ if name.upper().startswith("LLAMA")]
-            self.answer(200, {"arguments": ARGUMENTS, "environment": names})
+            seen = {"arguments": ARGUMENTS, "environment": names, "requests": posts}
+            self.answer(200, seen)
         elif path == "/exit":
             # As the real one does, the output quotes requests. More than a pipe holds.
             print("PRIVATE " * 50_000, flush=True)
@@ -64,6 +66,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         """Gives the request back. With `stream`, five events a fifth of a second apart. `wait` is
         how long it takes before that, which is no setting of the real one."""
+        global posts
+        posts += 1
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         # As the real one does, it quotes requests.
         print(request, flush=True)

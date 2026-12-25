@@ -125,7 +125,7 @@ One registered model, model default or workload: what an edit creates, changes o
 _Avoid_: "revision" for this version; a revision is the catalog's
 
 **Management API**:
-The JSON endpoints that show state, unload a model and edit workloads, model defaults and registered models. They need the admin key. Berth's web UI uses nothing else.
+The JSON endpoints that show state, load or unload a model and edit workloads, model defaults and registered models. They need the admin key. Berth's web UI uses nothing else.
 
 **Hosts view**:
 A later part of Berth's UI that manages the Berths of other inference hosts through their management APIs.

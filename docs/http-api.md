@@ -57,9 +57,10 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 |---|---|
 | `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
 | `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
+| `POST loads` | Loads a model without a request: [below](#loading-a-model-without-a-request) |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
-| `POST loads/<id>/cancel` | Takes back an unload or reload that is still waiting |
+| `POST loads/<id>/cancel` | Takes back an unload or reload that is still waiting, or a `POST loads` whose load is still `preparing` or `waiting` |
 | `GET entries` | Every model, model default and workload, and the `version` an edit needs. Looks at the model files again first, so a file that has come back counts from then on |
 | `PUT models/<alias>`, `PUT model-defaults/<alias>`, `PUT workloads/<name>` | Creates or replaces one entry. The body is the entry as in [`workloads.json`](configuration.md#models-and-workloads-file) |
 | `DELETE` on the same paths | Deletes one entry |
@@ -67,7 +68,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | `POST import` | Uses such a file **in place of** all entries. What it has that cannot be served is kept, with the reason |
 | `GET files?folder=<path>` | What one folder inside the model folders holds: name, path, `kind` (`folder`, `file` or `link`) and size. Without `folder`, the model folders. A `link` leads out of the model folders, or to nothing, and is not followed |
 
-For the three on a load: `404` when there is no such load, `409` when it cannot be done now, for example while the model is loading, or a reload while its engine can load nothing. An unload or reload of an `unknown` load is accepted, and carried out once Berth can use the engine again.
+For the three on a load: `404` when there is no such load, `409` when it cannot be done now, for example while the model is loading, or a reload while its engine can load nothing. A `cancel` that ends a load answers `200` with the load as it was last; every other success is a `202`. An unload or reload of an `unknown` load is accepted, and carried out once Berth can use the engine again.
 
 A load's `phase` in state has the values of `load` above, except `unloaded`. While it is `unknown`, `waits_for` of its engine, below, says why, and its memory still counts as used. Once Berth can use the engine again, the load is `loaded` if the model is still there. If not, the load is gone, and the model is loaded again for requests that wait or when it is resident.
 
@@ -92,6 +93,18 @@ A load's `context_length` is what its profile asks for one request, or `null` wh
 | `used_bytes` | What is reserved for them. It is in the `null` part too |
 | `measured_bytes` | Its whole process with its caches, at the last look, or `null` |
 | `counts_in_full` | Whether Berth cannot know now what it has in memory, so that the whole maximum is kept from other engines ([configuration.md](configuration.md), "Sharing the budget with oMLX") |
+
+`times` of a load says how many seconds each part of it took, whatever started it. They are fractions, by the time Berth's own clock measured, and answer how long a model takes to load without a client that watches for it:
+
+| Field | Value |
+|---|---|
+| `preparing_s` | While the catalog made the files ready. Always `null` with the local model source |
+| `waiting_s` | Until the load was started: for room, for an engine that can load nothing, or for the old load to be gone |
+| `loading_s` | From the start on the engine until it could answer, with what the engine does to warm up. The same time as "ready after" in the log. Only the last start counts, when one had to be repeated with the engine empty |
+
+A phase the load has not been in is `null`, the current one has the time so far, and one that is over changes no more. When a load goes back to preparing or waiting, the new time is added to what it had.
+
+`by_command` of a load is `true` while a `POST loads` has asked for it and it is still `preparing` or `waiting`: then `cancel` can take that back.
 
 A load has `measured` beside `size_bytes`: `null` when it is not known, else `bytes` and `when`. With `now` it was measured for this answer. With `load`, which is what oMLX gives, it is from when the model was loaded, and what it has taken since is not in it. Both can be too low: [design.md](design.md), "Measured memory". With `memory.keep_free_gb` they have a part in whether a load is held back and what is unloaded for it, and in nothing else.
 
@@ -122,6 +135,21 @@ A load has `measured` beside `size_bytes`: `null` when it is not known, else `by
 For a load of the catalog's, `revisions` names the exact revision of each file it was given, by role, and `dependencies` the alias of each file its model always needs. They stay as they are when the alias moves. While its phase is `preparing`, the load has `preparing` with `done_bytes`, `total_bytes` and `problem`, each `null` when not known. It takes no memory yet.
 
 A load has `waits_for` while its phase is `waiting`, else `null`: what it waits for, such as room in the budget, free memory on the host, or that its engine can look for a new model only once the others there are unloaded. The loads that are drained for either have `draining` as `room`.
+
+### Loading a model without a request
+
+`POST /api/v1/loads` with the body `{"model": "<workload or alias>"}`. The name is found as in a request. The answer comes at once, however long the load takes: ask state for its `phase`. When the load ends without the model in memory, it is gone from state and the name is in `failed`, with the reason. It is not tried again.
+
+| Situation | Answer |
+|---|---|
+| The name has no load, or one that is `unloading` | `202` with the new load, in the form it has in state. It starts when the old one is gone |
+| It has a load in any other phase | `200` with that load, and no second one. A model in memory stays exactly as it is, its last use and a drain included |
+| The name is unknown, cannot be served or can never fit | The status, `code` and reasons a request gets: [Errors](#errors) |
+| The body has the wrong form | `400` with `code: invalid_body`. `reasons` lists what is wrong |
+
+It is no request: it counts in no number of requests, sets no `last_request_at`, and the engine gets nothing to answer. It makes room as a request does, but waits without a limit, also while the engine can load nothing. `waits_for` says for what. Afterwards the model is unloaded after its idle time, counted from when it was loaded.
+
+What was asked for is over when the load is `loading`, when `cancel` takes it back, and when its name is deleted or leads to another load. The load then goes on only for a request or a resident mark that needs it. `cancel` takes it back for every name of the load.
 
 ### Entries
 
