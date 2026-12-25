@@ -112,6 +112,8 @@ Conventions and guardrails for contributors and coding agents are in [AGENTS.md]
 | [docs/http-api.md](docs/http-api.md) | Endpoints, the model list, the management API and errors |
 | [docs/smoke-test.md](docs/smoke-test.md) | Checking a real model by hand |
 | [docs/omlx-check.md](docs/omlx-check.md) | Checking a real oMLX by hand |
+| [docs/mlx-serve-check.md](docs/mlx-serve-check.md) | Checking a real `mlx-serve` by hand, alone and beside the other engines. Not run yet |
+| [docs/mlx-serve-images-check.md](docs/mlx-serve-images-check.md) | Trying image models on `mlx-serve` by hand, then with Berth. Not run yet |
 | [docs/demo.md](docs/demo.md) | Trying the web UI with made-up models and fake engines |
 | [docs/design.md](docs/design.md) | Every decision and why |
 | [docs/hook-contract.md](docs/hook-contract.md) | The contract with the catalog |

@@ -78,7 +78,7 @@ $user = "Authorization: Bearer smoke-inference-key"; $admin = "Authorization: Be
 | Step | Run | Expected |
 |---|---|---|
 | Model list | `curl.exe -s $berth/v1/models -H $user` | `smoke-chat` and `smoke-model`, both `"ready": true` and `"load": "unloaded"` |
-| Cold load | `curl.exe -N $berth/v1/chat/completions -H $user -d "@local/smoke/chat.json"` | A pause while the model loads, then `data:` lines one by one, ending in `data: [DONE]`. The `model` in them is `smoke-model` |
+| Cold load | `curl.exe -N $berth/v1/chat/completions -H $user -d "@local/smoke/chat.json"` | A pause while the model loads, then `data:` lines one by one, ending in `data: [DONE]`. The `model` in them is `smoke-chat`, the name the request asked for |
 | Warm reuse | The same again | The answer starts without the pause |
 | State | `curl.exe -s $berth/api/v1/state -H $admin` | One load, `"phase": "loaded"`, with both names |
 | Wrong key | `curl.exe -s $berth/api/v1/state -H $user` | An error with `"code": "invalid_api_key"` |
@@ -103,7 +103,7 @@ Open `http://127.0.0.1:18080` in a browser. To see the pages with many models, a
 
 Run the chat request once more, and press Ctrl-C in the first terminal while it streams.
 
-Expected: the answer still ends in `data: [DONE]`, then Berth prints `stopped`. A second Ctrl-C would cut the answer off. Nothing is left:
+Expected: the answer still ends in `data: [DONE]`, then Berth prints `stopped`. A second Ctrl-C would cut the answer off, and so does Berth after 30 s: where the whole answer takes about that long, as with a large model on the CPU, lower `max_tokens` in the request first. Nothing is left:
 
 ```powershell
 Get-CimInstance Win32_Process -Filter "Name = 'llama-server.exe'" | Where-Object CommandLine -Match "--alias smoke-model"
