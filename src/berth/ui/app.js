@@ -1,7 +1,7 @@
 // The page: signing in, which part is shown, and keeping it current.
 
 import { call, whenSignedOut } from "./api.js";
-import { h, show } from "./dom.js";
+import { h, refreshed, show } from "./dom.js";
 import { backupPage, modelPage, modelsPage, workloadPage, workloadsPage } from "./entries.js";
 import { actOn, statePage } from "./state.js";
 import { clock } from "./words.js";
@@ -33,6 +33,16 @@ const context = {
   },
   failed: (error) => say(error.message, "bad"),
   reopen: () => open(),
+  async load(name) {
+    try {
+      const { phase } = await call("POST", "loads", { body: { model: name } });
+      const isThere = ["loaded", "unknown"].includes(phase); // since the page was drawn
+      say(isThere ? `${name} is loaded already.` : `The load of ${name} has begun.`, "good", true);
+    } catch (error) {
+      say(error.message, "bad", true);
+    }
+    refresh();
+  },
 };
 
 function page() {
@@ -67,8 +77,8 @@ function draw() {
   // A form is drawn once: what the user has typed must not go.
   const from = current.live ? JSON.stringify(store) : location.hash;
   if (from === shown) return;
+  (shown ? refreshed : show)(at("main"), current.draw());
   shown = from;
-  show(at("main"), current.draw());
   const host = store.host.host;
   at("host").textContent = `on ${host}`;
   document.title = `${at("main").querySelector("h1")?.textContent ?? "Berth"} - Berth on ${host}`;
@@ -87,9 +97,11 @@ window.addEventListener("hashchange", () => {
   refresh();
 });
 
-function say(message, look = "good") {
-  at("said").textContent = message;
-  at("said").className = `notice ${look}`;
+// `ofLoad`: about a load, asked for anywhere in a long list. It stays in view, with the way to State.
+function say(message, look = "good", ofLoad = false) {
+  const link = ofLoad ? [" ", h("a", { href: "#/state" }, "Go to State")] : [];
+  at("said").replaceChildren(message, ...link);
+  at("said").className = `notice ${look}${ofLoad ? " in-view" : ""}`;
   at("said").hidden = !message;
 }
 

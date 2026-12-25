@@ -1,16 +1,29 @@
 """Berth's own error answers, in the shape OpenAI clients expect."""
 
+import math
 from typing import Any
 
 from aiohttp import web
 
 from berth.forward import error_response
+from berth.load_runner import ShuttingDown
+from berth.loads import (
+    CannotLoadNow,
+    HoldExpired,
+    LoadFailed,
+    Rejected,
+    RequestRefused,
+    UnknownName,
+)
 from berth.logs import CODE
 
 INVALID = "invalid_request_error"
 UNAVAILABLE = "unavailable_error"
 ENGINE = "engine_error"
 SERVER = "server_error"
+
+RETRY_AFTER_S = 10
+"""How long to wait before asking again, unless the catalog has said how long for a copy."""
 
 
 def error(
@@ -35,3 +48,29 @@ def error_with(status: int, message: str, code: str, **details: Any) -> web.Resp
 
 def sentence(reason: str) -> str:
     return f"{reason[:1].upper()}{reason[1:]}."
+
+
+def refusal(refused: RequestRefused) -> web.Response:
+    """Why a name gets no answer, or no load."""
+    retry = {"Retry-After": str(RETRY_AFTER_S)}
+    reason = str(refused)
+    match refused:
+        case UnknownName():
+            return error(404, sentence(reason), INVALID, "model_not_found")
+        case HoldExpired():
+            message = f"The model is not ready yet: {reason}. Try again later."
+            if refused.retry_after_s is not None:
+                retry = {"Retry-After": str(math.ceil(refused.retry_after_s))}
+            return error(503, message, UNAVAILABLE, "model_not_ready", retry)
+        case CannotLoadNow():
+            message = f"The model cannot be loaded now: {reason}. Try again later."
+            return error(503, message, UNAVAILABLE, "model_not_ready", retry)
+        case ShuttingDown():
+            return error(503, "Berth is stopping.", UNAVAILABLE, "shutting_down", retry)
+        case LoadFailed():
+            message = f"The model could not be loaded, or its engine stopped: {reason}."
+            return error(502, message, ENGINE, "load_failed")
+        case Rejected():
+            message = f"The model cannot be served: {reason}."
+            return error(503, message, UNAVAILABLE, "model_unavailable")
+    return error(503, sentence(reason), UNAVAILABLE)

@@ -131,7 +131,11 @@ class Load:
     given: Resolved
     """The files and settings the engine is given, whatever its alias points to later."""
     size: int
-    phase: Phase = Phase.WAITING
+    phase: Phase
+    entered: float
+    """When its phase began."""
+    took: dict[Phase, float] = field(default_factory=dict)
+    """Seconds in each phase that it has left, all its turns in one added up."""
     preparation: Preparation = Preparation()
     context_cut_to: int | None = None
     """Tokens one request gets, when the engine gives less than the profile asks for."""
@@ -172,6 +176,16 @@ class Load:
     unloaded_for: str = ""
     """Why it is being unloaded, for the log."""
 
+    def enter(self, phase: Phase, now: float) -> None:
+        self.took = self.seconds(now)
+        self.phase, self.entered = phase, now
+
+    def seconds(self, now: float) -> dict[Phase, float]:
+        """How long it has been in each phase so far. One that it has not been in is left out."""
+        # A timer can fire a little early, and `now` is then a little ahead of the clock.
+        this_turn = max(0.0, now - self.entered)
+        return self.took | {self.phase: self.took.get(self.phase, 0) + this_turn}
+
     @property
     def draining(self) -> bool:
         return self.by_hand is not None or self.for_room
@@ -198,6 +212,10 @@ class Group:
     queue: list[Request] = field(default_factory=list)
     wanted_since: float | None = None
     """Loaded without a request: a resident mark was set, or the user asked for a reload."""
+    commands: dict[str, float] = field(default_factory=dict)
+    """Loaded without a request because the user asked for it: by which of its names, and since
+    when. Apart from `wanted_since`, because these can be taken back and end with their name. They
+    stay until the load is in memory or has failed, for when it has to wait again."""
     load: Load | None = None
     """Not one that is unloading."""
     short_since: float | None = None
@@ -215,6 +233,7 @@ class Group:
         starts = [request.arrived for request in self.queue[:1]]
         if self.wanted_since is not None:
             starts.append(self.wanted_since)
+        starts += self.commands.values()
         return max(self.short_since or 0, min(starts))
 
 
@@ -308,6 +327,17 @@ its memory. No phase of its own, because every rule goes on as if it were."""
 
 
 @dataclass(frozen=True)
+class Times:
+    """How many seconds a load has been in each phase so far. None for one it has not been in."""
+
+    preparing_s: float | None
+    waiting_s: float | None
+    loading_s: float | None
+    """From the start on the engine until it could answer. Only the last start counts: one that has
+    to be repeated with the engine empty is forgotten."""
+
+
+@dataclass(frozen=True)
 class LoadState:
     id: str
     names: list[str]
@@ -327,6 +357,9 @@ class LoadState:
     preparation: Preparation | None
     waits_for: str | None
     """Why a load that waits has not been started yet."""
+    times: Times
+    by_command: bool
+    """The user has asked for it and it is not started yet, so `Loads.cancel` can take that back."""
     size: int
     size_stated: bool
     context_length: int | None
@@ -490,6 +523,7 @@ class Loads:
         for key, group in self._groups.items():
             if key not in shares:
                 group.names = []
+                group.commands.clear()
                 if group.share.resident:
                     group.share.resident = False
                     group.wanted_since = None
@@ -509,6 +543,7 @@ class Loads:
         was_resident = group.share.resident
         may_be_ready_now = group.refused and group.spec != members[0]
         group.spec, group.share, group.names = members[0], share, share.names
+        group.commands = {name: at for name, at in group.commands.items() if name in group.names}
         group.parallel = max(member.profile.parallel for member in members)
         group.idle_unload_s = max(member.profile.idle_unload_s for member in members)
         self._names |= dict.fromkeys(group.names, group)
@@ -519,7 +554,7 @@ class Loads:
                 if load.given.revisions == group.spec.revisions:
                     load.given = with_paths_of(group.spec, load.given)
                 else:  # the files have changed since the catalog made them ready
-                    self._prepare(load)
+                    self._prepare(load, now)
             elif load.phase in NOT_IN_MEMORY:
                 if _files(load.given) != _files(group.spec):
                     load.look = "no"  # what the engine says of the old files is worth nothing
@@ -535,15 +570,19 @@ class Loads:
 
     def arrive(self, name: str, now: float, at: datetime) -> Request:
         """A request for `name`. `at` is the time of day, which is only reported."""
+        group = self._group_of(name)
+        request = Request(group, now, now + self._hold_s)
+        group.queue.append(request)
+        group.last_request_at = at
+        return request
+
+    def _group_of(self, name: str) -> Group:
         group = self._names.get(name)
         if group is None:
             if name in self._rejected:
                 raise Rejected("; ".join(self._rejected[name]))
             raise UnknownName(f"there is no workload or model named {name}")
-        request = Request(group, now, now + self._hold_s)
-        group.queue.append(request)
-        group.last_request_at = at
-        return request
+        return group
 
     def handed_over(self, request: Request) -> None:
         """The request goes to its engine now, which is what counts as one use of the files its load
@@ -599,13 +638,13 @@ class Loads:
     def preparing(self, load: Load, preparation: Preparation) -> None:
         load.preparation = preparation
 
-    def prepared(self, load: Load, given: Resolved, new_files: bool = False) -> None:
+    def prepared(self, load: Load, given: Resolved, now: float, *, new_files: bool = False) -> None:
         """Its files are ready. `given` is the load as it was, with their paths. `new_files` when
         the catalog has had to copy them for this."""
         if self._is_preparing(load):
             load.given = given
             load.new_files = new_files
-            load.phase = Phase.WAITING
+            load.enter(Phase.WAITING, now)
             load.group.refused = False
 
     def refused(self, load: Load, reason: str) -> None:
@@ -614,6 +653,7 @@ class Loads:
         if self._is_preparing(load):
             del self._loads[load.id]
             load.group.load = load.group.wanted_since = None
+            load.group.commands.clear()
             load.group.refused = True
             load.group.failure = reason
             self._refuse_queue(load.group, Rejected(reason))
@@ -645,7 +685,7 @@ class Loads:
                 load.look, load.needs_empty = "no", False
 
     def ready(self, load: Load, now: float, context_cut_to: int | None = None) -> None:
-        load.phase = Phase.LOADED
+        load.enter(Phase.LOADED, now)
         load.context_cut_to = context_cut_to
         load.last_used = now
         load.first = set(load.group.queue)
@@ -653,6 +693,7 @@ class Loads:
         self._look_again(load.given.engine)
         self._memory_changed()
         load.group.failure = None
+        load.group.commands.clear()
 
     def failed(self, load: Load, reason: str) -> None:
         """The instance did not start, and nothing of it is left."""
@@ -661,14 +702,16 @@ class Loads:
             self._memory_changed()
         del self._loads[load.id]
         load.group.load = None
+        load.group.commands.clear()
         self._fail(load, reason)
 
-    def needs_empty_engine(self, load: Load, reason: str) -> None:
+    def needs_empty_engine(self, load: Load, reason: str, now: float) -> None:
         """The instance could not start beside the other models of its engine, and nothing of it is
         left. The load waits until they are unloaded. When it was alone already, it has failed."""
         if load.needs_empty:
             return self.failed(load, reason)
-        load.phase = Phase.WAITING
+        load.enter(Phase.WAITING, now)
+        del load.took[Phase.LOADING]
         load.needs_empty = True
         load.group.wanted_since = load.wanted_since
         self._memory_changed()
@@ -743,6 +786,23 @@ class Loads:
 
     # What the user asks for.
 
+    def load(self, name: str, now: float) -> tuple[Load, bool]:
+        """Load what `name` stands for, without a request. Gives its load, and whether there was
+        none before. One that is in memory is left as it is, also when it is being drained.
+
+        Raises what a request for this name would get. It is no request: it counts nowhere, and no
+        hold ends it. What ends it is `cancel`, or that `name` no longer leads to this load.
+        """
+        group = self._group_of(name)
+        load, is_new = group.load, group.load is None
+        if group.never_fits is not None and (load is None or load.phase in NOT_IN_MEMORY):
+            raise Rejected(group.never_fits)
+        if load is None or load.phase is not Phase.LOADED:
+            group.commands.setdefault(name, now)
+            self._renew(group, now)
+        assert group.load is not None
+        return group.load, is_new
+
     def unload(self, load_id: str) -> None:
         """Drain the load, resident or not, and unload it."""
         self._drain_by_hand(load_id, "unload")
@@ -752,11 +812,17 @@ class Loads:
         self._drain_by_hand(load_id, "reload")
 
     def cancel(self, load_id: str) -> None:
-        """Take back an unload or reload that still waits for running requests."""
+        """Take back an unload or reload that still waits for running requests, or what `load` was
+        asked while the load is not started. It then ends, unless something else needs it."""
         load = self._loads.get(load_id)
-        if load is None or load.phase is not Phase.LOADED or load.by_hand is None:
-            raise NotPossible("there is no unload or reload of this load to cancel")
-        load.by_hand = None
+        if load is not None and load.phase is Phase.LOADING:
+            raise NotPossible("the model is loading already, and that cannot be stopped")
+        if load is not None and load.phase in NOT_IN_MEMORY and load.group.commands:
+            load.group.commands.clear()
+        elif load is not None and load.phase is Phase.LOADED and load.by_hand is not None:
+            load.by_hand = None
+        else:
+            raise NotPossible("nothing was asked of this load by hand that could be taken back")
 
     def _drain_by_hand(self, load_id: str, action: ByHand) -> None:
         load = self._loads.get(load_id)
@@ -862,11 +928,12 @@ class Loads:
                 times.append(load.last_used + group.idle_unload_s)
         return min(times, default=None)
 
-    def state(self) -> State:
+    def state(self, now: float) -> State:
         return State(
             loads=[
                 _load_state(
                     load,
+                    now,
                     self._waiting_for(load.group) if load.phase is Phase.WAITING else None,
                     away=self._away(load),
                 )
@@ -918,12 +985,15 @@ class Loads:
         if group.never_fits is not None and (load is None or load.phase in NOT_IN_MEMORY):
             self._refuse_queue(group, Rejected(group.never_fits))
             group.wanted_since = None
-        needed = bool(group.queue) or group.wanted_since is not None
+            group.commands.clear()
+        needed = bool(group.queue or group.commands) or group.wanted_since is not None
         if load is None and needed:
-            load = group.load = Load(self._new_id(), group, group.spec, group.share.size)
+            load = group.load = Load(
+                self._new_id(), group, group.spec, group.share.size, self._first_phase, now
+            )
             self._loads[load.id] = load
             if self._first_phase is Phase.PREPARING:
-                self._prepare(load)
+                self._prepare(load, now)
         elif load is not None and load.phase in NOT_IN_MEMORY and not needed:
             if load.phase is Phase.PREPARING:
                 self._actions.append(Drop(load))
@@ -936,9 +1006,9 @@ class Loads:
         elif group.short_since is None:
             group.short_since = now
 
-    def _prepare(self, load: Load) -> None:
+    def _prepare(self, load: Load, now: float) -> None:
         load.given = load.group.spec
-        load.phase = Phase.PREPARING
+        load.enter(Phase.PREPARING, now)
         load.preparation = Preparation()
         load.look, load.new_files, load.needs_empty = "no", False, False
         load.short_of_memory, load.claims_memory = None, "no"
@@ -1139,7 +1209,7 @@ class Loads:
                 for room in need.rooms:
                     room.free -= load.size
                 self._host_room.free -= load.size
-                load.phase = Phase.LOADING
+                load.enter(Phase.LOADING, now)
                 load.claims_memory = "no"
                 loads.append(load)  # for the next one, which may need the same model
                 load.wanted_since = group.wanted_since
@@ -1333,7 +1403,7 @@ class Loads:
         return "the model is waiting for room in memory"
 
     def _unload(self, load: Load, now: float, why: str) -> None:
-        load.phase = Phase.UNLOADING
+        load.enter(Phase.UNLOADING, now)
         load.unloaded_for = why
         load.group.load = None
         if load.by_hand == "reload" and load.group.names:
@@ -1428,9 +1498,10 @@ def _trouble(status: EngineStatus) -> str | None:
     return status.away or status.blocked
 
 
-def _load_state(load: Load, waits_for: str | None, *, away: bool) -> LoadState:
+def _load_state(load: Load, now: float, waits_for: str | None, *, away: bool) -> LoadState:
     group = load.group
     current = group.load is load
+    seconds = load.seconds(now)
     return LoadState(
         id=load.id,
         names=list(group.names),
@@ -1444,6 +1515,10 @@ def _load_state(load: Load, waits_for: str | None, *, away: bool) -> LoadState:
         reported=UNKNOWN if away and load.phase is Phase.LOADED else load.phase,
         preparation=load.preparation if load.phase is Phase.PREPARING else None,
         waits_for=waits_for,
+        times=Times(
+            seconds.get(Phase.PREPARING), seconds.get(Phase.WAITING), seconds.get(Phase.LOADING)
+        ),
+        by_command=load.phase in NOT_IN_MEMORY and bool(group.commands),
         size=load.size,
         size_stated=group.share.stated,
         context_length=load.given.profile.context_length,

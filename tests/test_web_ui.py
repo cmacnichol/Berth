@@ -131,6 +131,32 @@ def test_a_form_that_is_redrawn_keeps_the_list_that_has_the_focus() -> None:
     assert "replaceChildren" not in keeps
 
 
+@pytest.mark.parametrize(
+    ("script", "start", "links"),
+    [
+        ("state.js", "export function statePage(", 2),
+        ("entries.js", "export function workloadsPage(", 2),
+        ("entries.js", "export function modelsPage(", 3),
+        ("entries.js", "const heading = ", 1),
+    ],
+)
+def test_links_on_a_page_that_refreshes_itself_keep_the_focus(
+    script: str, start: str, links: int
+) -> None:
+    """`show` gives the focus back by `id`. Without one it went to the heading every 2 s."""
+    drawn = part(script, start, "\n\n" if start.startswith("const") else "\n}\n")
+    assert len(re.findall(r'h\(\s*"a",', drawn)) == links
+    assert len(re.findall(r'h\(\s*"a",\s*\{\s*id: ', drawn)) == links
+
+
+def test_a_page_that_would_look_the_same_is_not_drawn_again() -> None:
+    draw = part("app.js", "function draw() {", "\n}\n")
+    # After `open` it is drawn anew in any case: a form then has the newest version of its entry.
+    assert '(shown ? refreshed : show)(at("main"), current.draw());\n  shown = from;' in draw
+    assert 'shown = "";' in part("app.js", "function open() {", "\n}\n")
+    assert "node.isEqualNode(now[i])" in part("dom.js", "export function refreshed(", "\n}\n")
+
+
 def test_the_state_page_has_words_for_whatever_a_load_is_reported_as() -> None:
     _, _, phases = SCRIPTS["state.js"].partition("const PHASES = {")
     names = re.findall(r"^  (\w+): \"", phases.partition("\n};")[0], re.MULTILINE)
@@ -144,3 +170,49 @@ def test_the_state_page_says_why_a_load_is_unknown_and_lets_it_be_unloaded() -> 
     assert "${engine.waits_for}" in reason.partition("\n}")[0]
     assert f'["loaded", "{UNKNOWN}"].includes(load.phase)' in page
     assert f".hull.{UNKNOWN} " in SOURCES["app.css"]
+
+
+def part(script: str, start: str, end: str) -> str:
+    _, found, rest = SCRIPTS[script].partition(start)
+    assert found, start
+    return rest.partition(end)[0]
+
+
+@pytest.mark.parametrize("page", ["workloadsPage", "modelsPage"])
+def test_each_workload_and_model_has_a_load_button_beside_its_actions(page: str) -> None:
+    listed = part("entries.js", f"export function {page}(", "\n}\n")
+    beside = r'class: "actions" \},\s+loadButton\(context, (\w+), one, (`.-\$\{\1\}`)\),'
+    [(name, link)] = re.findall(beside, listed)
+    assert f"[{name}, one]" in listed
+    assert f'h("a", {{ id: {link}, ' in listed  # where the focus goes when neither is left
+
+
+def test_the_load_button_is_there_only_when_it_can_do_something() -> None:
+    button = part("entries.js", "function loadButton(", "\n}\n")
+    phase, _, rest = button.partition("if (!one.served || one.reasons.length || rejected[name])")
+    assert rest.startswith(" return null;")
+    assert "if (load) return" in phase and "PHASES[load.phase]" in phase
+    assert '"aria-label": `Load ${name}`' in rest  # so a screen reader tells them apart
+    # The page draws itself again every 2 s, and gives the focus back by this.
+    assert 'const place = { id: `load-${name}`, "data-next": next };' in phase
+    assert 'h("span", { ...place, ' in phase and 'h("button", { ...place, ' in rest
+
+
+def test_the_page_says_what_came_of_a_load_and_offers_the_way_to_state() -> None:
+    load = part("app.js", "async load(name) {", "\n  },\n")
+    assert 'call("POST", "loads", { body: { model: name } })' in load
+    assert "`The load of ${name} has begun.`" in load
+    assert 'say(error.message, "bad", true)' in load
+    says = part("app.js", "function say(", "\n}\n")
+    assert 'ofLoad ? [" ", h("a", { href: "#/state" }' in says
+    # The list is long, and the message is at the top of the page.
+    assert 'ofLoad ? " in-view"' in says
+    assert re.search(r"\.notice\.in-view \{ position: sticky;", SOURCES["app.css"])
+
+
+def test_only_a_load_that_a_command_keeps_going_can_be_cancelled() -> None:
+    row = part("state.js", "function loadRow(", "\n}\n")
+    assert "(mayAct || load.by_command) &&" in row
+    assert 'load.by_command && button("cancel", "Cancel load", "")' in row
+    assert '"aria-label": `${label} ${load.names[0] ?? load.alias}`' in row
+    assert "id: id(what)," in row and '"data-next": id("load"),' in row

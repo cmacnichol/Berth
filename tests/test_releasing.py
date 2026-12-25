@@ -110,7 +110,7 @@ def test_one_that_is_busy_keeps_all_of_them() -> None:
     running = berth.ask("a")
     assert refusal(berth, "a") == "a has a request in flight"
     assert berth.log == []
-    assert [load.draining for load in berth.loads.state().loads] == [None, None]
+    assert [load.draining for load in berth.state().loads] == [None, None]
     berth.finish(berth.ask("long"), running)  # both go on answering
     assert release(berth, "a") == ["a", "long"]
 

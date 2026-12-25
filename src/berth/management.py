@@ -9,14 +9,15 @@ model files are never answered to an inference key. Outside this module only the
 import asyncio
 import socket
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from aiohttp import web
-from pydantic import TypeAdapter, ValidationError
+from pydantic import StringConstraints, TypeAdapter, ValidationError
 
 from berth import __version__
-from berth.answers import SERVER, error, error_with, sentence
+from berth.answers import SERVER, error, error_with, refusal, sentence
 from berth.catalog import Catalog
 from berth.entries import (
     CannotServe,
@@ -30,7 +31,16 @@ from berth.entries import (
 from berth.instance import Measured
 from berth.inventory import CatalogModel
 from berth.load_runner import LoadRunner, Measurements
-from berth.loads import NOT_IN_MEMORY, LoadState, NotPossible, RoomState, State
+from berth.loads import (
+    NOT_IN_MEMORY,
+    LoadState,
+    NotPossible,
+    RequestRefused,
+    RoomState,
+    State,
+    UnknownName,
+)
+from berth.logs import REQUEST
 from berth.model_files import FileProblem, ModelFolders
 from berth.problems import ConfigError
 from berth.profile import (
@@ -39,6 +49,7 @@ from berth.profile import (
     DEFAULT_TASK,
     MAX_PARALLEL,
     Name,
+    Strict,
 )
 from berth.resolve import Checked, Resolved, Section, engines_by_default, switching
 from berth.sessions import Sessions
@@ -65,6 +76,11 @@ _ENTRIES: dict[str, tuple[Section, type[Entry]]] = {
 _NAME = TypeAdapter(Name)
 
 
+class _LoadCommand(Strict):
+    model: Annotated[str, StringConstraints(min_length=1)]
+    """A workload or alias, as in a request."""
+
+
 class Management:
     def __init__(
         self,
@@ -84,6 +100,7 @@ class Management:
         routes: list[tuple[str, str, Handler]] = [
             ("GET", "/host", self._show_host),
             ("GET", "/state", self._show_state),
+            ("POST", "/loads", self._load_model),
             ("POST", "/loads/{load_id}/unload", self._by_hand(self._loads.unload)),
             ("POST", "/loads/{load_id}/reload", self._by_hand(self._loads.reload)),
             ("POST", "/loads/{load_id}/cancel", self._by_hand(self._loads.cancel)),
@@ -231,21 +248,52 @@ class Management:
             "inventory_at": inventory.generated_at if inventory is not None else None,
         }
 
+    async def _load_model(self, request: web.Request) -> web.Response:
+        """The answer does not wait for the load: state shows how it goes on."""
+        note = request[REQUEST]
+        try:
+            name = parse(await request.read(), _LoadCommand, "load").model
+        except ConfigError as problem:
+            reasons = [str(one) for one in problem.problems]
+            message = f"Not loaded: {'; '.join(reasons)}."
+            return error_with(400, message, "invalid_body", reasons=reasons)
+        measured = await self._loads.measure()  # first: nothing may come between the rest
+        checked = self._entries.checked
+        if name in checked.names or name in checked.rejected:
+            note.name = name
+        try:
+            load_id, is_new = self._loads.load(name)
+        except RequestRefused as problem:
+            if not isinstance(problem, UnknownName):  # which quotes the name
+                note.reason = str(problem)
+            return refusal(problem)
+        load = self._find(load_id)
+        assert load is not None
+        return web.json_response(
+            _load(load, measured.loads.get(load_id)), status=202 if is_new else 200
+        )
+
     def _by_hand(self, action: Callable[[str], None]) -> Handler:
         async def handle(request: web.Request) -> web.Response:
             """A busy load is drained first, so the answer does not wait for it: state shows it."""
             load_id = request.match_info["load_id"]
             measured = await self._loads.measure()  # first: nothing may come between the rest
-            if all(load.id != load_id for load in self._loads.state().loads):
+            before = self._find(load_id)
+            if before is None:
                 return error(404, "There is no load with this id.", code="load_not_found")
             try:
                 action(load_id)
             except NotPossible as problem:
                 return error(409, sentence(str(problem)), code="not_possible")
-            [load] = [load for load in self._loads.state().loads if load.id == load_id]
-            return web.json_response(_load(load, measured.loads.get(load_id)), status=202)
+            after = self._find(load_id)
+            if after is None:  # a load that was taken back, and that nothing else needs
+                return web.json_response(_load(before, None))
+            return web.json_response(_load(after, measured.loads.get(load_id)), status=202)
 
         return handle
+
+    def _find(self, load_id: str) -> LoadState | None:
+        return next((load for load in self._loads.state().loads if load.id == load_id), None)
 
     # Models, model defaults and workloads.
 
@@ -504,6 +552,11 @@ def _load(load: LoadState, measured: Measured | None) -> dict[str, Any]:
         if load.preparation is not None
         else None,
         "waits_for": load.waits_for,
+        "by_command": load.by_command,
+        "times": {
+            name: None if seconds is None else round(seconds, 3)
+            for name, seconds in asdict(load.times).items()
+        },
         "draining": load.draining,
         "outdated": load.outdated,
         "resident": load.resident,

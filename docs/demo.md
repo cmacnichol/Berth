@@ -65,6 +65,7 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
   uv run python tests/demo_berth.py --ask deep-think --wait 20
   ```
 
+- **Load a model without a request**: "Load" on `long-embeddings` under Workloads. "Load" on `deep-think` waits as above, and State offers "Cancel load" meanwhile. "Load" on `damaged` fails, and State says why.
 - **Unload or reload a busy model**: "Unload" on `coding`. It waits for the requests in flight and can be cancelled.
 - **Unload an idle model**: "Unload" on `vision`. It stays away until asked for again, with `--ask vision`.
 - **Register a model**: choose `mistral-small-24b-q4.gguf`, then create a workload for it.
@@ -77,6 +78,7 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
 `--catalog` has the same models, without `moved-13b-q4`. The Models page then has no files to register, and shows whether a model is on the serving tier.
 
 - `phi-4-14b-q4` and `llama-3.3-70b-q4` are not on the serving tier. The first request has them copied, at 0.5 GB/s: about 20 s for `quick-answers` at the start. `deep-think` takes 85 s.
+- "Load" on `deep-think` shows the progress of the copy under State, and can be cancelled there until the copy is done and the model starts to load.
 - `damaged-7b-q4` is retired, so the catalog refuses it.
 - `gemma-3-12b-4bit` has its engine suggested in the catalog. `mlx-serve` is set to Does not work there for it, and for the draft of `qwen3-30b-a3b-4bit`.
 - After a minute `gemma-3-27b-q4` has another revision, so the load that `vision` has is outdated.

@@ -59,6 +59,7 @@ async def test_a_session_opens_the_management_api_until_signing_out(files: Files
 
         assert await browser.call("GET", ENTRIES) == (200, None)
         assert await browser.call("PUT", EDIT) == (409, "stale_version")
+        assert await browser.call("POST", "/api/v1/loads") == (400, "invalid_body")  # no `model`
         # A proxy that has its own sign-in sends that along.
         assert (await browser.call("GET", ENTRIES, Authorization="Basic eDp5"))[0] == 200
         # It opens nothing of the clients', and does not repair a wrong key.
@@ -104,7 +105,7 @@ async def test_a_request_from_another_page_changes_nothing(files: Files, origin:
         origin = origin.replace("{port}", str(berth.port))
         load = "/api/v1/loads/x/unload"
         for method, path in (
-            *(("PUT", EDIT), ("DELETE", EDIT), ("POST", load)),
+            *(("PUT", EDIT), ("DELETE", EDIT), ("POST", load), ("POST", "/api/v1/loads")),
             *(("POST", "/api/v1/import?version=x"), ("DELETE", SESSION)),
         ):
             assert await browser.call(method, path, Origin=origin) == (403, "cross_site")

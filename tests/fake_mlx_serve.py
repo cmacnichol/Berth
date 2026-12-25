@@ -186,6 +186,7 @@ class Handler(BaseHTTPRequestHandler):
                 "environment": dict(os.environ),
                 "home": sorted(str(path) for path in HOME.rglob("*")),
                 "asked": ASKED,
+                "requests": len(POSTS),
                 "draft": DRAFT,
                 "images": IMAGES.received,
                 "most_images_at_once": IMAGES.most_at_once,
@@ -198,6 +199,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         """It works on the request until the end, also when the client has left. The real one
         cancels it, but only after some seconds while it reads the prompt."""
+        POSTS.append(self.path)
         if self.path.startswith("/v1/images/"):
             IMAGES.change(1)
             try:
@@ -305,6 +307,8 @@ IMAGES = Images()
 EMBEDDINGS = Embeddings()
 ASKED: list[str] = []
 """What it was asked about itself, other than whether it is ready."""
+POSTS: list[str] = []
+"""Every request to answer, by its path."""
 HOME = Path(os.environ.get("HOME", "/tmp"))
 MODEL = Path(OPTIONS["--model"])
 if OPTIONS.get("--log-file") not in ("off", "none"):
