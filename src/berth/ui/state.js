@@ -43,7 +43,7 @@ export function statePage({ host, state, entries }, act) {
           nothing && host.model_source === "catalog"
             ? "The catalog lists no models."
             : nothing
-            ? ["Berth has no models yet. ", h("a", { href: "#/models/new" }, "Register a model")]
+            ? ["Berth has no models yet. ", h("a", { id: "add", href: "#/models/new" }, "Register a model")]
             : "Nothing is loaded. A model loads when a request asks for it, or with Load under Workloads or Models.",
         ),
     Object.keys(state.failed).length > 0 && [
@@ -69,7 +69,7 @@ export function statePage({ host, state, entries }, act) {
             h(
               "h3",
               null,
-              h("a", { href: `#/${one.kind}/edit/${encodeURIComponent(one.name)}` }, one.name),
+              h("a", { id: `${one.kind}-${one.name}`, href: `#/${one.kind}/edit/${encodeURIComponent(one.name)}` }, one.name),
               " ",
               h("span", { class: "kind" }, one.kind === "workloads" ? "workload" : "model"),
             ),

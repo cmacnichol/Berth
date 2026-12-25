@@ -490,7 +490,7 @@ export function workloadsPage(context) {
                 "p",
                 { class: "actions" },
                 loadButton(context, name, one, `w-${name}`),
-                h("a", { class: "button", href: editing("workloads", name), "aria-label": `Edit ${name}` }, "Edit"),
+                h("a", { id: `edit-${name}`, class: "button", href: editing("workloads", name), "aria-label": `Edit ${name}` }, "Edit"),
                 deleteButton(name, () =>
                   remove(
                     context,
@@ -630,10 +630,11 @@ export function modelsPage(context) {
                 "p",
                 { class: "actions" },
                 loadButton(context, alias, one, `m-${alias}`),
-                h("a", { class: "button", href: editing("models", alias), "aria-label": `${catalog ? "Model default of" : "Edit"} ${alias}` }, catalog ? "Model default" : "Edit"),
+                h("a", { id: `edit-${alias}`, class: "button", href: editing("models", alias), "aria-label": `${catalog ? "Model default of" : "Edit"} ${alias}` }, catalog ? "Model default" : "Edit"),
                 h(
                   "a",
                   {
+                    id: `use-${alias}`,
                     class: "button",
                     href: `#/workloads/new/${encodeURIComponent(alias)}`,
                     "aria-label": `New workload for ${alias}`,
@@ -962,7 +963,7 @@ export function backupPage(context) {
 const editing = (page, name) => `#/${page}/edit/${encodeURIComponent(name)}`;
 
 const heading = (text, href, action) =>
-  h("div", { class: "heading" }, h("h1", { tabindex: "-1" }, text), h("a", { class: "button main", href }, action));
+  h("div", { class: "heading" }, h("h1", { tabindex: "-1" }, text), h("a", { id: "add", class: "button main", href }, action));
 
 const deleteButton = (name, onclick) =>
   h("button", { type: "button", id: `delete-${name}`, "aria-label": `Delete ${name}`, onclick }, "Delete");

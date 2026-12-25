@@ -27,6 +27,15 @@ export function show(container, ...children) {
   (next ?? container.querySelector("h1"))?.focus({ preventScroll: true });
 }
 
+// As `show`, but leaves everything alone when the new content would look the same. A page that
+// refreshes itself is then not read out again, and a text selected on it stays selected.
+export function refreshed(container, ...children) {
+  const drawn = [...h("div", null, children).childNodes];
+  const now = container.childNodes;
+  if (drawn.length === now.length && drawn.every((node, i) => node.isEqualNode(now[i]))) return;
+  show(container, drawn);
+}
+
 // As `show`, for the fields of a form. A list that has the focus stays, if it would come back the
 // same: a new one has forgotten what was typed so far to find an option, and takes the next letter
 // for another one.

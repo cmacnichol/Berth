@@ -1,7 +1,7 @@
 // The page: signing in, which part is shown, and keeping it current.
 
 import { call, whenSignedOut } from "./api.js";
-import { h, show } from "./dom.js";
+import { h, refreshed, show } from "./dom.js";
 import { backupPage, modelPage, modelsPage, workloadPage, workloadsPage } from "./entries.js";
 import { actOn, statePage } from "./state.js";
 import { clock } from "./words.js";
@@ -77,8 +77,8 @@ function draw() {
   // A form is drawn once: what the user has typed must not go.
   const from = current.live ? JSON.stringify(store) : location.hash;
   if (from === shown) return;
+  (shown ? refreshed : show)(at("main"), current.draw());
   shown = from;
-  show(at("main"), current.draw());
   const host = store.host.host;
   at("host").textContent = `on ${host}`;
   document.title = `${at("main").querySelector("h1")?.textContent ?? "Berth"} - Berth on ${host}`;

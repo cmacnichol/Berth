@@ -131,6 +131,32 @@ def test_a_form_that_is_redrawn_keeps_the_list_that_has_the_focus() -> None:
     assert "replaceChildren" not in keeps
 
 
+@pytest.mark.parametrize(
+    ("script", "start", "links"),
+    [
+        ("state.js", "export function statePage(", 2),
+        ("entries.js", "export function workloadsPage(", 2),
+        ("entries.js", "export function modelsPage(", 3),
+        ("entries.js", "const heading = ", 1),
+    ],
+)
+def test_links_on_a_page_that_refreshes_itself_keep_the_focus(
+    script: str, start: str, links: int
+) -> None:
+    """`show` gives the focus back by `id`. Without one it went to the heading every 2 s."""
+    drawn = part(script, start, "\n\n" if start.startswith("const") else "\n}\n")
+    assert len(re.findall(r'h\(\s*"a",', drawn)) == links
+    assert len(re.findall(r'h\(\s*"a",\s*\{\s*id: ', drawn)) == links
+
+
+def test_a_page_that_would_look_the_same_is_not_drawn_again() -> None:
+    draw = part("app.js", "function draw() {", "\n}\n")
+    # After `open` it is drawn anew in any case: a form then has the newest version of its entry.
+    assert '(shown ? refreshed : show)(at("main"), current.draw());\n  shown = from;' in draw
+    assert 'shown = "";' in part("app.js", "function open() {", "\n}\n")
+    assert "node.isEqualNode(now[i])" in part("dom.js", "export function refreshed(", "\n}\n")
+
+
 def test_the_state_page_has_words_for_whatever_a_load_is_reported_as() -> None:
     _, _, phases = SCRIPTS["state.js"].partition("const PHASES = {")
     names = re.findall(r"^  (\w+): \"", phases.partition("\n};")[0], re.MULTILINE)
