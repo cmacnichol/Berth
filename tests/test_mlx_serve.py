@@ -869,6 +869,47 @@ async def test_a_changed_suggestion_counts_once_the_model_is_unloaded(
 
 
 @run_async
+async def test_a_loaded_model_answers_after_the_user_rules_its_engine_out(
+    files: Files, engines: FakeOmlx, prepared: FakeCatalog
+) -> None:
+    """Until it is unloaded. Then it is unavailable, although the catalog lists oMLX for it."""
+    del files.store["model_defaults"]["small"]
+    files.host["models"]["default_engine"]["mlx"] = "quick"
+    small = prepared.artifacts["small"]
+    small.on_tier = True
+
+    async def entries(berth: Door) -> Any:
+        return (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
+
+    async with with_catalog(files, engines, prepared) as berth:
+        first = await chat(berth, "chat")
+        started = {process.pid for process in running(files)}
+        small.engines, small.ruled_out = ["omlx"], ["mlx-serve"]
+        await again(berth)
+        data = await entries(berth)
+        assert data["workloads"]["chat"]["served"]["engine"] == "quick"
+        [reason] = data["workloads"]["chat"]["reasons"]
+        assert "mlx-serve" in reason and "in the catalog" in reason
+        assert data["models"]["small"]["incompatible_engines"] == ["mlx-serve"]
+        assert set(data["models"]["small"]["engine_by_default"].values()) == {None}
+        for name in ("chat", "small"):
+            assert (await chat(berth, name))["choices"] == first["choices"]
+        assert {process.pid for process in running(files)} == started
+
+        [load] = (await berth.state())["loads"]
+        await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+        await berth.until_loads_are()
+        await again(berth)  # the catalog's list is the same as before
+        answer = await berth.chat("chat")
+        assert answer.error == (503, "model_unavailable")
+        assert "its type mlx-serve is set to Does not work" in answer.message
+        assert (await entries(berth))["workloads"]["chat"]["served"] is None
+        told = {one["name"]: one["engine"] for one in (await state_for_catalog(berth))["workloads"]}
+        assert told["chat"] is None
+        assert running(files) == []
+
+
+@run_async
 async def test_an_engine_named_in_berth_counts_at_once(
     files: Files, engines: FakeOmlx, prepared: FakeCatalog
 ) -> None:

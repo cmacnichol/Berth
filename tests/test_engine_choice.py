@@ -136,6 +136,92 @@ def test_a_model_for_types_that_berth_cannot_run(
     assert chosen(files, catalog) == ("omlx", "workload")
 
 
+RULED_OUT = [
+    ("omlx", "omlx", []),
+    ("quick", "mlx-serve", ["omlx"]),
+    ("omlx", "omlx", ["mlx-serve"]),
+]
+"""The host's default for MLX, its type, which the user set to Does not work, and what the catalog
+still lists. In the last two, another engine of the host is of a listed type."""
+
+
+@pytest.mark.parametrize(("default", "kind", "listed"), RULED_OUT)
+def test_a_default_engine_that_the_user_ruled_out_is_not_used(
+    files: Files, catalog: FakeCatalog, small: Any, default: str, kind: str, listed: list[str]
+) -> None:
+    files.host["models"]["default_engine"]["mlx"] = default
+    small.engines = listed
+    for ruled_out in (None, [], ["basalt", "something new"]):
+        small.ruled_out = ruled_out
+        assert chosen(files, catalog) == (default, "host")
+    small.ruled_out = ["basalt", kind]
+    assert why_not(files, catalog) == [
+        f"no engine: the default engine for mlx is {default}, and its type {kind} is set to Does "
+        "not work for this model in the catalog"
+    ]
+    checked = files.check()
+    assert "small" not in checked.names
+    assert set(engines_by_default(checked, checked.models["small"]).values()) == {None}
+    assert chosen(files, catalog, "coding") == ("llama", "host")
+
+
+@pytest.mark.parametrize(("default", "kind", "listed"), RULED_OUT)
+def test_an_engine_named_in_berth_is_used_although_it_is_ruled_out(
+    files: Files, catalog: FakeCatalog, small: Any, default: str, kind: str, listed: list[str]
+) -> None:
+    files.host["models"]["default_engine"]["mlx"] = default
+    small.engines, small.ruled_out = listed, [kind]
+    files.store["model_defaults"]["small"] = {"engine": default}
+    assert chosen(files, catalog) == (default, "model_default")
+    assert chosen(files, catalog, "small") == (default, "model_default")
+    del files.store["model_defaults"]["small"]
+    files.store["workloads"]["chat"]["engine"] = default
+    assert chosen(files, catalog) == (default, "workload")
+    assert "small" not in files.check().names  # by its alias nothing names an engine
+
+
+def test_a_suggested_engine_is_used_when_the_default_one_is_ruled_out(
+    files: Files, catalog: FakeCatalog, small: Any
+) -> None:
+    small.engines = small.suggested = ["mlx-serve"]
+    small.ruled_out = ["omlx"]
+    assert chosen(files, catalog) == ("quick", "catalog")
+    checked = files.check()
+    assert engines_by_default(checked, checked.models["small"]) == {
+        "chat": ("quick", "catalog"),
+        "embeddings": ("quick", "catalog"),
+        "rerank": None,  # quick does not serve it, and the default engine is ruled out
+        "images": None,
+    }
+
+
+def test_what_is_ruled_out_is_the_same_from_the_copy_on_disk(
+    files: Files, catalog: FakeCatalog, small: Any
+) -> None:
+    files.host["engines"]["omlx"]["settings"].append("drafting")
+    files.store["workloads"]["fast"] = {
+        "alias": "small",
+        "engine": "omlx",
+        "profile": {"drafting": True},
+    }
+    small.ruled_out = ["omlx"]
+    for alias, ruled_out in (("bad", ["omlx"]), ("good", None)):
+        catalog.put(alias, alias, listed=False, format="mlx", engines=[], ruled_out=ruled_out)
+        small.drafts.append(alias)
+    files.cache_inventory(catalog)
+    before = files.check()
+    assert before.inventory is not None
+    write_cache(files.cache, before.inventory)
+    [_, stored] = json.loads(files.cache.read_text())["models"]
+    assert stored["incompatible_engines"] == ["omlx"]
+    assert [one["incompatible_engines"] for one in stored["drafts"]] == [["omlx"], []]
+    after = files.check()
+    assert (after.names, after.rejected) == (before.names, before.rejected)
+    assert set(after.rejected) == {"chat", "small"}
+    draft = after.names["fast"].draft
+    assert draft is not None and draft.alias == "good"
+
+
 def test_the_choice_is_the_same_from_the_copy_on_disk(
     files: Files, catalog: FakeCatalog, small: Any
 ) -> None:
@@ -189,3 +275,17 @@ def test_the_only_draft_is_recorded_for_the_engine_that_is_chosen(
         assert recorded(entry.model_copy(update={"engine": "quick"})) == "for-quick"
     files.store["model_defaults"]["small"] = {"engine": "quick"}
     assert recorded(Workload(alias="small", **drafting)) == "for-quick"
+
+    # One that is ruled out does not count, and none is recorded when no engine can be chosen.
+    del files.store["model_defaults"]["small"]
+    small.suggested, small.drafts = [], ["for-omlx", "for-quick"]
+    for alias in small.drafts:
+        catalog.artifacts[alias].engines = []
+    for entry in (Workload(alias="small", **drafting), ModelDefault(**drafting)):
+        small.ruled_out = catalog.artifacts["for-omlx"].ruled_out = None
+        assert recorded(entry) is None  # either may work
+        catalog.artifacts["for-omlx"].ruled_out = ["mlx-serve"]
+        assert recorded(entry) == "for-quick"
+        small.ruled_out = ["mlx-serve"]
+        assert recorded(entry) is None
+        assert recorded(entry.model_copy(update={"engine": "quick"})) == "for-quick"

@@ -462,7 +462,7 @@ Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default thi
 | `context_length` | The engine's | Tokens one request gets, prompt and answer together. For embeddings on `mlx-serve`, tokens each input gets. Up to the engine's maximum. One-model engines only, and not for images |
 | `parallel` | `1` | Requests at once, 1 to 256. Not for images, which are made one at a time |
 | `drafting` | `false` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX", for `mlx-serve` "The `mlx-serve` template" |
-| `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts it lists for the engine's type count for that, or for no type. Allowed where `drafting` is |
+| `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts that work with the engine count for that ([hook-contract.md](hook-contract.md), "Which draft"). Allowed where `drafting` is |
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |
 | `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
 | `resident` | `false` | Loaded at start and kept |

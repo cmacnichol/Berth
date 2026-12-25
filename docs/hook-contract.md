@@ -34,13 +34,14 @@ Polled on a timer and after a prepare. Berth writes the last answer it could use
       "format": "gguf",
       "engines": ["llama-server"],
       "suggested_engines": [],
+      "incompatible_engines": [],
       "bytes": 21474836480,
       "on_serving_tier": true,
       "files": { "model": "/opt/ai/models/hf/example/coder-large-GGUF/coder-large-Q5_K_M-00001-of-00002.gguf" },
       "dependencies": [],
       "drafts": [
         { "alias": "coder-draft", "revision": "coder-draft@b81e04d",
-          "engines": ["llama-server"], "bytes": 1073741824,
+          "engines": ["llama-server"], "incompatible_engines": [], "bytes": 1073741824,
           "on_serving_tier": true,
           "file": "/opt/ai/models/hf/example/coder-draft-GGUF/coder-draft-Q8_0.gguf" }
       ]
@@ -53,6 +54,7 @@ Polled on a timer and after a prepare. Berth writes the last answer it could use
 - `format` can be any word. Berth serves `gguf` and `mlx`, and shows a model of another format as unavailable. A model that makes images is an `mlx` model like any other, in every hook. Its folder may have a `config.json` only in subfolders, or none: `mlx-serve` takes both.
 - `engines` is a hint: the engine types (see "Transport") the catalog expects the artifact to work with. It may be empty, which means unknown. It is partly the catalog's guess: an MLX model is listed for `omlx` when nothing better is known. So Berth uses it for one thing only: a model listed for nothing but types Berth cannot run is unavailable, unless Berth's own entries name an engine for it.
 - `suggested_engines` is optional: the types in `engines` that the user chose in the catalog. Its order means nothing, and empty or left out means the user chose none. It is a suggestion: Berth follows it when neither the workload nor the model default names an engine ([design.md](design.md), "Which engine"). Drafts have no such field, because a draft runs on its model's engine.
+- `incompatible_engines` is optional, on each model and on each draft: the types the user set to Does not work in the catalog for that artifact, and nothing the catalog worked out itself. Its order means nothing, and empty or left out means the user set none. No type is in it and also in `engines` or `suggested_engines` of the same entry. By itself Berth does not choose an engine of such a type for the model, nor such a draft for an engine of that type. It uses either when its own entries name it ([design.md](design.md), "Which engine", and "Which draft" below).
 - `dependencies` lists what the model always needs, such as an `mmproj`, each with `alias`, `revision`, `role` and `bytes`.
 - `drafts` lists every draft the catalog has matched to this exact artifact, with the engine types each works with. It may be empty. A draft for an MLX model may be for `omlx`, for `mlx-serve` or for both, and an empty list means that the catalog does not know. Listing a draft does not turn drafting on: the engine profile in Berth does. A draft bundled in the model's own files is listed with the model's own alias and revision.
 - `on_serving_tier` means the model and all its `dependencies` have verified copies on the serving tier. `files` is present when it is true and gives one path per role: `model` is the first shard of a split GGUF or the folder of an MLX model. Each draft has its own `on_serving_tier` and, when that is true, `file`.
@@ -82,7 +84,7 @@ When the catalog does not answer (see "Transport"), Berth may use cached invento
 
 ### Which draft
 
-When an engine profile has `drafting` on, Berth uses the draft the profile names, else the only listed draft that works with the chosen engine: one whose `engines` has that engine's type or is empty. A draft that is named is used whatever its `engines` say. Berth records that choice when the workload or model default is saved, so a draft matched later changes nothing. With none, or with several and no name, the load fails with that reason. Berth never falls back to a plain load: serving with drafting off requires a request for a profile with drafting off.
+When an engine profile has `drafting` on, Berth uses the draft the profile names, else the only listed draft that works with the chosen engine: one whose `engines` has that engine's type or is empty, and whose `incompatible_engines` does not have it. A draft that is named is used whatever these two say. A bundled draft has its model's `incompatible_engines`, so when Berth's own entries name an engine that is ruled out for the model, they have to name its bundled draft too. Berth records that choice when the workload or model default is saved, so a draft matched later changes nothing. With none, or with several and no name, the load fails with that reason. Berth never falls back to a plain load: serving with drafting off requires a request for a profile with drafting off.
 
 ## State (the catalog asks Berth)
 

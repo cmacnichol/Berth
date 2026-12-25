@@ -129,12 +129,12 @@ A load has `waits_for` while its phase is `waiting`, else `null`: what it waits 
 |---|---|---|
 | `reasons` | All three | Why the entry cannot be served, empty when it can. The entry is kept |
 | `served` | Models, workloads | What a request gets, with every default filled in, and the memory it counts for. `engine_from` says what chose `engine`: `workload`, `model_default`, `catalog` (the user's suggestion there) or `host` (`default_engine`). `next_engine` is the engine a changed suggestion sends the name to once its load is gone, else `null`. `options` has the engine options. `size_stated` says whether that is `memory_gb` or an estimate. `null` when the name cannot be served |
-| `engine_by_default` | Models | For each task, the `engine` and `engine_from` a request gets when neither the workload nor the model default names an engine, or `null` when there is none |
+| `engine_by_default` | Models | For each task, the `engine` and `engine_from` a request gets when neither the workload nor the model default names an engine, or `null` when there is none, as when the type of `default_engine` is in `incompatible_engines` |
 | `switches_with` | Workloads | Workloads that need the same model with other load settings, or under another alias, on a multi-model engine, so that each request would switch it |
 
 A name can have both `reasons` and `served`: its files were there and are missing now, or the catalog no longer has a model for it that can be served. It answers while it is loaded.
 
-With the catalog, `models` holds its models, and each has `revision`, `size_bytes`, `on_serving_tier`, `engines`, `suggested_engines`, `dependencies` and `drafts` in place of the files. They are not Berth's to change: `PUT` and `DELETE` on a model, and `GET files`, get `409` with `code: models_from_catalog`. Registered models stay in `workloads.json`, and in an export and import.
+With the catalog, `models` holds its models, and each has `revision`, `size_bytes`, `on_serving_tier`, `engines`, `suggested_engines`, `incompatible_engines`, `dependencies` and `drafts` in place of the files. Each draft has `incompatible_engines` too. That list is empty when the catalog does not send it. The models are not Berth's to change: `PUT` and `DELETE` on a model, and `GET files`, get `409` with `code: models_from_catalog`. Registered models stay in `workloads.json`, and in an export and import.
 
 `problems` lists what is wrong with the host itself, such as a missing model folder, and why Berth does not use the catalog's latest inventory or cannot keep it on disk.
 

@@ -332,6 +332,9 @@ def new_catalog(root: Path, port: int) -> FakeCatalog:
     catalog.artifacts["llama-3.3-70b-q4"].on_tier = False
     catalog.artifacts["phi-4-14b-q4"].on_tier = False
     catalog.artifacts["gemma-3-12b-4bit"].suggested = ["omlx"]
+    for alias in ("gemma-3-12b-4bit", "qwen3-30b-a3b-dflash"):
+        catalog.artifacts[alias].engines = ["omlx"]
+        catalog.artifacts[alias].ruled_out = ["mlx-serve"]
     damaged = catalog.artifacts["damaged-7b-q4"]
     damaged.on_tier, damaged.refusal = False, "damaged-7b-q4 is retired"
     return catalog

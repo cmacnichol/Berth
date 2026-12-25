@@ -65,6 +65,8 @@ class CatalogDraft(Answer):
     alias: Name
     revision: Revision
     engines: list[str]
+    incompatible_engines: list[str] = []
+    """As a model's, set for this draft."""
     bytes: Bytes
     on_serving_tier: bool
     file: ServingPath | None = None
@@ -85,6 +87,9 @@ class CatalogModel(Answer):
     """The engine types it is expected to work with, partly the catalog's guess. Empty: unknown."""
     suggested_engines: list[str] = []
     """Those of them that the user chose in the catalog. An older catalog does not send it."""
+    incompatible_engines: list[str] = []
+    """The engine types the user set to Does not work in the catalog, so none of them is in
+    `engines`. An older catalog does not send it."""
     bytes: Bytes
     """0 when the catalog does not know."""
     on_serving_tier: bool

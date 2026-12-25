@@ -587,6 +587,12 @@ def _engine_for(
         ]
         if suggested:
             return host if host in suggested else suggested[0], "catalog"
+        # No other engine takes its place: which types may work is partly the catalog's guess.
+        if host is not None and config.engines[host].type in model.incompatible_engines:
+            raise _CannotServe(
+                f"no engine: the default engine for {model.format} is {host}, and its type "
+                f"{config.engines[host].type} is set to Does not work for this model in the catalog"
+            )
         # What the catalog lists is partly its guess, so it only counts when none of it can run.
         if model.engines and not set(model.engines) & set(ENGINE_TYPES):
             raise _CannotServe(
@@ -686,8 +692,14 @@ def _of_the_catalog(
 
 
 def _usable(model: CatalogModel, engine: Engine) -> list[str]:
-    """The drafts that may work with the engine. A draft that names no engine type might."""
-    return [one.alias for one in model.drafts if not one.engines or engine.type in one.engines]
+    """The drafts that may work with the engine. One that names no engine type might, and one that
+    the user set to Does not work with this type does not."""
+    return [
+        one.alias
+        for one in model.drafts
+        if engine.type not in one.incompatible_engines
+        and (not one.engines or engine.type in one.engines)
+    ]
 
 
 def _choose_draft(model: RegisteredModel, profile: EffectiveProfile) -> DraftFile | None:

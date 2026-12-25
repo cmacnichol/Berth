@@ -418,6 +418,7 @@ def _model(model: RegisteredModel | CatalogModel) -> dict[str, Any]:
         "on_serving_tier": model.on_serving_tier,
         "engines": model.engines,
         "suggested_engines": model.suggested_engines,
+        "incompatible_engines": model.incompatible_engines,
         "dependencies": {
             one.role: {"alias": one.alias, "revision": one.revision, "size_bytes": one.bytes}
             for one in model.dependencies
@@ -428,6 +429,7 @@ def _model(model: RegisteredModel | CatalogModel) -> dict[str, Any]:
                 "size_bytes": draft.bytes,
                 "on_serving_tier": draft.on_serving_tier,
                 "engines": draft.engines,
+                "incompatible_engines": draft.incompatible_engines,
             }
             for draft in model.drafts
         },
