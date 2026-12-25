@@ -4,7 +4,7 @@ A check by hand that Berth works with a real `mlx-serve`, alone and beside `llam
 
 **Run on 2026-12-25** on macOS 27.2.1, with `mlx-serve` 26.12.6, Homebrew's `llama-server` 1.2.0 (build 13368) and oMLX 0.8.9, and models that were already on the Mac. All steps passed but one. What was seen is in [design.md](design.md), "What `mlx-serve` does", and the sizes are in "Measured memory" there.
 
-- **Failed: 3.3.** Berth did not notice that the context for embeddings was cut ([issue 117](https://github.com/cmacnichol/Berth/issues/117)).
+- **Failed: 3.3.** Berth did not notice that the context for embeddings was cut ([issue 117](https://github.com/cmacnichol/Berth/issues/117)). That is corrected since, and the step has not been run again.
 - **Changed**: no DFlash draft on the Mac fits one of its models, so `TARGET` and `DRAFT` were a Gemma model and its assistant, and 4.2 expected `assistant`. In section 5 `gguf` had a stated size.
 - **Not run**: 4.8, for want of a draft for the mixture-of-experts model.
 
@@ -224,7 +224,7 @@ def about():
         meta = next((one.get("meta", {}) for one in listed if one.get("loaded")), {})
         print(port, {"n_ctx": props.get("default_generation_settings", {}).get("n_ctx"),
                      "drafter": said.get("drafter"), "mtp": said.get("mtp")},
-              {name: meta.get(name) for name in ("is_moe", "embedding_max_length")})
+              {name: meta.get(name) for name in ("is_moe", "embedding_max_length", "context_length")})
 
 
 def save(kind, name, entry):
@@ -456,7 +456,7 @@ check workload find-wide mlx-embed task=embeddings context_length=2000000
 |---|---|---|---|
 | 3.1 Vectors | `check embed find 3 20; check embed find 3 20; instances` | Status 200 and 3 vectors, both times, the second without a load. The process has `--embedding-max-length 512` | How many numbers a vector has |
 | 3.2 The longest input | `check embed find-short 3 20; check embed find-short 3 200` | 3 vectors, then `400` that names the place of the input in the list *(read)*. Nothing is cut off without a word | The engine's words |
-| 3.3 Above the model's own | `check embed find-wide 1 20; check loads; check about` | `context_cut_to` is the same as `embedding_max_length` *(read)*, and one warning in the log | The length |
+| 3.3 Above the model's own | `check embed find-wide 1 20; check loads; check about` | `context_cut_to` is the model's own length, and one warning in the log. It is `embedding_max_length`, or `context_length` where the engine says `null` for that | The length, and which of the two said it |
 | 3.4 Client leaves | `check embed find 2000 300`: change 2000 until it takes 20 s to 30 s, and note the time. Then `check embed find 2000 300 2; follow 35` | The engine computes to the end for nobody *(seen)*. 1 in flight until about the time noted, and only then 0. An answer to a request comes only when the engine is done with it *(read)* | Both times |
 | 3.5 Unload and stop meanwhile | `check embed find 2000 300 2; check unload find`. Then `check embed find 2000 300 2`, and at once Ctrl-C in Berth's terminal. Then `instances` | The unload waits until the engine is done. The stop does not: the log says that the engine `did not stop and is killed` after 10 s, because it finishes its work first *(seen)*. Then `stopped`, and no process is left | How long the stop took |
 

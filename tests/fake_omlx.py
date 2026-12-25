@@ -65,7 +65,8 @@ class Model:
     loaded: bool = False
     loading: bool = False
     failed: bool = False
-    """It remembers a failed load, and refuses the model until a rescan."""
+    """It remembers a failed load, and refuses the model until a rescan, or until a setting it uses
+    at the load is changed. Both the load that fails and those it refuses get a `409`."""
     pinned: bool = False
     active: int = 0
     takes: Any = 1_000
@@ -126,6 +127,8 @@ class FakeOmlx:
     known: dict[str, Model] = field(default_factory=dict)
     broken: set[str] = field(default_factory=set)
     """Models whose load fails, also as a draft."""
+    fails_unremembered: bool = False
+    """Such a load gets a `500` then, and the next one is tried."""
     lost_config: set[str] = field(default_factory=set)
     """Model folders whose `config.json` has gone since the last scan, such as a link that leads to
     nothing. Its list then fails for every model, and a scan leaves these folders out."""
@@ -293,11 +296,13 @@ class FakeOmlx:
             if used and not (Path(draft) / "config.json").is_file():
                 return _detail(422, f"Draft model has no config.json: {draft}")
 
-        before, model.settings = model.draft, now
+        saved, before = model.settings or SETTINGS, model.draft
+        model.settings = now
         self.written.append((model.id, sent, model.in_memory))
-        if before != model.draft:
-            model.failed = False
         used_at_load = any("dflash" in one or "turboquant" in one for one in sent)
+        kept = "turboquant_kv_enabled"
+        if before != model.draft or saved[kept] != now[kept]:
+            model.failed = False
         reload = model.loaded and (before != model.draft or used_at_load)
         unloaded = reload and not model.active
         if unloaded:
@@ -450,9 +455,11 @@ class FakeOmlx:
     async def _get(self, model: Model) -> web.Response | None:
         """Load it in a task of its own, because a caller that leaves does not stop a load."""
         if model.failed:
-            return _detail(409, f"Model unavailable: {model.path}")
+            return _detail(409, f"unavailable after a previous load failure: {model.path}")
         await asyncio.shield(self._in_background(self._bring_in(model)))
-        return None if model.loaded else _detail(500, f"cannot read {model.path}")
+        if model.loaded:
+            return None
+        return _detail(409 if model.failed else 500, f"failed to load: cannot read {model.path}")
 
     async def _bring_in(self, model: Model) -> None:
         async with self._pool_lock:
@@ -466,7 +473,8 @@ class FakeOmlx:
                 await asyncio.sleep(self.load_s)
                 falls_back = model.engine_type == "vlm" and model.vision_fails
                 if model.id in self.broken or (falls_back and model.config_type in ONLY_AS_VISION):
-                    model.failed = True
+                    model.failed = not self.fails_unremembered
+                    self.log.append(f"fail {model.id}")
                     return
                 if falls_back:  # it stays text, also after an unload, and is said nowhere else
                     model.found_as, model.type = model.type, "llm"

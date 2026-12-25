@@ -45,6 +45,8 @@ Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connec
 
 A changed file is read only when the service is removed and installed again. oMLX keeps a service of its own.
 
+**Open files**: launchd gives a program 256, and each request takes two, so there would be room for about 120 at once, those that wait included. Berth raises that for itself at its start, to 10,240 or about 5,000 requests, so the service needs no setting for it. The log says how many it has. The engines Berth starts keep the 256: [design.md](design.md), "The limit on open files".
+
 ### As a service on Linux
 
 [berth.systemd.example.service](../config/berth.systemd.example.service) is a systemd unit to copy. What matters in it:
@@ -57,6 +59,8 @@ A changed file is read only when the service is removed and installed again. oML
 | `OOMPolicy` | `continue` | When the kernel kills one engine because memory is short, systemd stops Berth and the other engines too, and starts Berth again |
 | `LimitCORE` | `1`, not `0`: no memory dump after a crash | Berth's memory, with keys and requests in it, can be written to disk. On Ubuntu 24.04 `apport` left it in `/var/crash`, also with `0`: the kernel hands the dump to such a program whatever the limit, except with `1` |
 | `User` | An account of its own, see [Files and accounts](#files-and-accounts) | Berth, and the engines it starts, run as root |
+
+**Open files** need no setting: systemd gives a service 1024, enough for about 500 requests at once, and Berth raises that for itself as on macOS. A `LimitNOFILE` below 10,240 is a hard limit too and keeps it there.
 
 After a crash the engines are therefore gone before Berth starts again, and Berth finds nothing to clean up. Why this and not Berth's own cleanup: [design.md](design.md), "Engine instances".
 
@@ -203,7 +207,7 @@ Berth writes one line for each event to standard error, with the time, the level
 |---|---|
 | `ERROR` | Something in Berth or on its disk is wrong: an edit that could not be written, an unreadable file, an error in Berth itself with its place in the code |
 | `WARNING` | A client's request that failed, a load that failed, an engine that stopped or does not answer, a catalog that does not answer or refuses, and a setting to change in oMLX |
-| `INFO` | Start and stop, each load that starts, is ready or is unloaded, with why, and each edit. Also a client that left before its answer was complete, and a request to the management API that was refused, such as an edit that has to be confirmed |
+| `INFO` | Start and stop, how many files may be open, each load that starts, is ready or is unloaded, with why, and each edit. Also a client that left before its answer was complete, and a request to the management API that was refused, such as an edit that has to be confirmed |
 | `DEBUG` | Only with `log_level: debug`: every inference request with how long it waited and took, and what the scheduler does. Answered `GET` requests are left out, because the UI sends one every few seconds |
 
 To follow a problem:

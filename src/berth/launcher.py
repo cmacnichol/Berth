@@ -30,6 +30,7 @@ from berth.instance import (
 )
 from berth.llama_server_program import LlamaServerPrograms
 from berth.mlx_serve_program import MlxServePrograms
+from berth.open_files import with_first_limit
 from berth.processes import (
     STOP_TIMEOUT_S,
     InstanceFile,
@@ -313,13 +314,14 @@ class OneModelInstance:
         self._port = self._launcher.take_port(self._engine)
         load = self._load
         arguments = self._program.arguments(self._port)
+        environment = self._program.environment()
         try:
             process = await asyncio.create_subprocess_exec(
-                *arguments,
+                *with_first_limit(arguments, environment.get("PATH")),
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
-                env=self._program.environment(),
+                env=environment,
                 **own_group(),
             )
         except OSError as error:

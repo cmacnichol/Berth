@@ -9,7 +9,7 @@ writes a name with `-` where oMLX has `_`. Pure: what is on disk is in `berth.om
 """
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -45,6 +45,30 @@ _BLOCKED_BEGINNINGS = {
     "specprefill-": "it loads a second model that Berth does not count",
     "prefill-helper-": "Berth counts and stops what runs on this host only",
 }
+# With these oMLX builds its engine for a model, and a change makes it try again a model whose load
+# had failed. Also looked at again with each version: made from `_engine_runtime_signature` in
+# omlx/engine_pool.py on 2026-12-25 (0.8.9, commit 7053ba8). Its `max_context_window` is left out,
+# because it counts there for a few kinds of model only.
+_FOR_THE_LOAD = (
+    "a8_prefill_",
+    "activation_fp16_",
+    "deepseek_v41_",
+    "dflash_",
+    "embedding_audio_",
+    "external_engine",
+    "hy4_engram_",
+    "index_cache_freq",
+    "loopcd_",
+    "lora_adapter",
+    "moe_expert_offload_",
+    "mtp_",
+    "qwen35_ane_prefill_",
+    "qwen4_ple_",
+    "skip_vision_encoder",
+    "trust_remote_code",
+    "turboquant_",
+    "vlm_mtp_",
+)
 # A profile gives these as JSON text, because an option has one value.
 _JSON: dict[str, type] = {"chat-template-kwargs": dict, "forced-ct-kwargs": list}
 
@@ -70,6 +94,11 @@ def settings_of(options: Sequence[tuple[str, Option]]) -> dict[str, Any]:
         name.replace("-", "_"): _from_json(value) if name in _JSON else value
         for name, value in options
     }
+
+
+def used_at_load(settings: Iterable[str]) -> bool:
+    """Whether a change of these settings, by oMLX's names, makes it try a failed load again."""
+    return any(name.startswith(_FOR_THE_LOAD) for name in settings)
 
 
 def shown(settings: Sequence[str] | Mapping[str, Any]) -> str:

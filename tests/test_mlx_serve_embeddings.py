@@ -270,10 +270,14 @@ async def test_the_context_length_is_what_one_input_may_use(
         assert (load["context_length"], load["context_cut_to"]) == (5, None)
 
 
+@pytest.mark.parametrize("how", ["well", "for-embeddings"])
 @run_async
 async def test_a_length_above_the_models_own_is_reported(
-    files: Files, library: FakeOmlx, caplog: pytest.LogCaptureFixture
+    files: Files, library: FakeOmlx, how: str, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Also of a model that the engine does not say an `embedding_max_length` for: it was `null`
+    for the one tried with a real engine."""
+    add_engine(files, how)
     files.store["model_defaults"]["reader"]["profile"]["context_length"] = 32768
     async with opened(files, library) as berth:
         await embed(berth)
