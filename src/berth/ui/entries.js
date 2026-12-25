@@ -461,22 +461,120 @@ const nameInput = (id, value, isNew, oninput) =>
     oninput,
   });
 
+// --- Searching a list ---
+
+// What the user looks for on a page. `fits` is given the names of an entry and what it is served as.
+function searchOf(context, page) {
+  const { text = "", task = "", engine = "" } = context.store.searches[page] ?? {};
+  const part = text.trim().toLowerCase();
+  return {
+    text,
+    task,
+    engine,
+    isSet: Boolean(part || task || engine),
+    fits: (names, served) =>
+      names.some((name) => name.toLowerCase().includes(part)) &&
+      (!task || served?.task === task) && // a name that cannot be served has neither
+      (!engine || served?.engine === engine),
+  };
+}
+
+// The page keeps these fields while it draws itself again, so what is in them is only set here at
+// first. "Clear search" resets them.
+function searchForm(context, page, label, search, all) {
+  const change = (event) => context.search(page, { [event.target.name]: event.target.value });
+  const filter = (name, title, every) => {
+    // One that is chosen stays in the list, also when it occurs no more.
+    const values = new Set([...all.map(([, one]) => one.served?.[name]), search[name]].filter(Boolean));
+    return field(
+      `find-${name}`,
+      title,
+      h(
+        "select",
+        { id: `find-${name}`, name, value: search[name], onchange: change },
+        h("option", { value: "" }, every),
+        [...values].sort().map((value) => h("option", { value }, value)),
+      ),
+    );
+  };
+  return h(
+    "form",
+    {
+      id: "find",
+      class: "search",
+      role: "search",
+      autocomplete: "off",
+      "data-keep": true,
+      onsubmit: (event) => event.preventDefault(),
+      onreset: () => context.search(page, { text: "", task: "", engine: "" }),
+    },
+    field(
+      "find-text",
+      label,
+      h("input", {
+        id: "find-text",
+        name: "text",
+        type: "search",
+        value: search.text,
+        spellcheck: "false",
+        autocapitalize: "off",
+        oninput: change,
+      }),
+    ),
+    filter("task", "Task", "All tasks"),
+    filter("engine", "Engine", "All engines"),
+  );
+}
+
+// How many are shown, for each kind of entry on the page: those found, all, and its name. "Clear
+// search" is here and not in the form, whose fields would change their width with the first letter.
+function howMany(search, ...kinds) {
+  const counts = kinds
+    .filter(([, all]) => all.length > 0)
+    .map(([found, all, ...name]) => (search.isSet ? `${found.length} of ` : "") + count(all.length, ...name))
+    .join(", ");
+  const any = kinds.some(([found]) => found.length > 0);
+  return h(
+    "div",
+    { id: "found", class: "found", "data-keep": true },
+    h(
+      "p",
+      { id: "how-many", class: "hint", role: "status", "data-keep": true },
+      any ? counts : `Nothing fits this search: ${counts}.`,
+    ),
+    search.isSet &&
+      h("button", { type: "reset", form: "find", id: "find-clear", "data-next": "find-text" }, "Clear search"),
+  );
+}
+
 // --- Workloads ---
 
 export function workloadsPage(context) {
   const { workloads } = context.store.entries;
+  const all = Object.entries(workloads);
+  const search = searchOf(context, "workloads");
+  const found = all.filter(([name, one]) => search.fits([name, one.alias], one.served));
   return [
     heading("Workloads", "#/workloads/new", "New workload"),
     h("p", { class: "lead" }, "The names clients ask for, each with the model behind it."),
-    Object.keys(workloads).length
+    all.length > 0 && [
+      searchForm(context, "workloads", "Search by name or model", search, all),
+      howMany(search, [found, all, "workload"]),
+    ],
+    all.length
       ? h(
           "ul",
           { class: "rows" },
-          Object.entries(workloads).map(([name, one]) =>
+          found.map(([name, one]) =>
             h(
               "li",
               null,
-              h("h3", null, h("a", { id: `w-${name}`, href: editing("workloads", name) }, name)),
+              h(
+                "div",
+                { class: "named" },
+                h("h3", null, h("a", { id: `w-${name}`, href: editing("workloads", name) }, name)),
+                copyButton(context, name, `w-${name}`),
+              ),
               h("p", null, one.alias, one.served && ` on ${engineOf(one.served)}`),
               one.served && h("p", { class: "hint" }, served(one.served)),
               reasonsOf(one),
@@ -596,7 +694,11 @@ const filesOf = (one) =>
 export function modelsPage(context) {
   const { models, model_defaults: defaults, workloads } = context.store.entries;
   const catalog = fromCatalog(context.store.host);
-  const stray = Object.entries(defaults).filter(([alias]) => !models[alias]);
+  const all = Object.entries(models);
+  const allStray = Object.entries(defaults).filter(([alias]) => !models[alias]);
+  const search = searchOf(context, "models");
+  const found = all.filter(([alias, one]) => search.fits([alias], one.served));
+  const stray = allStray.filter(([alias]) => search.fits([alias], null));
   return [
     catalog ? h("h1", { tabindex: "-1" }, "Models") : heading("Models", "#/models/new", "Register a model"),
     h(
@@ -606,21 +708,30 @@ export function modelsPage(context) {
         ? "The catalog's models. Their aliases and files are managed there."
         : "Model files you have put in the model folders. Berth only reads their names and sizes.",
     ),
-    Object.keys(models).length
+    all.length + allStray.length > 0 && [
+      searchForm(context, "models", "Search by name", search, all),
+      howMany(search, [found, all, "model"], [stray, allStray, "default without a model", "defaults without a model"]),
+    ],
+    all.length
       ? h(
           "ul",
           { class: "rows" },
-          Object.entries(models).map(([alias, one]) => {
+          found.map(([alias, one]) => {
             const users = Object.keys(workloads).filter((name) => workloads[name].alias === alias);
             return h(
               "li",
               null,
               h(
-                "h3",
-                null,
-                h("a", { id: `m-${alias}`, href: editing("models", alias) }, alias),
-                " ",
-                h("span", { class: "kind" }, one.format),
+                "div",
+                { class: "named" },
+                h(
+                  "h3",
+                  null,
+                  h("a", { id: `m-${alias}`, href: editing("models", alias) }, alias),
+                  " ",
+                  h("span", { class: "kind" }, one.format),
+                ),
+                copyButton(context, alias, `m-${alias}`),
               ),
               filesOf(one),
               one.served && h("p", { class: "hint" }, `${engineOf(one.served)}, ${served(one.served)}`),
@@ -967,6 +1078,20 @@ const heading = (text, href, action) =>
 
 const deleteButton = (name, onclick) =>
   h("button", { type: "button", id: `delete-${name}`, "aria-label": `Delete ${name}`, onclick }, "Delete");
+
+// Copies what a client puts into `model`. `place` is the id of the link that shows it.
+const copyButton = (context, name, place) =>
+  h(
+    "button",
+    {
+      type: "button",
+      id: `copy-${name}`,
+      class: "copy",
+      "aria-label": `Copy ${name}`,
+      onclick: () => context.copy(name, document.getElementById(place)),
+    },
+    "Copy",
+  );
 
 // The phase of the load that a name has is in place of the button, with its id: so the focus stays
 // there after a click. When neither is left, it goes to `next`, the name's link.

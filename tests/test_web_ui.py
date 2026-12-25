@@ -210,6 +210,59 @@ def test_the_page_says_what_came_of_a_load_and_offers_the_way_to_state() -> None
     assert re.search(r"\.notice\.in-view \{ position: sticky;", SOURCES["app.css"])
 
 
+LISTS = ["workloadsPage", "modelsPage"]
+
+
+def test_the_search_box_stays_while_the_page_is_drawn_again() -> None:
+    """A new one would lose the cursor, and what an input method has not finished, every 2 s."""
+    form = part("entries.js", "function searchForm(", "\n}\n")
+    assert '"data-keep": true' in form
+    assert "isSet" not in form  # what comes and goes with the first letter is not in it
+    draws = part("dom.js", "export function refreshed(", "\n}\n")
+    kept = "node.dataset?.keep !== undefined && node.id === now[i].id"
+    assert f"else if ({kept}) refreshed(now[i], ...node.childNodes);" in draws
+    assert "replaceChildren" not in draws and "show(" not in draws
+    assert "if (focused && !focused.isConnected) focusAgain(container, focused);" in draws
+
+
+def test_the_number_of_results_is_told_to_a_screen_reader() -> None:
+    said = part("entries.js", "function howMany(", "\n}\n")
+    # Only a change inside an element that stays is told.
+    assert re.search(r'h\(\s*"p",\s*\{[^}]*role: "status", "data-keep": true \}', said)
+    assert '{ id: "found", class: "found", "data-keep": true }' in said
+    # The focus goes to the search box when the button that has it is gone.
+    assert 'type: "reset", form: "find", id: "find-clear", "data-next": "find-text"' in said
+
+
+@pytest.mark.parametrize("page", LISTS)
+def test_both_lists_can_be_searched_and_each_name_copied(page: str) -> None:
+    listed = part("entries.js", f"export function {page}(", "\n}\n")
+    kind = page.removesuffix("Page")
+    assert f'searchOf(context, "{kind}")' in listed
+    assert f'searchForm(context, "{kind}", ' in listed
+    assert "found.map(([" in listed
+    [(name, link)] = re.findall(r"copyButton\(context, (\w+), (`.-\$\{\1\}`)\)", listed)
+    assert f'h("a", {{ id: {link}, ' in listed
+
+
+def test_a_search_is_kept_until_the_user_signs_out() -> None:
+    assert "entries: null, searches: {} });" in part("app.js", "const nothing = ", "const store")
+    assert "store.searches[page] = " in part("app.js", "search(page, given) {", "\n  },\n")
+    assert "searches" not in part("app.js", "function open() {", "\n}\n")
+    assert "Object.assign(store, nothing());" in part("app.js", 'at("sign-out")', "\n});\n")
+
+
+def test_a_copy_button_never_does_nothing() -> None:
+    """Over plain HTTP from another computer a page has no `navigator.clipboard`."""
+    button = part("entries.js", "const copyButton = ", "\n  );\n")
+    assert '"aria-label": `Copy ${name}`' in button and "id: `copy-${name}`" in button
+    copies = part("dom.js", "export async function copied(", "\n}\n")
+    assert "if (navigator.clipboard) {" in copies
+    assert 'document.execCommand("copy")' in copies
+    told = part("app.js", "async copy(name, shownIn) {", "\n  },\n")
+    assert "if (await copied(name, shownIn)) say(" in told and "else say(" in told
+
+
 def test_only_a_load_that_a_command_keeps_going_can_be_cancelled() -> None:
     row = part("state.js", "function loadRow(", "\n}\n")
     assert "(mayAct || load.by_command) &&" in row
