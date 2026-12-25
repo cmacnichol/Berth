@@ -207,12 +207,12 @@ Berth writes one line for each event to standard error, with the time, the level
 |---|---|
 | `ERROR` | Something in Berth or on its disk is wrong: an edit that could not be written, an unreadable file, an error in Berth itself with its place in the code |
 | `WARNING` | A client's request that failed, a load that failed, an engine that stopped or does not answer, a catalog that does not answer or refuses, and a setting to change in oMLX |
-| `INFO` | Start and stop, how many files may be open, each load that starts, is ready or is unloaded, with why, and each edit. Also a client that left before its answer was complete, and a request to the management API that was refused, such as an edit that has to be confirmed |
+| `INFO` | Start and stop, how many files may be open, each load that starts, is ready or is unloaded, with why, and each edit. Also a client that left before its answer was complete, a request that was stopped by hand, with its load, and a request to the management API that was refused, such as an edit that has to be confirmed |
 | `DEBUG` | Only with `log_level: debug`: every inference request with how long it waited and took, and what the scheduler does. Answered `GET` requests are left out, because the UI sends one every few seconds |
 
 To follow a problem:
 
-- **A request** has an id of its own, the same in all its lines: `request 3f2a9c1e failed: POST /v1/chat/completions for coding, 502 load_failed after 12.4 s: the engine could not load it`. Find it by its time and model; the client is not told the id. At `debug`, the line about its place names the load that answered.
+- **A request** has an id of its own, the same in all its lines: `request 3f2a9c1e failed: POST /v1/chat/completions for coding, 502 load_failed after 12.4 s: the engine could not load it`. Find it by its time and model; the client is not told the id. [State](http-api.md) shows the same id while the request runs. At `debug`, the line about its place names the load that answered.
 - **A load** is named by the first 8 characters of its `id` in [state](http-api.md), with its alias and engine.
 - **A key that is refused** is logged with the address the request came from, which is the reverse proxy's when there is one. A browser that has not signed in yet shows only at `debug`.
 - **An error that the engine answers** is logged with its status only, because the text can quote the request. The client has the text. An error that an engine sends inside a streamed answer that began with `200` is passed on and not logged.

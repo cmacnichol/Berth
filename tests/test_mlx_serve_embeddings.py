@@ -358,12 +358,46 @@ async def test_a_dropped_request_keeps_its_place_until_the_engine_is_done(
         await asyncio.sleep(1)  # the engine has counted its requests more than once
         [load] = berth.loads.state().loads
         assert (load.in_flight, load.queued) == (1, 1)
+        [left] = load.running_requests
+        assert (left.name, left.endpoint) == ("search", f"POST {EMBED}")
+        assert left.client_left and left.last_output_s is None
         assert (await seen(berth))["embeddings_done"] == 1
         assert vectors(await asyncio.wait_for(next_one, 10)) == first  # the same process
         assert in_flight(berth) == [0]
         got = await seen(berth)
         assert got["embeddings_done"] == 3
         assert "/metrics.json" not in got["asked"]  # its count would say that it is idle
+
+
+@run_async
+async def test_a_stopped_request_keeps_its_place_until_the_engine_is_done(
+    files: Files, library: FakeOmlx
+) -> None:
+    """The client has its answer at once."""
+    async with opened(files, library) as berth:
+        first = vectors(await embed(berth))
+        asked = asyncio.create_task(embed(berth, wait=2.5))
+        async with asyncio.timeout(5):
+            while in_flight(berth) != [1]:
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.2)
+        [running] = berth.loads.state().loads[0].running_requests
+        stop = f"/api/v1/requests/{running.id}/stop"
+        assert (await berth.call("POST", stop, headers=OPERATOR)).status == 202
+        assert (await asyncio.wait_for(asked, 1)).error == (400, "request_stopped")
+        next_one = asyncio.create_task(embed(berth))
+        await asyncio.sleep(1)
+        [load] = berth.loads.state().loads
+        assert (load.in_flight, load.queued) == (1, 1)
+        [left] = load.running_requests
+        assert (left.id, left.stopped, left.client_left) == (running.id, True, True)
+        again = await berth.call("POST", stop, headers=OPERATOR)
+        assert again.error == (409, "not_possible")
+        assert vectors(await asyncio.wait_for(next_one, 10)) == first  # the same process
+        assert in_flight(berth) == [0]
+        got = await seen(berth)
+        assert got["embeddings_done"] == 3
+        assert "/metrics.json" not in got["asked"]
 
 
 @run_async

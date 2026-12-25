@@ -60,11 +60,12 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | Endpoint | What it does |
 |---|---|
 | `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
-| `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons. `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
+| `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons, and when it failed (`failed_at`). The last `events`, `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads` | Loads a model without a request: [below](#loading-a-model-without-a-request) |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
 | `POST loads/<id>/cancel` | Takes back an unload or reload that is still waiting, or a `POST loads` whose load is still `preparing` or `waiting` |
+| `POST requests/<id>/stop` | Stops a running request: [below](#stopping-a-running-request) |
 | `GET entries` | Every model, model default and workload, and the `version` an edit needs. Looks at the model files again first, so a file that has come back counts from then on |
 | `PUT models/<alias>`, `PUT model-defaults/<alias>`, `PUT workloads/<name>` | Creates or replaces one entry. The body is the entry as in [`workloads.json`](configuration.md#models-and-workloads-file) |
 | `DELETE` on the same paths | Deletes one entry |
@@ -107,6 +108,40 @@ A load's `context_length` is what its profile asks for one request, or `null` wh
 | `loading_s` | From the start on the engine until it could answer, with what the engine does to warm up. The same time as "ready after" in the log. Only the last start counts, when one had to be repeated with the engine empty |
 
 A phase the load has not been in is `null`, the current one has the time so far, and one that is over changes no more. When a load goes back to preparing or waiting, the new time is added to what it had.
+
+`unloads_in_s` of a load is how many seconds are left until it is unloaded because nobody uses it, if no request comes before. It is a fraction too, and follows an edit of the idle unload time at once. Names that share a load have the longest of their times. It is `null` for a load that is resident, has a request in flight, is drained, is not loaded, or whose engine is away. The load can go earlier: when its room is needed, by hand, or for the catalog.
+
+`in_flight` of a load is how many requests have a place in it, and `queued` how many wait for one. `running_requests` lists those in flight, in the order in which they got their places:
+
+| Field | Value |
+|---|---|
+| `id` | The id in the [log](configuration.md#the-log) lines of the same request |
+| `name` | The workload or alias the client asked for. Several names can share one load |
+| `endpoint` | Method and path, such as `POST /v1/chat/completions`, as Berth names them and not as they were sent |
+| `age_s` | Seconds since the request got its place. The wait before that is not in it |
+| `last_output_s` | Seconds since the engine last sent output of a streamed answer. `null` as long as there was none |
+| `client_left` | `true` when nobody waits for the answer any more and the engine may still be working on it, so the place is still taken. The client is gone, or the request was stopped. It leaves the list once the place is free |
+| `stopped` | `true` when the request was stopped by hand |
+
+Only output counts for `last_output_s`: the status, pings, comments, progress and empty chunks do not. An answer that is not streamed has no output until it is complete, and one for images never has any, streamed or not, because all that comes before the picture is progress. Berth does not know beforehand whether an answer will be streamed, so `null` does not say which it is. A client that reads slowly holds the output back too, and `last_output_s` then goes on.
+
+The list has no text of a request or an answer, no address and no key.
+
+`failed` has the reason for each name whose last load failed, and `failed_at` the time by the same names, such as `2026-12-25T12:00:00+00:00`. A load counts as failed when the engine could not load the model, when it ended or lost the model by itself, and when the catalog refused. Both stay until a load for the name has worked. They also go when the name is deleted or leads to another load, and when Berth ends.
+
+`events` has the last 50 things that happened to loads and to multi-model engines, newest first. The same event again counts up in its entry, which moves to the front. Requests are no events. The list is empty when Berth starts, and is not kept.
+
+| Field | Value |
+|---|---|
+| `at` | When it happened, the last time |
+| `times` | How often it has happened since `since` |
+| `since` | The first time. The same as `at` when `times` is 1 |
+| `names` | The names that the load had then. Empty for an engine, and for a load that no name used any more |
+| `alias` | The load's alias, or `null` for an engine |
+| `engine` | The engine's name |
+| `text` | What happened, in a sentence for people, such as `writer is unloaded: its room is needed for coding`. The words may change from one version of Berth to the next |
+
+There is no path, address, key or command in it. Of the catalog's reason for a refusal it has only plain words, numbers and names that Berth knows, with `...` for the rest; `failed` has more of it. What counts as the same event, and how the list differs from the log, is in [design.md](design.md), "The last events".
 
 `by_command` of a load is `true` while a `POST loads` has asked for it and it is still `preparing` or `waiting`: then `cancel` can take that back.
 
@@ -165,6 +200,19 @@ It is no request: it counts in no number of requests, sets no `last_request_at`,
 
 What was asked for is over when the load is `loading`, when `cancel` takes it back, and when its name is deleted or leads to another load. The load then goes on only for a request or a resident mark that needs it. `cancel` takes it back for every name of the load.
 
+### Stopping a running request
+
+`POST requests/<id>/stop` ends one request of `running_requests`. It needs no body. The answer is `202` with the request as it is in state, now `stopped`. It does not wait for the engine.
+
+- **What the client gets**: when nothing of an answer was sent yet, a `400` with `code: request_stopped`. Otherwise Berth cuts the connection, so that the answer does not look complete. A stream that has sent only its status or pings counts as begun, and so does an answer of oMLX that takes over 2 s.
+- **What the engine and the place do** is the same as when a client leaves. A stream with output, and a request for images, free the place at once. For any other the place stays taken until the engine is done, and state shows the request with `stopped` and `client_left`.
+- Other requests of the load, the queue and the model are left alone. An unload or reload that waited for this request goes on.
+
+| Status | `code` | When |
+|---|---|---|
+| `404` | `request_not_found` | No request with this id has a place: it is over, still waits in the queue, or never was. Nothing changes |
+| `409` | `not_possible` | It was stopped already, or its client has left, so only the engine can end it |
+
 ### Entries
 
 | Field | Of | Value |
@@ -221,6 +269,7 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 | `400` | None | The body is not a JSON object with one `model` name, or cannot be decompressed. On the edits endpoint: it is not a form with one part `model` that Berth can read for certain |
 | `400` | None | A request for images names adapter files |
 | `400` | `wrong_task` | The model is for another task than the endpoint |
+| `400` | `request_stopped` | The user stopped this request by hand, before any of its answer was sent. Nothing is wrong with the request |
 | `401` | `invalid_api_key` | No key or session, or one that does not open this endpoint |
 | `404` | `model_not_found` | No workload or alias has this name |
 | `404`, `405` | None | No such endpoint, or not with this method |
@@ -232,4 +281,4 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 | `503` | `model_unavailable` | The name cannot be served, can never fit, or the catalog refuses to make its files ready, with its reason. In that reason, `...` stands for what Berth does not repeat, such as a folder or an address. No `Retry-After`: trying again is no use |
 | `503` | `shutting_down` | Berth is stopping. With `Retry-After: 10` |
 
-When the engine ends in the middle of an answer, Berth cuts the connection, so that the answer does not look complete.
+When the engine ends in the middle of an answer, or the user stops the request then, Berth cuts the connection, so that the answer does not look complete.

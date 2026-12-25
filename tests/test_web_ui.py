@@ -3,6 +3,7 @@
 How the page behaves in a browser is tried by hand (docs/smoke-test.md).
 """
 
+import dataclasses
 import re
 from pathlib import Path
 
@@ -13,7 +14,8 @@ from serving import run_async
 from test_front_door import OPERATOR, USER, Door, door, echo
 
 import berth
-from berth.loads import UNKNOWN, Phase
+from berth.events import Event
+from berth.loads import UNKNOWN, Phase, RequestState
 from berth.profile import EngineProfile
 from berth.web_ui import pages
 
@@ -155,6 +157,98 @@ def test_a_page_that_would_look_the_same_is_not_drawn_again() -> None:
     assert '(shown ? refreshed : show)(at("main"), current.draw());\n  shown = from;' in draw
     assert 'shown = "";' in part("app.js", "function open() {", "\n}\n")
     assert "node.isEqualNode(now[i])" in part("dom.js", "export function refreshed(", "\n}\n")
+
+
+def test_words_that_change_are_changed_in_place() -> None:
+    """Else a time that goes on would take the focus and give it back, and a screen reader would
+    read the element that has it out again."""
+    refreshed = part("dom.js", "export function refreshed(", "\n}\n")
+    assert "if (sameElements(now, drawn)) return copyWords(now, drawn);\n  show(" in refreshed
+    same = part("dom.js", "function sameElements(", "\n}\n")
+    assert "one.cloneNode(false).isEqualNode(others[i].cloneNode(false))" in same
+    assert "replace" not in part("dom.js", "function copyWords(", "\n}\n")
+
+
+def test_the_state_page_shows_the_times_that_state_has() -> None:
+    row = part("state.js", "function loadRow(", "\n}\n")
+    so_far = part("state.js", "const SO_FAR = {", "\n};")
+    assert re.findall(r"^  (\w+): \(time\)", so_far, re.MULTILINE) == [
+        *(Phase.PREPARING, Phase.WAITING, Phase.LOADING)
+    ]
+    assert "roughly(load.times[`${load.phase}_s`])" in row
+    assert 'load.phase === "loaded" && fact("Loading took", exactly(load.times.loading_s))' in row
+    assert "dated(state.failed_at[name])" in SCRIPTS["state.js"]
+    left = part("state.js", "function idleUnload(", "\n}\n")
+    assert "unloads_in_s: left" in left and "roughly(left)" in left
+
+
+def test_the_state_page_shows_all_that_state_has_of_a_running_request() -> None:
+    line = part("state.js", "function requestLine(", "\n}\n")
+    taken, _, drawn = line.partition(" } = request;")
+    fields = re.findall(r"(\w+)(?:: (\w+))?", taken.partition("const {")[2])
+    assert [name for name, _ in fields] == [
+        field.name for field in dataclasses.fields(RequestState)
+    ]
+    for name, short in fields:
+        assert re.search(rf"\b{short or name}\b", drawn), name
+    # No time where there is none, and no hope of output when nobody waits for it any more.
+    ended = '(stopped && "Stopped by hand") || (left && "Its client has left");'
+    assert f"const noClient = {ended}" in drawn
+    assert re.search(r"noClient\s+\? .+ : h\(\"span\", null, last === null", drawn, re.DOTALL)
+    assert "last === null ? NO_OUTPUT : `Last output ${roughly(last)} ago`" in drawn
+    assert 'NO_OUTPUT = "No output yet, or not streamed"' in SCRIPTS["state.js"]
+    assert "(mayAct || load.in_flight > 0) && running(load, act)," in SCRIPTS["state.js"]
+
+
+def test_a_running_request_can_be_stopped_while_somebody_waits_for_it() -> None:
+    line = part("state.js", "function requestLine(", "\n}\n")
+    _, _, button = line.partition("!noClient &&")
+    assert '"button"' in button and button.count("h(") == 1
+    assert '"aria-label": `Stop request ${id} for ${name}`' in button  # apart for a screen reader
+    # The page draws itself again every 2 s. The heading of its load gets the focus at the end.
+    assert "id: `stop-${id}`" in button and '"data-next": next' in button
+    assert "requestLine(one, `load-${id}`, act)" in SCRIPTS["state.js"]
+    row = part("state.js", "function loadRow(", "\n}\n")
+    assert "id = (what) => `${what}-${load.id}`" in row
+    assert re.search(r'"h3",\s+\{ id: id\("load"\), tabindex: "-1" \}', row)
+
+    question = part("state.js", "async function stop(", "\n}\n")
+    assert "Stop request ${id} for ${name}?" in question and "danger: true" in question
+    assert 'if (agreed) act({ id }, "stop");' in question
+    assert '`${what === "stop" ? "requests" : "loads"}/${id}/${what}`' in SCRIPTS["state.js"]
+    # Such as that it has ended by itself meanwhile: said where the user is.
+    act = part("app.js", "async function act(", "\n}\n")
+    _, _, failed = act.partition("catch (error)")
+    assert 'classList.add("in-view")' in failed
+
+
+def test_the_state_page_ends_with_the_events_in_lines_that_all_have_the_same_elements() -> None:
+    """Then an event that counts up, or pushes the oldest one out, changes only words."""
+    line = part("state.js", "function eventLine(", "\n}\n")
+    taken, _, drawn = line.partition(") {\n")
+    fields = re.findall(r"\w+", taken)
+    # The sentence has the names already.
+    assert {*fields, "names", "alias"} == {field.name for field in dataclasses.fields(Event)}
+    assert all(re.search(rf"\b{name}\b", drawn) for name in fields)
+    assert "&&" not in drawn and drawn.count('h("span"') == drawn.count("h(") - 1 == 4
+    assert re.search(r"times > 1 \? .+ : \"\"\),", drawn)
+
+    page = part("state.js", "export function statePage(", "\n}\n")
+    assert page.index('"Recent events"') > page.index('"Unavailable"')
+    assert "state.events.map(eventLine)" in page
+
+
+def test_nothing_that_refreshes_itself_is_read_out_by_itself() -> None:
+    for name in ("state.js", "dom.js"):
+        assert not re.search(r'aria-live|"(alert|status|log)"', SCRIPTS[name])
+    main = re.search(r"<main[^>]*>", SOURCES["index.html"])
+    assert main and "aria-live" not in main[0] and "role" not in main[0]
+
+
+def test_a_question_gives_the_focus_back_when_the_page_was_drawn_again_behind_it() -> None:
+    asks = part("dom.js", "export function ask(", "\n}\n")
+    assert "if (before?.isConnected) before.focus?.();" in asks
+    assert "else if (before) focusAgain(before, document);" in asks
 
 
 def test_the_state_page_has_words_for_whatever_a_load_is_reported_as() -> None:

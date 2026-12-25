@@ -9,6 +9,7 @@ import socket
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -413,7 +414,11 @@ async def test_an_engine_that_fails(files: Files) -> None:
         answer = await berth.chat()
         assert answer.error == (502, "load_failed")
         assert "exit code 3" in answer.message
-        assert (await berth.state())["failed"]["coding"] == "the engine ended with exit code 3"
+        state = await berth.state()
+        assert state["failed"]["coding"] == "the engine ended with exit code 3"
+        assert state["failed_at"].keys() == state["failed"].keys()
+        failed_at = datetime.fromisoformat(state["failed_at"]["coding"])
+        assert timedelta(0) <= datetime.now(UTC) - failed_at < timedelta(seconds=10)
 
         berth.launcher.start_error = None
         answer = await berth.chat()  # the next request tries again
@@ -421,6 +426,8 @@ async def test_an_engine_that_fails(files: Files) -> None:
         assert answer.message == "The engine did not answer."
         [load] = await berth.until_loads_are("loaded")
         assert load["in_flight"] == 0
+        state = await berth.state()
+        assert state["failed"] == state["failed_at"] == {}
 
 
 @pytest.mark.usefixtures("quick_questions")
@@ -487,9 +494,9 @@ async def test_a_client_that_leaves_while_it_waits(files: Files) -> None:
 
 @run_async
 async def test_no_key_and_the_wrong_key_open_nothing(files: Files) -> None:
-    unload = "/api/v1/loads/x/unload"
+    by_hand = [("POST", "/api/v1/loads/x/unload"), ("POST", "/api/v1/requests/x/stop")]
     everything = [("POST", path) for path in INFERENCE_PATHS]
-    everything += [("GET", "/v1/models"), ("GET", STATE), ("POST", unload), ("GET", "/nothing")]
+    everything += [("GET", "/v1/models"), ("GET", STATE), *by_hand, ("GET", "/nothing")]
     async with door(files, FakeEngine(echo)) as berth:
 
         async def refused(method: str, path: str, headers: dict[str, str]) -> None:
@@ -674,6 +681,10 @@ async def test_state_and_unload(files: Files) -> None:
             # A busy load is drained: its answer goes on, and it is still there.
             result = await berth.call("POST", unload, headers=OPERATOR)
             assert result.status == 202
+            [before], [after] = load.pop("running_requests"), result.data.pop("running_requests")
+            for time in ("age_s", "last_output_s"):
+                assert 0 <= before.pop(time) <= after.pop(time) < 10
+            assert before == after
             assert result.data == load | {"draining": "unload"}
             assert berth.launcher.alive() != []
             engine.go_on.set()

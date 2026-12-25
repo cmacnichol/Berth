@@ -10,7 +10,7 @@ from scheduling import GB, FakeInstance, FakeLauncher, host, model, named, on_fa
 
 from berth.host_config import HostConfig
 from berth.instance import EngineError, EngineStatus, Measured
-from berth.load_runner import LoadRunner, ShuttingDown
+from berth.load_runner import LoadRunner, RequestStopped, ShuttingDown
 from berth.loads import HoldExpired, LoadFailed, NotPossible, RequestRefused
 from berth.resolve import Resolved
 
@@ -173,6 +173,117 @@ async def test_unloading_waits_for_a_dropped_request() -> None:
         assert launcher.alive() == []
 
 
+def only_request(runner: LoadRunner) -> str:
+    """The ID of the one that is running."""
+    [load] = runner.state().loads
+    [request] = load.running_requests
+    return request.id
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+@on_fake_clock
+async def test_a_stopped_request_gives_its_place_back_as_a_dropped_one_does(
+    streaming: bool,
+) -> None:
+    launcher = FakeLauncher()
+    async with running(launcher, model("a")) as runner:
+        client = asyncio.create_task(ask(runner, "a", 100, streaming))
+        await asyncio.sleep(10)
+        engine = launcher.instances[0]
+        engine.working_on = 1
+        following = asyncio.create_task(ask(runner, "a"))
+        await asyncio.sleep(0)
+        runner.stop_request(only_request(runner))
+        with pytest.raises(RequestStopped):
+            await client
+        assert client.cancelling() == 0  # so that whatever it does next is not cancelled
+        await asyncio.sleep(5)
+        assert following.done() is streaming
+        assert (engine.asked == 0) is streaming
+        engine.working_on = 0
+        await following
+        assert not runner._handlers
+
+
+@pytest.mark.parametrize("stop_first", [True, False])
+@on_fake_clock
+async def test_a_client_that_leaves_as_its_request_is_stopped_has_left(stop_first: bool) -> None:
+    """Else Berth would write an error to a client that is gone."""
+    async with running(FakeLauncher(), model("a")) as runner:
+        client = asyncio.create_task(ask(runner, "a", 100, streaming=True))
+        await asyncio.sleep(10)
+        request_id = only_request(runner)
+        both = [lambda: runner.stop_request(request_id), client.cancel]
+        for one in both if stop_first else reversed(both):
+            one()
+        with pytest.raises(asyncio.CancelledError):
+            await client
+        assert client.cancelled()
+        assert runner.state().loads[0].in_flight == 0
+
+
+@on_fake_clock
+async def test_a_client_that_leaves_while_its_request_is_being_ended_has_left() -> None:
+    async def slow_to_end(runner: LoadRunner) -> None:
+        async with runner.place("a") as place:
+            place.free_at_once = True
+            try:
+                await asyncio.sleep(100)
+            finally:
+                await asyncio.sleep(5)
+
+    async with running(FakeLauncher(), model("a")) as runner:
+        client = asyncio.create_task(slow_to_end(runner))
+        await asyncio.sleep(10)
+        request_id = only_request(runner)
+        runner.stop_request(request_id)
+        await asyncio.sleep(1)
+        with pytest.raises(NotPossible, match="stopped already"):
+            runner.stop_request(request_id)  # which would cut the clean-up short
+        assert not client.done()
+        client.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await client
+        assert now() == 11
+        assert runner.state().loads[0].in_flight == 0
+
+
+@on_fake_clock
+async def test_a_request_stopped_as_it_gets_its_place_never_reaches_the_engine() -> None:
+    launcher = FakeLauncher()
+    async with running(launcher, model("a", revision="r1")) as runner:
+        async with runner.place("a"):
+            second = asyncio.create_task(ask(runner, "a"))
+            await asyncio.sleep(1)
+        runner.stop_request(only_request(runner))  # it has not run since it was given the place
+        with pytest.raises(RequestStopped):
+            await second
+        assert runner.state().requests == {}
+        await ask(runner, "a")
+        assert launcher.instances[0].asked == 0
+
+
+@on_fake_clock
+async def test_a_request_can_be_stopped_until_its_answer_has_ended() -> None:
+    async with running(FakeLauncher(), model("a")) as runner:
+        client = asyncio.create_task(ask(runner, "a", 10))
+        await asyncio.sleep(14)
+        request_id = only_request(runner)
+        asyncio.get_running_loop().call_at(15, runner.stop_request, request_id)
+        # In the same moment the answer ends, and the handler is about to go on.
+        with pytest.raises(RequestStopped):
+            await client
+        assert now() == 15
+
+        await ask(runner, "a")
+        client = asyncio.create_task(ask(runner, "a", 1))
+        await asyncio.sleep(0.5)
+        request_id = only_request(runner)
+        assert await client
+        with pytest.raises(NotPossible, match="not running"):
+            runner.stop_request(request_id)
+
+
 @on_fake_clock
 async def test_a_failed_start_reaches_those_waiting_and_the_next_request_retries() -> None:
     launcher = FakeLauncher()
@@ -310,14 +421,15 @@ def test_random_traffic_never_overspends_and_leaves_nothing_behind(seed: int) ->
             model("d", 8, idle_unload_s=20),
         ]
         served = dict.fromkeys("rabcd", 0)
+        stopped: list[str] = []
 
-        async def client(name: str) -> None:
+        async def client(name: str, request_id: str) -> None:
             streaming, seconds = chance.random() < 0.5, chance.uniform(0.1, 20)
             slow_client = chance.choice([0, 0, 15])  # still reads what the engine has finished
             try:
                 async with (
                     asyncio.timeout(chance.choice([None, 3, 40])),
-                    runner.place(name) as place,
+                    runner.place(name, request_id) as place,
                 ):
                     place.free_at_once = streaming
                     [engine] = [i for i in launcher.instances if i.url == place.url]
@@ -334,13 +446,21 @@ def test_random_traffic_never_overspends_and_leaves_nothing_behind(seed: int) ->
                         raise
             except (TimeoutError, RequestRefused):
                 return
+            except RequestStopped:
+                stopped.append(request_id)
+                return
             served[name] += 1
 
         async with running(launcher, *models) as runner:
             async with asyncio.TaskGroup() as group:
-                for _ in range(300):
-                    group.create_task(client(chance.choice("rabcd")))
+                for number in range(300):
+                    group.create_task(client(chance.choice("rabcd"), str(number)))
                     await asyncio.sleep(chance.expovariate(0.2))
+                    if chance.random() < 0.05:
+                        for load in runner.state().loads:
+                            for request in load.running_requests[:1]:
+                                with suppress(NotPossible):
+                                    runner.stop_request(request.id)
                     if chance.random() < 0.03:
                         for load in runner.state().loads:
                             with suppress(NotPossible):
@@ -349,6 +469,7 @@ def test_random_traffic_never_overspends_and_leaves_nothing_behind(seed: int) ->
             state = runner.state()
             assert all(load.names == ["r"] and load.in_flight == 0 for load in state.loads)
             assert all(count > 5 for count in served.values()), served
+            assert len(set(stopped)) == len(stopped) > 0
 
     run()
 

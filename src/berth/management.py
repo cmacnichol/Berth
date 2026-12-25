@@ -10,6 +10,7 @@ import asyncio
 import socket
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -28,6 +29,7 @@ from berth.entries import (
     NoSuchEntry,
     Stale,
 )
+from berth.events import Event
 from berth.instance import Measured
 from berth.inventory import CatalogModel
 from berth.load_runner import LoadRunner, Measurements
@@ -36,6 +38,7 @@ from berth.loads import (
     LoadState,
     NotPossible,
     RequestRefused,
+    RequestState,
     RoomState,
     State,
     UnknownName,
@@ -108,6 +111,7 @@ class Management:
             ("POST", "/loads/{load_id}/unload", self._by_hand(self._loads.unload)),
             ("POST", "/loads/{load_id}/reload", self._by_hand(self._loads.reload)),
             ("POST", "/loads/{load_id}/cancel", self._by_hand(self._loads.cancel)),
+            ("POST", "/requests/{request_id}/stop", self._stop_request),
             ("GET", "/entries", self._show_entries),
             ("GET", "/files", self._list_files),
             ("GET", "/export", self._export),
@@ -229,6 +233,7 @@ class Management:
                 "loads": [_load(load, measured.loads.get(load.id)) for load in state.loads],
                 "rejected": state.rejected,
                 "failed": state.failed,
+                "failed_at": {name: _time(at) for name, at in state.failed_at.items()},
                 "engines": [
                     {
                         "name": name,
@@ -244,6 +249,7 @@ class Management:
                 ],
                 "engine_versions": self._engine_versions(),
                 "catalog": self._catalog_state(),
+                "events": [asdict(one) | _times(one) for one in state.events],
             }
         )
 
@@ -319,6 +325,24 @@ class Management:
 
     def _find(self, load_id: str) -> LoadState | None:
         return next((load for load in self._loads.state().loads if load.id == load_id), None)
+
+    async def _stop_request(self, request: web.Request) -> web.Response:
+        """The answer does not wait for its engine, which may go on: state shows it."""
+        request_id = request.match_info["request_id"]
+        if self._find_request(request_id) is None:
+            message = "There is no running request with this id. It may have ended."
+            return error(404, message, code="request_not_found")
+        try:
+            self._loads.stop_request(request_id)
+        except NotPossible as problem:
+            return error(409, sentence(str(problem)), code="not_possible")
+        asked = self._find_request(request_id)
+        assert asked is not None  # its handler has not run since
+        return web.json_response(_request(asked), status=202)
+
+    def _find_request(self, request_id: str) -> RequestState | None:
+        running = (one for load in self._loads.state().loads for one in load.running_requests)
+        return next((one for one in running if one.id == request_id), None)
 
     # Models, model defaults and workloads.
 
@@ -559,7 +583,7 @@ def _measured_in(room: RoomState, state: State, measured: Measurements) -> int |
 
 
 def _load(load: LoadState, measured: Measured | None) -> dict[str, Any]:
-    at = load.last_request_at
+    at, left = load.last_request_at, load.unloads_in_s
     return {
         "id": load.id,
         "names": load.names,
@@ -591,6 +615,29 @@ def _load(load: LoadState, measured: Measured | None) -> dict[str, Any]:
         "context_length": load.context_length,
         "context_cut_to": load.context_cut_to,
         "in_flight": load.in_flight,
+        "running_requests": [_request(one) for one in load.running_requests],
         "queued": load.queued,
-        "last_request_at": at.isoformat(timespec="seconds") if at is not None else None,
+        "last_request_at": _time(at) if at is not None else None,
+        "unloads_in_s": round(left, 3) if left is not None else None,
     }
+
+
+def _request(one: RequestState) -> dict[str, Any]:
+    last = one.last_output_s
+    return {
+        "id": one.id,
+        "name": one.name,
+        "endpoint": one.endpoint,
+        "age_s": round(one.age_s, 3),
+        "last_output_s": round(last, 3) if last is not None else None,
+        "client_left": one.client_left,
+        "stopped": one.stopped,
+    }
+
+
+def _times(event: Event) -> dict[str, str]:
+    return {"at": _time(event.at), "since": _time(event.since)}
+
+
+def _time(at: datetime) -> str:
+    return at.isoformat(timespec="seconds")

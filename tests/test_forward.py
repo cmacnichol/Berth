@@ -330,12 +330,12 @@ async def test_a_streamed_answer_begins_with_its_first_output(
             await writer.drain()
             await asyncio.sleep(0.02)  # so that the pieces arrive one by one
         await engine.go_on.wait()
-        writer.write(chunk(first) + chunk(first) + LAST_CHUNK)
+        writer.write(chunk(first) + LAST_CHUNK)
         await writer.drain()
 
     async with (
         FakeEngine(script).running() as engine,
-        serving(engine.url, streaming=lambda: begun.append(True)) as port,
+        serving(engine.url, output_came=lambda: begun.append(True)) as port,
         post(port, CHAT, BODY) as answer,
     ):
         passed_on = before[-1].replace(b'"model":"m"', b'"model":"workload"')
@@ -344,6 +344,78 @@ async def test_a_streamed_answer_begins_with_its_first_output(
         engine.go_on.set()
         await answer.readuntil(LAST_CHUNK)
     assert begun == [True]
+
+
+PING = b": ping\n\n"
+QUIET = (
+    *(PING, b":\r\n\r\n", b"event: message\n", b"\n", KEEPALIVE, ROLE, COMPLETION % b""),
+    b'data: {"choices":[],' + PROGRESS + b"}\n\n",
+)
+"""What an engine may send at any time that is no output."""
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        [(TOKEN, True), *((quiet, False) for quiet in QUIET), (TOKEN, True), (TOKEN * 2, True)],
+        [
+            *((TOKEN[:3], False), (TOKEN[3:40], False), (TOKEN[40:], True)),
+            *((PING[:4], False), (PING[4:], False), (KEEPALIVE[:9], False), (KEEPALIVE[9:], False)),
+            (PING + TOKEN + PING, True),
+        ],
+        [
+            *((b'data: {"b64":"' + b"x" * 5_000, True), (b"x" * 9, False), (b"x" * 5_000, True)),
+            *((b'"}\n\n', True), (PING, False)),
+        ],
+        [(TOKEN, True), (LONG, False), (b"x" * 5_000, False), (b'"]}}\n\n', False), (TOKEN, True)],
+        [
+            (TOKEN, True),
+            (b": " + b"x" * 5_000, False),
+            (b"x" * 5_000 + b"\n", False),
+            (TOKEN, True),
+        ],
+    ],
+    ids=["whole lines", "lines in pieces", "a long line", "a long status event", "a long comment"],
+)
+@run_async
+async def test_only_output_counts_as_output_to_the_end_of_a_stream(
+    pieces: list[tuple[bytes, bool]],
+) -> None:
+    came: list[bool] = []
+    engine = answering(STREAM_HEAD, *(chunk(piece) for piece, _ in pieces), LAST_CHUNK)
+    async with (
+        engine.running(),
+        new_engine_session() as client,
+        serving(engine.url, output_came=lambda: came.append(True)) as port,
+        client.post(f"http://127.0.0.1:{port}{CHAT}", data=BODY) as answer,
+    ):
+        for piece, is_output in pieces:
+            came.clear()
+            engine.go_on.set()
+            async with asyncio.timeout(5):
+                while is_output and not came:
+                    await asyncio.sleep(0.01)
+            await asyncio.sleep(0.03)  # nothing says that a piece without output has arrived
+            assert bool(came) == is_output, piece
+        engine.go_on.set()
+        sent = b"".join(piece for piece, _ in pieces)
+        assert await answer.read() == sent.replace(b'"model":"m"', b'"model":"workload"')
+
+
+@run_async
+async def test_an_answer_that_is_not_streamed_has_no_output_on_the_way() -> None:
+    came: list[bool] = []
+    engine = answering(CHUNKED + chunk(b" "), chunk(b'{"data: ":1'), chunk(b"}\n") + LAST_CHUNK)
+    async with (
+        engine.running(),
+        serving(engine.url, output_came=lambda: came.append(True)) as port,
+        post(port, CHAT, BODY) as answer,
+    ):
+        for _ in range(2):
+            engine.go_on.set()
+            await asyncio.sleep(0.05)
+        assert (await answer.readuntil(LAST_CHUNK)).endswith(b'{"data: ":1}\n\r\n' + LAST_CHUNK)
+    assert came == []
 
 
 @run_async
@@ -428,7 +500,7 @@ async def test_an_event_goes_out_when_it_is_complete_and_not_before() -> None:
     )
     async with (
         engine.running(),
-        serving(engine.url, streaming=lambda: begun.append(True)) as port,
+        serving(engine.url, output_came=lambda: begun.append(True)) as port,
         post(port, CHAT, BODY) as answer,
     ):
         _, headers = await read_head(answer)
@@ -450,7 +522,7 @@ async def test_a_place_is_free_as_soon_as_output_has_come_even_while_its_event_i
     engine = answering(STREAM_HEAD + chunk(EVENT[:-1]), chunk(EVENT[-1:]) + LAST_CHUNK)
     async with (
         engine.running(),
-        serving(engine.url, streaming=begun.set) as port,
+        serving(engine.url, output_came=begun.set) as port,
         post(port, CHAT, BODY) as answer,
     ):
         await read_head(answer)

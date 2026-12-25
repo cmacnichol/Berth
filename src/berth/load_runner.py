@@ -79,6 +79,10 @@ class ShuttingDown(RequestRefused):
     """Berth is stopping."""
 
 
+class RequestStopped(Exception):
+    """The user has ended this request. Its client is still there, and is owed an answer."""
+
+
 class NotKnownYet(Exception):
     """The catalog may have just told Berth to use files that no load shows yet."""
 
@@ -99,6 +103,8 @@ class Place:
     engine: str
     handed_over: Callable[[], None]
     """Call this once, right before the request goes to the engine: it is counted then."""
+    output_came: Callable[[], None]
+    """Call this each time the engine has sent output. State says how long ago the last was."""
     free_at_once: bool = False
     """Set this once a streamed answer has begun, and for images from the start. If the client then
     leaves, the place is free at once. Until it is set, the engine is asked first."""
@@ -159,6 +165,8 @@ class LoadRunner:
         """That the system does not say how much memory is free has been logged."""
         self._instances: dict[str, EngineInstance] = {}
         self._waiters: dict[Request, asyncio.Future[Place]] = {}
+        self._handlers: dict[Request, asyncio.Task[Any]] = {}
+        """What is inside `place` for each request."""
         self._preparing: dict[str, asyncio.Task[None]] = {}
         self._looking: dict[str, asyncio.Task[None]] = {}
         self._running: dict[str, asyncio.Task[None]] = {}
@@ -178,7 +186,7 @@ class LoadRunner:
     async def __aenter__(self) -> Self:
         watched = self._launcher.watch(self._engine_changed, self._loads.waits_in)
         for engine, status in watched.items():
-            self._loads.engine_is(engine, status, (), self._now())
+            self._loads.engine_is(engine, status, (), self._now(), at_start=True)
         self.set_names(*self._first_names)
         return self
 
@@ -216,37 +224,61 @@ class LoadRunner:
         self._step()
 
     @asynccontextmanager
-    async def place(self, name: str) -> AsyncIterator[Place]:
+    async def place(
+        self, name: str, request_id: str = "-", endpoint: str = "-"
+    ) -> AsyncIterator[Place]:
         """Hold until `name` is loaded and there is a place for this request, then keep the place
         until the block ends. Raises RequestRefused, whose type and message say why.
 
+        `state` shows the request by its ID in the log and the endpoint, as Berth names it.
+
         An exception out of the block, a cancelled handler included, means the client did not get
-        a whole answer.
+        a whole answer. `stop_request` cancels the handler too, and this then raises
+        RequestStopped.
         """
         if self._refusing:
             raise ShuttingDown("Berth is stopping")
-        request = self._loads.arrive(name, self._now(), datetime.now(UTC))
-        self._waiters[request] = waiter = asyncio.get_running_loop().create_future()
-        try:
-            self._step()
-            place = await waiter
-        except BaseException:
+        request = self._loads.arrive(name, self._now(), datetime.now(UTC), request_id, endpoint)
+        with self._can_be_stopped(request):
+            self._waiters[request] = waiter = asyncio.get_running_loop().create_future()
+            try:
+                self._step()
+                place = await waiter
+            except BaseException:
+                self._leave(request)
+                raise
+            finally:
+                del self._waiters[request]
+
+            try:
+                yield place
+            except BaseException:
+                if place.goes_on is not None:
+                    self._loads.client_left(request)
+                    task = asyncio.create_task(self._leave_after(request, place.goes_on))
+                    self._going_on.add(task)
+                    task.add_done_callback(self._going_on.discard)
+                else:
+                    self._leave(request, engine_may_work_on=not place.free_at_once)
+                raise
             self._leave(request)
+
+    @contextmanager
+    def _can_be_stopped(self, request: Request) -> Iterator[None]:
+        """Around all that is done for a request. Tells a stop by hand from a client that leaves:
+        both cancel the handler. When both have, the client has left."""
+        handler = asyncio.current_task()
+        assert handler is not None
+        self._handlers[request] = handler
+        cancelled_before = handler.cancelling()
+        try:
+            yield
+        except asyncio.CancelledError:
+            if request.stopped and handler.uncancel() <= cancelled_before:
+                raise RequestStopped from None
             raise
         finally:
-            del self._waiters[request]
-
-        try:
-            yield place
-        except BaseException:
-            if place.goes_on is not None:
-                task = asyncio.create_task(self._leave_after(request, place.goes_on))
-                self._going_on.add(task)
-                task.add_done_callback(self._going_on.discard)
-            else:
-                self._leave(request, engine_may_work_on=not place.free_at_once)
-            raise
-        self._leave(request)
+            del self._handlers[request]
 
     def load(self, name: str) -> tuple[str, bool]:
         """Load what `name` stands for, without a request and without waiting for it. Gives the
@@ -275,6 +307,14 @@ class LoadRunner:
         self._loads.cancel(load_id)
         log.info("load %s: what was asked for by hand is taken back", short(load_id))
         self._step()
+
+    def stop_request(self, request_id: str) -> None:
+        """End a running request, by its ID in state. For its engine and its place this is the same
+        as when its client leaves. Raises NotPossible."""
+        request = self._loads.stop_request(request_id)
+        assert request.load is not None
+        log.info("request %s is stopped by hand: %s", request.id, _named(request.load))
+        self._handlers[request].cancel()
 
     def state(self) -> State:
         return self._loads.state(self._now())
@@ -398,7 +438,7 @@ class LoadRunner:
         if self._closed:
             return
         # A timer may fire a little early.
-        for action in self._loads.decide(max(self._now(), planned)):
+        for action in self._loads.decide(max(self._now(), planned), datetime.now(UTC)):
             self._carry_out(action)
         if self._timer is not None:
             self._timer.cancel()
@@ -451,6 +491,7 @@ class LoadRunner:
                         load.given.alias,
                         load.given.engine,
                         partial(self._loads.handed_over, request),
+                        lambda: self._loads.output_came(request, self._now()),
                     )
                     waiter.set_result(place)
             case Refuse(request, error):

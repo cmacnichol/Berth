@@ -1,8 +1,8 @@
 // The State page: the memory budget as a quay with the loads moored along it, then each load.
 
 import { call } from "./api.js";
-import { h, list } from "./dom.js";
-import { clock, count, measuredAt, size, sized, tokens } from "./words.js";
+import { ask, h, list } from "./dom.js";
+import { clock, count, dated, exactly, measuredAt, roughly, size, sized, tokens } from "./words.js";
 
 export const PHASES = {
   preparing: "Waiting for its files",
@@ -11,6 +11,13 @@ export const PHASES = {
   loaded: "Loaded",
   unknown: "Not known",
   unloading: "Unloading",
+};
+
+// The same for a load that is not in memory yet, with how long it has been so.
+const SO_FAR = {
+  preparing: (time) => `Waiting for its files for ${time}`,
+  waiting: (time) => `Waiting for ${time} to be loaded`,
+  loading: (time) => `Loading for ${time}`,
 };
 
 const title = (load) =>
@@ -54,7 +61,13 @@ export function statePage({ host, state, entries }, act) {
         "ul",
         { class: "rows" },
         Object.entries(state.failed).map(([name, reason]) =>
-          h("li", null, h("h3", null, name), h("p", { class: "reason" }, reason)),
+          h(
+            "li",
+            null,
+            h("h3", null, name),
+            h("p", { class: "reason" }, reason),
+            h("p", { class: "hint" }, `Failed at ${dated(state.failed_at[name])}`),
+          ),
         ),
       ),
     ],
@@ -81,6 +94,13 @@ export function statePage({ host, state, entries }, act) {
       ),
     ],
     versions(host.berth_version, state.engine_versions),
+    h("h2", null, "Recent events"),
+    state.events.length > 0
+      ? [
+          h("p", { class: "hint" }, "The latest ones, newest first. The same event again counts up in its line. Berth forgets them when it ends."),
+          h("ul", { class: "events" }, state.events.map(eventLine)),
+        ]
+      : h("p", { class: "empty" }, "None since Berth started."),
   ];
 }
 
@@ -114,6 +134,22 @@ function versions(berth, engines) {
       { class: "hint" },
       "An engine that Berth starts itself says its version when it loads a model. Berth refuses some options of each engine, and which ones was read from the version in the last column: a newer engine can have more.",
     ),
+  );
+}
+
+// Every line has the same elements. So an event that counts up, or that pushes the oldest one out,
+// changes only words. Nothing here takes the focus, and nothing is read out by itself.
+function eventLine({ at, times, since, engine, text }) {
+  return h(
+    "li",
+    null,
+    h("span", { class: "hint" }, dated(at)),
+    " ",
+    h("span", null, text),
+    " ",
+    h("span", { class: "hint" }, engine),
+    " ",
+    h("span", { class: "hint" }, times > 1 ? `${count(times, "time")} since ${dated(since)}` : ""),
   );
 }
 
@@ -296,7 +332,8 @@ function loadRow(load, engines, act) {
     h(
       "dl",
       { class: "facts" },
-      fact("Phase", PHASES[load.phase]),
+      fact("Phase", SO_FAR[load.phase]?.(roughly(load.times[`${load.phase}_s`])) ?? PHASES[load.phase]),
+      load.phase === "loaded" && fact("Loading took", exactly(load.times.loading_s)),
       fact("Model", load.draft ? `${load.alias} with draft ${load.draft}` : load.alias),
       fact("Engine", load.engine),
       fact("Reserved memory", sized(load)),
@@ -304,7 +341,9 @@ function loadRow(load, engines, act) {
       fact("In flight", String(load.in_flight)),
       fact("Queued", String(load.queued)),
       fact("Last request", load.last_request_at ? clock(load.last_request_at) : "None yet"),
+      load.phase === "loaded" && !load.draining && fact("Idle unload", idleUnload(load), "idle"),
     ),
+    (mayAct || load.in_flight > 0) && running(load, act),
     load.preparing && h("p", { class: "attention" }, prepares(load.preparing)),
     load.waits_for && h("p", null, `Not loaded yet: ${load.waits_for}.`),
     load.phase === "unknown" && h("p", { class: "attention" }, cannotTell(load, engines)),
@@ -339,7 +378,70 @@ function loadRow(load, engines, act) {
   );
 }
 
-const fact = (name, value) => h("div", null, h("dt", null, name), h("dd", null, value));
+// Always there for a loaded one, so that the page does not jump each time a request comes or ends.
+function idleUnload({ resident, unloads_in_s: left }) {
+  if (resident) return "Never, it is resident";
+  return left === null ? "Not while it is busy" : `In ${roughly(left)} without a request`;
+}
+
+// One line for each request, and one when there is none: the page then jumps less when they come and
+// go.
+function running({ id, running_requests: requests, names, alias }, act) {
+  if (!requests.length) return h("p", { class: "hint" }, "No request is running.");
+  const label = `Running requests of ${names[0] ?? alias}`;
+  const lines = requests.map((one) => requestLine(one, `load-${id}`, act));
+  return h("ul", { class: "requests", "aria-label": label }, lines);
+}
+
+// The focus goes to the element `next` when the button has gone.
+function requestLine(request, next, act) {
+  const { id, name, endpoint, age_s: age, last_output_s: last, client_left: left, stopped } = request;
+  const noClient = (stopped && "Stopped by hand") || (left && "Its client has left");
+  return h(
+    "li",
+    null,
+    h("strong", null, name),
+    " ",
+    h("span", null, endpoint),
+    " ",
+    h("span", null, `Running for ${roughly(age)}`),
+    " ",
+    noClient
+      ? h("span", { class: "attention" }, `${noClient}. The engine may still work on it`)
+      : h("span", null, last === null ? NO_OUTPUT : `Last output ${roughly(last)} ago`),
+    " ",
+    h("span", { class: "hint" }, `ID ${id}`), // as in the log
+    " ",
+    !noClient &&
+      h(
+        "button",
+        {
+          type: "button",
+          id: `stop-${id}`,
+          "data-next": next,
+          "aria-label": `Stop request ${id} for ${name}`,
+          onclick: () => stop(id, name, act),
+        },
+        "Stop",
+      ),
+  );
+}
+
+async function stop(id, name, act) {
+  const agreed = await ask({
+    title: `Stop request ${id} for ${name}?`,
+    body: h("p", null, "Its client gets an error, or an answer that breaks off. Other requests go on."),
+    yes: "Stop the request",
+    no: "Let it run",
+    danger: true,
+  });
+  if (agreed) act({ id }, "stop");
+}
+
+// Which of the two it is Berth cannot tell: it reads nothing but the model's name in a request.
+const NO_OUTPUT = "No output yet, or not streamed";
+
+const fact = (name, value, look) => h("div", { class: look }, h("dt", null, name), h("dd", null, value));
 
 function prepares({ done_bytes: done, total_bytes: total, problem }) {
   if (problem) return `Its files are not ready: ${problem}.`;
@@ -369,4 +471,6 @@ function waitsFor(load) {
   return `${what} once ${waits.filter(Boolean).join(" and ")}. New requests queue.`;
 }
 
-export const actOn = (load, what) => call("POST", `loads/${load.id}/${what}`);
+// `what` is done to a load, except `stop`, which is for a request.
+export const actOn = ({ id }, what) =>
+  call("POST", `${what === "stop" ? "requests" : "loads"}/${id}/${what}`);

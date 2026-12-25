@@ -21,31 +21,56 @@ export function show(container, ...children) {
   container.replaceChildren(
     ...children.flat(Infinity).filter((child) => child != null && child !== false),
   );
-  if (focused) focusAgain(container, focused);
+  if (focused) focusAgain(focused, container);
 }
 
-function focusAgain(container, focused) {
-  const ids = [focused.id, focused.dataset.next].filter(Boolean);
-  const next = ids.map((id) => document.getElementById(id)).find(Boolean);
+function focusAgain({ id, dataset }, container) {
+  const ids = [id, dataset.next].filter(Boolean);
+  const next = ids.map((one) => document.getElementById(one)).find(Boolean);
   (next ?? container.querySelector("h1"))?.focus({ preventScroll: true });
 }
 
 // As `show`, but leaves alone each child that would look the same. A page that refreshes itself is
-// then not read out again, and a text selected on it stays selected. An element with `data-keep`
-// stays in any case, and the same is done with its children: a field in it keeps what was typed and
-// the cursor, and a screen reader is told of a new text in it. Its own attributes never change.
+// then not read out again, and a text selected on it stays selected. When only words differ in a
+// child, such as a time that goes on, they change in place, and the focus does not move at all.
+// An element with `data-keep` stays in any case, and the same is done with its children: a field in
+// it keeps what was typed and the cursor, and a screen reader is told of a new text in it. Its own
+// attributes never change.
 export function refreshed(container, ...children) {
   const focused = container.contains(document.activeElement) ? document.activeElement : null;
   const drawn = [...h("div", null, children).childNodes];
   const now = [...container.childNodes];
   drawn.forEach((node, i) => {
-    if (!now[i]) container.append(node);
-    else if (node.isEqualNode(now[i])) return;
-    else if (node.dataset?.keep !== undefined && node.id === now[i].id) refreshed(now[i], ...node.childNodes);
-    else now[i].replaceWith(node);
+    const old = now[i];
+    if (!old) container.append(node);
+    else if (node.isEqualNode(old)) return;
+    else if (node.dataset?.keep !== undefined && node.id === old.id) refreshed(old, ...node.childNodes);
+    else if (sameElements([old], [node])) copyWords([old], [node]);
+    else old.replaceWith(node);
   });
   for (const extra of now.slice(drawn.length)) extra.remove();
-  if (focused && !focused.isConnected) focusAgain(container, focused);
+  if (focused && !focused.isConnected) focusAgain(focused, container);
+}
+
+// Whether both have the same elements with the same attributes. The old buttons then stay, so what a
+// button does may depend on nothing but its `id`.
+function sameElements(some, others) {
+  return (
+    some.length === others.length &&
+    [...some].every((one, i) =>
+      one.nodeType === Node.TEXT_NODE
+        ? others[i].nodeType === Node.TEXT_NODE
+        : one.cloneNode(false).isEqualNode(others[i].cloneNode(false)) &&
+          sameElements(one.childNodes, others[i].childNodes),
+    )
+  );
+}
+
+function copyWords(to, from) {
+  [...to].forEach((one, i) => {
+    if (one.nodeType !== Node.TEXT_NODE) copyWords(one.childNodes, from[i].childNodes);
+    else if (one.data !== from[i].data) one.data = from[i].data;
+  });
 }
 
 // As `show`, for the fields of a form. A list that has the focus stays, if it would come back the
@@ -115,7 +140,9 @@ export function ask({ title, body, yes, no = "Cancel", danger = false }) {
     const before = document.activeElement;
     const finish = (answer) => {
       dialog.remove();
-      before?.focus?.();
+      // The page behind the question may have been drawn again meanwhile.
+      if (before?.isConnected) before.focus?.();
+      else if (before) focusAgain(before, document);
       resolve(answer);
     };
     document.body.append(dialog);

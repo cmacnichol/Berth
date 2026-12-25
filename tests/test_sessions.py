@@ -103,10 +103,10 @@ async def test_a_request_from_another_page_changes_nothing(files: Files, origin:
         browser = Browser(berth)
         assert await browser.sign_in() == 200
         origin = origin.replace("{port}", str(berth.port))
-        load = "/api/v1/loads/x/unload"
+        load, stop = "/api/v1/loads/x/unload", "/api/v1/requests/x/stop"
         for method, path in (
             *(("PUT", EDIT), ("DELETE", EDIT), ("POST", load), ("POST", "/api/v1/loads")),
-            *(("POST", "/api/v1/import?version=x"), ("DELETE", SESSION)),
+            *(("POST", "/api/v1/import?version=x"), ("DELETE", SESSION), ("POST", stop)),
         ):
             assert await browser.call(method, path, Origin=origin) == (403, "cross_site")
         assert await browser.sign_in(Origin=origin) == 403

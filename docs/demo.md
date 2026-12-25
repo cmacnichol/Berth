@@ -26,27 +26,27 @@ Everything listens on `127.0.0.1`. The keys are fixed and public, so do not make
 | `--trouble` | oMLX and the catalog come and go, and the GPU limit is too low: see "Trouble" |
 | `--quiet` | Sends no requests. Only the resident model is loaded |
 | `--port 18200` | Uses this port and the 39 above it, instead of 18100 |
-| `--ask NAME` | Sends one request to the demo that runs, and prints the status. With `--wait 20` the answer takes 20 s |
+| `--ask NAME` | Sends one request to the demo that runs, and prints the status. With `--wait 20` the answer takes 20 s. With `--stream` too it is streamed, in five parts over that time. Only `llama-server` does that here, and only for chat |
 
 Two demos can run at once on different ports. Open one as `127.0.0.1` and the other as `localhost`: a browser keeps one session for each host name, whatever the port.
 
 ## What you see
 
-The host has a memory budget of 110 GB, 40 GB of it as the memory pool of oMLX. At the start the demo asks once for `damaged`, `vision`, `search-rerank`, `summaries` and `quick-answers`. Then three clients go on asking for `coding` and two for `chat`.
+The host has a memory budget of 110 GB, 40 GB of it as the memory pool of oMLX. At the start the demo asks once for `damaged`, `vision`, `search-rerank`, `summaries` and `quick-answers`. Then two clients go on asking for `coding`, one for `code-review` and two for `chat`.
 
 | Workload | Model | What it shows |
 |---|---|---|
-| `coding`, `code-review` | `qwen3-coder-30b-q5` | Names that share one load, with a draft. Always two requests in flight and often one in the queue. Settings from the model default |
+| `coding`, `code-review` | `qwen3-coder-30b-q5` | Names that share one load, with a draft. Always two requests in flight and often one in the queue. State lists the two: the answers for `coding` are streamed and have a last output, those for `code-review` are not. Settings from the model default |
 | `deep-think` | `llama-3.3-70b-q4` | A split model that fits only when most others are evicted. Nobody asks for it by itself |
 | `vision` | `gemma-3-27b-q4` | A model with a projector |
 | `quick-answers` | `phi-4-14b-q4` | Engine options. The engine gives a shorter context length than the profile asks for |
-| `search-embeddings` | `minilm-l6-f16` | A resident model, for embeddings, that takes more memory than is reserved for it |
+| `search-embeddings` | `minilm-l6-f16` | A resident model, for embeddings, that takes more memory than is reserved for it. State says that it is never unloaded for idleness |
 | `search-rerank` | `bge-reranker-v2-m3-q8` | Rerank |
 | `chat`, `chat-no-thinking` | `qwen3-30b-a3b-4bit` | Two workloads on oMLX that switch one model back and forth |
-| `summaries` | `gemma-3-12b-4bit` | A stated memory size, and unloading after 5 minutes idle |
+| `summaries` | `gemma-3-12b-4bit` | A stated memory size, and unloading after 5 minutes idle. State shows the time that is left |
 | `long-embeddings` | `qwen3-embedding-4b-4bit` | Embeddings on oMLX. Not loaded until asked for |
 | `pictures` | `flux-schnell-4bit` | Images on `mlx-serve`. Not loaded until asked for |
-| `damaged` | `damaged-7b-q4` | A load that fails |
+| `damaged` | `damaged-7b-q4` | A load that fails. State shows why and when |
 | `too-large` | `mixtral-8x22b-q3` | Unavailable: larger than the memory budget |
 | `moved` | `moved-13b-q4` | Unavailable: its file is not there |
 | `old-chat` | `removed-7b-q4` | Unavailable: its model is not registered, but still has a model default |
@@ -67,7 +67,15 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
   uv run python tests/demo_berth.py --ask deep-think --wait 20
   ```
 
-- **Load a model without a request**: "Load" on `long-embeddings` under Workloads. "Load" on `deep-think` waits as above, and State offers "Cancel load" meanwhile. "Load" on `damaged` fails, and State says why.
+- **An answer that takes long**: ask for one whose output pauses. State shows under `vision` how long it has been running, and "Last output" goes up to 30 s between the parts, although the engine sends comments all the time.
+
+  ```powershell
+  uv run python tests/demo_berth.py --ask vision --wait 150 --stream
+  ```
+
+- **Load a model without a request**: "Load" on `long-embeddings` under Workloads. "Load" on `deep-think` waits as above, and State shows how long it has waited and then been loading, and offers "Cancel load" until it loads. "Load" on `damaged` fails, and State says why.
+- **Recent events**: at the end of the State page. After the start they say which models were loaded and that `damaged` failed. After "Draining and evicting" they say for which load each model had to go. "Load" on `damaged` again counts up in the lines that are there.
+- **Stop a running request**: "Stop" beside a request of `code-review`. Berth asks first. The answers for it are not streamed, so the line says that the engine may still work on it, until its place is free. One of `coding` with output is gone at once. Or ask for `vision` as above and stop that: the command says that the answer broke off.
 - **Find a name**: type `qwen` in the search box under Workloads, choose a task or an engine too, and go on typing while a load changes. "Copy" beside a name puts it on the clipboard.
 - **Unload or reload a busy model**: "Unload" on `coding`. It waits for the requests in flight and can be cancelled.
 - **Unload an idle model**: "Unload" on `vision`. It stays away until asked for again, with `--ask vision`.
@@ -82,7 +90,7 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
 
 - `phi-4-14b-q4` and `llama-3.3-70b-q4` are not on the serving tier. The first request has them copied, at 0.5 GB/s: about 20 s for `quick-answers` at the start. `deep-think` takes 85 s.
 - "Load" on `deep-think` shows the progress of the copy under State, and can be cancelled there until the copy is done and the model starts to load.
-- `damaged-7b-q4` is retired, so the catalog refuses it.
+- `damaged-7b-q4` is retired, so the catalog refuses it. The recent events have its reason.
 - `gemma-3-12b-4bit` has its engine suggested in the catalog. `mlx-serve` is set to Does not work there for it, and for the draft of `qwen3-30b-a3b-4bit`.
 - After a minute `gemma-3-27b-q4` has another revision, so the load that `vision` has is outdated.
 
@@ -93,6 +101,8 @@ With `--trouble` the memory budget is above a made-up GPU limit of macOS, and oM
 1. 30 s in order.
 2. 30 s with a model in oMLX that Berth did not load and somebody uses.
 3. 30 s in which oMLX does not answer, so its loads are not known, and neither does the catalog's service.
+
+The recent events on the State page count how often oMLX has come and gone, each time in the same lines.
 
 ## Changing the data
 

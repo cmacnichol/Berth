@@ -79,7 +79,7 @@ def test_a_loaded_model_stays_as_it_is() -> None:
     before = berth.load("a")
     berth.wait(59)
     assert not berth.command("a")
-    assert berth.load("a") == before
+    assert berth.load("a") == replace(before, unloads_in_s=1)
     berth.wait(1)  # its last use is still the request
     assert berth.log == ["start a", "stop a"]
 
@@ -787,7 +787,10 @@ async def test_what_the_command_answers(files: Files) -> None:
 
         loaded = await command(berth, "coding")
         assert loaded.status == 200
-        assert loaded.data == (await berth.state())["loads"][0] == load
+        [shown] = (await berth.state())["loads"]
+        left = [one.pop("unloads_in_s") for one in (load, loaded.data, shown)]
+        assert 900 >= left[0] >= left[1] >= left[2] > 890
+        assert loaded.data == shown == load
         assert len(berth.launcher.instances) == 1
         assert engine.received == []
 
@@ -1037,4 +1040,5 @@ async def test_a_refusal_of_the_catalog_is_shown_as_failed(
         state = await berth.state()
         assert state["loads"] == []
         assert "coder is retired" in state["failed"]["coding"]
+        assert state["failed_at"].keys() == state["failed"].keys()
         assert catalog.prepared() == ["prepare coder None"]

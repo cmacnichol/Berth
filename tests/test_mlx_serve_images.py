@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from aiohttp import FormData
+from aiohttp import ClientPayloadError, FormData
 from conftest import Files, reasons
 from fake_catalog import FakeCatalog
 from fake_omlx import FakeOmlx
@@ -280,6 +280,9 @@ async def test_the_engines_own_events(files: Files, studio: FakeOmlx) -> None:
                 b'data: {"type":"progress","stage":"denoise","step":1,"total":1}\n\n'
             )
             assert in_flight(berth) == [1]
+            [one] = berth.loads.state().loads[0].running_requests
+            assert (one.name, one.endpoint) == ("draw", f"POST {GENERATE}")
+            assert one.last_output_s is None  # progress is no output
             assert (await answer.content.read()).startswith(b'data: {"type":"complete","data":[')
 
 
@@ -341,6 +344,7 @@ async def test_one_picture_at_a_time(files: Files, studio: FakeOmlx) -> None:
         await asyncio.sleep(0.15)
         [load] = berth.loads.state().loads
         assert (load.in_flight, load.queued) == (1, 2)
+        assert [one.last_output_s for one in load.running_requests] == [None]
         assert {answer.status for answer in await asyncio.gather(*asked)} == {200}
         assert (await seen(berth))["most_images_at_once"] == 1
 
@@ -368,6 +372,39 @@ async def test_the_place_of_a_client_that_leaves_is_free_at_once(
         await asyncio.sleep(0.2)
         assert in_flight(berth) == [0]
         assert (await seen(berth))["asked"] == ["/props"]  # its version, and no count
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@run_async
+async def test_the_place_of_a_stopped_request_is_free_at_once(
+    files: Files, studio: FakeOmlx, stream: bool
+) -> None:
+    """The engine stops by itself when Berth closes the connection, as when a client leaves."""
+    async with opened(files, studio) as berth:
+        await draw(berth)
+        url = f"http://127.0.0.1:{berth.port}{GENERATE}"
+        body = {"model": "draw", "stream": stream, "wait": 1}
+
+        async def ask() -> tuple[int, bytes]:
+            async with berth.session.post(url, json=body, headers=USER) as answer:
+                return answer.status, await answer.read()
+
+        asked = asyncio.create_task(ask())
+        async with asyncio.timeout(5):
+            while in_flight(berth) != [1]:
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.2)
+        [running] = berth.loads.state().loads[0].running_requests
+        stop = f"/api/v1/requests/{running.id}/stop"
+        assert (await berth.call("POST", stop, headers=OPERATOR)).status == 202
+        if stream:  # its progress has gone out
+            with pytest.raises(ClientPayloadError):
+                await asked
+        else:
+            status, said = await asked
+            assert (status, json.loads(said)["error"]["code"]) == (400, "request_stopped")
+        assert in_flight(berth) == [0]
+        assert (await seen(berth))["asked"] == []
 
 
 @run_async

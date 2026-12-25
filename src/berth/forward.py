@@ -57,11 +57,12 @@ _NOT_TO_ENGINE = {
 ALIAS_HEADER = "Berth-Alias"
 
 
-# Events an engine sends while it still reads the prompt. `llama-server`: its progress, when the
-# request asks for that, and the first two of `/v1/responses`. oMLX: those too, chunks with empty
-# text, at once and every 10 s, and a chat chunk with a role and nothing else. Text in an answer
-# cannot look like these, because JSON escapes its quotes.
-_STILL_READING = re.compile(
+# Events that are no output, whenever they come. An engine sends them while it still reads the
+# prompt. `llama-server`: its progress, when the request asks for that, and the first two of
+# `/v1/responses`. oMLX: those too, chunks with empty text, at once and every 10 s, and a chat chunk
+# with a role and nothing else. Text in an answer cannot look like these, because JSON escapes its
+# quotes.
+_NO_OUTPUT = re.compile(
     rb'"prompt_progress"\s*:|"type"\s*:\s*"response\.(?:created|in_progress)"'
     rb'|"delta"\s*:\s*\{\s*"role"\s*:\s*"assistant"\s*,\s*"content"\s*:\s*""\s*\}'
     rb'\s*,\s*"finish_reason"\s*:\s*null'
@@ -69,6 +70,7 @@ _STILL_READING = re.compile(
     rb'|"text"\s*:\s*""\s*,\s*"logprobs"\s*:\s*null\s*,\s*"finish_reason"\s*:\s*null'
 )
 _LONGEST_STATUS_EVENT = 4096
+_line_end = re.compile(rb"[\r\n]")
 
 
 class _WithoutDetails(logging.Filter):
@@ -131,7 +133,7 @@ async def forward(
     session: aiohttp.ClientSession,
     name: str,
     alias: str,
-    streaming: Callable[[], None] = lambda: None,
+    output_came: Callable[[], None] = lambda: None,
     engine_headers: Mapping[str, str] = MappingProxyType({}),
     content_type: str = "application/json",
     left: Callable[[Awaitable[None]], None] | None = None,
@@ -144,8 +146,9 @@ async def forward(
     The answer's `model` becomes `name`, the one the client asked for. `alias` is that of the load,
     for the `Berth-Alias` header.
 
-    `streaming` is called when the first output of a streamed answer has come. `llama-server` sends
-    the status long before that, and pings and progress while it reads the prompt.
+    `output_came` is called each time a streamed answer has brought output. `llama-server` sends the
+    status long before the first of it, and pings and progress while it reads the prompt. An answer
+    that is not streamed has none before it is complete, so it is not called for one.
 
     `engine_headers` are added to the client's: the engine's own key. `content_type` is what the
     body has been read as.
@@ -197,11 +200,10 @@ async def forward(
         if streamed or passing.unchanged:
             await begin()
         try:
-            start = _Start() if streamed else None
+            output = _Output() if streamed else None
             async for data in answer.content.iter_any():
-                if start is not None and start.is_in(data):
-                    streaming()
-                    start = None
+                if output is not None and output.is_in(data):
+                    output_came()
                 if ready := passing.feed(data):
                     await begin()
                     await response.write(ready)
@@ -266,24 +268,27 @@ def _header_value(alias: str) -> str:
     return quote(alias, safe=string.punctuation.replace("%", ""), errors="replace")
 
 
-class _Start:
-    """Finds the first output in an event stream, which comes in pieces of any size."""
+class _Output:
+    """Tells output from the rest of an event stream, which comes in pieces of any size. Every piece
+    of every streamed answer goes through here."""
 
     def __init__(self) -> None:
         self._unfinished = b""
+        """The unfinished line. Of a long one only enough to know what it is."""
 
     def is_in(self, data: bytes) -> bool:
-        *lines, self._unfinished = re.split(rb"[\r\n]", self._unfinished + data)
-        if any(line.startswith(b"data:") and not _STILL_READING.search(line) for line in lines):
-            return True
+        """Whether a line of output has ended in `data`, or a long one goes on."""
+        *lines, self._unfinished = _line_end.split(self._unfinished + data)
+        found = any(line.startswith(b"data:") and not _NO_OUTPUT.search(line) for line in lines)
         if len(self._unfinished) <= _LONGEST_STATUS_EVENT:
-            return False
+            return found
+        if not self._unfinished.startswith(b"data:"):
+            self._unfinished = b":"  # as a comment, which is no output either
+            return found
         # The first events of `/v1/responses` can be long: they may repeat the client's tools.
-        reading = _STILL_READING.search(self._unfinished)
-        if reading is None:
-            return True
-        self._unfinished = b"data:" + reading[0]  # enough to know it by when its end comes
-        return False
+        status = _NO_OUTPUT.search(self._unfinished)
+        self._unfinished = b"data:" + (status[0] if status is not None else b"")
+        return found or status is None
 
 
 async def is_ready(engine_url: str, session: aiohttp.ClientSession) -> bool:
