@@ -112,6 +112,7 @@ Conventions and guardrails for contributors and coding agents are in [AGENTS.md]
 | [docs/http-api.md](docs/http-api.md) | Endpoints, the model list, the management API and errors |
 | [docs/smoke-test.md](docs/smoke-test.md) | Checking a real model by hand |
 | [docs/omlx-check.md](docs/omlx-check.md) | Checking a real oMLX by hand |
+| [docs/demo.md](docs/demo.md) | Trying the web UI with made-up models and fake engines |
 | [docs/design.md](docs/design.md) | Every decision and why |
 | [docs/hook-contract.md](docs/hook-contract.md) | The contract with the catalog |
 | [docs/research/](docs/research/) | Research behind the design: llama-swap, the LLM gateway, existing projects, ModelHarbor's earlier design. Read from documentation and source, not from runs |

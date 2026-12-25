@@ -10,7 +10,7 @@ Berth is a front door for the inference engines on one host: it receives a model
 2. [docs/design.md](docs/design.md): every decision and why, with the options not chosen.
 3. [docs/hook-contract.md](docs/hook-contract.md): the contract with the catalog.
 4. [docs/configuration.md](docs/configuration.md): both files Berth reads and every setting, and how Berth is installed, run as a service and backed up. [config/berth.example.yml](config/berth.example.yml) is a host config to copy; the service examples are beside it.
-5. [docs/http-api.md](docs/http-api.md): the endpoints, the model list, the management API and every error. [docs/smoke-test.md](docs/smoke-test.md) checks a real model by hand, [docs/omlx-check.md](docs/omlx-check.md) a real oMLX.
+5. [docs/http-api.md](docs/http-api.md): the endpoints, the model list, the management API and every error. [docs/smoke-test.md](docs/smoke-test.md) checks a real model by hand, [docs/omlx-check.md](docs/omlx-check.md) a real oMLX. [docs/demo.md](docs/demo.md) starts a Berth with made-up models and fake engines: use it to look at a change of the web UI.
 6. `CONTEXT.local.md`, when it exists: real paths and host facts.
 
 Background, in [docs/research/](docs/research/):

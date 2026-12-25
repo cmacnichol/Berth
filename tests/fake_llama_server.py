@@ -62,10 +62,12 @@ class Handler(BaseHTTPRequestHandler):
             os._exit(int(value))
 
     def do_POST(self) -> None:
-        """Gives the request back. With `stream`, five events a fifth of a second apart."""
+        """Gives the request back. With `stream`, five events a fifth of a second apart. `wait` is
+        how long it takes before that, which is no setting of the real one."""
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         # As the real one does, it quotes requests.
         print(request, flush=True)
+        time.sleep(request.get("wait", 0))
         if not request.get("stream"):
             headers = {name.lower(): value for name, value in self.headers.items()}
             seen = {"pid": os.getpid(), "path": self.path, "request": request, "headers": headers}

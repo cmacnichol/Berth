@@ -87,7 +87,7 @@ $user = "Authorization: Bearer smoke-inference-key"; $admin = "Authorization: Be
 
 ## 3. The web UI
 
-Open `http://127.0.0.1:18080` in a browser.
+Open `http://127.0.0.1:18080` in a browser. To see the pages with many models, and with loads that fail or wait, use the [demo](demo.md).
 
 | Step | Do | Expected |
 |---|---|---|

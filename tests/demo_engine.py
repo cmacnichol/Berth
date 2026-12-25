@@ -1,0 +1,39 @@
+"""An engine for the demo (`demo_berth.py`): one of the fake engines. It behaves by the name of its
+model, takes longer to load a larger one, and ends when Berth is gone.
+
+The arguments are Berth's process ID, which fake it is, and Berth's command line.
+"""
+
+import os
+import runpy
+import sys
+import threading
+import time
+from contextlib import suppress
+from pathlib import Path
+
+import psutil
+
+BERTH, FAKE, ARGUMENTS = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
+MODEL = Path(ARGUMENTS[ARGUMENTS.index("--model") + 1])
+HOW = {"damaged-7b-q4.gguf": "fails", "phi-4-14b-q4.gguf": "short"}
+"""How `fake_llama_server.py` behaves for a model. For any other it works."""
+TAKES = {"minilm-l6-f16.gguf": 150_000_000}
+"""Memory it really takes, for the model that has more than Berth reserves for it."""
+BYTES_A_SECOND = 4_000_000_000
+
+
+def end_with_berth() -> None:
+    """Berth stops its engines, but not when it is killed. Nobody would clean up after a demo."""
+    with suppress(psutil.NoSuchProcess):
+        psutil.Process(BERTH).wait()
+    os._exit(1)
+
+
+threading.Thread(target=end_with_berth, daemon=True).start()
+taken = b"x" * TAKES.get(MODEL.name, 0)
+if MODEL.is_file():
+    time.sleep(MODEL.stat().st_size / BYTES_A_SECOND)
+script = str(Path(__file__).with_name(f"fake_{FAKE}.py"))
+sys.argv = [script, HOW.get(MODEL.name, "well"), *ARGUMENTS]
+runpy.run_path(script, run_name="__main__")
