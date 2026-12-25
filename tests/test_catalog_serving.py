@@ -476,6 +476,8 @@ async def test_the_management_api_shows_the_catalogs_models(
     catalog.put("quick", "quick.gguf", listed=False, bytes=6, on_tier=False)
     catalog.artifacts["coder"].needs.append(("mmproj", "eyes"))
     catalog.artifacts["coder"].drafts.append("quick")
+    catalog.artifacts["coder"].ruled_out = ["basalt"]
+    catalog.artifacts["quick"].ruled_out = ["omlx", "lm-studio"]
     async with stack:
         berth = await start(stack, files, catalog)
         host = (await berth.call("GET", "/api/v1/host", headers=OPERATOR)).data
@@ -484,6 +486,7 @@ async def test_the_management_api_shows_the_catalogs_models(
         assert set(shown) == {"coder", "small"}
         coder = shown["coder"]
         assert coder["served"]["engine"] == "llama"
+        assert shown["small"]["incompatible_engines"] == []  # the catalog did not send it
         del coder["served"]
         revision = "a" * 40
         assert coder == {
@@ -493,6 +496,7 @@ async def test_the_management_api_shows_the_catalogs_models(
             "on_serving_tier": True,
             "engines": ["llama-server"],
             "suggested_engines": [],
+            "incompatible_engines": ["basalt"],
             "engine_by_default": dict.fromkeys(
                 ("chat", "embeddings", "rerank", "images"),
                 {"engine": "llama", "engine_from": "host"},
@@ -506,6 +510,7 @@ async def test_the_management_api_shows_the_catalogs_models(
                     "size_bytes": 6,
                     "on_serving_tier": False,
                     "engines": ["llama-server"],
+                    "incompatible_engines": ["omlx", "lm-studio"],
                 }
             },
             "reasons": [],

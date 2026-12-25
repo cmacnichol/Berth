@@ -28,6 +28,9 @@ class Artifact:
     engines: list[str] = field(default_factory=lambda: ["llama-server"])
     suggested: list[str] | None = field(default_factory=list)
     """None is an older catalog, which does not send it."""
+    ruled_out: list[str] | None = field(default_factory=list)
+    """The types the user set to Does not work, for a draft too. None is an older catalog, as
+    ModelHarbor is until its issue 322 is built."""
     needs: list[tuple[str, str]] = field(default_factory=list)
     """The role and alias of what it always needs."""
     drafts: list[str] = field(default_factory=list)
@@ -158,6 +161,7 @@ class FakeCatalog:
             "format": one.format,
             "engines": one.engines,
             **({"suggested_engines": one.suggested} if one.suggested is not None else {}),
+            **_ruled_out(one),
             "on_serving_tier": ready,
             **({"files": files} if ready else {}),
             "dependencies": [
@@ -174,6 +178,7 @@ class FakeCatalog:
                     "alias": draft.alias,
                     "revision": draft.revision,
                     "engines": draft.engines,
+                    **_ruled_out(draft),
                     "bytes": draft.bytes,
                     "on_serving_tier": draft.on_tier,
                     **({"file": self.file(draft)} if draft.on_tier else {}),
@@ -208,6 +213,10 @@ class FakeCatalog:
             "files": {role: self.file(part) for role, part in parts.items()},
             "revisions": {role: part.revision for role, part in parts.items()},
         }
+
+
+def _ruled_out(one: Artifact) -> dict[str, list[str]]:
+    return {"incompatible_engines": one.ruled_out} if one.ruled_out is not None else {}
 
 
 def _json(status: int, body: dict[str, Any]) -> web.Response:

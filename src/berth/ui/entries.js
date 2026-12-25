@@ -855,6 +855,8 @@ function catalogModelPage(context, alias, one) {
         ? `The catalog lists it for ${one.engines.join(", ")}.`
         : "The catalog does not say which engines it works with.",
       one.suggested_engines.length > 0 && ` Suggested there: ${one.suggested_engines.join(", ")}.`,
+      one.incompatible_engines.length > 0 &&
+        ` Set to Does not work there: ${one.incompatible_engines.join(", ")}.`,
     ),
     ...Object.entries(one.dependencies).map(([role, needed]) =>
       h("p", { class: "hint" }, `Always loaded with ${needed.alias} (${role}).`),
@@ -863,13 +865,20 @@ function catalogModelPage(context, alias, one) {
       "p",
       { class: "hint" },
       drafts.length
-        ? `Drafts: ${drafts
-            .map(([name, draft]) => (draft.engines.length ? `${name} (${draft.engines.join(", ")})` : name))
-            .join(", ")}`
+        ? `Drafts: ${drafts.map(draftInWords).join(", ")}`
         : "The catalog has matched no draft to it.",
     ),
     defaultForm(context, alias, one),
   ];
+}
+
+function draftInWords([name, draft]) {
+  const ruledOut = draft.incompatible_engines;
+  const about = [
+    draft.engines.join(", "),
+    ruledOut.length > 0 && `set to Does not work: ${ruledOut.join(", ")}`,
+  ].filter(Boolean);
+  return about.length ? `${name} (${about.join("; ")})` : name;
 }
 
 function defaultForm(context, alias, model) {

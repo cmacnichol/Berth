@@ -60,6 +60,7 @@ def test_an_answer_is_read_and_what_is_new_in_it_is_ignored(catalog: FakeCatalog
         (["models", 0, "bytes"], -1, "models[0].bytes: input should be greater than or equal"),
         (["models", 0, "engines"], GONE, "models[0].engines: is required"),
         (["models", 0, "suggested_engines"], None, "suggested_engines: input should be a valid"),
+        (["models", 0, "incompatible_engines"], "omlx", "incompatible_engines: input should be a"),
         (["models", 0, "drafts"], None, "models[0].drafts: input should be a valid list"),
         (["models", 0, "on_serving_tier"], "yes", "on_serving_tier: input should be a valid"),
         (["models", 0, "files"], GONE, "files does not have every role"),
@@ -317,6 +318,29 @@ def test_the_only_draft_that_works_with_the_engine(files: Files, catalog: FakeCa
     assert "coding: drafting is on and the model has no draft" in reasons(cached(files, catalog))
 
 
+@pytest.mark.parametrize("engines", [[], ["llama-server"]])
+def test_a_draft_that_the_user_ruled_out_for_the_engine_is_only_used_by_name(
+    files: Files, catalog: FakeCatalog, engines: list[str]
+) -> None:
+    profile = files.store["workloads"]["coding"]["profile"] = {"drafting": True}
+    with_drafts(catalog, quick=engines)
+    quick = catalog.artifacts["quick"]
+    for ruled_out in (None, [], ["omlx"]):  # another type says nothing about this engine
+        quick.ruled_out = ruled_out
+        assert cached(files, catalog).names["coding"].draft.alias == "quick"
+    quick.ruled_out = ["omlx", "llama-server"]
+    [reason] = cached(files, catalog).rejected["coding"]
+    assert reason == "drafting is on and the model has no draft for this engine"
+    profile["draft"] = "quick"
+    assert cached(files, catalog).names["coding"].draft.alias == "quick"
+
+    del profile["draft"]
+    with_drafts(catalog, other=engines)
+    assert cached(files, catalog).names["coding"].draft.alias == "other"
+    profile["draft"] = "quick"
+    assert cached(files, catalog).names["coding"].draft.alias == "quick"
+
+
 def test_a_draft_bundled_with_its_model(files: Files, catalog: FakeCatalog) -> None:
     """ModelHarbor lists it under the model's own alias and revision, with a folder of its own."""
     files.host["engines"]["omlx"]["settings"].append("drafting")
@@ -339,6 +363,16 @@ def test_a_draft_bundled_with_its_model(files: Files, catalog: FakeCatalog) -> N
     assert chat.draft.path == Path(files.path("small-mlx-mtp"))
     assert chat.revisions["draft"] == chat.revisions["model"]
     assert chat.size.size == 720_000
+
+    # It has its model's types, so where the user names a ruled-out engine, it has to be named too.
+    small["engines"] = small["drafts"][0]["engines"] = []
+    small["incompatible_engines"] = small["drafts"][0]["incompatible_engines"] = ["omlx"]
+    files.cache.write_text(json.dumps(answer))
+    assert "its type omlx is set to Does not work" in files.check().rejected["chat"][0]
+    files.store["workloads"]["chat"]["engine"] = "omlx"
+    assert "the model has no draft for this engine" in files.check().rejected["chat"][0]
+    files.store["workloads"]["chat"]["profile"]["draft"] = "small"
+    assert files.check().names["chat"].draft.alias == "small"
 
 
 # --- Another source ---

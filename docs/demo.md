@@ -78,7 +78,7 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
 
 - `phi-4-14b-q4` and `llama-3.3-70b-q4` are not on the serving tier. The first request has them copied, at 0.5 GB/s: about 20 s for `quick-answers` at the start. `deep-think` takes 85 s.
 - `damaged-7b-q4` is retired, so the catalog refuses it.
-- `gemma-3-12b-4bit` has its engine suggested in the catalog.
+- `gemma-3-12b-4bit` has its engine suggested in the catalog. `mlx-serve` is set to Does not work there for it, and for the draft of `qwen3-30b-a3b-4bit`.
 - After a minute `gemma-3-27b-q4` has another revision, so the load that `vision` has is outdated.
 
 ## Trouble

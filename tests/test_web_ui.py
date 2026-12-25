@@ -111,6 +111,15 @@ def test_the_form_has_every_setting_of_an_engine_profile() -> None:
     assert names == list(EngineProfile.model_fields)
 
 
+def test_a_model_of_the_catalog_shows_what_the_user_ruled_out_for_it_and_its_drafts() -> None:
+    _, _, page = SCRIPTS["entries.js"].partition("function catalogModelPage(")
+    page = page.partition("\n}")[0]
+    assert '` Set to Does not work there: ${one.incompatible_engines.join(", ")}.`' in page
+    assert "drafts.map(draftInWords)" in page
+    _, _, draft = SCRIPTS["entries.js"].partition("function draftInWords(")
+    assert "draft.incompatible_engines" in draft.partition("\n}")[0]
+
+
 def test_a_form_that_is_redrawn_keeps_the_list_that_has_the_focus() -> None:
     """A new list has forgotten the letters typed so far. Typing `small` then chose `markup`: each
     letter chooses an option, which draws the form again."""
