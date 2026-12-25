@@ -25,6 +25,7 @@ from berth.memory import (
     loads_that_never_fit,
     residents_that_do_not_fit,
 )
+from berth.reservation import Reservation
 from berth.resolve import (
     Resolved,
     memory_limits,
@@ -70,6 +71,30 @@ class CannotLoadNow(RequestRefused):
 
 class LoadFailed(RequestRefused):
     """The engine instance did not start, or ended. The next request tries again."""
+
+
+class HostReserved(RequestRefused):
+    """Somebody has reserved the host, and the request does not name that reservation."""
+
+    def __init__(self, reservation: Reservation, now: float) -> None:
+        super().__init__(
+            f"the host is reserved for {reservation.holder}, and no other requests are taken "
+            "meanwhile"
+        )
+        self.retry_after_s = reservation.seconds_left(now)
+        """When the reservation ends, unless it is renewed or ended before."""
+
+
+class AlreadyReserved(Exception):
+    """There is a reservation, and only one at a time."""
+
+    def __init__(self, reservation: Reservation) -> None:
+        super().__init__(f"the host is reserved for {reservation.holder} already")
+        self.reservation = reservation
+
+
+class NoReservation(Exception):
+    """This reservation is over, or there never was one."""
 
 
 class NotPossible(Exception):
@@ -187,6 +212,9 @@ class Load:
     """Its group's when it was started, for when it has to wait again."""
     by_hand: ByHand | None = None
     """The user drains it."""
+    in_reservation: bool = False
+    """That was asked while the host was reserved. A resident model that is unloaded then is loaded
+    again when the reservation is over."""
     room_for: "Load | None" = None
     """Berth drains it, because this load waits for its room."""
     unloaded_for: str = ""
@@ -227,7 +255,8 @@ class Group:
     never_fits: str | None = None
     queue: list[Request] = field(default_factory=list)
     wanted_since: float | None = None
-    """Loaded without a request: a resident mark was set, or the user asked for a reload."""
+    """Loaded without a request: a resident mark was set, or the user asked for a reload. While the
+    host is reserved, nothing is loaded for this alone: it waits until the reservation is over."""
     commands: dict[str, float] = field(default_factory=dict)
     """Loaded without a request because the user asked for it: by which of its names, and since
     when. Apart from `wanted_since`, because these can be taken back and end with their name. They
@@ -303,6 +332,13 @@ class Drain:
 
 
 @dataclass(frozen=True)
+class ReservationExpired:
+    """Only to be logged: nobody has renewed or ended it, and its time is up."""
+
+    reservation: Reservation
+
+
+@dataclass(frozen=True)
 class Look:
     """Ask the multi-model engine whether it knows this load's model, and tell `Loads.looked`."""
 
@@ -339,7 +375,20 @@ class Refuse:
     error: RequestRefused
 
 
-Action = Prepare | Drop | Look | Measure | Short | Start | Stop | Failed | Drain | Forward | Refuse
+Action = (
+    Prepare
+    | Drop
+    | Look
+    | Measure
+    | Short
+    | Start
+    | Stop
+    | Failed
+    | Drain
+    | ReservationExpired
+    | Forward
+    | Refuse
+)
 
 
 # --- What state reports ---
@@ -463,6 +512,7 @@ class State:
     """How many each of the catalog's artifacts has had, by alias and revision."""
     events: list[Event]
     """The last ones, newest first."""
+    reservation: Reservation | None = None
 
 
 # --- The scheduler ---
@@ -551,6 +601,7 @@ class Loads:
         self._events = Events()
         self._in_trouble: set[str] = set()
         """The multi-model engines whose trouble is an event, so that its end is one too."""
+        self._reservation: Reservation | None = None
 
     # What happened. Each is followed by `decide`.
 
@@ -623,11 +674,27 @@ class Loads:
             group.wanted_since = None
 
     def arrive(
-        self, name: str, now: float, at: datetime, request_id: str = "-", endpoint: str = "-"
+        self,
+        name: str,
+        now: float,
+        at: datetime,
+        request_id: str = "-",
+        endpoint: str = "-",
+        *,
+        reservation_id: str | None = None,
     ) -> Request:
-        """A request for `name`. `at` is the time of day. That and what comes after it are only
-        reported."""
+        """A request for `name`. `at` is the time of day. That, `request_id` and `endpoint` are only
+        reported. `reservation_id` is what the request gives as such, and need not be one."""
         group = self._group_of(name)
+        self._expire_reservation(now)
+        reserved = self._reservation
+        # A model that can never be served is refused for that: trying again is of no use.
+        if (
+            reserved is not None
+            and group.never_fits is None
+            and not reserved.is_named_by(reservation_id)
+        ):
+            raise HostReserved(reserved, now)
         request = Request(group, now, now + self._hold_s, name, request_id, endpoint)
         group.queue.append(request)
         group.last_request_at = at
@@ -925,6 +992,54 @@ class Loads:
         if action == "reload" and (blocked := self._status_of(load).blocked) is not None:
             raise NotPossible(f"it could not be loaded again now: {blocked}")
         load.by_hand = action
+        load.in_reservation = self._reservation is not None
+
+    def reserve(
+        self, reservation_id: str, holder: str, seconds: float, now: float, at: datetime
+    ) -> Reservation:
+        """From now on take only the requests that give this id, and load nothing by itself. What
+        has arrived or begun before goes on. `at` is the time of day, which is only reported.
+
+        Raises AlreadyReserved.
+        """
+        self._expire_reservation(now)
+        if self._reservation is not None:
+            raise AlreadyReserved(self._reservation)
+        self._reservation = Reservation.begin(reservation_id, holder, seconds, now, at)
+        return self._reservation
+
+    def renew_reservation(
+        self, reservation_id: str, seconds: float, now: float, at: datetime
+    ) -> Reservation:
+        """Have it end so long from now. Raises NoReservation when it is over, so what is renewed
+        has held without a gap."""
+        self._expire_reservation(now)
+        reserved = self._reservation
+        if reserved is None or not reserved.is_named_by(reservation_id):
+            raise NoReservation
+        self._reservation = reserved.renewed(seconds, now, at)
+        return self._reservation
+
+    def end_reservation(self, reservation_id: str | None, now: float) -> Reservation:
+        """Ends the one with this id, or whichever there is for None. Gives it as it was. Raises
+        NoReservation."""
+        self._expire_reservation(now)
+        reserved = self._reservation
+        if reserved is None or not (reservation_id is None or reserved.is_named_by(reservation_id)):
+            raise NoReservation
+        self._end_reservation()
+        return reserved
+
+    def _expire_reservation(self, now: float) -> None:
+        if self._reservation is not None and now >= self._reservation.until:
+            self._actions.append(ReservationExpired(self._reservation))
+            self._end_reservation()
+
+    def _end_reservation(self) -> None:
+        self._reservation = None
+        for load in self._loads.values():
+            if load.in_reservation and load.by_hand == "unload" and load.resident:
+                load.by_hand = None  # it would be loaded again as soon as it is gone
 
     def stop_request(self, request_id: str) -> Request:
         """End one that has a place. Gives it, for the caller to end what passes its answer on:
@@ -982,6 +1097,7 @@ class Loads:
     def decide(self, now: float, at: datetime) -> list[Action]:
         """Everything to do now. Call it after each event and at `next_time`. `at` is the time of
         day, which is only reported: of what has failed or happened, in that event or in this."""
+        self._expire_reservation(now)
         for group in self._groups.values():
             self._expire_holds(group, now)
             self._renew(group, now)
@@ -1025,6 +1141,8 @@ class Loads:
         if not self._measuring and self._somebody_needs_memory():
             next_look = 0 if self._host is None else MEASURE_EVERY_S
             times.append(self._measured_at + next_look)
+        if self._reservation is not None:
+            times.append(self._reservation.until)
         for group in self._groups.values():
             times += [request.deadline for request in group.queue[:1]]
             load = group.load
@@ -1084,6 +1202,7 @@ class Loads:
             engines=dict(self._status),
             requests=dict(self._requests),
             events=self._events.newest_first(),
+            reservation=self._reservation,
         )
 
     # The rules.
@@ -1113,7 +1232,8 @@ class Loads:
             self._refuse_queue(group, Rejected(group.never_fits))
             group.wanted_since = None
             group.commands.clear()
-        needed = bool(group.queue or group.commands) or group.wanted_since is not None
+        by_itself = group.wanted_since is not None and self._reservation is None
+        needed = bool(group.queue or group.commands) or by_itself
         if load is None and needed:
             load = group.load = Load(
                 self._new_id(), group, group.spec, group.share.size, self._first_phase, now
@@ -1572,7 +1692,8 @@ class Loads:
         load.unloaded_for = why
         self._happened(load, f"{_called(load)} is unloaded: {event or why}")
         load.group.load = None
-        if load.by_hand == "reload" and load.group.names:
+        comes_back = load.in_reservation and load.by_hand == "unload" and load.resident
+        if load.group.names and (load.by_hand == "reload" or comes_back):
             load.group.wanted_since = now
         self._actions.append(Stop(load))
 
