@@ -77,7 +77,7 @@ Tried on Ubuntu 24.04 with systemd 255, with a fake engine and with a real `llam
 
 ### As a service on Windows
 
-There is no example yet. Berth is a console program and does not answer the Windows service manager, so it needs a service wrapper, a program that runs another one as a service. The wrapper has to:
+**Not supported**: the owner decided on 2026-12-25 to leave it out, because Berth runs on Windows for development and tests only. This is what is known, for whoever tries it. Berth is a console program and does not answer the Windows service manager, so it needs a service wrapper, a program that runs another one as a service. The wrapper has to:
 
 - **Run `berth.exe serve --config <path>` in a console**, under an account of its own ([Files and accounts](#files-and-accounts)).
 - **Ask Berth to stop with Ctrl-C or Ctrl-Break, once.** Ending the process or closing its console leaves the engine instances running until the next start of Berth. A program can turn Ctrl-C off for those it starts. Berth then does not notice it, and only Ctrl-Break is left.
@@ -86,7 +86,7 @@ There is no example yet. Berth is a console program and does not answer the Wind
 
 Tried on Windows 11 without a service, with the installed `berth.exe` and a fake engine: Ctrl-C and Ctrl-Break sent to its console during an answer each let the answer end and stopped everything, with exit code `0`. With Ctrl-C turned off it went on running. After it was killed, the engine ran on, and the next start stopped it.
 
-**Unverified (issue 30)**: Berth behind any real wrapper, how that asks it to stop, and a start at boot. Also how long Windows waits when it shuts down itself. That may be less than 40 s, and then running answers are cut off.
+**Not tried**: Berth behind any real wrapper, how that asks it to stop, and a start at boot. Also how long Windows waits when it shuts down itself. That may be less than 40 s, and then running answers are cut off.
 
 ## Installing, updating and going back
 
