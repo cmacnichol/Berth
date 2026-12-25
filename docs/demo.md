@@ -72,6 +72,7 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
   ```
 
 - **Load a model without a request**: "Load" on `long-embeddings` under Workloads. "Load" on `deep-think` waits as above, and State shows how long it has waited and then been loading, and offers "Cancel load" until it loads. "Load" on `damaged` fails, and State says why.
+- **Stop a running request**: "Stop" beside a request of `code-review`. Berth asks first. The answers for it are not streamed, so the line says that the engine may still work on it, until its place is free. One of `coding` with output is gone at once. Or ask for `vision` as above and stop that: the command says that the answer broke off.
 - **Unload or reload a busy model**: "Unload" on `coding`. It waits for the requests in flight and can be cancelled.
 - **Unload an idle model**: "Unload" on `vision`. It stays away until asked for again, with `--ask vision`.
 - **Register a model**: choose `mistral-small-24b-q4.gguf`, then create a workload for it.

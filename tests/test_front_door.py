@@ -494,9 +494,9 @@ async def test_a_client_that_leaves_while_it_waits(files: Files) -> None:
 
 @run_async
 async def test_no_key_and_the_wrong_key_open_nothing(files: Files) -> None:
-    unload = "/api/v1/loads/x/unload"
+    by_hand = [("POST", "/api/v1/loads/x/unload"), ("POST", "/api/v1/requests/x/stop")]
     everything = [("POST", path) for path in INFERENCE_PATHS]
-    everything += [("GET", "/v1/models"), ("GET", STATE), ("POST", unload), ("GET", "/nothing")]
+    everything += [("GET", "/v1/models"), ("GET", STATE), *by_hand, ("GET", "/nothing")]
     async with door(files, FakeEngine(echo)) as berth:
 
         async def refused(method: str, path: str, headers: dict[str, str]) -> None:

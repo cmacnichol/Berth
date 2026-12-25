@@ -12,13 +12,13 @@ from collections.abc import Awaitable, Callable
 import aiohttp
 from aiohttp import web
 
-from berth.answers import INVALID, SERVER, error, refusal, sentence
+from berth.answers import INVALID, SERVER, STOPPED, error, refusal, sentence, stopped
 from berth.catalog import Catalog
 from berth.entries import Entries
 from berth.forward import ALIAS_HEADER, MAX_REQUEST_BYTES, forward, new_app
 from berth.image_form import ModelPart, find_model_part
 from berth.keys import Access, KeyRing
-from berth.load_runner import LoadRunner
+from berth.load_runner import LoadRunner, RequestStopped
 from berth.loads import Phase, RequestRefused, UnknownName
 from berth.logs import CODE, REQUEST, RequestNote, short, where
 from berth.management import ROOT, Management, cross_site
@@ -102,12 +102,14 @@ class FrontDoor:
             self._log_answer(request, response)
             return response
         except (asyncio.CancelledError, ConnectionError):
-            # The client left, Berth is stopping, or `forward` has logged why it cut the answer off.
+            # The client left, Berth is stopping, `forward` has logged why it cut the answer off, or
+            # the request was stopped by hand, which is the only one with a reason here.
             log.info(
-                "request %s ended before its whole answer was sent: %s, after %.1f s",
+                "request %s ended before its whole answer was sent: %s, after %.1f s%s",
                 note.id,
                 _asked(request),
                 note.seconds,
+                _because(note.reason),
             )
             raise
         finally:
@@ -151,7 +153,7 @@ class FrontDoor:
             return
         operator = request.match_info.handler in self._operator
         by_engine = ALIAS_HEADER in response.headers
-        reason = note.reason
+        reason, code = note.reason, response.get(CODE)
         level = logging.WARNING
         if status == 401 and not by_engine:
             gave_key = (request.headers.get("Authorization") or "").lower().startswith("bearer")
@@ -161,9 +163,10 @@ class FrontDoor:
                 level = logging.DEBUG  # A browser asks like this before the user signs in.
         elif operator and status < 500 and status != 403:
             level = logging.INFO  # Such as an edit that has to be confirmed.
+        elif code == STOPPED:
+            level = logging.INFO  # Nothing is wrong: the user wanted it.
         if reason is None and by_engine:
             reason = "the engine answered so; what it said is not logged"
-        code = response.get(CODE)
         log.log(
             level,
             "request %s failed: %s, %d%s after %.1f s%s",
@@ -172,7 +175,7 @@ class FrontDoor:
             status,
             f" {code}" if code else "",
             note.seconds,
-            f": {reason}" if reason else "",
+            _because(reason),
         )
 
     def _refuse(self, request: web.Request) -> web.Response | None:
@@ -275,6 +278,11 @@ class FrontDoor:
             if not isinstance(problem, UnknownName):  # which quotes the name
                 note.reason = str(problem)
             return refusal(problem)
+        except RequestStopped:
+            note.reason = "stopped by hand"
+            if request.writer.output_size > 0:  # then cutting the connection is all that is left
+                raise ConnectionResetError("stopped in the middle of an answer") from None
+            return stopped()
         except BadRequestBody as problem:  # The name the engine knows does not go into the form.
             note.reason = str(problem)
             return error(400, sentence(str(problem)), INVALID)
@@ -308,6 +316,10 @@ class FrontDoor:
             for name in dict.fromkeys([*workloads, *checked.models, *names])
         ]
         return web.json_response({"object": "list", "data": models})
+
+
+def _because(reason: str | None) -> str:
+    return f": {reason}" if reason else ""
 
 
 def _asked(request: web.Request) -> str:

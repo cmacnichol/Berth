@@ -1419,6 +1419,44 @@ def test_a_request_whose_client_has_left_is_marked_until_its_place_is_free() -> 
     assert left() == [False]
 
 
+def test_a_request_is_stopped_once_and_only_while_somebody_waits_for_it() -> None:
+    """What passes its answer on gives the place back, so the place is not free before that."""
+    berth = Host(model("a", parallel=3))
+    asked = [berth.loads.arrive("a", berth.now, NOON, f"id-{n}") for n in range(4)]
+    berth.decide()
+    berth.settle()
+    queued = asked[3]
+    berth.finish(asked[1], dropped=True)
+
+    def marks() -> list[tuple[str, bool, bool]]:
+        running = berth.load("a").running_requests
+        return [(one.id, one.client_left, one.stopped) for one in running]
+
+    before = marks()
+    for request_id, why in (
+        ("id-1", "its client has left already"),
+        ("id-3", "not running"),  # it waits in the queue
+        ("id-9", "not running"),
+    ):
+        with pytest.raises(NotPossible, match=why):
+            berth.loads.stop_request(request_id)
+    assert marks() == before
+
+    assert berth.loads.stop_request("id-0") is asked[0]
+    berth.decide()
+    assert marks() == [("id-0", False, True), ("id-1", True, False), ("id-2", False, False)]
+    for _ in range(2):
+        with pytest.raises(NotPossible, match="stopped already"):
+            berth.loads.stop_request("id-0")
+        berth.finish(asked[0], dropped=True)  # its engine is not known to be done with it
+    assert marks()[0] == ("id-0", True, True)
+    assert queued not in berth.placed
+    berth.finish(asked[0])
+    assert queued in berth.placed
+    with pytest.raises(NotPossible, match="not running"):
+        berth.loads.stop_request("id-0")
+
+
 def with_a_dropped_request() -> tuple[Host, Load, Request, Request]:
     """One place of two is a dropped request's, the other is still being answered."""
     berth = Host(model("a", parallel=2), model("b"))
@@ -1497,8 +1535,12 @@ def test_state_lists_the_requests_in_flight_with_their_times() -> None:
     state = berth.load("a")
     assert (state.in_flight, state.queued) == (2, 1)
     assert state.running_requests == [
-        RequestState("id-1", "work", "POST /v1/completions", 6, None, client_left=False),
-        RequestState("id-2", "a", "POST /v1/chat/completions", 3, 1, client_left=False),
+        RequestState(
+            "id-1", "work", "POST /v1/completions", 6, None, client_left=False, stopped=False
+        ),
+        RequestState(
+            "id-2", "a", "POST /v1/chat/completions", 3, 1, client_left=False, stopped=False
+        ),
     ]
     berth.loads.output_came(second, berth.now)
     berth.wait(0.5)

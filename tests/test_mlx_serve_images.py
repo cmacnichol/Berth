@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from aiohttp import FormData
+from aiohttp import ClientPayloadError, FormData
 from conftest import Files, reasons
 from fake_catalog import FakeCatalog
 from fake_omlx import FakeOmlx
@@ -367,6 +367,39 @@ async def test_the_place_of_a_client_that_leaves_is_free_at_once(
         await asyncio.sleep(0.2)
         dropped.cancel()
         await asyncio.sleep(0.2)
+        assert in_flight(berth) == [0]
+        assert (await seen(berth))["asked"] == []
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@run_async
+async def test_the_place_of_a_stopped_request_is_free_at_once(
+    files: Files, studio: FakeOmlx, stream: bool
+) -> None:
+    """The engine stops by itself when Berth closes the connection, as when a client leaves."""
+    async with opened(files, studio) as berth:
+        await draw(berth)
+        url = f"http://127.0.0.1:{berth.port}{GENERATE}"
+        body = {"model": "draw", "stream": stream, "wait": 1}
+
+        async def ask() -> tuple[int, bytes]:
+            async with berth.session.post(url, json=body, headers=USER) as answer:
+                return answer.status, await answer.read()
+
+        asked = asyncio.create_task(ask())
+        async with asyncio.timeout(5):
+            while in_flight(berth) != [1]:
+                await asyncio.sleep(0.01)
+        await asyncio.sleep(0.2)
+        [running] = berth.loads.state().loads[0].running_requests
+        stop = f"/api/v1/requests/{running.id}/stop"
+        assert (await berth.call("POST", stop, headers=OPERATOR)).status == 202
+        if stream:  # its progress has gone out
+            with pytest.raises(ClientPayloadError):
+                await asked
+        else:
+            status, said = await asked
+            assert (status, json.loads(said)["error"]["code"]) == (400, "request_stopped")
         assert in_flight(berth) == [0]
         assert (await seen(berth))["asked"] == []
 

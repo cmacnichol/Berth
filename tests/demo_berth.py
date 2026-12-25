@@ -483,6 +483,8 @@ async def ask_the_demo(port: int, name: str, wait_s: float, stream: bool) -> Non
             print(await ask(session, port, name, wait_s, stream))
         except aiohttp.ClientConnectorError:
             raise SystemExit(f"No demo runs on port {port}.") from None
+        except aiohttp.ClientError:
+            print("The answer broke off.")
 
 
 def main() -> None:

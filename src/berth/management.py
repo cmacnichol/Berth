@@ -106,6 +106,7 @@ class Management:
             ("POST", "/loads/{load_id}/unload", self._by_hand(self._loads.unload)),
             ("POST", "/loads/{load_id}/reload", self._by_hand(self._loads.reload)),
             ("POST", "/loads/{load_id}/cancel", self._by_hand(self._loads.cancel)),
+            ("POST", "/requests/{request_id}/stop", self._stop_request),
             ("GET", "/entries", self._show_entries),
             ("GET", "/files", self._list_files),
             ("GET", "/export", self._export),
@@ -297,6 +298,24 @@ class Management:
 
     def _find(self, load_id: str) -> LoadState | None:
         return next((load for load in self._loads.state().loads if load.id == load_id), None)
+
+    async def _stop_request(self, request: web.Request) -> web.Response:
+        """The answer does not wait for its engine, which may go on: state shows it."""
+        request_id = request.match_info["request_id"]
+        if self._find_request(request_id) is None:
+            message = "There is no running request with this id. It may have ended."
+            return error(404, message, code="request_not_found")
+        try:
+            self._loads.stop_request(request_id)
+        except NotPossible as problem:
+            return error(409, sentence(str(problem)), code="not_possible")
+        asked = self._find_request(request_id)
+        assert asked is not None  # its handler has not run since
+        return web.json_response(_request(asked), status=202)
+
+    def _find_request(self, request_id: str) -> RequestState | None:
+        running = (one for load in self._loads.state().loads for one in load.running_requests)
+        return next((one for one in running if one.id == request_id), None)
 
     # Models, model defaults and workloads.
 
@@ -585,6 +604,7 @@ def _request(one: RequestState) -> dict[str, Any]:
         "age_s": round(one.age_s, 3),
         "last_output_s": round(last, 3) if last is not None else None,
         "client_left": one.client_left,
+        "stopped": one.stopped,
     }
 
 

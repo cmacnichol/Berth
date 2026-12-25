@@ -21,9 +21,12 @@ export function show(container, ...children) {
   container.replaceChildren(
     ...children.flat(Infinity).filter((child) => child != null && child !== false),
   );
-  if (!focused) return;
-  const ids = [focused.id, focused.dataset.next].filter(Boolean);
-  const next = ids.map((id) => document.getElementById(id)).find(Boolean);
+  if (focused) focusAgain(focused, container);
+}
+
+function focusAgain({ id, dataset }, container) {
+  const ids = [id, dataset.next].filter(Boolean);
+  const next = ids.map((one) => document.getElementById(one)).find(Boolean);
   (next ?? container.querySelector("h1"))?.focus({ preventScroll: true });
 }
 
@@ -100,7 +103,9 @@ export function ask({ title, body, yes, no = "Cancel", danger = false }) {
     const before = document.activeElement;
     const finish = (answer) => {
       dialog.remove();
-      before?.focus?.();
+      // The page behind the question may have been drawn again meanwhile.
+      if (before?.isConnected) before.focus?.();
+      else if (before) focusAgain(before, document);
       resolve(answer);
     };
     document.body.append(dialog);

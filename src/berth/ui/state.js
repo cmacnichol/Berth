@@ -1,7 +1,7 @@
 // The State page: the memory budget as a quay with the loads moored along it, then each load.
 
 import { call } from "./api.js";
-import { h, list } from "./dom.js";
+import { ask, h, list } from "./dom.js";
 import { clock, count, dated, exactly, measuredAt, roughly, size, sized, tokens } from "./words.js";
 
 export const PHASES = {
@@ -279,7 +279,7 @@ function loadRow(load, engines, act) {
       fact("Last request", load.last_request_at ? clock(load.last_request_at) : "None yet"),
       load.phase === "loaded" && !load.draining && fact("Idle unload", idleUnload(load), "idle"),
     ),
-    (mayAct || load.in_flight > 0) && running(load),
+    (mayAct || load.in_flight > 0) && running(load, act),
     load.preparing && h("p", { class: "attention" }, prepares(load.preparing)),
     load.waits_for && h("p", null, `Not loaded yet: ${load.waits_for}.`),
     load.phase === "unknown" && h("p", { class: "attention" }, cannotTell(load, engines)),
@@ -322,14 +322,18 @@ function idleUnload({ resident, unloads_in_s: left }) {
 
 // One line for each request, and one when there is none: the page then jumps less when they come and
 // go.
-function running({ running_requests: requests, names, alias }) {
+function running({ id, running_requests: requests, names, alias }, act) {
   if (!requests.length) return h("p", { class: "hint" }, "No request is running.");
   const label = `Running requests of ${names[0] ?? alias}`;
-  return h("ul", { class: "requests", "aria-label": label }, requests.map(requestLine));
+  const lines = requests.map((one) => requestLine(one, `load-${id}`, act));
+  return h("ul", { class: "requests", "aria-label": label }, lines);
 }
 
-const requestLine = ({ id, name, endpoint, age_s: age, last_output_s: last, client_left: left }) =>
-  h(
+// The focus goes to the element `next` when the button has gone.
+function requestLine(request, next, act) {
+  const { id, name, endpoint, age_s: age, last_output_s: last, client_left: left, stopped } = request;
+  const noClient = (stopped && "Stopped by hand") || (left && "Its client has left");
+  return h(
     "li",
     null,
     h("strong", null, name),
@@ -338,12 +342,37 @@ const requestLine = ({ id, name, endpoint, age_s: age, last_output_s: last, clie
     " ",
     h("span", null, `Running for ${roughly(age)}`),
     " ",
-    left
-      ? h("span", { class: "attention" }, "Its client has left. The engine may still work on it")
+    noClient
+      ? h("span", { class: "attention" }, `${noClient}. The engine may still work on it`)
       : h("span", null, last === null ? NO_OUTPUT : `Last output ${roughly(last)} ago`),
     " ",
     h("span", { class: "hint" }, `ID ${id}`), // as in the log
+    " ",
+    !noClient &&
+      h(
+        "button",
+        {
+          type: "button",
+          id: `stop-${id}`,
+          "data-next": next,
+          "aria-label": `Stop request ${id} for ${name}`,
+          onclick: () => stop(id, name, act),
+        },
+        "Stop",
+      ),
   );
+}
+
+async function stop(id, name, act) {
+  const agreed = await ask({
+    title: `Stop request ${id} for ${name}?`,
+    body: h("p", null, "Its client gets an error, or an answer that breaks off. Other requests go on."),
+    yes: "Stop the request",
+    no: "Let it run",
+    danger: true,
+  });
+  if (agreed) act({ id }, "stop");
+}
 
 // Which of the two it is Berth cannot tell: it reads nothing but the model's name in a request.
 const NO_OUTPUT = "No output yet, or not streamed";
@@ -378,4 +407,6 @@ function waitsFor(load) {
   return `${what} once ${waits.filter(Boolean).join(" and ")}. New requests queue.`;
 }
 
-export const actOn = (load, what) => call("POST", `loads/${load.id}/${what}`);
+// `what` is done to a load, except `stop`, which is for a request.
+export const actOn = ({ id }, what) =>
+  call("POST", `${what === "stop" ? "requests" : "loads"}/${id}/${what}`);

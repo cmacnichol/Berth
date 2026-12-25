@@ -207,7 +207,7 @@ Berth writes one line for each event to standard error, with the time, the level
 |---|---|
 | `ERROR` | Something in Berth or on its disk is wrong: an edit that could not be written, an unreadable file, an error in Berth itself with its place in the code |
 | `WARNING` | A client's request that failed, a load that failed, an engine that stopped or does not answer, a catalog that does not answer or refuses, and a setting to change in oMLX |
-| `INFO` | Start and stop, how many files may be open, each load that starts, is ready or is unloaded, with why, and each edit. Also a client that left before its answer was complete, and a request to the management API that was refused, such as an edit that has to be confirmed |
+| `INFO` | Start and stop, how many files may be open, each load that starts, is ready or is unloaded, with why, and each edit. Also a client that left before its answer was complete, a request that was stopped by hand, with its load, and a request to the management API that was refused, such as an edit that has to be confirmed |
 | `DEBUG` | Only with `log_level: debug`: every inference request with how long it waited and took, and what the scheduler does. Answered `GET` requests are left out, because the UI sends one every few seconds |
 
 To follow a problem:

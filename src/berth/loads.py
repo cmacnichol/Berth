@@ -71,8 +71,8 @@ class LoadFailed(RequestRefused):
 
 
 class NotPossible(Exception):
-    """An unload, reload or cancel by hand, or a release, that cannot be done now. The message is
-    the reason."""
+    """An unload, reload, cancel or stop by hand, or a release, that cannot be done now. The message
+    is the reason."""
 
 
 # --- Loads and requests ---
@@ -129,6 +129,8 @@ class Request:
     """When its engine last sent output, as `output_came` was told."""
     client_left: bool = False
     """Its client is gone. It keeps its place, because the engine may still be working on it."""
+    stopped: bool = False
+    """The user has ended it. What follows is as if its client had left."""
     dropped: bool = False
     """The same, and the engine is asked whether it still works on it. False when something else
     says that it is done."""
@@ -369,6 +371,8 @@ class RequestState:
     streamed has none until it is complete."""
     client_left: bool
     """It has its place only because the engine may still be working on it."""
+    stopped: bool
+    """The user has ended it, so its client gets no answer."""
 
 
 @dataclass(frozen=True)
@@ -885,6 +889,20 @@ class Loads:
         if action == "reload" and (blocked := self._status_of(load).blocked) is not None:
             raise NotPossible(f"it could not be loaded again now: {blocked}")
         load.by_hand = action
+
+    def stop_request(self, request_id: str) -> Request:
+        """End one that has a place. Gives it, for the caller to end what passes its answer on:
+        that tells `leave`, as when its client leaves. Raises NotPossible."""
+        in_flight = [request for load in self._loads.values() for request in load.in_flight]
+        request = next((one for one in in_flight if one.id == request_id), None)
+        if request is None:
+            raise NotPossible("this request is not running any more")
+        if request.stopped:
+            raise NotPossible("this request has been stopped already")
+        if request.client_left:
+            raise NotPossible("its client has left already, so there is nothing to stop")
+        request.stopped = True
+        return request
 
     # What the catalog asks for.
 
@@ -1577,6 +1595,7 @@ def _request_state(request: Request, now: float) -> RequestState:
         age_s=max(0.0, now - request.placed),
         last_output_s=None if last is None else max(0.0, now - last),
         client_left=request.client_left,
+        stopped=request.stopped,
     )
 
 

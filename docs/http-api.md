@@ -61,6 +61,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
 | `POST loads/<id>/cancel` | Takes back an unload or reload that is still waiting, or a `POST loads` whose load is still `preparing` or `waiting` |
+| `POST requests/<id>/stop` | Stops a running request: [below](#stopping-a-running-request) |
 | `GET entries` | Every model, model default and workload, and the `version` an edit needs. Looks at the model files again first, so a file that has come back counts from then on |
 | `PUT models/<alias>`, `PUT model-defaults/<alias>`, `PUT workloads/<name>` | Creates or replaces one entry. The body is the entry as in [`workloads.json`](configuration.md#models-and-workloads-file) |
 | `DELETE` on the same paths | Deletes one entry |
@@ -115,7 +116,8 @@ A phase the load has not been in is `null`, the current one has the time so far,
 | `endpoint` | Method and path, such as `POST /v1/chat/completions`, as Berth names them and not as they were sent |
 | `age_s` | Seconds since the request got its place. The wait before that is not in it |
 | `last_output_s` | Seconds since the engine last sent output of a streamed answer. `null` as long as there was none |
-| `client_left` | `true` when the client is gone and the engine may still be working on the request, so its place is still taken. It leaves the list once the place is free |
+| `client_left` | `true` when nobody waits for the answer any more and the engine may still be working on it, so the place is still taken. The client is gone, or the request was stopped. It leaves the list once the place is free |
+| `stopped` | `true` when the request was stopped by hand |
 
 Only output counts for `last_output_s`: the status, pings, comments, progress and empty chunks do not. An answer that is not streamed has no output until it is complete, and one for images never has any, streamed or not, because all that comes before the picture is progress. Berth does not know beforehand whether an answer will be streamed, so `null` does not say which it is. A client that reads slowly holds the output back too, and `last_output_s` then goes on.
 
@@ -169,6 +171,19 @@ A load has `waits_for` while its phase is `waiting`, else `null`: what it waits 
 It is no request: it counts in no number of requests, sets no `last_request_at`, and the engine gets nothing to answer. It makes room as a request does, but waits without a limit, also while the engine can load nothing. `waits_for` says for what. Afterwards the model is unloaded after its idle time, counted from when it was loaded.
 
 What was asked for is over when the load is `loading`, when `cancel` takes it back, and when its name is deleted or leads to another load. The load then goes on only for a request or a resident mark that needs it. `cancel` takes it back for every name of the load.
+
+### Stopping a running request
+
+`POST requests/<id>/stop` ends one request of `running_requests`. It needs no body. The answer is `202` with the request as it is in state, now `stopped`. It does not wait for the engine.
+
+- **What the client gets**: when nothing of an answer was sent yet, a `400` with `code: request_stopped`. Otherwise Berth cuts the connection, so that the answer does not look complete. A stream that has sent only its status or pings counts as begun, and so does an answer of oMLX that takes over 2 s.
+- **What the engine and the place do** is the same as when a client leaves. A stream with output, and a request for images, free the place at once. For any other the place stays taken until the engine is done, and state shows the request with `stopped` and `client_left`.
+- Other requests of the load, the queue and the model are left alone. An unload or reload that waited for this request goes on.
+
+| Status | `code` | When |
+|---|---|---|
+| `404` | `request_not_found` | No request with this id has a place: it is over, still waits in the queue, or never was. Nothing changes |
+| `409` | `not_possible` | It was stopped already, or its client has left, so only the engine can end it |
 
 ### Entries
 
@@ -226,6 +241,7 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 | `400` | None | The body is not a JSON object with one `model` name, or cannot be decompressed. On the edits endpoint: it is not a form with one part `model` that Berth can read for certain |
 | `400` | None | A request for images names adapter files |
 | `400` | `wrong_task` | The model is for another task than the endpoint |
+| `400` | `request_stopped` | The user stopped this request by hand, before any of its answer was sent. Nothing is wrong with the request |
 | `401` | `invalid_api_key` | No key or session, or one that does not open this endpoint |
 | `404` | `model_not_found` | No workload or alias has this name |
 | `404`, `405` | None | No such endpoint, or not with this method |
@@ -237,4 +253,4 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 | `503` | `model_unavailable` | The name cannot be served, can never fit, or the catalog refuses to make its files ready, with its reason. No `Retry-After`: trying again is no use |
 | `503` | `shutting_down` | Berth is stopping. With `Retry-After: 10` |
 
-When the engine ends in the middle of an answer, Berth cuts the connection, so that the answer does not look complete.
+When the engine ends in the middle of an answer, or the user stops the request then, Berth cuts the connection, so that the answer does not look complete.

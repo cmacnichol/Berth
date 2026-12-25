@@ -111,6 +111,7 @@ async function act(load, what) {
     say("");
   } catch (error) {
     say(error.message, "bad");
+    at("said").classList.add("in-view"); // the button may be far down the page
   }
   refresh();
 }

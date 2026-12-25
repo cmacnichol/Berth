@@ -182,18 +182,49 @@ def test_the_state_page_shows_the_times_that_state_has() -> None:
 
 
 def test_the_state_page_shows_all_that_state_has_of_a_running_request() -> None:
-    line = part("state.js", "const requestLine = ", "\n  );\n")
-    taken, _, drawn = line.partition(" }) =>")
-    fields = re.findall(r"(\w+)(?:: (\w+))?", taken.partition("{")[2])
+    line = part("state.js", "function requestLine(", "\n}\n")
+    taken, _, drawn = line.partition(" } = request;")
+    fields = re.findall(r"(\w+)(?:: (\w+))?", taken.partition("const {")[2])
     assert [name for name, _ in fields] == [
         field.name for field in dataclasses.fields(RequestState)
     ]
     for name, short in fields:
         assert re.search(rf"\b{short or name}\b", drawn), name
-    # No time where there is none, and no hope of output for a client that has left.
+    # No time where there is none, and no hope of output when nobody waits for it any more.
+    ended = '(stopped && "Stopped by hand") || (left && "Its client has left");'
+    assert f"const noClient = {ended}" in drawn
+    assert re.search(r"noClient\s+\? .+ : h\(\"span\", null, last === null", drawn, re.DOTALL)
     assert "last === null ? NO_OUTPUT : `Last output ${roughly(last)} ago`" in drawn
     assert 'NO_OUTPUT = "No output yet, or not streamed"' in SCRIPTS["state.js"]
-    assert "(mayAct || load.in_flight > 0) && running(load)," in SCRIPTS["state.js"]
+    assert "(mayAct || load.in_flight > 0) && running(load, act)," in SCRIPTS["state.js"]
+
+
+def test_a_running_request_can_be_stopped_while_somebody_waits_for_it() -> None:
+    line = part("state.js", "function requestLine(", "\n}\n")
+    _, _, button = line.partition("!noClient &&")
+    assert '"button"' in button and button.count("h(") == 1
+    assert '"aria-label": `Stop request ${id} for ${name}`' in button  # apart for a screen reader
+    # The page draws itself again every 2 s. The heading of its load gets the focus at the end.
+    assert "id: `stop-${id}`" in button and '"data-next": next' in button
+    assert "requestLine(one, `load-${id}`, act)" in SCRIPTS["state.js"]
+    row = part("state.js", "function loadRow(", "\n}\n")
+    assert "id = (what) => `${what}-${load.id}`" in row
+    assert re.search(r'"h3",\s+\{ id: id\("load"\), tabindex: "-1" \}', row)
+
+    question = part("state.js", "async function stop(", "\n}\n")
+    assert "Stop request ${id} for ${name}?" in question and "danger: true" in question
+    assert 'if (agreed) act({ id }, "stop");' in question
+    assert '`${what === "stop" ? "requests" : "loads"}/${id}/${what}`' in SCRIPTS["state.js"]
+    # Such as that it has ended by itself meanwhile: said where the user is.
+    act = part("app.js", "async function act(", "\n}\n")
+    _, _, failed = act.partition("catch (error)")
+    assert 'classList.add("in-view")' in failed
+
+
+def test_a_question_gives_the_focus_back_when_the_page_was_drawn_again_behind_it() -> None:
+    asks = part("dom.js", "export function ask(", "\n}\n")
+    assert "if (before?.isConnected) before.focus?.();" in asks
+    assert "else if (before) focusAgain(before, document);" in asks
 
 
 def test_the_state_page_has_words_for_whatever_a_load_is_reported_as() -> None:

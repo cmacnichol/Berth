@@ -130,9 +130,11 @@ html:has(.notice.in-view:not([hidden])) { scroll-padding-top: 6rem; } /* what ge
 .requests { display: grid; gap: 0.5rem 1.5rem; list-style: none; margin: 0.25rem 0; padding: 0; font-variant-numeric: tabular-nums; }
 .requests li { display: flex; flex-wrap: wrap; column-gap: 1.5rem; align-items: baseline; overflow-wrap: anywhere; }
 .requests .attention { color: var(--amber); }
+.requests button { min-height: 2rem; padding-block: 0; }
 @media (min-width: 64rem) {
-  .requests { grid-template-columns: auto auto auto minmax(0, 1fr) auto; row-gap: 0; }
-  .requests li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+  .rows > li > .requests { grid-column: 1 / -1; } /* also below the buttons of the load */
+  .requests { grid-template-columns: auto auto auto minmax(0, 1fr) auto auto; row-gap: 0; }
+  .requests li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-height: 2.5rem; } /* as high without its button */
 }
 
 /* Buttons */
