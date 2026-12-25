@@ -11,6 +11,7 @@ from fake_omlx import KEEPALIVE, ROLE, TOKEN
 from serving import run_async, serving
 
 from berth.forward import is_ready, new_engine_session
+from berth.open_files import raise_limit
 
 CHAT = "/v1/chat/completions"
 BODY = b'{"model":"workload","stream":true,"top_k":40}'
@@ -370,6 +371,7 @@ async def test_a_slow_client_slows_the_engine_and_can_still_leave() -> None:
 
 @run_async
 async def test_more_requests_run_together_than_aiohttp_allows_by_default() -> None:
+    raise_limit()  # as `berth serve` does: macOS gives 256 open files, and this takes about 500
     count = 120
 
     async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:

@@ -175,7 +175,12 @@ class Handler(BaseHTTPRequestHandler):
                 }
             self.answer(200, {"default_generation_settings": given, "settings": settings})
         elif self.path == "/v1/models":
-            meta = {"context_length": 512, "embedding_max_length": longest_input()}
+            asked = int(OPTIONS.get("--ctx-size", MODEL_MAX))
+            meta: dict[str, object] = {"context_length": min(asked, MODEL_MAX)}
+            meta["context_source"] = "launch_flag_clamped" if asked > MODEL_MAX else "launch_flag"
+            # Only for a model whose files say that it is for embeddings. It answers them, and has
+            # the same limit, without that too.
+            meta["embedding_max_length"] = longest_input() if HOW == "for-embeddings" else None
             meta |= {"is_moe": HOW == "has-experts", "drafter_loaded": DRAFT != "none"}
             row = {"id": MODEL.name, "object": "model", "loaded": True, "meta": meta}
             others = [{"id": "found", "object": "model", "loaded": False}]

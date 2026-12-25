@@ -171,6 +171,9 @@ class Omlx:
         """By oMLX's name, from the last list that worked. Never to be logged."""
         self._paths_forgotten = 0
         """How often. A list that was asked for before the last time may have old ones."""
+        self._failed: set[str] = set()
+        """By oMLX's name: the models whose load has failed, as far as Berth has seen. oMLX refuses
+        them until a rescan, or until a setting it loads with is changed."""
         self._stranger = False
         """It has a model in memory that Berth did not load."""
         self._list_fails = False
@@ -341,7 +344,11 @@ class Omlx:
         return None
 
     def _refuses(self) -> bool:
-        return self._list_fails and not self._rescanning
+        """Not while a rescan may still mend the list: requests wait for it. With nothing in memory
+        Berth asks for one when it next asks for the list."""
+        if not self._list_fails or self._rescanning:
+            return False
+        return bool(self._models) or self._stranger or self._rescanned_in_vain
 
     def _report(self, status: EngineStatus, lost: Sequence[EngineInstance] = ()) -> None:
         before, self._status = self._status, status
@@ -599,19 +606,22 @@ class Omlx:
             self._paths = {one.id: one.path for one in models}
         return models
 
-    def _forget_paths(self) -> None:
-        """A name can mean another folder now."""
+    def _forget(self) -> None:
+        """After a rescan or a restart a name can mean another folder, and oMLX tries every model
+        again."""
         self._paths = {}
         self._paths_forgotten += 1
+        self._failed.clear()
 
     def _list_is(self, *, fails: bool) -> None:
         self._list_read = _now()
         self._list_fails, self._rescanning = fails, False
         if not fails:
             self._rescanned_in_vain = False
-        self._report_list()
+        self.report_list()
 
-    def _report_list(self) -> None:
+    def report_list(self) -> None:
+        """Whether the list works, and what that means for requests, when it may have changed."""
         if self._status.away is None:
             self._report(replace(self._status, blocked=self._blocked(), refuses=self._refuses()))
 
@@ -634,6 +644,7 @@ class Omlx:
         if ignored := not_set(saved, options):
             raise EngineError(f"oMLX does not use {shown(ignored)} as given with this model")
         if settings:
+            self._failed.discard(name)
             log.info("engine %s: set %s for %s", self.name, ", ".join(sorted(settings)), name)
         return status
 
@@ -641,7 +652,17 @@ class Omlx:
         """Gives the HTTP status, once the load has ended. oMLX goes on when Berth stops waiting."""
         status, _ = await self._call("POST", _of_model(name, "load"), None)
         log.debug("engine %s: answered %d to loading %s", self.name, status, name)
+        if status == 200:
+            self._failed.discard(name)
         return status
+
+    def failed_before(self, name: str) -> bool:
+        """For a load that oMLX has answered with `409`: whether an earlier one had failed, so that
+        this one was only refused. The one that fails gets the same status, so Berth has to
+        remember it. It does not know of failures from before its own start."""
+        before = name in self._failed
+        self._failed.add(name)
+        return before
 
     async def rescan(self) -> bool:
         """Have oMLX look at its model folders again, which also makes it forget failed loads.
@@ -655,12 +676,12 @@ class Omlx:
         wanted = set(self._wanted)
         self._rescanned_in_vain = True  # until the list works
         self._rescanning = True
-        self._report_list()  # requests wait for this one
+        self.report_list()  # requests wait for this one
         # Before too: it can do it although its answer is lost, or nobody waits for it any more.
-        self._forget_paths()
+        self._forget()
         if (await self._call("POST", "/admin/api/reload", None))[0] != 200:
             return False
-        self._forget_paths()
+        self._forget()
         self._not_found |= wanted  # until they turn out to be listed now
         self._wanted -= wanted
         self._rescans += 1
@@ -706,7 +727,7 @@ class Omlx:
             answer = await self._ask_in_memory()
         except _NotRunning:
             self._keep(_Inside(question, ()))
-            self._forget_paths()  # once it runs again
+            self._forget()  # once it runs again
             self._list_read = None  # so that it is asked for the list soon
             raise
         except Exception:
@@ -890,16 +911,17 @@ class OmlxModel:
                 await asyncio.sleep(RETRY_S)  # it went between the two questions
                 continue
             if status == 409:
-                # It remembers that a load failed, and refuses until its next rescan.
-                if rescanned or not await self._engine.rescan():
-                    raise EngineError(
-                        "the engine could not load it"
-                        if rescanned
-                        else "the engine could not load it before, and can try again only while it "
-                        "has no other model in memory"
-                    )
-                rescanned = True
-                continue
+                # It has just failed, or oMLX remembers that it did and refuses until a rescan.
+                before = self._engine.failed_before(self.model)
+                if not rescanned and await self._engine.rescan():
+                    rescanned = True
+                    continue
+                raise EngineError(
+                    "the engine could not load it before, and can try again only while it has no "
+                    "other model in memory"
+                    if before
+                    else "the engine could not load it"
+                )
             if status == 507:
                 raise EngineError("the engine has too little memory for it")
             raise EngineError("the engine could not load it; its own log says why")
@@ -984,6 +1006,7 @@ class OmlxModel:
         if self._name is not None and self._engine.has(self):
             await self._engine.unload(self._name)
             self._engine.release(self)
+            self._engine.report_list()
         if not self._ended.done():
             self._ended.set_result(None)
 
