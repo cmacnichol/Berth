@@ -489,6 +489,7 @@ Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default thi
 - They are load settings: two names with other options are two loads.
 - On `llama-server`, `cache-ram` has to be 0 or more, in MiB, and counts towards the size of a chat load. No other option changes the size Berth counts, `prefix-cache-mem` of `mlx-serve` included. State `memory_gb` when one takes much memory.
 - Berth does not know the engine's options. One that the engine does not have, or a wrong value, is found when the model loads: the load fails.
+- The blocked lists below were made from one version of each engine, and a newer one can have options that belong on them. The State page shows that version beside the one that runs, under "Versions".
 - `cache-disk`, `log-prompts-dir` and `slot-save-path` of `llama-server`, and `prefix-cache-disk` and `recall` of `mlx-serve`, write prompts to disk. Berth allows them, and does not look after those files.
 - A profile may give `mlx-serve` some options that its command template may not have: these, `lora` and `glp` with their own options, and `log-level` with `debug`.
 

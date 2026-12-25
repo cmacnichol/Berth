@@ -165,7 +165,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/metrics.json" and "--metrics" in OPTIONS:
             self.answer(200, {"counters": {}, "gauges": REQUESTS.gauges})
         elif self.path == "/props":
-            asked = int(OPTIONS["--ctx-size"])
+            asked = int(OPTIONS.get("--ctx-size", MODEL_MAX))  # an engine for images has none
             given = {"n_ctx": min(asked, MODEL_MAX)}
             settings: dict[str, object] = {"ctx_size": asked}
             if HOW != "older":
@@ -173,7 +173,10 @@ class Handler(BaseHTTPRequestHandler):
                     "drafter": DRAFT,
                     "mtp": {"loaded": own_mtp(), "default_on": own_mtp()},
                 }
-            self.answer(200, {"default_generation_settings": given, "settings": settings})
+            props = {"default_generation_settings": given, "settings": settings}
+            if HOW != "older":
+                props |= {"server_version": "26.12.6", "model_path": "/private/model"}
+            self.answer(200, props)
         elif self.path == "/v1/models":
             asked = int(OPTIONS.get("--ctx-size", MODEL_MAX))
             meta: dict[str, object] = {"context_length": min(asked, MODEL_MAX)}

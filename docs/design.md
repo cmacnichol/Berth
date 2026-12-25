@@ -172,7 +172,7 @@ Not measured: macOS, a cache that reaches 8 GiB, one with a draft, and embedding
 Decided by the owner on 2026-12-23: a profile may give `llama-server` any of its options, except a blocked list. On the same day the owner asked for the same on the other engines, and `mlx-serve` got it. oMLX has it in another form: "Engine options on oMLX". Before, a profile had only Berth's own settings, and each new one needed a change of Berth. The rules are in [configuration.md](configuration.md), "Engine options".
 
 - **Why a blocked list.** Among the options are some that let a model run commands on the host (`--tools`, `--mcp-servers-json`), open the engine to others (`--host`, `--connect`), or load other files. The admin key would then be enough to run commands on the inference host, and the provisioning repo has decided that operators cannot. Not chosen: **all options**, for that reason, and **only a list of allowed ones**, which would have to grow with every wish.
-- **The risk that stays**: an option that a later `llama-server` adds is allowed until someone puts it on the list. The list was made from all options in the source of commit 1d113fe07 (2026-12-23), and has to be looked at again with each version. The list for `mlx-serve` was made in the same way, from commit 9b6e8e1, and the one for oMLX from commit dca25f1 (0.8.9). Beside it is a list of the settings oMLX loads with, for the reason of a failed load. It has to be looked at again too: with a name missing there, a new failure is reported as one from before.
+- **The risk that stays**: an option that a later `llama-server` adds is allowed until someone puts it on the list. The list was made from all options in its source, and has to be looked at again with each version. The lists for `mlx-serve` and oMLX were made in the same way. From which source each was made, and when, is in the code beside the list (`BLOCKED_FROM`), and is shown beside the engine's version: "The versions of Berth and its engines" below. Beside the list for oMLX is a list of the settings oMLX loads with, for the reason of a failed load. It has to be looked at again too: with a name missing there, a new failure is reported as one from before.
 - **No value may look like an option.** After an option that takes no value the engine reads the next argument as an option, so `{"mlock": "--tools"}` would get past a check of the names.
 - **Only long names**, so that each option has few spellings to check.
 - **The host config has the last word**: without `options` in the engine's `settings`, no profile can use them. Existing host configs therefore mean the same.
@@ -196,6 +196,23 @@ Built on 2026-12-23: `src/berth/omlx_options.py` has the rules, `src/berth/omlx_
 | `false` | A value like any other | Several settings are on by default |
 
 **What stays behind**: an option that no profile gives any more stays in oMLX until Berth loads that model again, and for good when Berth is removed before that.
+
+### The versions of Berth and its engines
+
+Built on 2026-12-25 (issue 130), so that an operator notices when an engine is newer than the source its list of blocked options was made from. The State page shows both side by side, and Berth's own version. What the values are is in [http-api.md](http-api.md), `engine_versions`.
+
+| Question | Choice | Why |
+|---|---|---|
+| Where the version comes from | From the running engine: `build_info` in `GET /props` of `llama-server`, `server_version` in `GET /props` of `mlx-serve`, `version` in `GET /api/status` of oMLX. All three were read, not seen. Not chosen: running the engine's command with `--version` | Berth does not run an engine's command a second time, and a wrapper in the command could give another version |
+| When a one-model engine is asked | Once for each start, when the load is ready, in a task of its own | No request waits for the answer. A failed question is not repeated before the next load |
+| When oMLX is asked | Once a minute, and when it answers again after it was away, apart from the looks | An update restarts it. A restart that Berth does not notice is seen within the minute |
+| What is kept | A text of up to 64 characters that can be printed. Nothing else of the answer, and none of it is logged | An engine's answer is not to be trusted, and a `/props` also has paths |
+| How long | Until another version is seen, in memory only. Not chosen: a file in the data folder | It is only shown, and after a restart of Berth the engine may be another one |
+| Where it is | Beside the measured memory of the engines, not in `EngineStatus` | Each change of that has the loads decided anew |
+| In the management API | In state, for every engine. Not chosen: `GET host`, which the UI asks for only when it opens | A version that is learnt later has to reach the page |
+| Is one of them wrong? | Berth does not say | The versions have different forms, and two of the lists were made from a commit |
+
+The UI asks for `GET host` again after signing in. Berth ends every session when it restarts, so a page that stays open over an update shows the new version of Berth too.
 
 ### Measured memory
 

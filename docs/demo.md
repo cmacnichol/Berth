@@ -55,6 +55,8 @@ Two models are in the model folders and not registered, to try "Register a model
 
 The names are like those of real models, and the sizes are about right for them. The files are empty. They only say that they have their size, so they need a disk that can leave out holes (NTFS, APFS, ext4).
 
+The versions of the engines on the State page are made up. That of Berth is real, and so is what the blocked options were read from. `mlx-serve-images` has none until `pictures` is loaded.
+
 Two numbers on the State page are real: "Measured memory" of the engines that Berth starts, which is the few MB of a fake engine, and the free memory of the host. What oMLX says about its memory is made up. The host config has no `keep_free_gb`, because Berth would then hold loads back by the memory that this computer really has free.
 
 ## Things to try

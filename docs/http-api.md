@@ -126,6 +126,14 @@ A load has `measured` beside `size_bytes`: `null` when it is not known, else `by
 | `problems` | Settings of the engine that act beside Berth ([configuration.md](configuration.md), "Setting up oMLX") |
 | `others` | The models it has in memory that Berth did not load, each with `model`, the engine's name for it, and `measured_bytes`, or `null` when that is not known. Nothing is reserved for them |
 
+`engine_versions` in state has one entry for each engine of the host config, with or without a loaded model. It is only shown: nothing in Berth goes by it.
+
+| Field | Value |
+|---|---|
+| `name` | The engine's name |
+| `version` | What the engine itself last gave as its version, in its own form, or `null` when that is not known. `llama-server` and `mlx-serve` are asked each time they have loaded a model, and oMLX once a minute and when it answers again. It stays until another one is seen, also while no model is loaded, and is not kept when Berth restarts |
+| `blocked_options_from` | The source of the engine that Berth's list of its blocked options was made from ([configuration.md](configuration.md), "Engine options"): `version`, or `null` when the source is not that of a version, `commit`, and the `date` it was read |
+
 `catalog` in state is `null` with the local model source. With the catalog:
 
 | Field | Value |

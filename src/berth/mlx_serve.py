@@ -19,6 +19,7 @@ from berth.command_template import (
     why_blocked,
 )
 from berth.profile import EffectiveProfile, Option, Task
+from berth.versions import MadeFrom
 
 PLACEHOLDERS = ("port", "model")
 CONTEXT = "context_length"
@@ -62,8 +63,9 @@ _REFUSED = {
 
 # What an engine profile may not give in `options`. Anything else goes to the engine, also what a
 # later mlx-serve adds, so this list has to be looked at again with each version. It was made from
-# the options in src/main.zig on 2026-12-23 (commit 9b6e8e1). Unlike the template, a profile may
-# give an adapter, and options that write parts of requests to disk.
+# the options in src/main.zig. Unlike the template, a profile may give an adapter, and options that
+# write parts of requests to disk.
+BLOCKED_FROM = MadeFrom(commit="9b6e8e1", date="2026-12-23")
 _BLOCKED = {
     "host": _OTHERS,
     "port": "Berth sets it",

@@ -65,6 +65,11 @@ class Engines:
     def memory(self) -> Mapping[str, EngineMemory]:
         return {name: engine.memory for name, engine in self._attached.items()}
 
+    def versions(self) -> Mapping[str, str]:
+        attached = {name: engine.version for name, engine in self._attached.items()}
+        known = {name: version for name, version in attached.items() if version is not None}
+        return {**self._one_model.versions(), **known}
+
     async def look_inside(self, limit_s: float) -> OthersNow:
         attached = self._attached
         found = await asyncio.gather(*(one.look_inside(limit_s) for one in attached.values()))

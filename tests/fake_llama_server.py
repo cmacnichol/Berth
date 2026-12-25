@@ -58,6 +58,12 @@ class Handler(BaseHTTPRequestHandler):
                 del slot["speculative"], slot["n_ctx"]
             slots = [{"id": n, "is_processing": n < busy, **slot} for n in range(4)]
             self.answer(500 if busy < 0 else 200, slots)
+        elif path == "/props":
+            build = os.environ.get("FAKE_BUILD", "b13368-0123456789")
+            if build == "late":
+                time.sleep(60)
+            props = {"build_info": build, "model_path": "/private/model.gguf"}
+            self.answer(500 if build == "error" else 200, props)
         elif path == "/busy":
             busy = int(value)
             self.answer(200, {})

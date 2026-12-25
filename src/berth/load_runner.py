@@ -300,6 +300,10 @@ class LoadRunner:
             total = available = None
         return Measurements(loads, self._launcher.memory(), total, available)
 
+    def versions(self) -> Mapping[str, str]:
+        """See `berth.instance.Launcher`."""
+        return self._launcher.versions()
+
     async def state_for_catalog(self, limit_s: float) -> tuple[State, Others]:
         """The state, with a load for every "ready" the catalog said before this was called, and
         what the engines have, asked after it, that is no load of Berth's.

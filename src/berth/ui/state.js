@@ -80,7 +80,41 @@ export function statePage({ host, state, entries }, act) {
         ),
       ),
     ],
+    versions(host.berth_version, state.engine_versions),
   ];
+}
+
+// Both versions of an engine side by side, without a judgement: they can have different forms.
+function versions(berth, engines) {
+  const from = ({ version, commit, date }) =>
+    `${version ? `${version} (commit ${commit})` : `commit ${commit}`}, ${date}`;
+  const row = (name, version, list) =>
+    h("tr", null, h("th", { scope: "row" }, name), h("td", null, version), h("td", null, list));
+  return h(
+    "section",
+    null,
+    h("h2", null, "Versions"),
+    h(
+      "table",
+      null,
+      h(
+        "thead",
+        null,
+        h("tr", null, ["Program", "Version", "Blocked options read from"].map((text) => h("th", { scope: "col" }, text))),
+      ),
+      h(
+        "tbody",
+        null,
+        row("Berth", berth, ""),
+        engines.map((one) => row(one.name, one.version ?? "Not known", from(one.blocked_options_from))),
+      ),
+    ),
+    h(
+      "p",
+      { class: "hint" },
+      "An engine that Berth starts itself says its version when it loads a model. Berth refuses some options of each engine, and which ones was read from the version in the last column: a newer engine can have more.",
+    ),
+  );
 }
 
 function catalogNotice(catalog) {

@@ -199,7 +199,8 @@ function askForKey() {
     try {
       if (/[^\x21-\x7e]/.test(given)) throw new Error("That is not a key: it holds a space or a special character.");
       await call("POST", "session", { key: given });
-      await call("GET", "host").catch((error) => {
+      // Asked again, because Berth ends every session when it restarts, and may be another version.
+      store.host = await call("GET", "host").catch((error) => {
         throw error.status === 401
           ? new Error("The browser did not keep the session cookie. Allow cookies for this address.")
           : error;
