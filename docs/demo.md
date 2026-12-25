@@ -1,0 +1,94 @@
+# Demo of the web UI
+
+A Berth with made-up models, to look at the web UI and try every page without an engine, a model or a catalog. One command starts it and Ctrl-C removes it. It takes a few hundred MB of memory and almost no disk space.
+
+The Berth is the real one, with the real management API and scheduler. Around it are the fake engines and the fake catalog of the tests. So the demo shows how the UI behaves, and says nothing about real engines: for that there are [smoke-test.md](smoke-test.md) and [omlx-check.md](omlx-check.md).
+
+Run on Windows on 2026-12-24, in a Chromium browser. Not run on macOS or Linux yet.
+
+## Start and stop
+
+In the repository's folder:
+
+```powershell
+uv run python tests/demo_berth.py
+```
+
+Open <http://127.0.0.1:18100> and sign in with the admin key `demo-admin-key`. After about 20 s the first models are loaded.
+
+Ctrl-C stops it. All its files, your edits included, are in a temporary folder `berth-demo-...` that is deleted then, so each start has the same data. If the demo is killed instead, its engines end by themselves and the folder stays: delete it by hand.
+
+Everything listens on `127.0.0.1`. The keys are fixed and public, so do not make the demo reachable from elsewhere.
+
+| Option | What it does |
+|---|---|
+| `--catalog` | Takes the models from a catalog instead of the local model source |
+| `--trouble` | oMLX and the catalog come and go: see "Trouble" |
+| `--quiet` | Sends no requests. Only the resident model is loaded |
+| `--port 18200` | Uses this port and the 39 above it, instead of 18100 |
+| `--ask NAME` | Sends one request to the demo that runs, and prints the status. With `--wait 20` the answer takes 20 s |
+
+Two demos can run at once on different ports. Open one as `127.0.0.1` and the other as `localhost`: a browser keeps one session for each host name, whatever the port.
+
+## What you see
+
+The host has a memory budget of 110 GB, 40 GB of it as the memory pool of oMLX. At the start the demo asks once for `damaged`, `vision`, `search-rerank`, `summaries` and `quick-answers`. Then three clients go on asking for `coding` and two for `chat`.
+
+| Workload | Model | What it shows |
+|---|---|---|
+| `coding`, `code-review` | `qwen3-coder-30b-q5` | Names that share one load, with a draft. Always two requests in flight and often one in the queue. Settings from the model default |
+| `deep-think` | `llama-3.3-70b-q4` | A split model that fits only when most others are evicted. Nobody asks for it by itself |
+| `vision` | `gemma-3-27b-q4` | A model with a projector |
+| `quick-answers` | `phi-4-14b-q4` | Engine options. The engine gives a shorter context length than the profile asks for |
+| `search-embeddings` | `minilm-l6-f16` | A resident model, for embeddings, that takes more memory than is reserved for it |
+| `search-rerank` | `bge-reranker-v2-m3-q8` | Rerank |
+| `chat`, `chat-no-thinking` | `qwen3-30b-a3b-4bit` | Two workloads on oMLX that switch one model back and forth |
+| `summaries` | `gemma-3-12b-4bit` | A stated memory size, and unloading after 5 minutes idle |
+| `long-embeddings` | `qwen3-embedding-4b-4bit` | Embeddings on oMLX. Not loaded until asked for |
+| `pictures` | `flux-schnell-4bit` | Images on `mlx-serve`. Not loaded until asked for |
+| `damaged` | `damaged-7b-q4` | A load that fails |
+| `too-large` | `mixtral-8x22b-q3` | Unavailable: larger than the memory budget |
+| `moved` | `moved-13b-q4` | Unavailable: its file is not there |
+| `old-chat` | `removed-7b-q4` | Unavailable: its model is not registered, but still has a model default |
+
+Two models are in the model folders and not registered, to try "Register a model": `not-registered/mistral-small-24b-q4.gguf` and `smollm3-3b-4bit`. The file chooser also has a split model, a file that it does not show, and a link that leads out of the model folders.
+
+The names are like those of real models, and the sizes are about right for them. The files are empty. They only say that they have their size, so they need a disk that can leave out holes (NTFS, APFS, ext4).
+
+Two numbers on the State page are real: "Measured memory" of the engines that Berth starts, which is the few MB of a fake engine, and the free memory of the host. What oMLX says about its memory is made up. The host config has no `keep_free_gb`, because Berth would then hold loads back by the memory that this computer really has free.
+
+## Things to try
+
+- **Draining and evicting**: ask for the largest model. `coding` is always busy, so `deep-think` waits 30 s, then `coding` gets no new requests, ends its running ones and is evicted. Once `deep-think` has answered, `coding` comes back the same way.
+
+  ```powershell
+  uv run python tests/demo_berth.py --ask deep-think --wait 20
+  ```
+
+- **Unload or reload a busy model**: "Unload" on `coding`. It waits for the requests in flight and can be cancelled.
+- **Unload an idle model**: "Unload" on `vision`. It stays away until asked for again, with `--ask vision`.
+- **Register a model**: choose `mistral-small-24b-q4.gguf`, then create a workload for it.
+- **An edit that affects others**: set the memory size of `search-embeddings` to 20 GB. Berth asks first, because `deep-think` would become unavailable.
+- **An edit by someone else**: open one workload in two tabs, save it in the first and then in the second.
+- **Export and import**: export, delete a workload, import the file.
+
+## With a catalog
+
+`--catalog` has the same models, without `moved-13b-q4`. The Models page then has no files to register, and shows whether a model is on the serving tier.
+
+- `phi-4-14b-q4` and `llama-3.3-70b-q4` are not on the serving tier. The first request has them copied, at 0.5 GB/s: about 20 s for `quick-answers` at the start. `deep-think` takes 85 s.
+- `damaged-7b-q4` is retired, so the catalog refuses it.
+- `gemma-3-12b-4bit` has its engine suggested in the catalog.
+- After a minute `gemma-3-27b-q4` has another revision, so the load that `vision` has is outdated.
+
+## Trouble
+
+With `--trouble` oMLX has an idle timeout of its own, which Berth warns about, and this repeats every 90 s:
+
+1. 30 s in order.
+2. 30 s with a model in oMLX that Berth did not load and somebody uses.
+3. 30 s in which oMLX does not answer, so its loads are not known, and neither does the catalog's service.
+
+## Changing the data
+
+The data is in [tests/demo_berth.py](../tests/demo_berth.py): `GGUF_FILES` and `MLX_FILES` (sizes), `MODELS`, `MODEL_DEFAULTS`, `WORKLOADS`, and `BUSY` and `ONCE` (requests). [tests/demo_engine.py](../tests/demo_engine.py) says which model behaves in a special way. `tests/test_demo.py` checks that the data can be served as this page says, and that every workload and model is named here.
