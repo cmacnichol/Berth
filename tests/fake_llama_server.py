@@ -37,6 +37,14 @@ def context() -> int:
     return min(share, 2048) if HOW == "short" else share
 
 
+def open_files_limit() -> int | None:
+    if sys.platform == "win32":
+        return None
+    import resource
+
+    return resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         global busy
@@ -75,6 +83,7 @@ class Handler(BaseHTTPRequestHandler):
         if not request.get("stream"):
             headers = {name.lower(): value for name, value in self.headers.items()}
             seen = {"pid": os.getpid(), "path": self.path, "request": request, "headers": headers}
+            seen["open_files"] = open_files_limit()
             self.answer(200, seen)
             return
         self.send_response(200)

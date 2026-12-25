@@ -30,6 +30,7 @@ from berth.hooks import Hooks
 from berth.host_config import Address, HostConfig
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
+from berth.open_files import raise_limit
 from berth.problems import ConfigError, Problem, place
 from berth.resolve import Checked
 
@@ -62,6 +63,7 @@ def serve(checked: Checked, file: str) -> None:
         with _signals(stop.ask):
             await run(checked, file, stop)
 
+    raise_limit()
     asyncio.run(until_a_signal())
 
 

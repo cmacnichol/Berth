@@ -137,16 +137,17 @@ class MlxServeProgram:
     async def context_length(self, url: str) -> int | None:
         """The engine cuts a context above the model's own. `n_ctx` is what it gives; its
         `ctx_size` stays what it was asked for. Embeddings have a limit of their own, which it says
-        in its list of models. A load for images has none to ask about."""
+        in its list of models, but only for a model that it takes for an embedding model. Any other
+        is cut at the same length, the model's own, and its `context_length` says that. A load for
+        images has none to ask about."""
         if self._load.profile.context_length is None:
             return None
         if self._load.profile.task == "embeddings":
-            given, name = await self._about_model(url), "embedding_max_length"
-        else:
-            given = (await self._ask(url + "/props")).get("default_generation_settings")
-            name = "n_ctx"
-        length = given.get(name) if isinstance(given, dict) else None
-        return length if type(length) is int and length > 0 else None
+            about = await self._about_model(url)
+            own = _length(about.get("embedding_max_length"))
+            return own if own is not None else _length(about.get("context_length"))
+        given = (await self._ask(url + "/props")).get("default_generation_settings")
+        return _length(given.get("n_ctx")) if isinstance(given, dict) else None
 
     async def _about_model(self, url: str) -> dict[str, Any]:
         """What its list of models says about the one it has loaded."""
@@ -168,3 +169,7 @@ class MlxServeProgram:
         except (aiohttp.ClientError, TimeoutError, ValueError):
             return {}
         return said if isinstance(said, dict) else {}
+
+
+def _length(value: Any) -> int | None:
+    return value if type(value) is int and value > 0 else None

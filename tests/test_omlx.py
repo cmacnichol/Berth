@@ -40,6 +40,7 @@ from berth.omlx_options import (
     is_taken,
     option_problem,
     settings_of,
+    used_at_load,
 )
 from berth.problems import ConfigError
 from berth.serve import Stop, catalog_of, run
@@ -1048,6 +1049,17 @@ def test_whether_a_setting_is_as_wanted(there: Any, value: Any, expected: bool) 
     assert is_taken(there, value) is (expected or nothing)
 
 
+FAILS = "small on omlx could not be loaded: the engine could not load it"
+FAILED_BEFORE = f"{FAILS} before, and can try again only while it has no other model in memory"
+
+
+async def why_not(berth: Door, name: str) -> str:
+    """The reason a client gets for a load that fails."""
+    answer = await berth.chat(name)
+    assert answer.error == (502, "load_failed")
+    return answer.message
+
+
 @run_async
 async def test_a_failed_load_and_another_try(
     files: Files, omlx: FakeOmlx, caplog: pytest.LogCaptureFixture
@@ -1055,11 +1067,12 @@ async def test_a_failed_load_and_another_try(
     caplog.set_level(logging.DEBUG)
     omlx.broken.add("small-mlx")
     async with both(files, omlx) as berth:
-        answer = await berth.chat("small")
-        assert answer.error == (502, "load_failed")
-        assert "could not load it" in answer.message
-        assert str(files.root) not in answer.message + caplog.text  # oMLX's reason has a path
+        assert "could not load it" in (said := await why_not(berth, "small"))
+        assert "before" not in said
+        assert str(files.root) not in said + caplog.text  # oMLX's reason has a path
         assert "small" in (await berth.state())["failed"]
+        # Berth cannot tell at first whether it had failed before, so it had oMLX rescan.
+        assert omlx.log == ["fail small-mlx", "rescan", "fail small-mlx"]
 
         # oMLX refuses it from then on, until a rescan, which would unload the other model.
         omlx.broken.clear()
@@ -1068,9 +1081,107 @@ async def test_a_failed_load_and_another_try(
         await until(lambda: omlx.known["other-mlx"].active == 1)
         omlx.go_on.set()
         assert (await files_in_use).status == 200
-        assert "rescan" not in omlx.log
+        assert omlx.log.count("rescan") == 1
         assert (await berth.chat("small")).status == 200  # `other` is evicted first
         assert omlx.log[-2:] == ["rescan", "load small-mlx"]
+
+
+@run_async
+async def test_only_a_load_that_failed_before_is_said_to_have(
+    files: Files, omlx: FakeOmlx, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Beside another model, so that there is no rescan. oMLX gives the same status for both."""
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 5
+    omlx.broken.add("small-mlx")
+    async with both(files, omlx) as berth:
+        assert (await berth.chat("other")).status == 200
+        await why_not(berth, "small")
+        assert omlx.log == ["load other-mlx", "fail small-mlx"]
+        await why_not(berth, "small")
+        assert omlx.log == ["load other-mlx", "fail small-mlx"]  # it has not tried again
+        said = [one for one in caplog.messages if FAILS in one]
+        assert [one.partition(", ")[2] for one in said] == [FAILS, FAILED_BEFORE]
+
+        # With nothing else in memory it can try again, and what failed before that is over.
+        for load in (await berth.state())["loads"]:
+            await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+        await berth.until_loads_are()
+        await why_not(berth, "small")
+        assert omlx.log[2:] == ["unload other-mlx", "rescan", "fail small-mlx"]
+        assert [one for one in caplog.messages if FAILS in one][-1].endswith(FAILS)
+
+
+@run_async
+async def test_a_failure_from_before_a_load_that_worked_is_over(
+    files: Files, omlx: FakeOmlx, caplog: pytest.LogCaptureFixture
+) -> None:
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 5
+    omlx.broken.add("small-mlx")
+    async with both(files, omlx) as berth:
+        assert (await berth.chat("other")).status == 200
+        await why_not(berth, "small")
+        omlx.known["small-mlx"].failed = False  # as after a rescan that somebody else asked for
+        omlx.broken.clear()
+        assert (await berth.chat("small")).status == 200
+        omlx.unload_from_outside("small-mlx")
+        await berth.until_loads_are("loaded")
+        omlx.broken.add("small-mlx")
+        await why_not(berth, "small")
+        assert omlx.log[-1] == "fail small-mlx"
+        assert [one.partition(", ")[2] for one in caplog.messages if FAILS in one] == [FAILS] * 2
+
+
+@run_async
+async def test_a_failure_with_other_settings_is_over(
+    files: Files, options: FakeOmlx, caplog: pytest.LogCaptureFixture
+) -> None:
+    """oMLX tries again once a setting that it loads with is changed, as Berth does for `chat`."""
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 5
+    options.broken.add("small-mlx")
+    async with both(files, options) as berth:
+        assert (await berth.chat("other")).status == 200
+        for name in ("small", "chat"):
+            await why_not(berth, name)
+        assert options.log == ["load other-mlx", "fail small-mlx", "fail small-mlx"]
+        assert [one.partition(", ")[2] for one in caplog.messages if FAILS in one] == [FAILS] * 2
+
+
+@run_async
+async def test_a_failure_is_not_over_with_other_settings_for_sampling(
+    files: Files, options: FakeOmlx, caplog: pytest.LogCaptureFixture
+) -> None:
+    """oMLX goes on refusing the model, because it would load it the same way again."""
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 5
+    give(files, "cold", temperature=0)
+    give(files, "warm", temperature=0.9)
+    options.broken.add("small-mlx")
+    async with both(files, options) as berth:
+        assert (await berth.chat("other")).status == 200
+        for name in ("cold", "warm", "cold"):
+            await why_not(berth, name)
+        assert [one["temperature"] for _, one, _ in options.written if one] == [0, 0.9, 0]
+        assert options.log == ["load other-mlx", "fail small-mlx"]
+        said = [one.partition(", ")[2] for one in caplog.messages if FAILS in one]
+        assert said == [FAILS, FAILED_BEFORE, FAILED_BEFORE]
+
+
+def test_which_settings_omlx_uses_at_the_load() -> None:
+    for name in ("dflash_enabled", "turboquant_kv_bits", "lora_adapter", "mtp_fixed_depth"):
+        assert used_at_load([name]), name
+        assert used_at_load(["temperature", name]), name
+    # Its thinking budget and its other settings for the answer are used with each request.
+    assert not used_at_load(["temperature", "top_k", "max_tokens", "thinking_budget_enabled"])
+    assert not used_at_load([])
+
+
+@run_async
+async def test_a_failure_that_omlx_does_not_remember(files: Files, omlx: FakeOmlx) -> None:
+    omlx.broken.add("small-mlx")
+    omlx.fails_unremembered = True
+    async with both(files, omlx) as berth:
+        for _ in range(2):
+            assert "could not load it; its own log says why" in await why_not(berth, "small")
+        assert omlx.log == ["fail small-mlx"] * 2
 
 
 @run_async
@@ -1268,6 +1379,64 @@ async def test_a_broken_folder_is_left_out_by_a_rescan(files: Files, omlx: FakeO
         await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
         await until(lambda: omlx.log[2:] == ["unload small-mlx", "rescan"])
         assert (await berth.chat("other")).status == 200  # it waited for the rescan
+
+
+@pytest.mark.parametrize("helps", [True, False], ids=["helps", "in vain"])
+@pytest.mark.parametrize("by_hand", [True, False], ids=["by hand", "by something else"])
+@run_async
+async def test_requests_wait_for_the_rescan_as_soon_as_the_last_model_is_gone(
+    files: Files, omlx: FakeOmlx, monkeypatch: pytest.MonkeyPatch, by_hand: bool, helps: bool
+) -> None:
+    """Not only once Berth has looked at the list again, which is up to 2 s later."""
+    monkeypatch.setattr(omlx_module, "LOOK_EVERY_S", 1)
+    async with both(files, omlx) as berth:
+        assert (await berth.chat("small")).status == 200
+        omlx.put(files.path("broken-mlx"))
+        omlx.lost_config.add("broken-mlx")
+        omlx.list_fails = not helps
+        assert (await berth.chat("other")).error == (503, "model_not_ready")
+        if by_hand:
+            [load] = (await berth.state())["loads"]
+            await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+        else:
+            omlx.unload_from_outside("small-mlx")
+            await berth.loads._launcher._attached["omlx"].look()  # type: ignore[attr-defined]
+        await berth.until_loads_are()
+
+        answer = await berth.chat("other")
+        before = ["load small-mlx", "unload small-mlx"]
+        if helps:
+            assert answer.status == 200
+            assert omlx.log == [*before, "rescan", "load other-mlx"]
+            return
+        assert answer.error == (503, "model_not_ready")
+        assert NO_LIST in answer.message
+        async with asyncio.timeout(0.5):  # and from then on at once
+            assert (await berth.chat("small")).error == (503, "model_not_ready")
+        assert omlx.log == [*before, "rescan"]
+
+
+@run_async
+async def test_requests_do_not_wait_for_a_rescan_while_a_model_is_left(
+    files: Files, omlx: FakeOmlx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(omlx_module, "LOOK_EVERY_S", 1)
+    files.host["memory"]["budget_gb"] = 10
+    files.host["engines"]["omlx"]["memory_pool_gb"] = 5
+    add_model(files, "third")
+    files.store["model_defaults"]["third"] = {"profile": {"memory_gb": 2}}
+    omlx.put(files.path("third-mlx"))
+    async with both(files, omlx) as berth:
+        for name in ("small", "other"):
+            assert (await berth.chat(name)).status == 200
+        omlx.list_fails = True
+        assert (await berth.chat("third")).error == (503, "model_not_ready")
+        load = (await berth.state())["loads"][0]
+        await berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+        await berth.until_loads_are("loaded")
+        async with asyncio.timeout(0.5):
+            assert (await berth.chat("third")).error == (503, "model_not_ready")
+        assert "rescan" not in omlx.log
 
 
 @pytest.mark.parametrize("helps", [True, False], ids=["helps", "in vain"])

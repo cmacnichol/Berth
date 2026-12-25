@@ -161,7 +161,7 @@ async def test_an_omlx_that_cannot_load_a_model(
     async with both(files, omlx) as berth:
         assert (await berth.chat("small")).status == 502
         debug = [one for one in caplog.records if one.levelno == logging.DEBUG]
-        assert any("answered 500 to loading small-mlx" in one.getMessage() for one in debug)
+        assert any("answered 409 to loading small-mlx" in one.getMessage() for one in debug)
         load, request = lines(caplog)
     assert "small on omlx could not be loaded: the engine could not load it" in load
     assert "for small, 502 load_failed" in request
