@@ -106,6 +106,21 @@ A phase the load has not been in is `null`, the current one has the time so far,
 
 `unloads_in_s` of a load is how many seconds are left until it is unloaded because nobody uses it, if no request comes before. It is a fraction too, and follows an edit of the idle unload time at once. Names that share a load have the longest of their times. It is `null` for a load that is resident, has a request in flight, is drained, is not loaded, or whose engine is away. The load can go earlier: when its room is needed, by hand, or for the catalog.
 
+`in_flight` of a load is how many requests have a place in it, and `queued` how many wait for one. `running_requests` lists those in flight, in the order in which they got their places:
+
+| Field | Value |
+|---|---|
+| `id` | The id in the [log](configuration.md#the-log) lines of the same request |
+| `name` | The workload or alias the client asked for. Several names can share one load |
+| `endpoint` | Method and path, such as `POST /v1/chat/completions`, as Berth names them and not as they were sent |
+| `age_s` | Seconds since the request got its place. The wait before that is not in it |
+| `last_output_s` | Seconds since the engine last sent output of a streamed answer. `null` as long as there was none |
+| `client_left` | `true` when the client is gone and the engine may still be working on the request, so its place is still taken. It leaves the list once the place is free |
+
+Only output counts for `last_output_s`: the status, pings, comments, progress and empty chunks do not. An answer that is not streamed has no output until it is complete, and one for images never has any, streamed or not, because all that comes before the picture is progress. Berth does not know beforehand whether an answer will be streamed, so `null` does not say which it is. A client that reads slowly holds the output back too, and `last_output_s` then goes on.
+
+The list has no text of a request or an answer, no address and no key.
+
 `failed` has the reason for each name whose last load failed, and `failed_at` the time by the same names, such as `2026-12-25T12:00:00+00:00`. A load counts as failed when the engine could not load the model, when it ended or lost the model by itself, and when the catalog refused. Both stay until a load for the name has worked. They also go when the name is deleted or leads to another load, and when Berth ends.
 
 `by_command` of a load is `true` while a `POST loads` has asked for it and it is still `preparing` or `waiting`: then `cancel` can take that back.

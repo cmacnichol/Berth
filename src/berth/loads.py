@@ -118,10 +118,20 @@ class Request:
     group: "Group"
     arrived: float
     deadline: float
+    name: str
+    """The workload or alias it asked for. Several can share the load."""
+    id: str
+    """The one in the lines of the log. Only reported, as is the endpoint."""
+    endpoint: str
     load: "Load | None" = None
     placed: float = 0
+    last_output: float | None = None
+    """When its engine last sent output, as `output_came` was told."""
+    client_left: bool = False
+    """Its client is gone. It keeps its place, because the engine may still be working on it."""
     dropped: bool = False
-    """The client left an answer that is not streamed, and the engine may still be working on it."""
+    """The same, and the engine is asked whether it still works on it. False when something else
+    says that it is done."""
 
 
 @dataclass(eq=False)
@@ -345,6 +355,23 @@ class Times:
 
 
 @dataclass(frozen=True)
+class RequestState:
+    """A request in flight. Nothing that was in the request or the answer belongs here, nor who sent
+    it."""
+
+    id: str
+    name: str
+    endpoint: str
+    age_s: float
+    """Since it got its place in the load."""
+    last_output_s: float | None
+    """Since the engine last sent output. None as long as there was none. An answer that is not
+    streamed has none until it is complete."""
+    client_left: bool
+    """It has its place only because the engine may still be working on it."""
+
+
+@dataclass(frozen=True)
 class LoadState:
     id: str
     names: list[str]
@@ -376,6 +403,8 @@ class LoadState:
     in_flight: int
     """Dropped requests the engine may still be working on are included, so for a short time it can
     be above the parallel limit."""
+    running_requests: list[RequestState]
+    """Those in flight, the one that got its place first at the front."""
     queued: int
     last_request_at: datetime | None
     unloads_in_s: float | None
@@ -580,10 +609,13 @@ class Loads:
         elif was_resident and not share.resident:
             group.wanted_since = None
 
-    def arrive(self, name: str, now: float, at: datetime) -> Request:
-        """A request for `name`. `at` is the time of day, which is only reported."""
+    def arrive(
+        self, name: str, now: float, at: datetime, request_id: str = "-", endpoint: str = "-"
+    ) -> Request:
+        """A request for `name`. `at` is the time of day. That and what comes after it are only
+        reported."""
         group = self._group_of(name)
-        request = Request(group, now, now + self._hold_s)
+        request = Request(group, now, now + self._hold_s, name, request_id, endpoint)
         group.queue.append(request)
         group.last_request_at = at
         return request
@@ -614,6 +646,14 @@ class Loads:
             }
         )
 
+    def output_came(self, request: Request, now: float) -> None:
+        """Its engine has just sent output. Only reported, so `decide` does not need to know."""
+        request.last_output = now
+
+    def client_left(self, request: Request) -> None:
+        """Its client is gone, and it keeps its place until `leave`. Only reported, as above."""
+        request.client_left = True
+
     def leave(self, request: Request, now: float, *, engine_may_work_on: bool = False) -> None:
         """The request is over: answered, or its client left. Safe to call again.
 
@@ -625,7 +665,7 @@ class Loads:
                 request.group.load.first.discard(request)
         elif request.load is not None and request in request.load.in_flight:
             if engine_may_work_on:
-                request.dropped = True
+                request.client_left = request.dropped = True
             else:
                 self._free(request, now)
 
@@ -1527,6 +1567,19 @@ def _trouble(status: EngineStatus) -> str | None:
     return status.away or status.blocked
 
 
+def _request_state(request: Request, now: float) -> RequestState:
+    last = request.last_output
+    return RequestState(
+        id=request.id,
+        name=request.name,
+        endpoint=request.endpoint,
+        # As in `Load.seconds`: a place may have been given a little ahead of the clock.
+        age_s=max(0.0, now - request.placed),
+        last_output_s=None if last is None else max(0.0, now - last),
+        client_left=request.client_left,
+    )
+
+
 def _load_state(
     load: Load, now: float, waits_for: str | None, idle_until: float | None, *, away: bool
 ) -> LoadState:
@@ -1555,6 +1608,7 @@ def _load_state(
         context_length=load.given.profile.context_length,
         context_cut_to=load.context_cut_to,
         in_flight=len(load.in_flight),
+        running_requests=[_request_state(request, now) for request in load.in_flight],
         queued=len(group.queue) if current else 0,
         last_request_at=group.last_request_at,
         unloads_in_s=None if idle_until is None else max(0.0, idle_until - now),

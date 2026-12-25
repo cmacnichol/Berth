@@ -126,6 +126,15 @@ html:has(.notice.in-view:not([hidden])) { scroll-padding-top: 6rem; } /* what ge
 .facts dt { font-size: 0.875rem; color: var(--soft); }
 .facts dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
+/* The running requests of a load */
+.requests { display: grid; gap: 0.5rem 1.5rem; list-style: none; margin: 0.25rem 0; padding: 0; font-variant-numeric: tabular-nums; }
+.requests li { display: flex; flex-wrap: wrap; column-gap: 1.5rem; align-items: baseline; overflow-wrap: anywhere; }
+.requests .attention { color: var(--amber); }
+@media (min-width: 64rem) {
+  .requests { grid-template-columns: auto auto auto minmax(0, 1fr) auto; row-gap: 0; }
+  .requests li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+}
+
 /* Buttons */
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
 .phase { align-self: center; padding-inline: 0.5rem; color: var(--soft); }

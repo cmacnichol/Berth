@@ -212,7 +212,7 @@ Berth writes one line for each event to standard error, with the time, the level
 
 To follow a problem:
 
-- **A request** has an id of its own, the same in all its lines: `request 3f2a9c1e failed: POST /v1/chat/completions for coding, 502 load_failed after 12.4 s: the engine could not load it`. Find it by its time and model; the client is not told the id. At `debug`, the line about its place names the load that answered.
+- **A request** has an id of its own, the same in all its lines: `request 3f2a9c1e failed: POST /v1/chat/completions for coding, 502 load_failed after 12.4 s: the engine could not load it`. Find it by its time and model; the client is not told the id. [State](http-api.md) shows the same id while the request runs. At `debug`, the line about its place names the load that answered.
 - **A load** is named by the first 8 characters of its `id` in [state](http-api.md), with its alias and engine.
 - **A key that is refused** is logged with the address the request came from, which is the reverse proxy's when there is one. A browser that has not signed in yet shows only at `debug`.
 - **An error that the engine answers** is logged with its status only, because the text can quote the request. The client has the text. An error that an engine sends inside a streamed answer that began with `200` is passed on and not logged.

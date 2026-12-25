@@ -29,6 +29,7 @@ from berth.loads import (
     Refuse,
     Rejected,
     Request,
+    RequestState,
     Short,
     Start,
     State,
@@ -122,6 +123,7 @@ class Host:
             assert room.used <= room.capacity
         assert state.failed_at.keys() == state.failed.keys()
         for one in state.loads:
+            assert len(one.running_requests) == one.in_flight
             idle = one.reported is Phase.LOADED and not (one.in_flight or one.draining)
             assert (one.unloads_in_s is not None) == (idle and not one.resident)
         self.looks += looks
@@ -1396,6 +1398,27 @@ def test_a_dropped_request_keeps_its_place_until_the_engine_is_done() -> None:
     assert queued in berth.placed
 
 
+def test_a_request_whose_client_has_left_is_marked_until_its_place_is_free() -> None:
+    berth = Host(model("a", parallel=3))
+    asked = [berth.ask("a") for _ in range(3)]
+    berth.settle()
+
+    def left() -> list[bool]:
+        return [one.client_left for one in berth.load("a").running_requests]
+
+    assert left() == [False] * 3
+    berth.finish(asked[0], dropped=True)
+    assert left() == [True, False, False]
+    berth.loads.client_left(asked[1])  # an engine that says only by its answer that it is done
+    assert left() == [True, True, False]
+    berth.wait(10)
+    berth.loads.engine_reports(berth.placed[0].load, 0, berth.now, berth.now)
+    berth.decide()
+    assert left() == [True, False]  # the engine was not asked about this one
+    berth.finish(asked[1])
+    assert left() == [False]
+
+
 def with_a_dropped_request() -> tuple[Host, Load, Request, Request]:
     """One place of two is a dropped request's, the other is still being answered."""
     berth = Host(model("a", parallel=2), model("b"))
@@ -1455,6 +1478,33 @@ def test_a_request_dropped_before_the_engine_has_it_is_not_freed_early() -> None
 
 
 # --- State ---
+
+
+def test_state_lists_the_requests_in_flight_with_their_times() -> None:
+    berth = Host(model("a", parallel=2), model("work", alias="a", parallel=2))
+    first = berth.loads.arrive("work", berth.now, NOON, "id-1", "POST /v1/completions")
+    berth.decide()
+    berth.wait(5)
+    assert berth.load("a").running_requests == []  # it waits, and only its number is shown
+    berth.settle()
+    berth.wait(3)
+    second = berth.loads.arrive("a", berth.now, NOON, "id-2", "POST /v1/chat/completions")
+    berth.loads.arrive("a", berth.now, NOON, "id-3", "POST /v1/chat/completions")
+    berth.decide()
+    berth.wait(2)
+    berth.loads.output_came(second, berth.now)
+    berth.wait(1)
+    state = berth.load("a")
+    assert (state.in_flight, state.queued) == (2, 1)
+    assert state.running_requests == [
+        RequestState("id-1", "work", "POST /v1/completions", 6, None, client_left=False),
+        RequestState("id-2", "a", "POST /v1/chat/completions", 3, 1, client_left=False),
+    ]
+    berth.loads.output_came(second, berth.now)
+    berth.wait(0.5)
+    assert berth.load("a").running_requests[1].last_output_s == 0.5
+    berth.finish(first)
+    assert [one.id for one in berth.load("a").running_requests] == ["id-2", "id-3"]
 
 
 def test_state_tells_waiting_loading_and_loaded_apart() -> None:

@@ -99,6 +99,8 @@ class Place:
     engine: str
     handed_over: Callable[[], None]
     """Call this once, right before the request goes to the engine: it is counted then."""
+    output_came: Callable[[], None]
+    """Call this each time the engine has sent output. State says how long ago the last was."""
     free_at_once: bool = False
     """Set this once a streamed answer has begun, and for images from the start. If the client then
     leaves, the place is free at once. Until it is set, the engine is asked first."""
@@ -216,16 +218,20 @@ class LoadRunner:
         self._step()
 
     @asynccontextmanager
-    async def place(self, name: str) -> AsyncIterator[Place]:
+    async def place(
+        self, name: str, request_id: str = "-", endpoint: str = "-"
+    ) -> AsyncIterator[Place]:
         """Hold until `name` is loaded and there is a place for this request, then keep the place
         until the block ends. Raises RequestRefused, whose type and message say why.
+
+        `state` shows the request by its ID in the log and the endpoint, as Berth names it.
 
         An exception out of the block, a cancelled handler included, means the client did not get
         a whole answer.
         """
         if self._refusing:
             raise ShuttingDown("Berth is stopping")
-        request = self._loads.arrive(name, self._now(), datetime.now(UTC))
+        request = self._loads.arrive(name, self._now(), datetime.now(UTC), request_id, endpoint)
         self._waiters[request] = waiter = asyncio.get_running_loop().create_future()
         try:
             self._step()
@@ -240,6 +246,7 @@ class LoadRunner:
             yield place
         except BaseException:
             if place.goes_on is not None:
+                self._loads.client_left(request)
                 task = asyncio.create_task(self._leave_after(request, place.goes_on))
                 self._going_on.add(task)
                 task.add_done_callback(self._going_on.discard)
@@ -447,6 +454,7 @@ class LoadRunner:
                         load.given.alias,
                         load.given.engine,
                         partial(self._loads.handed_over, request),
+                        lambda: self._loads.output_came(request, self._now()),
                     )
                     waiter.set_result(place)
             case Refuse(request, error):

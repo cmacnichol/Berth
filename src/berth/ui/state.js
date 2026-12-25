@@ -279,6 +279,7 @@ function loadRow(load, engines, act) {
       fact("Last request", load.last_request_at ? clock(load.last_request_at) : "None yet"),
       load.phase === "loaded" && !load.draining && fact("Idle unload", idleUnload(load), "idle"),
     ),
+    (mayAct || load.in_flight > 0) && running(load),
     load.preparing && h("p", { class: "attention" }, prepares(load.preparing)),
     load.waits_for && h("p", null, `Not loaded yet: ${load.waits_for}.`),
     load.phase === "unknown" && h("p", { class: "attention" }, cannotTell(load, engines)),
@@ -318,6 +319,34 @@ function idleUnload({ resident, unloads_in_s: left }) {
   if (resident) return "Never, it is resident";
   return left === null ? "Not while it is busy" : `In ${roughly(left)} without a request`;
 }
+
+// One line for each request, and one when there is none: the page then jumps less when they come and
+// go.
+function running({ running_requests: requests, names, alias }) {
+  if (!requests.length) return h("p", { class: "hint" }, "No request is running.");
+  const label = `Running requests of ${names[0] ?? alias}`;
+  return h("ul", { class: "requests", "aria-label": label }, requests.map(requestLine));
+}
+
+const requestLine = ({ id, name, endpoint, age_s: age, last_output_s: last, client_left: left }) =>
+  h(
+    "li",
+    null,
+    h("strong", null, name),
+    " ",
+    h("span", null, endpoint),
+    " ",
+    h("span", null, `Running for ${roughly(age)}`),
+    " ",
+    left
+      ? h("span", { class: "attention" }, "Its client has left. The engine may still work on it")
+      : h("span", null, last === null ? NO_OUTPUT : `Last output ${roughly(last)} ago`),
+    " ",
+    h("span", { class: "hint" }, `ID ${id}`), // as in the log
+  );
+
+// Which of the two it is Berth cannot tell: it reads nothing but the model's name in a request.
+const NO_OUTPUT = "No output yet, or not streamed";
 
 const fact = (name, value, look) => h("div", { class: look }, h("dt", null, name), h("dd", null, value));
 

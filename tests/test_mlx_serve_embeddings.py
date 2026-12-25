@@ -358,6 +358,9 @@ async def test_a_dropped_request_keeps_its_place_until_the_engine_is_done(
         await asyncio.sleep(1)  # the engine has counted its requests more than once
         [load] = berth.loads.state().loads
         assert (load.in_flight, load.queued) == (1, 1)
+        [left] = load.running_requests
+        assert (left.name, left.endpoint) == ("search", f"POST {EMBED}")
+        assert left.client_left and left.last_output_s is None
         assert (await seen(berth))["embeddings_done"] == 1
         assert vectors(await asyncio.wait_for(next_one, 10)) == first  # the same process
         assert in_flight(berth) == [0]

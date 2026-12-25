@@ -3,6 +3,7 @@
 How the page behaves in a browser is tried by hand (docs/smoke-test.md).
 """
 
+import dataclasses
 import re
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from serving import run_async
 from test_front_door import OPERATOR, USER, Door, door, echo
 
 import berth
-from berth.loads import UNKNOWN, Phase
+from berth.loads import UNKNOWN, Phase, RequestState
 from berth.profile import EngineProfile
 from berth.web_ui import pages
 
@@ -178,6 +179,21 @@ def test_the_state_page_shows_the_times_that_state_has() -> None:
     assert "dated(state.failed_at[name])" in SCRIPTS["state.js"]
     left = part("state.js", "function idleUnload(", "\n}\n")
     assert "unloads_in_s: left" in left and "roughly(left)" in left
+
+
+def test_the_state_page_shows_all_that_state_has_of_a_running_request() -> None:
+    line = part("state.js", "const requestLine = ", "\n  );\n")
+    taken, _, drawn = line.partition(" }) =>")
+    fields = re.findall(r"(\w+)(?:: (\w+))?", taken.partition("{")[2])
+    assert [name for name, _ in fields] == [
+        field.name for field in dataclasses.fields(RequestState)
+    ]
+    for name, short in fields:
+        assert re.search(rf"\b{short or name}\b", drawn), name
+    # No time where there is none, and no hope of output for a client that has left.
+    assert "last === null ? NO_OUTPUT : `Last output ${roughly(last)} ago`" in drawn
+    assert 'NO_OUTPUT = "No output yet, or not streamed"' in SCRIPTS["state.js"]
+    assert "(mayAct || load.in_flight > 0) && running(load)," in SCRIPTS["state.js"]
 
 
 def test_the_state_page_has_words_for_whatever_a_load_is_reported_as() -> None:

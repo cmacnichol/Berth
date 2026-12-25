@@ -235,7 +235,7 @@ class FrontDoor:
             )
         try:
             log.debug("request %s waits for a place: %s", note.id, _asked(request))
-            async with self._loads.place(model.name) as place:
+            async with self._loads.place(model.name, note.id, _endpoint(request)) as place:
                 log.debug(
                     "request %s has a place after %.1f s: load %s of %s on %s",
                     note.id,
@@ -248,8 +248,10 @@ class FrontDoor:
                 # client leaves.
                 place.free_at_once = task == "images"
 
-                def streaming() -> None:
+                def output_came() -> None:
                     place.free_at_once = True
+                    if task != "images":  # what comes before a picture is only progress
+                        place.output_came()
 
                 def left(answered: Awaitable[None]) -> None:
                     place.goes_on = answered
@@ -264,7 +266,7 @@ class FrontDoor:
                     self._session,
                     model.name,
                     place.alias,
-                    streaming,
+                    output_came,
                     place.headers,
                     content_type,
                     left if unseen else None,
@@ -309,12 +311,17 @@ class FrontDoor:
 
 
 def _asked(request: web.Request) -> str:
-    """The endpoint, as Berth names it and not as it was sent, and the model Berth knows."""
+    """The endpoint and the model, when Berth knows it."""
+    name = request[REQUEST].name
+    return f"{_endpoint(request)}{f' for {name}' if name else ''}"
+
+
+def _endpoint(request: web.Request) -> str:
+    """As Berth names it, and not as it was sent."""
     resource = request.match_info.route.resource
     if resource is None:
         return "an unknown endpoint"
-    name = request[REQUEST].name
-    return f"{request.method} {resource.canonical}{f' for {name}' if name else ''}"
+    return f"{request.method} {resource.canonical}"
 
 
 def _http_error(problem: web.HTTPException) -> web.Response:

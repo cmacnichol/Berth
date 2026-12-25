@@ -26,7 +26,7 @@ def run_async(test: Callable[..., Coroutine[Any, Any, None]]) -> Callable[..., N
 async def serving(
     engine_url: str,
     engine_model: str = "engine-name",
-    streaming: Callable[[], None] = lambda: None,
+    output_came: Callable[[], None] = lambda: None,
     alias: str = "the-alias",
     left: Callable[[Awaitable[None]], None] | None = None,
 ) -> AsyncIterator[int]:
@@ -41,7 +41,7 @@ async def serving(
                 return error_response(400, str(error), "invalid_request_error")
             body = model.replace(body, engine_model)
             return await forward(
-                request, body, engine_url, session, model.name, alias, streaming, left=left
+                request, body, engine_url, session, model.name, alias, output_came, left=left
             )
 
         app = new_app()

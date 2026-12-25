@@ -73,7 +73,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         """Gives the request back. With `stream`, five events a fifth of a second apart. `wait` is
-        how long it takes before that, which is no setting of the real one."""
+        how long it takes before that, and `pause` how long after each event. The real one has
+        neither."""
         global posts
         posts += 1
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -91,8 +92,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         for number in range(5):
             self.wfile.write(b"data: %d\n\n" % number)
-            time.sleep(0.2)
+            self.pause(request.get("pause", 0.2))
         self.wfile.write(b"data: [DONE]\n\n")
+
+    def pause(self, seconds: float) -> None:
+        """As the real one does, it sends comment lines while there is no output."""
+        while seconds > 1:
+            time.sleep(1)
+            seconds -= 1
+            self.wfile.write(b":\n\n")
+        time.sleep(seconds)
 
     def answer(self, status: int, data: object) -> None:
         body = json.dumps(data).encode()

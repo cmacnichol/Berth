@@ -37,6 +37,7 @@ from berth.loads import (
     LoadState,
     NotPossible,
     RequestRefused,
+    RequestState,
     RoomState,
     State,
     UnknownName,
@@ -568,9 +569,22 @@ def _load(load: LoadState, measured: Measured | None) -> dict[str, Any]:
         "context_length": load.context_length,
         "context_cut_to": load.context_cut_to,
         "in_flight": load.in_flight,
+        "running_requests": [_request(one) for one in load.running_requests],
         "queued": load.queued,
         "last_request_at": _time(at) if at is not None else None,
         "unloads_in_s": round(left, 3) if left is not None else None,
+    }
+
+
+def _request(one: RequestState) -> dict[str, Any]:
+    last = one.last_output_s
+    return {
+        "id": one.id,
+        "name": one.name,
+        "endpoint": one.endpoint,
+        "age_s": round(one.age_s, 3),
+        "last_output_s": round(last, 3) if last is not None else None,
+        "client_left": one.client_left,
     }
 
 

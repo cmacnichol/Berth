@@ -277,6 +277,9 @@ async def test_the_engines_own_events(files: Files, studio: FakeOmlx) -> None:
                 b'data: {"type":"progress","stage":"denoise","step":1,"total":1}\n\n'
             )
             assert in_flight(berth) == [1]
+            [one] = berth.loads.state().loads[0].running_requests
+            assert (one.name, one.endpoint) == ("draw", f"POST {GENERATE}")
+            assert one.last_output_s is None  # progress is no output
             assert (await answer.content.read()).startswith(b'data: {"type":"complete","data":[')
 
 
@@ -338,6 +341,7 @@ async def test_one_picture_at_a_time(files: Files, studio: FakeOmlx) -> None:
         await asyncio.sleep(0.15)
         [load] = berth.loads.state().loads
         assert (load.in_flight, load.queued) == (1, 2)
+        assert [one.last_output_s for one in load.running_requests] == [None]
         assert {answer.status for answer in await asyncio.gather(*asked)} == {200}
         assert (await seen(berth))["most_images_at_once"] == 1
 

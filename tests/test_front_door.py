@@ -615,6 +615,10 @@ async def test_state_and_unload(files: Files) -> None:
             # A busy load is drained: its answer goes on, and it is still there.
             result = await berth.call("POST", unload, headers=OPERATOR)
             assert result.status == 202
+            [before], [after] = load.pop("running_requests"), result.data.pop("running_requests")
+            for time in ("age_s", "last_output_s"):
+                assert 0 <= before.pop(time) <= after.pop(time) < 10
+            assert before == after
             assert result.data == load | {"draining": "unload"}
             assert berth.launcher.alive() != []
             engine.go_on.set()

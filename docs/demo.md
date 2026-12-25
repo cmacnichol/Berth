@@ -26,17 +26,17 @@ Everything listens on `127.0.0.1`. The keys are fixed and public, so do not make
 | `--trouble` | oMLX and the catalog come and go: see "Trouble" |
 | `--quiet` | Sends no requests. Only the resident model is loaded |
 | `--port 18200` | Uses this port and the 39 above it, instead of 18100 |
-| `--ask NAME` | Sends one request to the demo that runs, and prints the status. With `--wait 20` the answer takes 20 s |
+| `--ask NAME` | Sends one request to the demo that runs, and prints the status. With `--wait 20` the answer takes 20 s. With `--stream` too it is streamed, in five parts over that time. Only `llama-server` does that here, and only for chat |
 
 Two demos can run at once on different ports. Open one as `127.0.0.1` and the other as `localhost`: a browser keeps one session for each host name, whatever the port.
 
 ## What you see
 
-The host has a memory budget of 110 GB, 40 GB of it as the memory pool of oMLX. At the start the demo asks once for `damaged`, `vision`, `search-rerank`, `summaries` and `quick-answers`. Then three clients go on asking for `coding` and two for `chat`.
+The host has a memory budget of 110 GB, 40 GB of it as the memory pool of oMLX. At the start the demo asks once for `damaged`, `vision`, `search-rerank`, `summaries` and `quick-answers`. Then two clients go on asking for `coding`, one for `code-review` and two for `chat`.
 
 | Workload | Model | What it shows |
 |---|---|---|
-| `coding`, `code-review` | `qwen3-coder-30b-q5` | Names that share one load, with a draft. Always two requests in flight and often one in the queue. Settings from the model default |
+| `coding`, `code-review` | `qwen3-coder-30b-q5` | Names that share one load, with a draft. Always two requests in flight and often one in the queue. State lists the two: the answers for `coding` are streamed and have a last output, those for `code-review` are not. Settings from the model default |
 | `deep-think` | `llama-3.3-70b-q4` | A split model that fits only when most others are evicted. Nobody asks for it by itself |
 | `vision` | `gemma-3-27b-q4` | A model with a projector |
 | `quick-answers` | `phi-4-14b-q4` | Engine options. The engine gives a shorter context length than the profile asks for |
@@ -63,6 +63,12 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
 
   ```powershell
   uv run python tests/demo_berth.py --ask deep-think --wait 20
+  ```
+
+- **An answer that takes long**: ask for one whose output pauses. State shows under `vision` how long it has been running, and "Last output" goes up to 30 s between the parts, although the engine sends comments all the time.
+
+  ```powershell
+  uv run python tests/demo_berth.py --ask vision --wait 150 --stream
   ```
 
 - **Load a model without a request**: "Load" on `long-embeddings` under Workloads. "Load" on `deep-think` waits as above, and State shows how long it has waited and then been loading, and offers "Cancel load" until it loads. "Load" on `damaged` fails, and State says why.
