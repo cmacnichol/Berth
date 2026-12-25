@@ -156,14 +156,16 @@ def test_a_page_that_would_look_the_same_is_not_drawn_again() -> None:
     # After `open` it is drawn anew in any case: a form then has the newest version of its entry.
     assert '(shown ? refreshed : show)(at("main"), current.draw());\n  shown = from;' in draw
     assert 'shown = "";' in part("app.js", "function open() {", "\n}\n")
-    assert "node.isEqualNode(now[i])" in part("dom.js", "export function refreshed(", "\n}\n")
+    refreshed = part("dom.js", "export function refreshed(", "\n}\n")
+    assert "else if (node.isEqualNode(old)) return;" in refreshed
 
 
 def test_words_that_change_are_changed_in_place() -> None:
     """Else a time that goes on would take the focus and give it back, and a screen reader would
     read the element that has it out again."""
     refreshed = part("dom.js", "export function refreshed(", "\n}\n")
-    assert "if (sameElements(now, drawn)) return copyWords(now, drawn);\n  show(" in refreshed
+    in_place = "else if (sameElements([old], [node])) copyWords([old], [node]);\n"
+    assert f"{in_place}    else old.replaceWith(node);" in refreshed
     same = part("dom.js", "function sameElements(", "\n}\n")
     assert "one.cloneNode(false).isEqualNode(others[i].cloneNode(false))" in same
     assert "replace" not in part("dom.js", "function copyWords(", "\n}\n")
@@ -313,10 +315,10 @@ def test_the_search_box_stays_while_the_page_is_drawn_again() -> None:
     assert '"data-keep": true' in form
     assert "isSet" not in form  # what comes and goes with the first letter is not in it
     draws = part("dom.js", "export function refreshed(", "\n}\n")
-    kept = "node.dataset?.keep !== undefined && node.id === now[i].id"
-    assert f"else if ({kept}) refreshed(now[i], ...node.childNodes);" in draws
+    kept = "node.dataset?.keep !== undefined && node.id === old.id"
+    assert f"else if ({kept}) refreshed(old, ...node.childNodes);" in draws
     assert "replaceChildren" not in draws and "show(" not in draws
-    assert "if (focused && !focused.isConnected) focusAgain(container, focused);" in draws
+    assert "if (focused && !focused.isConnected) focusAgain(focused, container);" in draws
 
 
 def test_the_number_of_results_is_told_to_a_screen_reader() -> None:

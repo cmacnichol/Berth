@@ -404,7 +404,7 @@ async def test_the_place_of_a_stopped_request_is_free_at_once(
             status, said = await asked
             assert (status, json.loads(said)["error"]["code"]) == (400, "request_stopped")
         assert in_flight(berth) == [0]
-        assert (await seen(berth))["asked"] == []
+        assert (await seen(berth))["asked"] == ["/props"]  # its version, and no count
 
 
 @run_async

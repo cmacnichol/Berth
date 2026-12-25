@@ -16,7 +16,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
-from berth.events import Event, Events, called, plain
+from berth.events import Event, Events, called
 from berth.host_config import HostConfig
 from berth.instance import EngineStatus
 from berth.memory import (
@@ -714,7 +714,8 @@ class Loads:
 
     def refused(self, load: Load, reason: str) -> None:
         """The catalog cannot make its files ready. That stands: nothing else is loaded instead,
-        and the next request asks again."""
+        and the next request asks again. `reason` is shown as it comes, so nothing private may be
+        left in it."""
         if self._is_preparing(load):
             del self._loads[load.id]
             load.group.load = load.group.wanted_since = None
@@ -722,8 +723,7 @@ class Loads:
             load.group.refused = True
             load.group.failed_for(reason)
             self._refuse_queue(load.group, Rejected(reason))
-            words = plain(reason, {*self._names, *self._rejected, *load.given.aliases.values()})
-            text = f"{_called(load)} is refused by the catalog: {words}"
+            text = f"{_called(load)} is refused by the catalog: {reason}"
             # A size or a time in it may be another one each time it is asked.
             self._happened(load, text, same=re.sub(r"\d+", "", text))
 

@@ -65,6 +65,9 @@ def test_what_helps_an_operator_stays(text: str) -> None:
         ("3f2a9c1b8d7e", "..."),
         ("sk-test\u200b-1234567890", "..."),
         ("coder-8b is loaded by svc-berth", "... is loaded by ..."),
+        ("it waits for service-user@nas on storage-host", "it waits for ... on ..."),
+        ("hf_AbCdEfGh, Bearer:abc and localhost:8190", "... and ..."),
+        ("example/other-GGUF is retired", "... is retired"),
         # Lines and signs.
         ("two\nlines\tand\x1b[31m more", "two lines and ... more"),
         ("", ""),

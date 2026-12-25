@@ -25,7 +25,7 @@ from test_load_runner import running
 from test_loads import NOON, Host
 from test_omlx import both, omlx, quick  # noqa: F401
 
-from berth.events import MOST, Event, Events, called, plain
+from berth.events import MOST, Event, Events, called
 from berth.instance import EngineError, EngineStatus
 from berth.load_runner import LoadRunner
 from berth.loads import LoadFailed
@@ -372,8 +372,8 @@ def test_a_load_that_needs_the_room_of_an_engine_that_is_away_says_why_it_waits(
 # --- What the catalog says ---
 
 
-def refused(reason: str, *models: Any) -> Event:
-    berth = Host(*(models or [listed("writer", alias="coder-30b")]), config=catalog_host())
+def refused(reason: str) -> Event:
+    berth = Host(listed("writer", alias="coder-30b"), config=catalog_host())
     berth.ask("writer")
     berth.loads.refused(berth.preparing.pop("coder-30b"), reason)
     berth.decide()
@@ -396,66 +396,6 @@ def test_refusals_whose_numbers_differ_are_the_same() -> None:
         berth.decide()
     [one] = berth.state().events
     assert (one.text, one.times) == ("writer is refused by the catalog: 59.5 GB are missing", 60)
-
-
-PRIVATE = [
-    "/opt/models/hf/x/a.gguf",
-    "/srv/store",
-    "~/models/a.gguf",
-    "[/opt/models/a.gguf]",
-    "file:///opt/models/a.gguf",
-    "path=/opt/models/a.gguf",
-    "C:\\ai\\models\\a.gguf",
-    "'C:\\ai\\a.gguf',",
-    "\\\\nas.example.lan\\models\\a.gguf",
-    "models/hf/a.gguf",
-    "http://127.0.0.1:8770/v1/prepare",
-    "https://catalog.example.lan",
-    "192.0.2.20",
-    "192.0.2.20:8770.",
-    "[2001:db8::1]:8770",
-    "::1",
-    "localhost:8770",
-    "nas.example.lan",
-    "service-user@nas",
-    "storage-host",
-    "sk-abc123DEF456",
-    "hf_AbCdEfGh",
-    "Bearer:abc",
-    "token=abc",
-    "3f2a9c1e",
-    "a" * 32,
-    "9" * 20,
-    TOKEN,
-    "example/other-GGUF",
-    "other-model-7b",
-]
-
-
-@pytest.mark.parametrize("private", PRIVATE)
-def test_no_path_address_or_key_of_the_catalogs_gets_in(private: str) -> None:
-    event = refused(f"it cannot use {private} for coder-30b now")
-    assert event.text == "writer is refused by the catalog: it cannot use ... for coder-30b now"
-
-
-def test_paths_with_spaces_do_not_get_in_either() -> None:
-    reason = "no room for C:\\Program Files\\my models\\a.gguf or /Volumes/My Disk/hf/a.gguf here"
-    assert plain(reason, ()) == "no room for ... or ... here"
-
-
-@pytest.mark.parametrize(
-    "reason",
-    [
-        "the user's approval is missing (retired): ask again!",
-        "it doesn't fit - 21.5 GB of 1,024 GB, 98% full",
-        "'coder' is unknown",
-        "example/coder-GGUF is retired",  # a name that Berth knows may look like a path
-        "la copie n'est pas vérifiée",
-        "the catalog gives no reason",
-    ],
-)
-def test_plain_words_numbers_and_known_names_stay(reason: str) -> None:
-    assert plain(reason, {"coder", "example/coder-GGUF"}) == reason
 
 
 # --- What an engine says ---
@@ -577,7 +517,10 @@ async def test_a_refusal_of_a_real_question_and_what_the_catalog_reads(
         await until_listed(berth)
         assert (await berth.chat()).status == 503
         [event] = (await berth.state())["events"]
-        assert event["text"] == "coding is refused by the catalog: no room at ... says ... with ..."
+        assert (
+            event["text"]
+            == "coding is refused by the catalog: no room at .../coder.gguf, says ... with ..."
+        )
         hook = {"Authorization": f"Bearer {TOKEN}"}
         read = await berth.call("GET", "/v1/state", headers=hook, port=berth.hooks_port)
         assert read.status == 200 and "events" not in read.data

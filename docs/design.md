@@ -697,7 +697,7 @@ Built on 2026-12-25 (issue 127). State has the last 50 things that the scheduler
 | What counts as the same event | The same sentence about the same load, by names, alias and engine. How long loading took, the sizes of a wait for free memory and numbers in the catalog's words may differ, and the line has the last ones | An exit code that changes is news, a size is not |
 | The same event again | Counts up and moves to the front, whatever was in between. The line has the time of the last and of the first | A load that fails at each request alternates between "is loading" and "could not be loaded", so looking at the newest line alone would not help |
 
-**What may be in it** follows the rules for the log ("How Berth answers"). The reasons from engines are Berth's own sentences, and none of them quotes an engine. Only the catalog's reason for a refusal is in somebody else's words. In an event, nothing of it stays but plain words, numbers and names that Berth knows, and "..." stands for the rest. A list of what is private would not be complete: an address can be a mere host name, and a path can have spaces. So a word with a hyphen is left out too, because it could be a name or a key. A key or a host name that is a plain word cannot be told from one. State and the log have the reason as before, with folders left out.
+**What may be in it** follows the rules for the log ("How Berth answers"). The reasons from engines are Berth's own sentences, and none of them quotes an engine. Only the catalog's reason for a refusal is in somebody else's words. It has been through the filter before it gets to the scheduler, so an event has the same words as `failed`, the log and the client ("The catalog's words").
 
 ## The catalog source
 
@@ -781,7 +781,7 @@ Not tried: the service going away between a release and the change of the files,
 
 ### The catalog's words
 
-Built on 2026-12-25: `src/berth/plain_text.py`. The reason of a refusal is free text. In ModelHarbor it can be the raw error of a transfer that failed, with folders, addresses and whatever else the error holds. It goes to the log twice, with the load and with the request, to `failed` in state, and to the client. Until then only some folders were taken out of it.
+Built on 2026-12-25: `src/berth/plain_text.py`. The reason of a refusal is free text. In ModelHarbor it can be the raw error of a transfer that failed, with folders, addresses and whatever else the error holds. It goes to the log twice, with the load and with the request, to `failed` and `events` in state, and to the client. Until then only some folders were taken out of it.
 
 | Question | Choice | Why |
 |---|---|---|

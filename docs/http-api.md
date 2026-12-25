@@ -141,7 +141,7 @@ The list has no text of a request or an answer, no address and no key.
 | `engine` | The engine's name |
 | `text` | What happened, in a sentence for people, such as `writer is unloaded: its room is needed for coding`. The words may change from one version of Berth to the next |
 
-There is no path, address, key or command in it. Of the catalog's reason for a refusal it has only plain words, numbers and names that Berth knows, with `...` for the rest; `failed` has more of it. What counts as the same event, and how the list differs from the log, is in [design.md](design.md), "The last events".
+There is no path, address, key or command in it. The catalog's reason for a refusal is the same in it as in `failed`, with `...` for what Berth does not repeat. What counts as the same event, and how the list differs from the log, is in [design.md](design.md), "The last events".
 
 `by_command` of a load is `true` while a `POST loads` has asked for it and it is still `preparing` or `waiting`: then `cancel` can take that back.
 

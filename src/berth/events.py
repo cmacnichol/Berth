@@ -6,8 +6,7 @@ It is no log. How the two differ, and what may be in an event, is in docs/design
 events".
 """
 
-import re
-from collections.abc import Container, Hashable, Sequence
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -29,7 +28,8 @@ class Event:
     engine: str
     text: str
     """A sentence without its full stop. It holds no path, address, key or command, no text of a
-    request or an answer, and no name that Berth does not know."""
+    request or an answer. The catalog's reason for a refusal has been through `berth.plain_text`
+    before it comes here."""
 
 
 @dataclass(frozen=True)
@@ -88,29 +88,3 @@ def called(names: Sequence[str], alias: str) -> str:
     if len(others) > 1:
         others = [f"{', '.join(others[:-1])} and {others[-1]}"]
     return f"{first} (also {others[0]})" if others else first
-
-
-# What is let through of a text in the catalog's words. A list of what is private could not be
-# complete: a path may have spaces and an address may be only a host's name.
-_WORD = re.compile(r"[^\W\d_]{1,20}(?:['\u2019][^\W\d_]{1,3})?")
-_NUMBER = re.compile(r"\d{1,12}(?:[.,]\d{1,3})*(?:%|[kKMGT]i?B|s)?")
-_AROUND = re.compile(r"([\"'(\[]*)(.*?)([\"')\].,;:!?]*)")
-_LEFT_OUT = "..."
-
-
-def plain(text: str, known: Container[str]) -> str:
-    """The text with nothing in it but plain words, numbers and the names in `known`. Everything
-    else is left out: paths, addresses, keys, and names that Berth does not know."""
-    found: list[str] = []
-    for word in text.split():
-        _, core, _ = _AROUND.fullmatch(word).groups()  # type: ignore[union-attr]
-        if core in known or core in ("", "-") or _WORD.fullmatch(core) or _is_number(core):
-            found.append(word)
-        elif found[-1:] != [_LEFT_OUT]:
-            found.append(_LEFT_OUT)
-    return " ".join(found)
-
-
-def _is_number(text: str) -> bool:
-    """Not four numbers with dots between them, which are an address."""
-    return _NUMBER.fullmatch(text) is not None and text.count(".") < 2
