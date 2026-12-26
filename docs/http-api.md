@@ -256,7 +256,7 @@ A result has these fields. **`null` means not known, and nothing is `0` because 
 | `alias`, `engine`, `draft`, `context_length` | Of the load that answered. `draft` is `null` when there is none, and `context_length`, that of one request as the engine gives it, where the engine has no such setting |
 | `was_loaded` | Whether the model was loaded before |
 | `loading_s` | As in `times` of the load. `null` when it was loaded before |
-| `first_token_s` | From sending the request, which has its place in the load by then, to the first output. What counts as output is the same as for `last_output_s` |
+| `first_token_s` | From sending the request, which has its place in the load by then, to the first output. What counts as output is the same as for `last_output_s`, except that an event which only ends the answer is none |
 | `prompt_tokens`, `cached_tokens` | How many tokens the prompt had, by the engine, and how many of them it had in a cache |
 | `prompt_tokens_per_s` | The tokens that were not in a cache, divided by `first_token_s`. So the time for the first token of the answer is in it |
 | `answer_tokens` | How many tokens the answer had, by the engine, with those of its thinking |

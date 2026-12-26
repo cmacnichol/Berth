@@ -300,6 +300,30 @@ def test_thinking_is_output_and_what_only_keeps_the_connection_open_is_not() -> 
     assert reader.speeds(sent=0).first_token_s == 3
 
 
+def closing(delta: dict[str, Any]) -> bytes:
+    choice = {"index": 0, "delta": delta, "finish_reason": "length"}
+    return b"data: " + json.dumps({"choices": [choice]}).encode() + b"\n\n"
+
+
+@pytest.mark.parametrize("delta", [{}, {"content": ""}, {"role": "assistant", "content": None}])
+def test_an_event_that_only_ends_the_answer_is_no_output(delta: dict[str, Any]) -> None:
+    """Some engines send it a while after the last token."""
+    end = closing(delta) + COUNTED + DONE
+    reader = read((1, TOKEN), (2, TOKEN), (3, end))
+    assert reader.complete
+    assert reader.speeds(sent=0).answer_tokens_per_s == 100
+    # The whole answer at once has no speed, however late its end comes.
+    assert read((1, TOKEN * 9), (3, end)).speeds(sent=0).answer_tokens_per_s is None
+    assert read((1, ROLE), (3, end)).speeds(sent=0).first_token_s is None
+
+
+@pytest.mark.parametrize("field", ["content", "reasoning_content"])
+def test_the_last_token_can_come_with_the_end(field: str) -> None:
+    reader = read((1, TOKEN), (3, closing({field: "PRIVATE"}) + COUNTED + DONE))
+    assert reader.complete
+    assert reader.speeds(sent=0).answer_tokens_per_s == 50
+
+
 def test_what_was_in_the_cache_is_not_counted_as_read() -> None:
     cached = usage(
         prompt_tokens=1000, completion_tokens=101, prompt_tokens_details={"cached_tokens": 400}

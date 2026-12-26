@@ -437,6 +437,8 @@ class AnswerReader:
             return False  # such as the one that only has the usage
         if any(isinstance(one, dict) and one.get("finish_reason") for one in choices):
             self.complete = True
+            # It can come a while after the last token, and is one only when it has text of its own.
+            return any(_has_text(one) for one in choices)
         return is_output(line)
 
     def speeds(self, sent: float) -> Speeds:
@@ -473,6 +475,12 @@ def request_body(model: str) -> bytes:
         "stream_options": {"include_usage": True},
     }
     return json.dumps(body).encode()
+
+
+def _has_text(choice: Any) -> bool:
+    """Whether its `delta` has more than the role, such as an answer, thinking or a tool call."""
+    delta = choice.get("delta") if isinstance(choice, dict) else None
+    return isinstance(delta, dict) and any(delta[name] for name in delta if name != "role")
 
 
 def _too_short(context_length: int | None) -> str | None:
