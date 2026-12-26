@@ -53,6 +53,7 @@ from berth.loads import (
     Refuse,
     Request,
     RequestRefused,
+    ReservationExpired,
     Short,
     Start,
     State,
@@ -61,6 +62,7 @@ from berth.loads import (
 from berth.logs import short, where
 from berth.memory import HostMemory
 from berth.processes import host_memory
+from berth.reservation import Reservation, new_id
 from berth.resolve import Resolved, with_files, without_files
 from berth.units import show_gb
 
@@ -225,10 +227,16 @@ class LoadRunner:
 
     @asynccontextmanager
     async def place(
-        self, name: str, request_id: str = "-", endpoint: str = "-"
+        self,
+        name: str,
+        request_id: str = "-",
+        endpoint: str = "-",
+        *,
+        reservation_id: str | None = None,
     ) -> AsyncIterator[Place]:
         """Hold until `name` is loaded and there is a place for this request, then keep the place
-        until the block ends. Raises RequestRefused, whose type and message say why.
+        until the block ends. Raises RequestRefused, whose type and message say why. While the host
+        is reserved, `reservation_id` has to be the right one.
 
         `state` shows the request by its ID in the log and the endpoint, as Berth names it.
 
@@ -238,7 +246,10 @@ class LoadRunner:
         """
         if self._refusing:
             raise ShuttingDown("Berth is stopping")
-        request = self._loads.arrive(name, self._now(), datetime.now(UTC), request_id, endpoint)
+        at = datetime.now(UTC)
+        request = self._loads.arrive(
+            name, self._now(), at, request_id, endpoint, reservation_id=reservation_id
+        )
         with self._can_be_stopped(request):
             self._waiters[request] = waiter = asyncio.get_running_loop().create_future()
             try:
@@ -315,6 +326,36 @@ class LoadRunner:
         assert request.load is not None
         log.info("request %s is stopped by hand: %s", request.id, _named(request.load))
         self._handlers[request].cancel()
+
+    def reserve(self, holder: str, seconds: int) -> Reservation:
+        """Take only the requests that give the id of this, until it ends. Raises AlreadyReserved,
+        and RequestRefused while Berth stops."""
+        if self._refusing:
+            raise ShuttingDown("Berth is stopping")
+        at = datetime.now(UTC)
+        reservation = self._loads.reserve(new_id(), holder, seconds, self._now(), at)
+        log.info("the host is reserved for %s, for %d s unless renewed", holder, seconds)
+        self._step()
+        return reservation
+
+    def renew_reservation(self, reservation_id: str, seconds: int) -> Reservation:
+        """Raises NoReservation, also when it was over for a moment only."""
+        at = datetime.now(UTC)
+        reservation = self._loads.renew_reservation(reservation_id, seconds, self._now(), at)
+        log.debug("the reservation for %s goes on for %d s", reservation.holder, seconds)
+        self._step()
+        return reservation
+
+    def end_reservation(self, reservation_id: str | None = None) -> Reservation:
+        """The one with this id, or whichever there is. Raises NoReservation."""
+        ended = self._loads.end_reservation(reservation_id, self._now())
+        by = "without its id" if reservation_id is None else "by its holder"
+        log.info("the reservation for %s was ended %s", ended.holder, by)
+        self._step()
+        return ended
+
+    def seconds_left(self, reservation: Reservation) -> int:
+        return reservation.seconds_left(self._now())
 
     def state(self) -> State:
         return self._loads.state(self._now())
@@ -453,6 +494,11 @@ class LoadRunner:
                 self._log_failure(load, reason)
             case Drain(load):
                 log.debug("%s gets no new requests: its room is needed", _named(load))
+            case ReservationExpired(reservation):
+                log.warning(
+                    "the reservation for %s ran out: it was neither renewed nor ended",
+                    reservation.holder,
+                )
             case Prepare(load):
                 log.debug("%s: the catalog is asked for its files", _named(load))
                 self._spawn(self._preparing, load.id, self._prepare(load))

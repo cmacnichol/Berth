@@ -10,6 +10,7 @@ from berth.load_runner import ShuttingDown
 from berth.loads import (
     CannotLoadNow,
     HoldExpired,
+    HostReserved,
     LoadFailed,
     Rejected,
     RequestRefused,
@@ -75,6 +76,9 @@ def refusal(refused: RequestRefused) -> web.Response:
         case CannotLoadNow():
             message = f"The model cannot be loaded now: {reason}. Try again later."
             return error(503, message, UNAVAILABLE, "model_not_ready", retry)
+        case HostReserved():
+            retry = {"Retry-After": str(refused.retry_after_s)}
+            return error(503, sentence(reason), UNAVAILABLE, "host_reserved", retry)
         case ShuttingDown():
             return error(503, "Berth is stopping.", UNAVAILABLE, "shutting_down", retry)
         case LoadFailed():

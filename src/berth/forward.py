@@ -52,9 +52,12 @@ _NOT_TO_ENGINE = {
     "authorization",
     "x-api-key",
     "accept-encoding",
+    "x-berth-reservation",
 }
 
 ALIAS_HEADER = "Berth-Alias"
+RESERVATION_HEADER = "X-Berth-Reservation"
+"""Where a request names the reservation of the host that it belongs to. It holds a secret."""
 
 
 # Events that are no output, whenever they come. An engine sends them while it still reads the
