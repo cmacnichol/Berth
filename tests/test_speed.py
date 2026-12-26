@@ -615,6 +615,132 @@ async def test_an_engine_that_fails_ends_it_with_a_reason_and_the_next_one_works
         await nothing_is_kept(files, berth, caplog)
 
 
+async def says_nothing(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+    await engine.go_on.wait()
+
+
+async def only_pings(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+    writer.write(STREAM_HEAD)
+    while not engine.caller_left.is_set():
+        writer.write(chunk(b": ping\n\n") + chunk(KEEPALIVE) + chunk(ROLE))
+        await writer.drain()
+        await asyncio.sleep(0.02)
+
+
+SILENT = {"nothing": says_nothing, "only pings": only_pings, "stops in the middle": sticks}
+
+
+@pytest.mark.parametrize("how", SILENT)
+@run_async
+async def test_an_engine_that_sends_no_output_for_too_long_ends_it(
+    files: Files,
+    how: str,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    quick_questions: None,  # noqa: F811
+) -> None:
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(speed, "SILENT_S", 0.3)
+    async with door(files, first(SILENT[how])) as berth:
+        began = time.monotonic()
+        reason = await reason_of(berth)
+        assert time.monotonic() - began >= 0.3
+        assert reason == "the engine sent no output for 10 minutes"  # as it is without a test
+        assert f"came to no result: {reason}" in caplog.text
+        await asyncio.wait_for(berth.launcher.engine.caller_left.wait(), 5)
+        monkeypatch.setattr(speed, "SILENT_S", 600)
+        await result_of(berth, "coding")
+        assert (await shown(berth))["failed"] == []
+
+
+@run_async
+async def test_a_slow_answer_may_take_longer_than_that(
+    files: Files, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(speed, "SILENT_S", 1)
+
+    async def slow(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+        writer.write(STREAM_HEAD)
+        for _ in range(8):
+            await asyncio.sleep(0.2)
+            await sends(chunk(TOKEN))(engine, writer)
+        await sends(chunk(LAST + COUNTED + DONE), LAST_CHUNK)(engine, writer)
+
+    async with door(files, FakeEngine(slow)) as berth:
+        began = time.monotonic()
+        assert (await result_of(berth, "coding"))["answer_tokens"] == 101
+        assert time.monotonic() - began > 1.5
+
+
+@run_async
+async def test_waiting_for_the_load_and_in_the_queue_has_no_such_limit(
+    files: Files, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(speed, "SILENT_S", 0.5)
+
+    async def late(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+        await asyncio.sleep(0.7)
+        await echo(engine, writer)
+
+    async with door(files, first(late)) as berth:
+        berth.launcher.start_s = 0.7
+        client = asyncio.create_task(berth.chat())
+        await berth.until_loads_are("loading")
+        result = await result_of(berth, "coding")
+        assert (await client).status == 200
+        assert not result["was_loaded"] and result["other_work"]["in_load"] is False
+
+
+@pytest.mark.parametrize("answers_at_all", [True, False])
+@run_async
+async def test_an_engine_that_goes_on_with_it_keeps_the_place_as_for_a_client_that_left(
+    files: Files,
+    answers_at_all: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    quick_questions: None,  # noqa: F811
+) -> None:
+    """Without any output nobody knows that the engine has stopped, unless it says so."""
+    files.add_file("second.gguf", 1_000)
+    files.store["models"]["second"] = {
+        "format": "gguf",
+        "files": {"model": files.path("second.gguf")},
+    }
+    async with door(files, first(says_nothing)) as berth:
+        load = await until_loaded(berth, (await command(berth, "coding")).data["id"])
+        [instance] = berth.launcher.instances
+        instance.working_on = 1 if answers_at_all else -1
+        monkeypatch.setattr(speed, "SILENT_S", 0.2)
+        await reason_of(berth)
+        monkeypatch.setattr(speed, "SILENT_S", 600)
+        await until(berth, lambda _: instance.asked > 1)
+        [left] = (await berth.state())["loads"][0]["running_requests"]
+        assert (left["measurement"], left["client_left"], left["stopped"]) == (True, True, False)
+
+        await result_of(berth, "second")  # another name can be measured meanwhile
+        [kept] = [one for one in (await berth.state())["loads"] if one["id"] == load["id"]]
+        assert kept["in_flight"] == 1
+
+        assert (await begin(berth, "coding")).status == 202
+        state = await until(berth, lambda state: any(one["queued"] for one in state["loads"]))
+        assert state["measurements"]["running"]["name"] == "coding"
+        instance.working_on = 0
+        assert "coding" in [one["name"] for one in (await ended(berth))["results"]]
+
+
+@run_async
+async def test_an_engine_that_has_sent_output_does_not_keep_the_place(
+    files: Files, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(speed, "SILENT_S", 0.2)
+    async with door(files, first(sticks)) as berth:
+        await until_loaded(berth, (await command(berth, "coding")).data["id"])
+        [instance] = berth.launcher.instances
+        instance.working_on = 1
+        await reason_of(berth)
+        [load] = (await berth.state())["loads"]
+        assert (load["in_flight"], instance.asked) == (0, 0)
+
+
 @run_async
 async def test_a_failed_one_leaves_the_result_of_before(files: Files) -> None:
     async with door(files, FakeEngine(answers)) as berth:

@@ -221,7 +221,7 @@ What was asked for is over when the load is `loading`, when `cancel` takes it ba
 
 `POST /api/v1/measurements` with the body `{"model": "<workload or alias>"}`. Berth loads the model if it is not loaded, sends it one prompt of its own and measures the answer. The answer to the command comes at once: `202` with the `id`, the `name` and `age_s`, the seconds since it was asked for. Ask state for the result. What the values do not say, and why Berth measures at all, is in [design.md](design.md), "Why Berth measures how fast a model answers".
 
-- **For the scheduler** it is an ordinary request to the load. It waits in the queue, keeps to the number of requests in parallel, and makes room by the same rules, so never by unloading a resident model or one with a request in flight. Like a load by hand it waits without a limit.
+- **For the scheduler** it is an ordinary request to the load. It waits in the queue, keeps to the number of requests in parallel, and makes room by the same rules, so never by unloading a resident model or one with a request in flight. Like a load by hand it waits without a limit. Once the prompt is sent, it ends when the engine has sent no output for 10 minutes.
 - **It is no use by a client**: it counts in no number of requests and sets no `last_request_at`. The idle time of the model counts from its end.
 - **The prompt** is a text of about 1,000 tokens, the same on every host. A number in front of it is new each time, so that no engine has it in a cache. The answer has 256 tokens at most and is thrown away: neither is in state, the log or a file.
 - `POST /api/v1/measurements/<id>/cancel` ends it, with `202` and the same three fields. It needs no body. The load stays, as when a client leaves.
@@ -241,7 +241,7 @@ What was asked for is over when the load is `loading`, when `cancel` takes it ba
 |---|---|
 | `running` | The one that runs, with `id`, `name` and `age_s`, or `null`. Once it has a place in a load, that load has it in `running_requests` |
 | `results` | The last result of each name, by name. It stays when a later measurement of the name comes to nothing, and when the name is deleted |
-| `failed` | Each name whose last measurement came to no result, with `name`, `at` and the `reason`: the load failed, the engine failed or ended, it was cancelled, or the engine gives a context length below 2,048 tokens |
+| `failed` | Each name whose last measurement came to no result, with `name`, `at` and the `reason`: the load failed, the engine failed or ended, it sent no output for 10 minutes, the measurement was cancelled, or the engine gives a context length below 2,048 tokens. When it had sent no output at all, the request can stay in `running_requests` with `client_left`, as when a client leaves |
 
 A result has these fields. **`null` means not known, and nothing is `0` because of that.** Fractions have four digits that count:
 

@@ -41,6 +41,9 @@ FEWEST_TOKENS = 16
 SHORTEST_S = 0.05
 """An answer whose output took less than this from first to last came at once, and not as the engine
 made it."""
+SILENT_S = 600.0
+"""An engine that has sent no output for this long hangs. A client would give up at some time, and a
+measurement has none."""
 MEMORY_EVERY_S = 2.0
 """Seldom: a look goes through all processes of the host, and what arrives meanwhile is noticed some
 hundredths of a second late."""
@@ -48,6 +51,7 @@ LONGEST_LINE = 1024 * 1024
 """Bytes in one line of an answer. An engine that streams sends a few hundred."""
 
 _CUT_OFF = "the engine stopped in the middle of its answer"
+_SILENT = f"the engine sent no output for {SILENT_S / 60:g} minutes"
 
 _TASK = (
     "Read the text about harbours below. Then retell all of it in your own words, as one "
@@ -315,16 +319,19 @@ class SpeedMeter:
         """Send the prompt and read the answer to its end. Raises _NoResult."""
         reader = AnswerReader()
         try:
-            async with self._session.post(
-                place.url + PATH,
-                data=request_body(place.model),
-                headers={
-                    "Content-Type": "application/json",
-                    "Accept-Encoding": "identity",
-                    **place.headers,
-                },
-                allow_redirects=False,
-            ) as answer:
+            async with (
+                asyncio.timeout(SILENT_S) as silence,
+                self._session.post(
+                    place.url + PATH,
+                    data=request_body(place.model),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Accept-Encoding": "identity",
+                        **place.headers,
+                    },
+                    allow_redirects=False,
+                ) as answer,
+            ):
                 if answer.status != 200 or answer.content_type != "text/event-stream":
                     place.free_at_once = True  # it has answered, so it works on nothing
                 if answer.status != 200:
@@ -333,11 +340,14 @@ class SpeedMeter:
                     raise _NoResult("the engine did not stream its answer")
                 async for data in answer.content.iter_any():
                     if reader.feed(data, time.perf_counter()):
+                        silence.reschedule(asyncio.get_running_loop().time() + SILENT_S)
                         place.free_at_once = True
                         place.output_came()
         except (aiohttp.ClientError, TimeoutError) as error:
             # The type only: the message of some errors quotes what the engine sent.
             log.debug("load %s: a measurement ends: %s", short(place.load_id), type(error).__name__)
+            if silence.expired():
+                raise _NoResult(_SILENT) from None
             raise _NoResult(_CUT_OFF if reader.began else "the engine did not answer") from None
         place.free_at_once = True
         if reader.failed:
