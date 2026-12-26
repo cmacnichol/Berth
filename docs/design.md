@@ -198,6 +198,16 @@ Built on 2026-12-23: `src/berth/omlx_options.py` has the rules, `src/berth/omlx_
 
 **What stays behind**: an option that no profile gives any more stays in oMLX until Berth loads that model again, and for good when Berth is removed before that.
 
+**Request settings in profiles of oMLX's own** (issue 133, not built). Two workloads that differ only in an option such as `temperature` take turns today, although oMLX uses it for a request and not for the load. A trial showed that oMLX can answer both from one load, each under the name of a profile that is kept there ("What oMLX does"). **The owner decided on 2026-12-26 that Berth may write profiles into oMLX, within these limits:** it creates, changes and deletes only those that have its own beginning in their name, and never one of the operator's. Accepted with that: a client that calls oMLX directly sees them in its model list, and some can stay behind when Berth is removed.
+
+What the trial asks of it:
+
+- Berth goes on loading the model itself, and uses a profile's name only while the model is loaded. Otherwise oMLX would load it, outside the memory budget.
+- No profiles while oMLX's setting `model_fallback` is on. A name that oMLX does not know would then be answered by its default model, without an error.
+- An option that Berth does not know to be for a request separates loads, as all do today. So does `max-context-window`, which can lead to another load.
+- No profiles for a load with a draft. A penalty or a guided grammar in one would load the model again without the draft.
+- A request setting that goes into a profile is no longer written into the model's saved settings, because a profile that leaves it out would take it from there.
+
 ### The versions of Berth and its engines
 
 Built on 2026-12-25 (issue 130), so that an operator notices when an engine is newer than the source its list of blocked options was made from. The State page shows both side by side, and Berth's own version. What the values are is in [http-api.md](http-api.md), `engine_versions`.
@@ -426,7 +436,7 @@ Not chosen:
 
 - **The operator sets the draft in oMLX and Berth only checks it.** A model could then have a profile with drafting or one without, not both.
 - **No drafting on oMLX.**
-- **oMLX's own profiles, exposed as models of their own.** They cannot be loaded with the load call, only by a request, and then oMLX loads by itself.
+- **oMLX's own profiles, exposed as models of their own.** They cannot be loaded with the load call, only by a request, and then oMLX loads by itself. For request settings that is no obstacle: "Engine options on oMLX".
 
 | Question | Choice | Why |
 |---|---|---|
@@ -516,6 +526,31 @@ Drafting, on the same day: refusals with the same two chat models, neither of wh
 | A list that fails ("When oMLX cannot list its models") | A folder that lost its `config.json` while oMLX ran made the list fail with `500` for all models. New loads were refused at once with `503`, `Retry-After` and the reason, loaded ones went on answering, and none was unloaded. After the last unload one rescan repaired the list. For up to 2 s before it, requests were still refused (issue 118) |
 | Models that are not Berth's | State named them with their paths, also one whose load Berth had given up while oMLX went on with it: there was no moment without it. Until Berth's next look, up to 2.7 s, oMLX loads a model again by itself that was unloaded from outside |
 | A pool and the whole process | With two long prompts at once oMLX's process had 5.2 GB for a small model, in a pool of 4 and with a memory guard of 20. The pool limits what Berth loads, and only the guard limits what oMLX takes |
+
+**Requests under a profile's name** (issue 132), seen on 2026-12-26 with oMLX 0.8.9 on macOS 27.2.1, without Berth. oMLX can keep named sets of settings for a model, its profiles, and answer under `<model>:<profile>` when one is made with `expose_as_model`. The models were a Gemma 4 chat model of 3.6 GB that reads pictures and can think, the same one loaded as text only, and its Gemma assistant as a draft. Loads were counted in oMLX's log.
+
+| Question | Seen |
+|---|---|
+| Is the model loaded again? | **No.** One load call, then requests in turn under the model's own name and up to seven profiles, with both engine types: no other load. Two running requests under two profiles were active together, each with its own settings |
+| Which settings act | Each of `temperature`, `max_tokens` and `enable_thinking` changed the answer under the profile's name and not under the model's own |
+| Which settings load it again | None of these, one by one: `temperature`, `top_p`, `top_k`, `min_p`, the two penalties, `force_sampling`, `max_tokens`, `enable_thinking`, `preserve_thinking`, the thinking budget, `reasoning_parser`, `cache_reasoning_output`, `max_tool_result_tokens`, `chat_template_kwargs`, `forced_ct_kwargs`, the guided grammar and `gpu_power_limit_w`. `max_context_window` only above the model's own context, and only for some types: `qwen3_5` was loaded again for it. KV cache compression, which is used at the load, did it every time, there and back |
+| A profile that needs another load, while a request runs | `409` at once, "is busy". The running request goes on |
+| Who wins | The request, then the profile, then the model's saved settings. With `force_sampling` in the profile, its `temperature` wins over the request's; `max_tokens` never does |
+| A setting that the profile leaves out | The model's saved one is used. `null` in a profile is dropped, so a profile cannot unset anything |
+| The model is not loaded | A request under a profile's name loads it, in 3.3 s |
+| A profile is changed or deleted | A running request keeps its settings to the end. The next one has the new settings, or gets `404` for a deleted name |
+| oMLX's setting `model_fallback` is on (off by default) | **A name of a profile that does not exist gets `200` from the default model**, here even for another model's profile. The answer has the name that was asked for, so only oMLX's log tells |
+| The lists | `/v1/models` and `/v1/models/status` list each such profile as a model. `/admin/api/models` has it inside its model, as `exposed_profiles`, and `/admin/api/activity` counts its requests for the model. Berth reads only these two. A profile made without `expose_as_model` cannot be asked for |
+| Endpoints | Chat, completions and responses, streamed or not: all use the profile |
+| With a VLM MTP draft | The draft was used under profiles with a `temperature`, thinking or a thinking budget. **A penalty or a guided grammar in the profile loads the model again without its draft**, in about 5 s, and says nothing. A penalty in the request leaves the draft out for that request only |
+| Pictures | Read as under the model's own name |
+| Names | A second profile of the same name gets `409`, a name with a space or a capital `400`, an unknown one `404` when it is deleted |
+| A rescan and a restart | Profiles stay. They are in `model_profiles.json` under `--base-path`, and nothing of them is left there or in the usage numbers once they are deleted |
+| Applying a profile on oMLX's page | Writes its settings into the model's own, where they act on every name |
+
+Not run: a DFlash draft with profiles. Anthropic's Messages API took a profile's name, but its requests have to give `max_tokens`, so that did not show whether the profile was used.
+
+**oMLX keeps the text of `/v1/responses` requests**, seen on the same day: the messages and the answer of each are in a file under `cache/response-state`. By its source it keeps the last 1,000, and none for a request with `store: false`.
 
 Not run: rerank, a load that the memory guard stops, and a model that needs the compatibility tokenizer.
 
