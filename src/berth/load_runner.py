@@ -73,7 +73,8 @@ ASK_EVERY_S = 1.0
 """How often an engine is asked whether it has finished a dropped request."""
 STOP_RETRY_S = 5.0
 LONGEST_RETRY_S = 60.0
-"""The catalog says when to ask again about a copy. At least this often, Berth asks."""
+"""The catalog says when to ask again for files that are not ready. At least this often, Berth
+asks."""
 
 _NOT_LISTED = "the catalog has made files ready that its list of models does not have yet"
 

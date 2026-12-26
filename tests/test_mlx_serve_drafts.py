@@ -499,7 +499,7 @@ async def test_a_draft_that_does_not_come(
     async with with_catalog(files, engines, catalog) as berth:
         answer = await berth.chat("fast")
         assert answer.error == (503, "model_not_ready")
-        assert "being copied" in answer.message
+        assert "making the model's files ready" in answer.message
         draft.refusal = "the draft waits for approval"
         answer = await berth.chat("fast")
         assert answer.error == (503, "model_unavailable")

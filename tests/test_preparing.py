@@ -94,7 +94,7 @@ def test_the_hold_ends_with_what_the_catalog_said() -> None:
     berth.wait(60)
     error = berth.refused[first]
     assert isinstance(error, HoldExpired)
-    assert str(error) == "the model's files are being copied, 3 GB of 6 GB so far"
+    assert str(error) == "the catalog is making the model's files ready, 3 GB of 6 GB so far"
     assert error.retry_after_s == 5
     berth.loads.preparing(berth.preparing["a"], Preparation(problem="the catalog is away"))
     berth.wait(60)

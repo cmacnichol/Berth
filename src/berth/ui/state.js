@@ -473,7 +473,7 @@ const fact = (name, value, look) => h("div", { class: look }, h("dt", null, name
 function prepares({ done_bytes: done, total_bytes: total, problem }) {
   if (problem) return `Its files are not ready: ${problem}.`;
   if (total === null) return "Berth has asked the catalog for its files.";
-  return `The catalog copies its files: ${size(done)} of ${size(total)}.`;
+  return `The catalog makes its files ready: ${size(done)} of ${size(total)}.`;
 }
 
 function cannotTell(load, engines) {

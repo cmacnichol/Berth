@@ -69,7 +69,8 @@ class Ready:
 
 @dataclass(frozen=True)
 class Copying:
-    """The files are not ready yet. The catalog goes on copying, whether Berth asks or not."""
+    """The files are not ready yet. The catalog goes on, whether Berth asks or not. It may be
+    copying or waiting for its turn."""
 
     done_bytes: int
     total_bytes: int
