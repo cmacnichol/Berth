@@ -242,6 +242,21 @@ table { border-collapse: collapse; margin: 0.5rem 0; width: 100%; }
 caption { text-align: left; font-weight: 600; }
 th, td { padding: 0.35rem 0.75rem 0.35rem 0; text-align: left; vertical-align: top; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
 
+/* The results of the measurements. Where the columns do not fit, each name has a block of its own */
+.speeds { font-variant-numeric: tabular-nums; }
+.speeds thead th { font-size: 0.875rem; font-weight: 400; color: var(--soft); vertical-align: bottom; overflow-wrap: normal; }
+.speeds tbody th { font-weight: 600; }
+.speeds span { display: block; font-size: 0.875rem; font-weight: 400; }
+.speeds .attention { color: var(--amber); }
+@media (max-width: 63.99rem) {
+  .speeds, .speeds tbody { display: block; }
+  .speeds thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
+  .speeds tr { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 0.5rem 1rem; padding: 1rem 0; border-bottom: 1px solid var(--line); }
+  .speeds tbody th, .speeds td { padding: 0; border: 0; }
+  .speeds tbody th { grid-column: 1 / -1; }
+  .speeds td::before { content: attr(data-label); display: block; font-size: 0.875rem; color: var(--soft); }
+}
+
 @media (max-width: 40rem) {
   h1 { font-size: 1.75rem; }
   .top { gap: 0.25rem 1rem; }

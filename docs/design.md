@@ -699,6 +699,34 @@ Built on 2026-12-25 (issue 127). State has the last 50 things that the scheduler
 
 **What may be in it** follows the rules for the log ("How Berth answers"). The reasons from engines are Berth's own sentences, and none of them quotes an engine. Only the catalog's reason for a refusal is in somebody else's words. It has been through the filter before it gets to the scheduler, so an event has the same words as `failed`, the log and the client ("The catalog's words").
 
+### Why Berth measures how fast a model answers
+
+Built on 2026-12-25 (issue 131), in `src/berth/speed.py`. Which engine, draft or context length to choose for a model is a question that only this host can answer, and Berth is where they are chosen. A benchmark tool answers it too, but each asks in its own way, needs a key and a command line, and does not know whether the model was loaded or what else went on. Berth knows both. The command and every field are in [http-api.md](http-api.md), "Measuring how fast a name answers".
+
+| Question | Choice | Why |
+|---|---|---|
+| What it is | One request of Berth's own that goes through the scheduler like a client's | It then has the queue, the place and the eviction rules that are tested already, and shows what a client would get. **Not chosen**: a request past the scheduler. It could start an engine nobody counts, or take a place that is a client's |
+| What makes it different from a client's | It has no hold limit, it does not count as a request, and it does not change when the model was last asked for | The user has asked for it, as for a load by hand, and a large model can take longer than the hold. The catalog keeps files that are used, and trying a model out is no use |
+| Where the times come from | Berth's own clock, at the place where a client's answer passes through too | It is the same for all engines, and a client can check it. **Not chosen**: the `timings` of `llama-server` and what others report in their own form. They leave out what lies between the engine and the client, and each means something else by them |
+| Where the number of tokens comes from | The `usage` that a client can ask for in a stream (`stream_options.include_usage`). Without it the speed is not known | An event is not a token: with a draft, several come in one. Berth has no tokenizer, and does not guess |
+| The prompt | One fixed text, with a number that is new each time in front. The model has to retell it as prose | A cache compares a prompt from its beginning, so this makes it useless, also the one on disk. Prose, because a draft model guesses a list or a count almost without mistakes and would look better than it is in use. **Not chosen**: a prompt of the user's own. Results could not be compared, and Berth would hold the text of a request |
+| Its length | About 1,000 tokens, and at most 256 for the answer | Enough to see how fast a prompt is read, and short enough that a slow model is done in a minute or two. It has to fit in a context length of 2,048 tokens, and a name with less is refused |
+| One at a time | A second command is refused, and does not wait | Two would slow each other down, and a list of commands that wait would need a page of its own |
+| Other requests | They go on, and the result says that there were some | Holding them back would make the host unusable for as long as it takes. Berth knows of its own loads only: another program that is busy is not seen |
+| The memory | Read before the prompt is sent, then every 2 s, and at the end | Berth looks through all processes of the host for it. While that ran beside the request, the first token was noticed up to 80 ms late on Windows |
+| Where the results are | In memory, the last one for each name | They are for comparing now. A history belongs to a system for metrics ([research](research/2026-12-24-metrics-standards.md)) |
+
+**What the values do not claim**:
+
+- **Not how fast a model is, but how fast one answer was.** The model chooses its words by chance, and with a draft the speed depends on them. The host may be warm, or busy with something Berth does not see.
+- **Not the speed with a long prompt or with several requests at once.** Reading 1,000 tokens says little about reading 50,000.
+- **Not how good the answer is.** Nobody looks at it.
+- **The speed of the prompt is a little too low**, because the first token of the answer is in its time too. The shorter the time, the more that counts.
+- **The first answer after a load can be slower** than the next ones, when an engine reads the model file only as it needs it.
+- **The memory of a model in oMLX** is from when it was loaded ("Measured memory"), and is not known for an answer that ends within 2 s after that.
+
+**How exact they are**: the page says that a client on the same host sees the same speed to within 5 %, and the same time to the first token to within 50 ms or 5 %, whichever is more. That was tried on Windows on 2026-12-25 with fake engines of all three types that keep to a set speed, each request once measured and once sent by a client: the speeds differed by up to 3 %, and the time to the first token by up to 35 ms. `tests/test_speed.py` repeats it. With real engines it has not been tried.
+
 ## The catalog source
 
 Built on 2026-12-22 (issues 7 and 8). `src/berth/catalog.py` asks the catalog, `src/berth/hooks.py` answers it, `src/berth/inventory.py` reads its inventory and keeps the last one on disk, and `resolve.py`, `loads.py` and `entries.py` have the rules. What goes over the wire is in the [hook contract](hook-contract.md), the settings in [configuration.md](configuration.md), "The catalog source".
@@ -1047,6 +1075,8 @@ Built on 2026-12-22 (issue 16). `src/berth/web_ui.py` serves the files in `src/b
 | A form that is open | Never redrawn by itself, and kept when the session ends or Berth restarts: the sign-in question comes in front of it | What the user has typed must not be lost |
 | A stale edit | Shows what changed in that entry, then saves over it or discards on the user's choice | Another entry may be all that changed |
 | The Load button | Beside each workload and model that can be served and has no load. With a load, its phase is there instead, in the same place, so the focus stays on it after a click. The page does not wait for the end: it says that the load has begun, or why not, and offers the way to State. That message stays in view while the page is scrolled, because the lists are long and it is at the top. **Cancel load** is on State only, and only for a load that a command keeps going (issue 105) | A button that would do nothing misleads. State has what the load waits for and how it ended, and one place for that is enough |
+| The Measure button (issue 131) | Beside Load, for each workload and model for chat that can be served, whether it is loaded or not. While the name is measured, "Measuring" is there instead, in the same place. While another one is measured, the button stays, and the page says why it does not work now | Load goes away once a model is loaded, and that is when measuring is of most use. A button that comes and goes on every line with each measurement would make the lists restless |
+| The Measurements page (issue 131) | A page of its own: the one that runs with its Cancel button, the names without a result with the reason, and one table with the last result of each name. "Not known" stands for each value that is `null`. Where the window is too narrow for the columns, each name has a block of its own, with the same words. What the values mean and how exact they are is below the table | Two workloads can be compared only when they are side by side, and the State page is long already. The narrow form is still a table for a screen reader |
 | A name that is taken | The form for a new entry refuses it, except the one name the user has chosen to save over after a stale edit | The API would replace the entry, which is what it is asked |
 
 Sessions belong to a host name, not to a port: two Berths opened under one host name sign each other out. There is one Berth per inference host, so this only shows up in tests.

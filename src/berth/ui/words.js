@@ -29,6 +29,15 @@ export function roughly(seconds) {
 export const exactly = (seconds) =>
   seconds < 60 ? `${seconds.toFixed(1)} s` : units(Math.round(seconds));
 
+// The same for a time that can be short: it never becomes 0.
+export const precisely = (seconds) =>
+  seconds < 1 ? `${Math.max(1, Math.round(seconds * 1000))} ms` : exactly(seconds);
+
+export const speed = (perSecond) =>
+  perSecond.toLocaleString("en", { maximumSignificantDigits: 3 });
+
+export const sentence = (text) => `${text[0].toUpperCase()}${text.slice(1)}.`;
+
 function units(seconds) {
   const [hours, minutes] = [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60)];
   const parts = [hours && `${hours} h`, minutes && `${minutes} min`, seconds % 60 && `${seconds % 60} s`];

@@ -109,7 +109,7 @@ class Host:
                 case Forward(request, load):
                     assert request.load is load
                     self.placed.append(request)
-                    if self.hands_over:
+                    if self.hands_over and request.measurement is None:
                         self.loads.handed_over(request)
                 case Refuse(request, error):
                     self.refused[request] = error
@@ -1536,10 +1536,24 @@ def test_state_lists_the_requests_in_flight_with_their_times() -> None:
     assert (state.in_flight, state.queued) == (2, 1)
     assert state.running_requests == [
         RequestState(
-            "id-1", "work", "POST /v1/completions", 6, None, client_left=False, stopped=False
+            "id-1",
+            "work",
+            "POST /v1/completions",
+            6,
+            None,
+            client_left=False,
+            stopped=False,
+            measurement=False,
         ),
         RequestState(
-            "id-2", "a", "POST /v1/chat/completions", 3, 1, client_left=False, stopped=False
+            "id-2",
+            "a",
+            "POST /v1/chat/completions",
+            3,
+            1,
+            client_left=False,
+            stopped=False,
+            measurement=False,
         ),
     ]
     berth.loads.output_came(second, berth.now)

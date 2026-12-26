@@ -211,7 +211,8 @@ async def test_state_has_no_text_of_a_request_or_an_answer_nor_who_sent_it(files
         requests = await until(berth, lambda now: len(now) == 2)
         assert sorted(one["last_output_s"] is None for one in requests) == [False, True]
         assert {key for one in requests for key in one} == {
-            *("id", "name", "endpoint", "age_s", "last_output_s", "client_left", "stopped")
+            *("id", "name", "endpoint", "age_s", "last_output_s", "client_left", "stopped"),
+            "measurement",
         }
         url = f"http://127.0.0.1:{berth.port}{STATE}"
         async with berth.session.get(url, headers=OPERATOR) as state:

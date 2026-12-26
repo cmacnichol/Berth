@@ -47,6 +47,7 @@ from berth.loads import (
     Look,
     Measure,
     NotPossible,
+    OtherWork,
     Phase,
     Preparation,
     Prepare,
@@ -225,7 +226,11 @@ class LoadRunner:
 
     @asynccontextmanager
     async def place(
-        self, name: str, request_id: str = "-", endpoint: str = "-"
+        self,
+        name: str,
+        request_id: str = "-",
+        endpoint: str = "-",
+        measurement: OtherWork | None = None,
     ) -> AsyncIterator[Place]:
         """Hold until `name` is loaded and there is a place for this request, then keep the place
         until the block ends. Raises RequestRefused, whose type and message say why.
@@ -235,10 +240,15 @@ class LoadRunner:
         An exception out of the block, a cancelled handler included, means the client did not get
         a whole answer. `stop_request` cancels the handler too, and this then raises
         RequestStopped.
+
+        `measurement` is for a request of Berth's own: see `Loads.arrive`. For that one do not call
+        `Place.handed_over`: it is no use of the model by a client.
         """
         if self._refusing:
             raise ShuttingDown("Berth is stopping")
-        request = self._loads.arrive(name, self._now(), datetime.now(UTC), request_id, endpoint)
+        request = self._loads.arrive(
+            name, self._now(), datetime.now(UTC), request_id, endpoint, measurement
+        )
         with self._can_be_stopped(request):
             self._waiters[request] = waiter = asyncio.get_running_loop().create_future()
             try:
@@ -279,6 +289,12 @@ class LoadRunner:
             raise
         finally:
             del self._handlers[request]
+
+    def check(self, name: str) -> None:
+        """Raises RequestRefused when `place` would refuse this name at once."""
+        if self._refusing:
+            raise ShuttingDown("Berth is stopping")
+        self._loads.check(name)
 
     def load(self, name: str) -> tuple[str, bool]:
         """Load what `name` stands for, without a request and without waiting for it. Gives the
@@ -339,6 +355,15 @@ class LoadRunner:
             log.error("the host's memory cannot be measured: %s", where(error))
             total = available = None
         return Measurements(loads, self._launcher.memory(), total, available)
+
+    async def measure_load(self, load_id: str) -> Measured | None:
+        """The same for one load. None when it cannot be measured or is gone."""
+        instance = self._instances.get(load_id)
+        try:
+            return None if instance is None else await instance.measure()
+        except Exception as error:
+            log.error("load %s: it cannot be measured: %s", short(load_id), where(error))
+            return None
 
     def versions(self) -> Mapping[str, str]:
         """See `berth.instance.Launcher`."""

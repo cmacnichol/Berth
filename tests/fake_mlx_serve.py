@@ -12,10 +12,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import fake_chat
 from mlx_serve_form import read_form
 
 HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
 READY_AT = time.monotonic() + 0.4
+SPEEDS = fake_chat.SLOW if HOW == "slow" else os.environ.get("FAKE_SPEEDS", fake_chat.SPEEDS)
 # Some of its options. A name is matched exactly, and a value is the next argument.
 WITH_VALUE = {
     *("--model", "--host", "--port", "--ctx-size", "--log-file", "--log-level", "--timeout"),
@@ -226,7 +228,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def work(self) -> None:
         """Any name is answered, and the answer carries the name that was sent. `wait` is how long
-        the prompt takes, which is no setting of the real one."""
+        the prompt takes, which is no setting of the real one. A client that asks for the number of
+        tokens gets `fake_chat`."""
+        began = time.perf_counter()
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         model = request["model"]
         if self.path != "/v1/chat/completions":
@@ -243,6 +247,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         # The role comes at once, before the prompt is read.
         self.wfile.write(chunk({"role": "assistant", "content": ""}, model))
+        if fake_chat.wants_usage(request):
+            for due, piece in fake_chat.answer(request, SPEEDS):
+                time.sleep(max(0, began + due - time.perf_counter()))
+                self.wfile.write(piece)
+            return
         time.sleep(request.get("wait", 0))
         for number in range(3):
             self.wfile.write(chunk({"content": str(number)}, model))

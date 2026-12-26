@@ -57,7 +57,7 @@ The names are like those of real models, and the sizes are about right for them.
 
 The versions of the engines on the State page are made up. That of Berth is real, and so is what the blocked options were read from. `mlx-serve-images` has none until `pictures` is loaded.
 
-Two numbers on the State page are real: "Measured memory" of the engines that Berth starts, which is the few MB of a fake engine, and the free memory of the host. What oMLX says about its memory is made up. The host config has no `keep_free_gb`, because Berth would then hold loads back by the memory that this computer really has free.
+Two numbers on the State page are real: "Measured memory" of the engines that Berth starts, which is the few MB of a fake engine (also in a measurement), and the free memory of the host. What oMLX says about its memory is made up. The host config has no `keep_free_gb`, because Berth would then hold loads back by the memory that this computer really has free.
 
 ## Things to try
 
@@ -76,6 +76,7 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
 - **Load a model without a request**: "Load" on `long-embeddings` under Workloads. "Load" on `deep-think` waits as above, and State shows how long it has waited and then been loading, and offers "Cancel load" until it loads. "Load" on `damaged` fails, and State says why.
 - **Recent events**: at the end of the State page. After the start they say which models were loaded and that `damaged` failed. After "Draining and evicting" they say for which load each model had to go. "Load" on `damaged` again counts up in the lines that are there.
 - **Stop a running request**: "Stop" beside a request of `code-review`. Berth asks first. The answers for it are not streamed, so the line says that the engine may still work on it, until its place is free. One of `coding` with output is gone at once. Or ask for `vision` as above and stop that: the command says that the answer broke off.
+- **Measure how fast a name answers**: "Measure" on `summaries` and `vision`, one after the other, then compare them under Measurements. The fake engines have made-up speeds, slower for a larger model. `chat` and `coding` are busy, so they wait for their turn, and the result says that there were other requests. "Measure" on `deep-think` waits as "Load" does, which leaves time for "Cancel". On `damaged` it ends with the reason. `search-embeddings` has no such button. Its model has one under Models, because here only the workload says that it is for embeddings.
 - **Find a name**: type `qwen` in the search box under Workloads, choose a task or an engine too, and go on typing while a load changes. "Copy" beside a name puts it on the clipboard.
 - **Unload or reload a busy model**: "Unload" on `coding`. It waits for the requests in flight and can be cancelled.
 - **Unload an idle model**: "Unload" on `vision`. It stays away until asked for again, with `--ask vision`.

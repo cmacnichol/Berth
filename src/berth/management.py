@@ -1,6 +1,6 @@
-"""The management API, under `/api/v1/`: state, loads, and the registered models, model defaults and
-workloads. Every part needs the admin key, which `berth.front_door` checks. What each endpoint takes
-and answers: docs/http-api.md.
+"""The management API, under `/api/v1/`: state, loads, measurements, and the registered models,
+model defaults and workloads. Every part needs the admin key, which `berth.front_door` checks. What
+each endpoint takes and answers: docs/http-api.md.
 
 No answer holds an engine command, an engine address, a key or the path of a key file. Paths of
 model files are never answered to an inference key. Outside this module only the state hook has any.
@@ -58,6 +58,16 @@ from berth.profile import (
 )
 from berth.resolve import Checked, Resolved, Section, engines_by_default, switching
 from berth.sessions import Sessions
+from berth.speed import (
+    AlreadyMeasuring,
+    CannotMeasure,
+    Failure,
+    NotForChat,
+    NotRunning,
+    Result,
+    Running,
+    SpeedMeter,
+)
 from berth.units import gb_to_bytes
 from berth.workloads_file import (
     ModelDefault,
@@ -81,7 +91,7 @@ _ENTRIES: dict[str, tuple[Section, type[Entry]]] = {
 _NAME = TypeAdapter(Name)
 
 
-class _LoadCommand(Strict):
+class _NameCommand(Strict):
     model: Annotated[str, StringConstraints(min_length=1)]
     """A workload or alias, as in a request."""
 
@@ -91,6 +101,7 @@ class Management:
         self,
         entries: Entries,
         loads: LoadRunner,
+        speeds: SpeedMeter,
         sessions: Sessions | None,
         catalog: Catalog | None = None,
     ) -> None:
@@ -98,6 +109,7 @@ class Management:
         None with the local source."""
         self._entries = entries
         self._loads = loads
+        self._speeds = speeds
         self._sessions = sessions
         self._catalog = catalog
         self._gpu_limit = gpu_limit()
@@ -112,6 +124,8 @@ class Management:
             ("POST", "/loads/{load_id}/reload", self._by_hand(self._loads.reload)),
             ("POST", "/loads/{load_id}/cancel", self._by_hand(self._loads.cancel)),
             ("POST", "/requests/{request_id}/stop", self._stop_request),
+            ("POST", "/measurements", self._measure),
+            ("POST", "/measurements/{measurement_id}/cancel", self._cancel_measurement),
             ("GET", "/entries", self._show_entries),
             ("GET", "/files", self._list_files),
             ("GET", "/export", self._export),
@@ -176,7 +190,7 @@ class Management:
         self._sessions.sign_out(request, response)
         return response
 
-    # State and loads.
+    # State, loads and measurements.
 
     async def _show_state(self, request: web.Request) -> web.Response:
         measured = await self._loads.measure()  # first, so that all the rest is of one moment
@@ -249,6 +263,11 @@ class Management:
                 ],
                 "engine_versions": self._engine_versions(),
                 "catalog": self._catalog_state(),
+                "measurements": {
+                    "running": _running(now) if (now := self._speeds.running) else None,
+                    "results": [_result(one) for one in self._speeds.results],
+                    "failed": [_failure(one) for one in self._speeds.failures],
+                },
                 "events": [asdict(one) | _times(one) for one in state.events],
             }
         )
@@ -281,28 +300,28 @@ class Management:
 
     async def _load_model(self, request: web.Request) -> web.Response:
         """The answer does not wait for the load: state shows how it goes on."""
-        note = request[REQUEST]
         try:
-            name = parse(await request.read(), _LoadCommand, "load").model
+            name = await self._name_in(request, "load")
         except ConfigError as problem:
-            reasons = [str(one) for one in problem.problems]
-            message = f"Not loaded: {'; '.join(reasons)}."
-            return error_with(400, message, "invalid_body", reasons=reasons)
+            return _invalid_body("Not loaded", problem)
         measured = await self._loads.measure()  # first: nothing may come between the rest
-        checked = self._entries.checked
-        if name in checked.names or name in checked.rejected:
-            note.name = name
         try:
             load_id, is_new = self._loads.load(name)
         except RequestRefused as problem:
-            if not isinstance(problem, UnknownName):  # which quotes the name
-                note.reason = str(problem)
-            return refusal(problem)
+            return _refused(request, problem)
         load = self._find(load_id)
         assert load is not None
         return web.json_response(
             _load(load, measured.loads.get(load_id)), status=202 if is_new else 200
         )
+
+    async def _name_in(self, request: web.Request, command: str) -> str:
+        """The name that a command is for. Raises ConfigError."""
+        name = parse(await request.read(), _NameCommand, command).model
+        checked = self._entries.checked
+        if name in checked.names or name in checked.rejected:
+            request[REQUEST].name = name
+        return name
 
     def _by_hand(self, action: Callable[[str], None]) -> Handler:
         async def handle(request: web.Request) -> web.Response:
@@ -343,6 +362,32 @@ class Management:
     def _find_request(self, request_id: str) -> RequestState | None:
         running = (one for load in self._loads.state().loads for one in load.running_requests)
         return next((one for one in running if one.id == request_id), None)
+
+    async def _measure(self, request: web.Request) -> web.Response:
+        """The answer does not wait for the measurement: state shows it, and later its result."""
+        try:
+            name = await self._name_in(request, "measurement")
+        except ConfigError as problem:
+            return _invalid_body("Not measured", problem)
+        try:
+            return web.json_response(_running(self._speeds.start(name)), status=202)
+        except RequestRefused as problem:
+            return _refused(request, problem)
+        except NotForChat as problem:
+            return error(400, sentence(str(problem)), code="wrong_task")
+        except AlreadyMeasuring as problem:
+            return error(409, sentence(str(problem)), code="already_measuring")
+        except CannotMeasure as problem:
+            return error(409, sentence(str(problem)), code="not_possible")
+
+    async def _cancel_measurement(self, request: web.Request) -> web.Response:
+        """The answer does not wait for its end, which comes in a moment."""
+        try:
+            running = self._speeds.cancel(request.match_info["measurement_id"])
+        except NotRunning:
+            message = "There is no running measurement with this id. It may have ended."
+            return error(404, message, code="measurement_not_found")
+        return web.json_response(_running(running), status=202)
 
     # Models, model defaults and workloads.
 
@@ -498,6 +543,17 @@ def _models_are_the_catalogs() -> web.Response:
     return error(409, message, code="models_from_catalog")
 
 
+def _refused(request: web.Request, problem: RequestRefused) -> web.Response:
+    if not isinstance(problem, UnknownName):  # which quotes the name
+        request[REQUEST].reason = str(problem)
+    return refusal(problem)
+
+
+def _invalid_body(what: str, problem: ConfigError) -> web.Response:
+    reasons = [str(one) for one in problem.problems]
+    return error_with(400, f"{what}: {'; '.join(reasons)}.", "invalid_body", reasons=reasons)
+
+
 def _invalid(problem: ConfigError) -> web.Response:
     reasons = [str(one) for one in problem.problems]
     return error_with(400, f"Not saved: {'; '.join(reasons)}.", "invalid_entry", reasons=reasons)
@@ -611,7 +667,7 @@ def _load(load: LoadState, measured: Measured | None) -> dict[str, Any]:
         "resident": load.resident,
         "size_bytes": load.size,
         "size_stated": load.size_stated,
-        "measured": {"bytes": measured.size, "when": measured.when} if measured else None,
+        "measured": _measured(measured),
         "context_length": load.context_length,
         "context_cut_to": load.context_cut_to,
         "in_flight": load.in_flight,
@@ -620,6 +676,10 @@ def _load(load: LoadState, measured: Measured | None) -> dict[str, Any]:
         "last_request_at": _time(at) if at is not None else None,
         "unloads_in_s": round(left, 3) if left is not None else None,
     }
+
+
+def _measured(one: Measured | None) -> dict[str, Any] | None:
+    return {"bytes": one.size, "when": one.when} if one is not None else None
 
 
 def _request(one: RequestState) -> dict[str, Any]:
@@ -632,7 +692,44 @@ def _request(one: RequestState) -> dict[str, Any]:
         "last_output_s": round(last, 3) if last is not None else None,
         "client_left": one.client_left,
         "stopped": one.stopped,
+        "measurement": one.measurement,
     }
+
+
+def _running(one: Running) -> dict[str, Any]:
+    return {"id": one.id, "name": one.name, "age_s": round(one.age_s, 3)}
+
+
+def _result(one: Result) -> dict[str, Any]:
+    speeds = one.speeds
+    return {
+        "name": one.name,
+        "at": _time(one.at),
+        "alias": one.alias,
+        "engine": one.engine,
+        "draft": one.draft,
+        "context_length": one.context_length,
+        "was_loaded": one.was_loaded,
+        "loading_s": _digits(one.loading_s),
+        "first_token_s": _digits(speeds.first_token_s),
+        "prompt_tokens": speeds.prompt_tokens,
+        "cached_tokens": speeds.cached_tokens,
+        "prompt_tokens_per_s": _digits(speeds.prompt_tokens_per_s),
+        "answer_tokens": speeds.answer_tokens,
+        "answer_tokens_per_s": _digits(speeds.answer_tokens_per_s),
+        "measured": _measured(one.measured),
+        "size_bytes": one.size,
+        "other_work": {"in_load": one.other_work.in_load, "on_host": one.other_work.on_host},
+    }
+
+
+def _failure(one: Failure) -> dict[str, Any]:
+    return {"name": one.name, "at": _time(one.at), "reason": one.reason}
+
+
+def _digits(value: float | None) -> float | None:
+    """Four digits that count, so that a small value never becomes 0."""
+    return None if value is None else float(f"{value:.4g}")
 
 
 def _times(event: Event) -> dict[str, str]:

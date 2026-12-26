@@ -11,8 +11,11 @@ import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import fake_chat
+
 HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
 READY_AT = time.monotonic() + 0.4
+SPEEDS = fake_chat.SLOW if HOW == "slow" else os.environ.get("FAKE_SPEEDS", fake_chat.SPEEDS)
 busy = 0
 posts = 0
 
@@ -80,9 +83,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         """Gives the request back. With `stream`, five events a fifth of a second apart. `wait` is
         how long it takes before that, and `pause` how long after each event. The real one has
-        neither."""
+        neither. A client that asks for the number of tokens gets `fake_chat`."""
         global posts
         posts += 1
+        began = time.perf_counter()
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         # As the real one does, it quotes requests.
         print(request, flush=True)
@@ -96,6 +100,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
+        if fake_chat.wants_usage(request):
+            for due, piece in fake_chat.answer(request, SPEEDS):
+                time.sleep(max(0, began + due - time.perf_counter()))
+                self.wfile.write(piece)
+            return
         for number in range(5):
             self.wfile.write(b"data: %d\n\n" % number)
             self.pause(request.get("pause", 0.2))

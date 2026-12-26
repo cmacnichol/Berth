@@ -12,7 +12,10 @@ _FILES = {
     "/ui/icon.svg": ("icon.svg", "image/svg+xml"),
     **{
         f"/ui/{name}": (name, "text/javascript")
-        for name in ("app.js", "api.js", "dom.js", "entries.js", "files.js", "state.js", "words.js")
+        for name in (
+            *("app.js", "api.js", "dom.js", "entries.js", "files.js"),
+            *("measurements.js", "state.js", "words.js"),
+        )
     },
 }
 

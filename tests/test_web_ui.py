@@ -5,6 +5,7 @@ How the page behaves in a browser is tried by hand (docs/smoke-test.md).
 
 import dataclasses
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -15,8 +16,11 @@ from test_front_door import OPERATOR, USER, Door, door, echo
 
 import berth
 from berth.events import Event
-from berth.loads import UNKNOWN, Phase, RequestState
+from berth.instance import Measured
+from berth.loads import UNKNOWN, OtherWork, Phase, RequestState
+from berth.management import _result
 from berth.profile import EngineProfile
+from berth.speed import Result, Speeds
 from berth.web_ui import pages
 
 FOLDER = Path(berth.__file__).parent / "ui"
@@ -194,8 +198,11 @@ def test_the_state_page_shows_all_that_state_has_of_a_running_request() -> None:
     for name, short in fields:
         assert re.search(rf"\b{short or name}\b", drawn), name
     # No time where there is none, and no hope of output when nobody waits for it any more.
-    ended = '(stopped && "Stopped by hand") || (left && "Its client has left");'
+    ended = '(stopped && "Stopped by hand") || (left && gone);'
     assert f"const noClient = {ended}" in drawn
+    # One of Berth's own has no client.
+    assert 'gone = measurement ? "It has ended" : "Its client has left";' in drawn
+    assert 'measurement ? "Berth measures it" : endpoint' in drawn
     assert re.search(r"noClient\s+\? .+ : h\(\"span\", null, last === null", drawn, re.DOTALL)
     assert "last === null ? NO_OUTPUT : `Last output ${roughly(last)} ago`" in drawn
     assert 'NO_OUTPUT = "No output yet, or not streamed"' in SCRIPTS["state.js"]
@@ -217,6 +224,7 @@ def test_a_running_request_can_be_stopped_while_somebody_waits_for_it() -> None:
     question = part("state.js", "async function stop(", "\n}\n")
     assert "Stop request ${id} for ${name}?" in question and "danger: true" in question
     assert 'if (agreed) act({ id }, "stop");' in question
+    assert "measurement\n        ? \"It is Berth's own" in question
     assert '`${what === "stop" ? "requests" : "loads"}/${id}/${what}`' in SCRIPTS["state.js"]
     # Such as that it has ended by itself meanwhile: said where the user is.
     act = part("app.js", "async function act(", "\n}\n")
@@ -241,7 +249,7 @@ def test_the_state_page_ends_with_the_events_in_lines_that_all_have_the_same_ele
 
 
 def test_nothing_that_refreshes_itself_is_read_out_by_itself() -> None:
-    for name in ("state.js", "dom.js"):
+    for name in ("state.js", "dom.js", "measurements.js"):
         assert not re.search(r'aria-live|"(alert|status|log)"', SCRIPTS[name])
     main = re.search(r"<main[^>]*>", SOURCES["index.html"])
     assert main and "aria-live" not in main[0] and "role" not in main[0]
@@ -277,8 +285,11 @@ def part(script: str, start: str, end: str) -> str:
 @pytest.mark.parametrize("page", ["workloadsPage", "modelsPage"])
 def test_each_workload_and_model_has_a_load_button_beside_its_actions(page: str) -> None:
     listed = part("entries.js", f"export function {page}(", "\n}\n")
-    beside = r'class: "actions" \},\s+loadButton\(context, (\w+), one, (`.-\$\{\1\}`)\),'
+    given = r"\(context, (\w+), one, (`.-\$\{\1\}`)\),"
+    beside = rf'class: "actions" \}},\s+loadButton{given}'
     [(name, link)] = re.findall(beside, listed)
+    [measures] = re.findall(rf"\n\s+loadButton.+\n\s+measureButton{given}", listed)
+    assert measures == (name, link)
     assert f"[{name}, one]" in listed
     assert f'h("a", {{ id: {link}, ' in listed  # where the focus goes when neither is left
 
@@ -298,12 +309,79 @@ def test_the_page_says_what_came_of_a_load_and_offers_the_way_to_state() -> None
     load = part("app.js", "async load(name) {", "\n  },\n")
     assert 'call("POST", "loads", { body: { model: name } })' in load
     assert "`The load of ${name} has begun.`" in load
-    assert 'say(error.message, "bad", true)' in load
+    assert 'say(error.message, "bad", "State")' in load
+    measure = part("app.js", "async measure(name) {", "\n  },\n")
+    assert 'call("POST", "measurements", { body: { model: name } })' in measure
+    assert 'has begun.`, "good", "Measurements")' in measure
+    assert 'say(error.message, "bad", "Measurements")' in measure
     says = part("app.js", "function say(", "\n}\n")
-    assert 'ofLoad ? [" ", h("a", { href: "#/state" }' in says
+    assert 'page ? [" ", h("a", { href: `#/${page.toLowerCase()}` }, `Go to ${page}`)' in says
+    links = re.findall(r'href="#/(\w+)"', SOURCES["index.html"])
+    assert {"state", "measurements"} <= {*links}
     # The list is long, and the message is at the top of the page.
-    assert 'ofLoad ? " in-view"' in says
+    assert 'page ? " in-view"' in says
     assert re.search(r"\.notice\.in-view \{ position: sticky;", SOURCES["app.css"])
+
+
+def test_only_a_name_for_chat_has_a_measure_button_whether_it_is_loaded_or_not() -> None:
+    button = part("entries.js", "function measureButton(", "\n}\n")
+    runs, _, rest = button.partition('if (one.served?.task !== "chat" || ')
+    assert rest.startswith("one.reasons.length || rejected[name]) return null;")
+    assert "loads" not in button
+    assert '"aria-label": `Measure ${name}`' in rest
+    # As for the load button: what it does depends on the name only, which its ID has.
+    assert 'const place = { id: `measure-${name}`, "data-next": next };' in runs
+    assert "measurements.running?.name === name" in runs
+    assert 'h("span", { ...place, ' in runs and 'h("button", { ...place, ' in rest
+    assert "const onclick = () => context.measure(name);" in rest
+
+
+UNKNOWN_RESULT = Result(
+    name="coding",
+    at=datetime(2026, 12, 25, tzinfo=UTC),
+    alias="coder",
+    engine="llama",
+    draft=None,
+    context_length=None,
+    was_loaded=False,
+    loading_s=None,
+    speeds=Speeds(None, None, None, None, None, None),
+    measured=None,
+    size=1,
+    other_work=OtherWork(),
+)
+
+
+def test_the_measurements_page_shows_all_of_a_result() -> None:
+    """And says which value is not known, which is never a 0."""
+    page = SCRIPTS["measurements.js"]
+    fields = _result(dataclasses.replace(UNKNOWN_RESULT, measured=Measured(1, "now")))
+    for name in (*fields, *fields["measured"], *fields["other_work"]):
+        assert re.search(rf"\b{name}\b", page), name
+    for name, value in _result(UNKNOWN_RESULT).items():
+        if value is not None or name in ("draft", "cached_tokens"):
+            continue
+        known = rf"one\.{name}(\?| === null|,|\))"
+        assert re.search(known, page), name
+    assert "value === null ? UNKNOWN : speed(value)" in page
+    assert not re.search(r"\?\? 0\b|\|\| 0\b", page)
+
+
+def test_the_measurement_that_runs_can_be_cancelled_on_its_page() -> None:
+    now = part("measurements.js", "function now(", "\n}\n")
+    assert "id: `cancel-${id}`" in now  # one of its own for each: an old button stays as it is
+    assert 'act({ id }, "cancel", cancelIt)' in now
+    assert "`measurements/${id}/cancel`" in SCRIPTS["measurements.js"]
+    assert 'if (name === "measurements") return { name, live: true,' in SCRIPTS["app.js"]
+
+
+def test_the_results_stay_a_table_for_a_screen_reader_when_the_page_is_narrow() -> None:
+    page, style = SCRIPTS["measurements.js"], SOURCES["app.css"]
+    for role in ("table", "rowgroup", "row", "columnheader", "rowheader", "cell"):
+        assert f'role: "{role}"' in page
+    assert '"data-label": label' in page
+    assert "content: attr(data-label)" in style
+    assert "display: none" not in style.partition(".speeds {")[2].partition("\n\n")[0]
 
 
 LISTS = ["workloadsPage", "modelsPage"]

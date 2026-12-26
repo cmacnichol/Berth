@@ -95,6 +95,7 @@ Open `http://127.0.0.1:18080` in a browser. To see the pages with many models, a
 | Sign in | Use `smoke-admin-key` | The State page, with the memory budget |
 | Create | Under Workloads, make `smoke-two` for `smoke-model` with 2 requests at once | It is listed with its engine, settings and memory size |
 | Load | Unload what is loaded under State, then choose Load beside `smoke-chat` under Workloads | The page says that the load has begun, and `smoke-chat` shows "Loading", then "Loaded" |
+| Measure | Choose Measure beside `smoke-chat`, then open Measurements | After a while a result with a speed for the prompt and the answer. Measured again, it says "Was loaded already", and the speeds are about the same |
 | Find and copy | Type `CHAT` in the search box under Workloads, choose Copy beside `smoke-chat`, then paste it somewhere | Only `smoke-chat` is listed, as one of all workloads. Its name is pasted |
 | Unload while busy | Run the chat request, and choose Unload under State while it streams | The load says how many requests it waits for and offers to cancel. The answer still ends in `data: [DONE]` |
 | Ask first | Under Models, delete `smoke-model` | Berth names the two workloads that would become unavailable. Cancel |

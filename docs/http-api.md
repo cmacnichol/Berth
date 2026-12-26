@@ -60,12 +60,14 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | Endpoint | What it does |
 |---|---|
 | `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
-| `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons, and when it failed (`failed_at`). The last `events`, `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
+| `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons, and when it failed (`failed_at`). The last `events`, the `measurements`, `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads` | Loads a model without a request: [below](#loading-a-model-without-a-request) |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
 | `POST loads/<id>/cancel` | Takes back an unload or reload that is still waiting, or a `POST loads` whose load is still `preparing` or `waiting` |
 | `POST requests/<id>/stop` | Stops a running request: [below](#stopping-a-running-request) |
+| `POST measurements` | Measures how fast a name for chat answers: [below](#measuring-how-fast-a-name-answers) |
+| `POST measurements/<id>/cancel` | Ends the measurement that runs |
 | `GET entries` | Every model, model default and workload, and the `version` an edit needs. Looks at the model files again first, so a file that has come back counts from then on |
 | `PUT models/<alias>`, `PUT model-defaults/<alias>`, `PUT workloads/<name>` | Creates or replaces one entry. The body is the entry as in [`workloads.json`](configuration.md#models-and-workloads-file) |
 | `DELETE` on the same paths | Deletes one entry |
@@ -122,6 +124,7 @@ A phase the load has not been in is `null`, the current one has the time so far,
 | `last_output_s` | Seconds since the engine last sent output of a streamed answer. `null` as long as there was none |
 | `client_left` | `true` when nobody waits for the answer any more and the engine may still be working on it, so the place is still taken. The client is gone, or the request was stopped. It leaves the list once the place is free |
 | `stopped` | `true` when the request was stopped by hand |
+| `measurement` | `true` for a [measurement](#measuring-how-fast-a-name-answers), which is Berth's own request and has no client. Its `id` is the measurement's |
 
 Only output counts for `last_output_s`: the status, pings, comments, progress and empty chunks do not. An answer that is not streamed has no output until it is complete, and one for images never has any, streamed or not, because all that comes before the picture is progress. Berth does not know beforehand whether an answer will be streamed, so `null` does not say which it is. A client that reads slowly holds the output back too, and `last_output_s` then goes on.
 
@@ -207,11 +210,55 @@ What was asked for is over when the load is `loading`, when `cancel` takes it ba
 - **What the client gets**: when nothing of an answer was sent yet, a `400` with `code: request_stopped`. Otherwise Berth cuts the connection, so that the answer does not look complete. A stream that has sent only its status or pings counts as begun, and so does an answer of oMLX that takes over 2 s.
 - **What the engine and the place do** is the same as when a client leaves. A stream with output, and a request for images, free the place at once. For any other the place stays taken until the engine is done, and state shows the request with `stopped` and `client_left`.
 - Other requests of the load, the queue and the model are left alone. An unload or reload that waited for this request goes on.
+- A measurement can be stopped in this way too. It then ends without a result.
 
 | Status | `code` | When |
 |---|---|---|
 | `404` | `request_not_found` | No request with this id has a place: it is over, still waits in the queue, or never was. Nothing changes |
 | `409` | `not_possible` | It was stopped already, or its client has left, so only the engine can end it |
+
+### Measuring how fast a name answers
+
+`POST /api/v1/measurements` with the body `{"model": "<workload or alias>"}`. Berth loads the model if it is not loaded, sends it one prompt of its own and measures the answer. The answer to the command comes at once: `202` with the `id`, the `name` and `age_s`, the seconds since it was asked for. Ask state for the result. What the values do not say, and why Berth measures at all, is in [design.md](design.md), "Why Berth measures how fast a model answers".
+
+- **For the scheduler** it is an ordinary request to the load. It waits in the queue, keeps to the number of requests in parallel, and makes room by the same rules, so never by unloading a resident model or one with a request in flight. Like a load by hand it waits without a limit.
+- **It is no use by a client**: it counts in no number of requests and sets no `last_request_at`. The idle time of the model counts from its end.
+- **The prompt** is a text of about 1,000 tokens, the same on every host. A number in front of it is new each time, so that no engine has it in a cache. The answer has 256 tokens at most and is thrown away: neither is in state, the log or a file.
+- `POST /api/v1/measurements/<id>/cancel` ends it, with `202` and the same three fields. It needs no body. The load stays, as when a client leaves.
+
+| Status | `code` | When |
+|---|---|---|
+| `400` | `invalid_body` | The body has the wrong form. `reasons` lists what is wrong |
+| `400` | `wrong_task` | The name is for embeddings, rerank or images |
+| `404` | `measurement_not_found` | For `cancel`: no measurement with this id is running |
+| `409` | `already_measuring` | Another one is running. There is one at a time |
+| `409` | `not_possible` | The context length of the name is below 2,048 tokens |
+| The status a request gets | | The name is unknown, cannot be served or can never fit: [Errors](#errors) |
+
+`measurements` in state has three parts, all kept in memory only, until Berth ends:
+
+| Field | Value |
+|---|---|
+| `running` | The one that runs, with `id`, `name` and `age_s`, or `null`. Once it has a place in a load, that load has it in `running_requests` |
+| `results` | The last result of each name, by name. It stays when a later measurement of the name comes to nothing, and when the name is deleted |
+| `failed` | Each name whose last measurement came to no result, with `name`, `at` and the `reason`: the load failed, the engine failed or ended, it was cancelled, or the engine gives a context length below 2,048 tokens |
+
+A result has these fields. **`null` means not known, and nothing is `0` because of that.** Fractions have four digits that count:
+
+| Field | Value |
+|---|---|
+| `name`, `at` | The name that was measured, and when the measurement ended |
+| `alias`, `engine`, `draft`, `context_length` | Of the load that answered. `draft` is `null` when there is none, and `context_length`, that of one request as the engine gives it, where the engine has no such setting |
+| `was_loaded` | Whether the model was loaded before |
+| `loading_s` | As in `times` of the load. `null` when it was loaded before |
+| `first_token_s` | From sending the request, which has its place in the load by then, to the first output. What counts as output is the same as for `last_output_s` |
+| `prompt_tokens`, `cached_tokens` | How many tokens the prompt had, by the engine, and how many of them it had in a cache |
+| `prompt_tokens_per_s` | The tokens that were not in a cache, divided by `first_token_s`. So the time for the first token of the answer is in it |
+| `answer_tokens` | How many tokens the answer had, by the engine, with those of its thinking |
+| `answer_tokens_per_s` | The tokens after the first one, divided by the time from the first output to the last. `null` for fewer than 16 tokens, or an answer that came within 0.05 s |
+| `measured` | The most memory of the load that was measured before, meanwhile and at the end, in the form of `measured` of a load |
+| `size_bytes` | What is reserved for the load |
+| `other_work` | Whether anything else went on meanwhile that Berth knows of: `in_load`, another request in the same load, and `on_host`, another load that was loading or had a request |
 
 ### Entries
 

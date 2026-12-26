@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import fake_chat
 from aiohttp import web
 
 KEEPALIVE = (
@@ -114,6 +115,8 @@ class FakeOmlx:
     key: str = "omlx-key"
     load_s: float = 0.02
     answer_s: float = 0
+    speeds: str = fake_chat.SPEEDS
+    """For a client that asks for the number of tokens, in place of `answer_s`."""
     activity_s: float = 0
     """How late its answer about what is in memory comes, which is then as old."""
     activity_is: tuple[int, str] | None = None
@@ -423,6 +426,7 @@ class FakeOmlx:
             if (problem := await self._get(model)) is not None:
                 return problem
         self.received.append((body, dict(request.headers)))
+        began = time.perf_counter()
         model.active += 1
         self.most_active = max(self.most_active, model.active)
         goes_on_s = 0.0
@@ -433,6 +437,13 @@ class FakeOmlx:
                 await response.write(KEEPALIVE)
                 if request.path == "/v1/chat/completions":
                     await response.write(ROLE)
+                if fake_chat.wants_usage(body):
+                    if self.hold:
+                        await self.go_on.wait()
+                    for due, piece in fake_chat.answer(body, self.speeds):
+                        await asyncio.sleep(began + due - time.perf_counter())
+                        await response.write(piece)
+                    return response
                 await self._work()
                 await response.write(TOKEN + b"data: [DONE]\n\n")
                 return response

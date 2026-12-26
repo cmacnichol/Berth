@@ -25,6 +25,7 @@ from berth.management import ROOT, Management, cross_site
 from berth.model_field import BadRequestBody, ModelField, find_model
 from berth.profile import Task
 from berth.sessions import Sessions
+from berth.speed import SpeedMeter
 from berth.web_ui import pages
 
 log = logging.getLogger(__name__)
@@ -62,7 +63,10 @@ class FrontDoor:
         self._session = session
         config = entries.checked.config
         self._sessions = Sessions(config, keys) if config.ui else None
-        self._management = Management(entries, loads, self._sessions, catalog).routes()
+        self._speeds = SpeedMeter(entries, loads, session)
+        self._management = Management(
+            entries, loads, self._speeds, self._sessions, catalog
+        ).routes()
         self._operator = {handler for _, _, handler in self._management}
         self._pages = {path: page.show for path, page in pages().items()} if config.ui else {}
         self._active = 0
@@ -79,7 +83,11 @@ class FrontDoor:
             app.router.add_route(method, path, handler)
         for path, show in self._pages.items():
             app.router.add_get(path, show)
+        app.on_shutdown.append(self._end_measurement)
         return app
+
+    async def _end_measurement(self, _: web.Application) -> None:
+        await self._speeds.close()
 
     async def finish(self, limit_s: float, hurry: asyncio.Event) -> None:
         """Wait until every request is answered, `limit_s` has passed or `hurry` is set."""

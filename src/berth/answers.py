@@ -60,27 +60,39 @@ def stopped() -> web.Response:
     return error(400, message, INVALID, STOPPED)
 
 
+def why(refused: RequestRefused) -> str:
+    """The reason in words that stand alone."""
+    match refused:
+        case HoldExpired():
+            return f"the model is not ready yet: {refused}"
+        case CannotLoadNow():
+            return f"the model cannot be loaded now: {refused}"
+        case LoadFailed():
+            return f"the model could not be loaded, or its engine stopped: {refused}"
+        case Rejected():
+            return f"the model cannot be served: {refused}"
+    return str(refused)
+
+
 def refusal(refused: RequestRefused) -> web.Response:
     """Why a name gets no answer, or no load."""
     retry = {"Retry-After": str(RETRY_AFTER_S)}
-    reason = str(refused)
+    message = sentence(why(refused))
     match refused:
         case UnknownName():
-            return error(404, sentence(reason), INVALID, "model_not_found")
+            return error(404, message, INVALID, "model_not_found")
         case HoldExpired():
-            message = f"The model is not ready yet: {reason}. Try again later."
+            message += " Try again later."
             if refused.retry_after_s is not None:
                 retry = {"Retry-After": str(math.ceil(refused.retry_after_s))}
             return error(503, message, UNAVAILABLE, "model_not_ready", retry)
         case CannotLoadNow():
-            message = f"The model cannot be loaded now: {reason}. Try again later."
+            message += " Try again later."
             return error(503, message, UNAVAILABLE, "model_not_ready", retry)
         case ShuttingDown():
-            return error(503, "Berth is stopping.", UNAVAILABLE, "shutting_down", retry)
+            return error(503, message, UNAVAILABLE, "shutting_down", retry)
         case LoadFailed():
-            message = f"The model could not be loaded, or its engine stopped: {reason}."
             return error(502, message, ENGINE, "load_failed")
         case Rejected():
-            message = f"The model cannot be served: {reason}."
             return error(503, message, UNAVAILABLE, "model_unavailable")
-    return error(503, sentence(reason), UNAVAILABLE)
+    return error(503, message, UNAVAILABLE)
