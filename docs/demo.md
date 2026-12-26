@@ -80,6 +80,13 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
 - **Find a name**: type `qwen` in the search box under Workloads, choose a task or an engine too, and go on typing while a load changes. "Copy" beside a name puts it on the clipboard.
 - **Unload or reload a busy model**: "Unload" on `coding`. It waits for the requests in flight and can be cancelled.
 - **Unload an idle model**: "Unload" on `vision`. It stays away until asked for again, with `--ask vision`.
+- **Reserve the host**, as a program that times models does. For 60 s the clients of the demo are refused, and State shows for whom:
+
+  ```powershell
+  Invoke-RestMethod -Method Post http://127.0.0.1:18100/api/v1/reservation -Headers @{Authorization='Bearer demo-admin-key'} -Body '{"for":"a test","seconds":60}'
+  ```
+
+  "End reservation" on State ends it before that. Unload `search-embeddings` meanwhile: it comes back afterwards.
 - **Register a model**: choose `mistral-small-24b-q4.gguf`, then create a workload for it.
 - **An edit that affects others**: set the memory size of `search-embeddings` to 20 GB. Berth asks first, because `deep-think` would become unavailable.
 - **An edit by someone else**: open one workload in two tabs, save it in the first and then in the second.

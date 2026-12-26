@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from aiohttp import web
-from pydantic import StringConstraints, TypeAdapter, ValidationError
+from pydantic import AfterValidator, Field, StringConstraints, TypeAdapter, ValidationError
 
 from berth import __version__
 from berth.answers import SERVER, error, error_with, refusal, sentence
@@ -35,7 +35,9 @@ from berth.inventory import CatalogModel
 from berth.load_runner import LoadRunner, Measurements
 from berth.loads import (
     NOT_IN_MEMORY,
+    AlreadyReserved,
     LoadState,
+    NoReservation,
     NotPossible,
     RequestRefused,
     RequestState,
@@ -56,6 +58,7 @@ from berth.profile import (
     Name,
     Strict,
 )
+from berth.reservation import LONGEST_S, Reservation
 from berth.resolve import Checked, Resolved, Section, engines_by_default, switching
 from berth.sessions import Sessions
 from berth.speed import (
@@ -96,6 +99,27 @@ class _NameCommand(Strict):
     """A workload or alias, as in a request."""
 
 
+def _to_be_shown(text: str) -> str:
+    """It goes into the log, to clients and into the UI."""
+    if not text.isprintable() or text != text.strip():
+        raise ValueError("must be one line of text without spaces around it")
+    return text
+
+
+_Seconds = Annotated[int, Field(ge=1, le=LONGEST_S)]
+
+
+class _NewReservation(Strict):
+    holder: Annotated[
+        str, StringConstraints(min_length=1, max_length=80), AfterValidator(_to_be_shown)
+    ] = Field(alias="for")
+    seconds: _Seconds
+
+
+class _Renewal(Strict):
+    seconds: _Seconds
+
+
 class Management:
     def __init__(
         self,
@@ -126,6 +150,10 @@ class Management:
             ("POST", "/requests/{request_id}/stop", self._stop_request),
             ("POST", "/measurements", self._measure),
             ("POST", "/measurements/{measurement_id}/cancel", self._cancel_measurement),
+            ("POST", "/reservation", self._reserve),
+            ("DELETE", "/reservation", self._end_reservation),
+            ("POST", "/reservation/{reservation_id}", self._renew_reservation),
+            ("DELETE", "/reservation/{reservation_id}", self._end_reservation),
             ("GET", "/entries", self._show_entries),
             ("GET", "/files", self._list_files),
             ("GET", "/export", self._export),
@@ -248,6 +276,7 @@ class Management:
                 "rejected": state.rejected,
                 "failed": state.failed,
                 "failed_at": {name: _time(at) for name, at in state.failed_at.items()},
+                "reservation": self._reservation(state.reservation) if state.reservation else None,
                 "engines": [
                     {
                         "name": name,
@@ -388,6 +417,51 @@ class Management:
             message = "There is no running measurement with this id. It may have ended."
             return error(404, message, code="measurement_not_found")
         return web.json_response(_running(running), status=202)
+
+    # The reservation of the host. Its id is a secret, so it is in one answer only.
+
+    async def _reserve(self, request: web.Request) -> web.Response:
+        try:
+            asked = parse(await request.read(), _NewReservation, "reservation")
+        except ConfigError as problem:
+            return _invalid_body("Not reserved", problem)
+        try:
+            reservation = self._loads.reserve(asked.holder, asked.seconds)
+        except AlreadyReserved as problem:
+            there = self._reservation(problem.reservation)
+            return error_with(409, sentence(str(problem)), "host_reserved", reservation=there)
+        except RequestRefused as problem:
+            return refusal(problem)
+        said = {"id": reservation.id} | self._reservation(reservation)
+        return web.json_response(said, status=201)
+
+    async def _renew_reservation(self, request: web.Request) -> web.Response:
+        try:
+            asked = parse(await request.read(), _Renewal, "reservation")
+        except ConfigError as problem:
+            return _invalid_body("Not renewed", problem)
+        try:
+            reservation = self._loads.renew_reservation(
+                request.match_info["reservation_id"], asked.seconds
+            )
+        except NoReservation:
+            return _no_reservation()
+        return web.json_response(self._reservation(reservation))
+
+    async def _end_reservation(self, request: web.Request) -> web.Response:
+        """With the id for its holder, and without one for the user."""
+        try:
+            ended = self._loads.end_reservation(request.match_info.get("reservation_id"))
+        except NoReservation:
+            return _no_reservation()
+        return web.json_response(self._reservation(ended))
+
+    def _reservation(self, reservation: Reservation) -> dict[str, Any]:
+        return {
+            "for": reservation.holder,
+            "until": reservation.until_at.isoformat(timespec="seconds"),
+            "seconds_left": self._loads.seconds_left(reservation),
+        }
 
     # Models, model defaults and workloads.
 
@@ -549,14 +623,19 @@ def _refused(request: web.Request, problem: RequestRefused) -> web.Response:
     return refusal(problem)
 
 
-def _invalid_body(what: str, problem: ConfigError) -> web.Response:
-    reasons = [str(one) for one in problem.problems]
-    return error_with(400, f"{what}: {'; '.join(reasons)}.", "invalid_body", reasons=reasons)
-
-
 def _invalid(problem: ConfigError) -> web.Response:
     reasons = [str(one) for one in problem.problems]
     return error_with(400, f"Not saved: {'; '.join(reasons)}.", "invalid_entry", reasons=reasons)
+
+
+def _invalid_body(result: str, problem: ConfigError) -> web.Response:
+    reasons = [str(one) for one in problem.problems]
+    return error_with(400, f"{result}: {'; '.join(reasons)}.", "invalid_body", reasons=reasons)
+
+
+def _no_reservation() -> web.Response:
+    message = "There is no such reservation of the host. It may be over."
+    return error(404, message, code="reservation_not_found")
 
 
 def _model(model: RegisteredModel | CatalogModel) -> dict[str, Any]:

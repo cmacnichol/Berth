@@ -27,13 +27,23 @@ from test_loads import NOON, Host
 from test_mlx_serve import cleaned, engines  # noqa: F401
 from test_mlx_serve_images import add_pictures
 from test_omlx import berth_with
+from test_reservation import RESERVATION, end, reserve, reserving
 from test_sessions import Browser
 
 from berth import omlx as omlx_module
 from berth import speed
 from berth.forward import is_output
 from berth.instance import Measured
-from berth.loads import HoldExpired, LoadFailed, OtherWork, Phase, Rejected, Request, UnknownName
+from berth.loads import (
+    HoldExpired,
+    HostReserved,
+    LoadFailed,
+    OtherWork,
+    Phase,
+    Rejected,
+    Request,
+    UnknownName,
+)
 from berth.processes import LOCK_NAME
 from berth.speed import AnswerReader, Speeds, request_body
 
@@ -186,11 +196,38 @@ def test_it_learns_whether_another_load_was_at_work(loading: bool) -> None:
 def test_a_name_that_a_request_is_refused_for_is_not_measured_either() -> None:
     models = model("r", 5, resident=True), model("big", 6), model("a", 5)
     berth = Host(*models, rejected={"broken": ["its file is missing"]})
-    berth.loads.check("a")
+    berth.loads.check("a", berth.now)
     for name, kind in (("nothing", UnknownName), ("broken", Rejected), ("big", Rejected)):
         with pytest.raises(kind):
-            berth.loads.check(name)
+            berth.loads.check(name, berth.now)
     assert berth.phases().keys() == {"r"}  # asking changes nothing
+
+
+def test_none_begins_while_the_host_is_reserved_and_one_from_before_goes_on() -> None:
+    berth = Host(model("a"), model("b", 11), rejected={"broken": ["its file is missing"]})
+    before = measure(berth, "a")
+    reserve(berth)
+    with pytest.raises(HostReserved):
+        berth.loads.check("a", berth.now)
+    with pytest.raises(HostReserved):
+        measure(berth, "a")
+    for name in ("b", "broken"):  # trying these again is of no use
+        with pytest.raises(Rejected):
+            berth.loads.check(name, berth.now)
+    berth.settle()
+    assert berth.placed == [before]
+    berth.finish(before)
+    end(berth)
+    berth.loads.check("a", berth.now)
+    after = measure(berth, "a")
+    berth.settle()
+    assert berth.placed == [before, after]
+
+
+def test_a_reservation_that_has_run_out_keeps_none_away() -> None:
+    berth = Host(model("a"))
+    reserve(berth, 5)
+    berth.loads.check("a", berth.now + 5)  # also when nothing was decided since
 
 
 def test_a_load_that_fails_ends_it_with_the_reason() -> None:
@@ -842,6 +879,21 @@ async def test_a_name_for_images_is_refused(files: Files) -> None:
     async with door(files, FakeEngine(answers)) as berth:
         assert (await begin(berth, "draw")).error == (400, "wrong_task")
         assert (await berth.state())["loads"] == []
+
+
+@run_async
+async def test_a_reserved_host_is_not_measured(files: Files) -> None:
+    async with door(files, FakeEngine(answers)) as berth:
+        assert (await reserving(berth)).status == 201
+        refused = await begin(berth, "coding")
+        assert refused.error == (503, "host_reserved")
+        assert refused.message == (
+            "The host is reserved for ModelKnots, and no other requests are taken meanwhile."
+        )
+        assert 50 < int(refused.headers["Retry-After"]) <= 60
+        assert await shown(berth) == {"running": None, "results": [], "failed": []}
+        assert (await berth.call("DELETE", RESERVATION, b"", OPERATOR)).status == 200
+        await result_of(berth, "coding")
 
 
 @run_async

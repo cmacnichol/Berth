@@ -21,6 +21,8 @@ The `model` field names a workload or an alias. Berth replaces it with the name 
 
 In the answer, `model` is the name from the request again, whatever the engine put there: at the top level, and directly inside `response` as in the events of `/v1/responses`. An answer without the field gets none, and everything else stays as the engine sent it. An answer that is not JSON, or that the engine compressed although Berth asks it not to, is passed on unchanged. `Content-Length` is left out when the length is not known in time.
 
+While the host is reserved, only requests with the header `X-Berth-Reservation` and the id of that reservation are taken: "[Reserving the host](#reserving-the-host)". The header does not reach the engine. At any other time it means nothing.
+
 Every answer from an engine, an error too, has the header `Berth-Alias` with the alias of the load that answered, also when the request named that alias. Berth's own errors do not have it. A character outside visible ASCII, and `%`, would be percent-encoded; the aliases Berth accepts have none.
 
 `/v1/models` is the OpenAI list with every workload and alias. Each entry has two fields more.
@@ -60,7 +62,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | Endpoint | What it does |
 |---|---|
 | `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
-| `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons, and when it failed (`failed_at`). The last `events`, the `measurements`, `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
+| `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons, and when it failed (`failed_at`). The last `events`, and `measurements`, `reservation`, `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads` | Loads a model without a request: [below](#loading-a-model-without-a-request) |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
 | `POST loads/<id>/reload` | The same, then loads the model again from the files its alias has by then. The new load has a new `id` |
@@ -68,6 +70,9 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | `POST requests/<id>/stop` | Stops a running request: [below](#stopping-a-running-request) |
 | `POST measurements` | Measures how fast a name for chat answers: [below](#measuring-how-fast-a-name-answers) |
 | `POST measurements/<id>/cancel` | Ends the measurement that runs |
+| `POST reservation` | Reserves the host for one program: [below](#reserving-the-host) |
+| `POST reservation/<id>` | Renews that reservation |
+| `DELETE reservation/<id>`, `DELETE reservation` | Ends it: the first for the program that has it, the second, whichever there is, for the user |
 | `GET entries` | Every model, model default and workload, and the `version` an edit needs. Looks at the model files again first, so a file that has come back counts from then on |
 | `PUT models/<alias>`, `PUT model-defaults/<alias>`, `PUT workloads/<name>` | Creates or replaces one entry. The body is the entry as in [`workloads.json`](configuration.md#models-and-workloads-file) |
 | `DELETE` on the same paths | Deletes one entry |
@@ -233,7 +238,7 @@ What was asked for is over when the load is `loading`, when `cancel` takes it ba
 | `404` | `measurement_not_found` | For `cancel`: no measurement with this id is running |
 | `409` | `already_measuring` | Another one is running. There is one at a time |
 | `409` | `not_possible` | The context length of the name is below 2,048 tokens |
-| The status a request gets | | The name is unknown, cannot be served or can never fit: [Errors](#errors) |
+| The status a request gets | | The name is unknown, cannot be served or can never fit, or the host is reserved: [Errors](#errors) |
 
 `measurements` in state has three parts, all kept in memory only, until Berth ends:
 
@@ -259,6 +264,36 @@ A result has these fields. **`null` means not known, and nothing is `0` because 
 | `measured` | The most memory of the load that was measured before, meanwhile and at the end, in the form of `measured` of a load |
 | `size_bytes` | What is reserved for the load |
 | `other_work` | Whether anything else went on meanwhile that Berth knows of: `in_load`, another request in the same load, and `on_host`, another load that was loading or had a request |
+
+### Reserving the host
+
+For a program that needs the host to itself for a while, such as one that times the models. `POST /api/v1/reservation` with the body `{"for": "<who>", "seconds": <1 to 600>}`. `for` is shown to people and to the clients that are refused: one line of up to 80 characters. The answer is `201`:
+
+| Field | Value |
+|---|---|
+| `id` | A secret that nobody can guess: whoever has it has the reservation. It is in this answer only, not in state and not in the log |
+| `for` | As it was given |
+| `until` | When it ends unless it is renewed, as a time of day |
+| `seconds_left` | The same, for a program whose clock is not Berth's. Rounded up |
+
+`reservation` in state is `null`, or has these fields without the `id`.
+
+**While it lasts**:
+
+- A request with an inference key needs the header `X-Berth-Reservation: <id>`. Without it, or with another id, it gets `503` with `code: host_reserved` at once. `POST measurements` gets that too. Requests that were running or held before go on, and so does a measurement that was asked for before. So wait until state shows none before you measure anything.
+- `/v1/models`, the rest of the management API and the hooks work as always. `ready` there does not say that a request would be taken now.
+- Berth loads nothing by itself: a resident model and one that is being reloaded wait until the reservation is over. `POST loads` and requests with the header load as always.
+- **A resident model that is unloaded by hand is loaded again when the reservation is over.** At any other time an unload lasts until the next request or a restart. An unload that still waits for running requests at the end is taken back, when the model is resident.
+
+**It ends** when its time is up, and when Berth restarts, so a program that dies leaves nothing behind. A program that needs longer renews it: `POST reservation/<id>` with `{"seconds": <1 to 600>}`, counted from now. It answers `200` with the fields above without the `id`. A renewal that succeeds proves that the reservation has held without a gap.
+
+| Status | `code` | When |
+|---|---|---|
+| `400` | `invalid_body` | The body has the wrong form. `reasons` lists what is wrong |
+| `404` | `reservation_not_found` | For a renewal or an end: it is over, or there never was one |
+| `409` | `host_reserved` | For a new one: there is one already. `reservation` beside `error` says whose, with the fields it has in state |
+
+An end answers `200` with the reservation as it was.
 
 ### Entries
 
@@ -326,6 +361,7 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 | `503` | `model_not_ready` | The hold limit passed. The message says what the request waited for, such as an engine that does not answer or a copy with its progress. With `Retry-After: 10`, or the catalog's number while it copies. A load goes on, and so does a copy |
 | `503` | `model_not_ready` | At once, without a hold: the model is not loaded and its engine, an oMLX that cannot list its models, can load nothing now. With `Retry-After: 10` |
 | `503` | `model_unavailable` | The name cannot be served, can never fit, or the catalog refuses to make its files ready, with its reason. In that reason, `...` stands for what Berth does not repeat, such as a folder or an address. No `Retry-After`: trying again is no use |
+| `503` | `host_reserved` | At once: the host is reserved, and the request does not name that reservation. `Retry-After` is what is left of it, though it can be renewed or ended before |
 | `503` | `shutting_down` | Berth is stopping. With `Retry-After: 10` |
 
 When the engine ends in the middle of an answer, or the user stops the request then, Berth cuts the connection, so that the answer does not look complete.

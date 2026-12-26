@@ -15,7 +15,13 @@ from aiohttp import web
 from berth.answers import INVALID, SERVER, STOPPED, error, refusal, sentence, stopped
 from berth.catalog import Catalog
 from berth.entries import Entries
-from berth.forward import ALIAS_HEADER, MAX_REQUEST_BYTES, forward, new_app
+from berth.forward import (
+    ALIAS_HEADER,
+    MAX_REQUEST_BYTES,
+    RESERVATION_HEADER,
+    forward,
+    new_app,
+)
 from berth.image_form import ModelPart, find_model_part
 from berth.keys import Access, KeyRing
 from berth.load_runner import LoadRunner, RequestStopped
@@ -246,7 +252,11 @@ class FrontDoor:
             )
         try:
             log.debug("request %s waits for a place: %s", note.id, _asked(request))
-            async with self._loads.place(model.name, note.id, _endpoint(request)) as place:
+            asked = _endpoint(request)
+            reservation_id = request.headers.get(RESERVATION_HEADER)
+            async with self._loads.place(
+                model.name, note.id, asked, reservation_id=reservation_id
+            ) as place:
                 log.debug(
                     "request %s has a place after %.1f s: load %s of %s on %s",
                     note.id,

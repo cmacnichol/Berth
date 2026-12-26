@@ -227,8 +227,9 @@ def test_a_running_request_can_be_stopped_while_somebody_waits_for_it() -> None:
     assert "measurement\n        ? \"It is Berth's own" in question
     assert '`${what === "stop" ? "requests" : "loads"}/${id}/${what}`' in SCRIPTS["state.js"]
     # Such as that it has ended by itself meanwhile: said where the user is.
-    act = part("app.js", "async function act(", "\n}\n")
-    _, _, failed = act.partition("catch (error)")
+    act = "const act = (one, what, send = actOn) => attempt(send(one, what));"
+    assert act in SCRIPTS["app.js"]
+    _, _, failed = part("app.js", "async function attempt(", "\n}\n").partition("catch (error)")
     assert 'classList.add("in-view")' in failed
 
 
@@ -435,6 +436,19 @@ def test_a_copy_button_never_does_nothing() -> None:
     assert 'document.execCommand("copy")' in copies
     told = part("app.js", "async copy(name, shownIn) {", "\n  },\n")
     assert "if (await copied(name, shownIn)) say(" in told and "else say(" in told
+
+
+def test_the_state_page_says_who_has_reserved_the_host_and_can_end_that() -> None:
+    page = part("state.js", "export function statePage(", "\n}\n")
+    assert "state.reservation && reservationNotice(state.reservation, endReservation)," in page
+    notice = part("state.js", "function reservationNotice(", "\n}\n")
+    assert "${holder} until ${clock(until)}" in notice
+    assert 'id: "end-reservation"' in notice  # it keeps the focus when the reservation is renewed
+    # What changes every second would have the page drawn again each time.
+    assert "seconds_left" not in SCRIPTS["state.js"]
+    assert "statePage(store, act, endReservation)" in SCRIPTS["app.js"]
+    ends = part("app.js", "async function endReservation(", "\n}\n")
+    assert 'if (sure) attempt(call("DELETE", "reservation"));' in ends
 
 
 def test_only_a_load_that_a_command_keeps_going_can_be_cancelled() -> None:

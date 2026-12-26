@@ -284,7 +284,9 @@ class SpeedMeter:
     async def _measure(self, run: _Run) -> Result:
         loaded = {load.id for load in self._loads.state().loads if load.phase is Phase.LOADED}
         other_work = OtherWork()
-        async with self._loads.place(run.name, run.id, f"POST {PATH}", other_work) as place:
+        async with self._loads.place(
+            run.name, run.id, f"POST {PATH}", measurement=other_work
+        ) as place:
             log.debug("measurement %s has a place: load %s", run.id, short(place.load_id))
             load = self._find(place.load_id)
             context_length = load.context_cut_to or load.context_length

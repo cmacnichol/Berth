@@ -23,7 +23,7 @@ const SO_FAR = {
 const title = (load) =>
   load.names.length ? load.names.join(", ") : `${load.alias} (no name uses this load now)`;
 
-export function statePage({ host, state, entries }, act) {
+export function statePage({ host, state, entries }, act, endReservation) {
   // The catalog lists every model it has. Those that no workload uses are on the Models page only.
   const kinds = host.model_source === "catalog" ? ["workloads"] : ["workloads", "models"];
   const unavailable = kinds.flatMap((kind) =>
@@ -36,6 +36,7 @@ export function statePage({ host, state, entries }, act) {
     h("h1", { tabindex: "-1" }, "State"),
     entries.problems.length > 0 &&
       h("section", { class: "notice bad" }, h("h2", null, "This host"), list(entries.problems)),
+    state.reservation && reservationNotice(state.reservation, endReservation),
     state.catalog && !state.catalog.answers && catalogNotice(state.catalog),
     state.engines.map(engineNotice),
     gpuLimitNotice(state.host_memory),
@@ -133,6 +134,25 @@ function versions(berth, engines) {
       "p",
       { class: "hint" },
       "An engine that Berth starts itself says its version when it loads a model. Berth refuses some options of each engine, and which ones was read from the version in the last column: a newer engine can have more.",
+    ),
+  );
+}
+
+function reservationNotice({ for: holder, until }, end) {
+  return h(
+    "section",
+    { class: "notice attention" },
+    h("h2", null, "The host is reserved"),
+    h("p", null, `It is reserved for ${holder} until ${clock(until)}, or longer if that is renewed.`),
+    h(
+      "p",
+      { class: "hint" },
+      "Other new requests are refused meanwhile. Berth loads resident models, and those to be reloaded, once it is over.",
+    ),
+    h(
+      "p",
+      { class: "actions" },
+      h("button", { type: "button", id: "end-reservation", onclick: () => end(holder) }, "End reservation"),
     ),
   );
 }

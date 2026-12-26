@@ -1,7 +1,7 @@
 // The page: signing in, which part is shown, and keeping it current.
 
 import { call, whenSignedOut } from "./api.js";
-import { copied, h, refreshed, show } from "./dom.js";
+import { ask, copied, h, refreshed, show } from "./dom.js";
 import { backupPage, modelPage, modelsPage, workloadPage, workloadsPage } from "./entries.js";
 import { measurementsPage } from "./measurements.js";
 import { actOn, statePage } from "./state.js";
@@ -82,7 +82,7 @@ function page() {
   }
   if (name === "measurements") return { name, live: true, draw: () => measurementsPage(store, act) };
   if (name === "backup") return { name, draw: () => backupPage(context) };
-  return { name: "state", live: true, draw: () => statePage(store, act) };
+  return { name: "state", live: true, draw: () => statePage(store, act, endReservation) };
 }
 
 function open() {
@@ -127,15 +127,27 @@ function say(message, look = "good", page = null) {
   at("said").hidden = !message;
 }
 
-async function act(one, what, send = actOn) {
+async function attempt(done) {
   try {
-    await send(one, what);
+    await done;
     say("");
   } catch (error) {
     say(error.message, "bad");
     at("said").classList.add("in-view"); // the button may be far down the page
   }
   refresh();
+}
+
+const act = (one, what, send = actOn) => attempt(send(one, what));
+
+async function endReservation(holder) {
+  const sure = await ask({
+    title: "End the reservation?",
+    body: h("p", null, `Other requests are answered again at once, also while ${holder} is still at work.`),
+    yes: "End reservation",
+    no: "Keep it",
+  });
+  if (sure) attempt(call("DELETE", "reservation"));
 }
 
 // --- Keeping current ---

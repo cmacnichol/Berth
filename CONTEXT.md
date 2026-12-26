@@ -80,6 +80,10 @@ Keeping a request's connection open while its model is made ready, loaded or bus
 **Queue**:
 Requests for one load beyond the number its engine profile runs at once. They wait in arrival order, inside the hold.
 
+**Reservation**:
+The inference host kept for one program for a while, such as one that times the models. The program names it in each request. Other new requests are refused meanwhile, and Berth loads nothing by itself. It is about requests, not about memory.
+_Avoid_: "reserved" without saying whether the host or memory is
+
 **Service manager**:
 The operating system's own supervisor (launchd, systemd, a Windows service). It keeps Berth and each multi-model engine running.
 
