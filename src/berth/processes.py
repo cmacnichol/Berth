@@ -1,5 +1,5 @@
 """Stopping processes Berth started, now or before a crash, and never any other. Also how much
-memory one has.
+memory one has, and what the host has for them.
 
 A process ID alone does not say whose a process is: the system uses it again. Together with the
 time the process started it does, so both are kept in `instances.json` in the data folder. A lock
@@ -21,6 +21,7 @@ from typing import IO, Any, NamedTuple
 import psutil
 
 from berth.problems import ConfigError, Problem
+from berth.units import MIB
 
 if sys.platform == "win32":
     import msvcrt
@@ -223,6 +224,31 @@ def host_memory() -> tuple[int, int] | None:
     except (psutil.Error, OSError):
         return None
     return memory.total, memory.available
+
+
+def gpu_limit() -> int | None:
+    """The bytes that macOS lets the GPU use, by its setting `iogpu.wired_limit_mb`, and 0 when none
+    is set. None on another system, and when the setting is not there or makes no sense.
+
+    Berth never changes it: docs/design.md, "The GPU limit of macOS"."""
+    if sys.platform != "darwin":
+        return None
+    limit = _setting_of_macos(b"iogpu.wired_limit_mb")
+    return limit * MIB if limit is not None and limit >= 0 else None
+
+
+def _setting_of_macos(name: bytes) -> int | None:
+    """What `sysctl -n` shows for a setting that is a whole number, of 32 or 64 bits."""
+    value, size = (ctypes.c_uint8 * 8)(), ctypes.c_size_t(8)
+    try:
+        library = ctypes.CDLL("/usr/lib/libSystem.dylib")
+        # The last two are for a new value: there is none.
+        failed = library.sysctlbyname(name, value, ctypes.byref(size), None, ctypes.c_size_t(0))
+    except (OSError, AttributeError):
+        return None
+    if failed or size.value not in (4, 8):
+        return None
+    return int.from_bytes(bytes(value)[: size.value], sys.byteorder, signed=True)
 
 
 def _memory_of_one(process: psutil.Process) -> int:

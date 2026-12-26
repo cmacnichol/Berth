@@ -18,6 +18,7 @@ from berth.command_template import (
     why_blocked,
 )
 from berth.profile import EffectiveProfile, Option
+from berth.versions import MadeFrom
 
 PLACEHOLDERS = ("port", "model", "alias", "total_context", "parallel")
 
@@ -39,8 +40,8 @@ _REFUSED = {
 
 # What an engine profile may not give in `options`, beside the long names in `_REFUSED`. Anything
 # else goes to the engine, also what a later llama-server adds, so this list has to be looked at
-# again with each version. It was made from the options in common/arg.cpp on 2026-12-23 (commit
-# 1d113fe07).
+# again with each version. It was made from the options in common/arg.cpp.
+BLOCKED_FROM = MadeFrom(commit="1d113fe07", date="2026-12-23")
 _COMMANDS = "it lets a model run commands or use tools on this host"
 _OTHERS = "it would let others reach the engine, or files and addresses behind it, without Berth"
 _FILES = "Berth decides which files the engine loads"

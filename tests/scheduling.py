@@ -187,7 +187,7 @@ class FakeInstance:
         self.url = f"http://127.0.0.1:{9100 + number}"
         self.model = load.alias
         self.headers: dict[str, str] = {}
-        self.context_cut_to: int | None = None
+        self.context_cut_to = launcher.context_cut_to
         self.state = "new"
         self.working_on = 0
         self.asked = 0
@@ -245,6 +245,8 @@ class FakeLauncher:
         self.start_s = start_s
         self.stop_s = stop_s
         self.start_error: Exception | None = None
+        self.context_cut_to: int | None = None
+        """What each new instance gives in place of what its profile asks for."""
         self.look_error: Exception | None = None
         self.looked_for: list[tuple[str, bool]] = []
         self.stop_errors: list[Exception] = []
@@ -253,6 +255,7 @@ class FakeLauncher:
         self.instances: list[FakeInstance] = []
         self.engines: dict[str, EngineStatus] = {}
         """What is known of the multi-model engines at the start."""
+        self.known_versions: dict[str, str] = {}
         self.others: Others = {}
         self.look_inside_s = 0.0
         """How long they take to say what they have."""
@@ -273,6 +276,9 @@ class FakeLauncher:
 
     def memory(self) -> dict[str, EngineMemory]:
         return {}
+
+    def versions(self) -> dict[str, str]:
+        return self.known_versions
 
     async def look_inside(self, limit_s: float) -> OthersNow:
         late = self.look_inside_s > limit_s

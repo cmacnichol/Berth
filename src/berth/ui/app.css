@@ -119,11 +119,43 @@ html:has(.notice.in-view:not([hidden])) { scroll-padding-top: 6rem; } /* what ge
   padding: 1rem 0;
   border-bottom: 1px solid var(--line);
 }
+.rows:empty { display: none; }
 .rows > li > * { grid-column: 1; }
 .rows > li > .actions { grid-column: 2; grid-row: 1 / span 9; align-self: start; margin: 0; }
 .facts { display: flex; flex-wrap: wrap; gap: 0.25rem 2rem; margin: 0.5rem 0; }
+.facts .idle { min-width: 17rem; } /* for each of its texts, so that no line breaks elsewhere when a request comes */
 .facts dt { font-size: 0.875rem; color: var(--soft); }
 .facts dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+.named { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
+.named h3 { min-width: 0; }
+
+/* Above a list */
+.search { display: flex; flex-wrap: wrap; gap: 0.75rem 1rem; }
+.search .field { flex: 1 1 9rem; }
+.search .field:first-child { flex: 3 1 16rem; }
+.found { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1rem; min-height: 2.5rem; margin-top: 0.75rem; }
+.found + .rows { margin-top: 0.75rem; }
+
+/* The running requests of a load */
+.requests { display: grid; gap: 0.5rem 1.5rem; list-style: none; margin: 0.25rem 0; padding: 0; font-variant-numeric: tabular-nums; }
+.requests li { display: flex; flex-wrap: wrap; column-gap: 1.5rem; align-items: baseline; overflow-wrap: anywhere; }
+.requests .attention { color: var(--amber); }
+.requests button { min-height: 2rem; padding-block: 0; }
+@media (min-width: 64rem) {
+  .rows > li > .requests { grid-column: 1 / -1; } /* also below the buttons of the load */
+  .requests { grid-template-columns: auto auto auto minmax(0, 1fr) auto auto; row-gap: 0; }
+  .requests li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-height: 2.5rem; } /* as high without its button */
+}
+
+/* The last events. In a narrow window the engine and the count are below the sentence */
+.events { display: grid; grid-template-columns: fit-content(6rem) minmax(0, 1fr); gap: 0.5rem 1.5rem; list-style: none; margin: 1rem 0; padding: 0; font-variant-numeric: tabular-nums; }
+.events li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; row-gap: 0; align-items: baseline; overflow-wrap: anywhere; }
+.events span:nth-child(n + 3) { grid-column: 2; }
+@media (min-width: 64rem) {
+  .events { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .events span:nth-child(n + 3) { grid-column: auto; }
+}
 
 /* Buttons */
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
@@ -144,6 +176,7 @@ button:hover, .button:hover { border-color: var(--water); }
 button.main, .button.main { background: var(--water); border-color: var(--water); color: var(--on-water); }
 button.danger { background: var(--red); border-color: var(--red); color: var(--ground); }
 button.quiet { border-color: transparent; background: none; }
+button.copy { min-height: 1.75rem; padding: 0 0.6rem; font-size: 0.875rem; }
 
 /* Forms */
 .fields { display: grid; gap: 1.1rem; }
@@ -218,4 +251,5 @@ th, td { padding: 0.35rem 0.75rem 0.35rem 0; text-align: left; vertical-align: t
   .rows > li { grid-template-columns: minmax(0, 1fr); }
   .rows > li > .actions { grid-column: 1; grid-row: auto; margin-top: 0.75rem; }
   .facts { display: grid; grid-template-columns: 1fr 1fr; }
+  .facts .idle { grid-column: 1 / -1; min-width: 0; }
 }

@@ -29,6 +29,7 @@ from berth.instance import (
     Measured,
 )
 from berth.llama_server_program import LlamaServerPrograms
+from berth.logs import where
 from berth.mlx_serve_program import MlxServePrograms
 from berth.open_files import with_first_limit
 from berth.processes import (
@@ -86,6 +87,10 @@ class Program(Protocol):
         """The tokens one request really gets, or None when the engine does not say."""
         ...
 
+    async def version(self, url: str) -> str | None:
+        """The engine's version, or None when it does not say."""
+        ...
+
 
 class Programs(Protocol):
     """One engine type, for all engines of that type in the host config."""
@@ -110,6 +115,9 @@ class OneModelLauncher:
         self._engines = config.engines
         self._ports: set[int] = set()
         self._instances: set[OneModelInstance] = set()
+        self._versions: dict[str, str] = {}
+        """By engine, from the last instance that gave one."""
+        self._asking: set[asyncio.Task[None]] = set()
         self._open = False
 
     async def __aenter__(self) -> Self:
@@ -124,7 +132,10 @@ class OneModelLauncher:
         trace: TracebackType | None,
     ) -> None:
         self._open = False
+        for task in self._asking:
+            task.cancel()
         try:
+            await asyncio.gather(*self._asking, return_exceptions=True)
             await asyncio.gather(*(instance.stop() for instance in self._instances))
         finally:
             self.file.release()
@@ -140,6 +151,26 @@ class OneModelLauncher:
 
     def memory(self) -> Mapping[str, EngineMemory]:
         return {}
+
+    def versions(self) -> Mapping[str, str]:
+        return self._versions
+
+    def ask_version(self, engine: str, program: Program, url: str) -> None:
+        """Nobody waits for the answer. When it has no version, the last one stays."""
+        if not self._open:
+            return
+        task = asyncio.create_task(self._ask_version(engine, program, url))
+        self._asking.add(task)
+        task.add_done_callback(self._asking.discard)
+
+    async def _ask_version(self, engine: str, program: Program, url: str) -> None:
+        try:
+            version = await program.version(url)
+        except Exception as error:
+            log.error("engine %s: could not ask for its version: %s", engine, where(error))
+            return
+        if version is not None:
+            self._versions[engine] = version
 
     def take_port(self, engine: OneModelEngine) -> int:
         host = engine.listen_host
@@ -218,6 +249,7 @@ class OneModelInstance:
             else:
                 await self._start_with_draft()
             await self._look_at_context()
+            self._launcher.ask_version(self._load.engine, self._program, self.url)
         except BaseException as error:
             failed = isinstance(error, EngineError | TimeoutError) and not self._stop_asked
             self._stop_asked = True

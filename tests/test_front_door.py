@@ -9,6 +9,7 @@ import socket
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -413,7 +414,11 @@ async def test_an_engine_that_fails(files: Files) -> None:
         answer = await berth.chat()
         assert answer.error == (502, "load_failed")
         assert "exit code 3" in answer.message
-        assert (await berth.state())["failed"]["coding"] == "the engine ended with exit code 3"
+        state = await berth.state()
+        assert state["failed"]["coding"] == "the engine ended with exit code 3"
+        assert state["failed_at"].keys() == state["failed"].keys()
+        failed_at = datetime.fromisoformat(state["failed_at"]["coding"])
+        assert timedelta(0) <= datetime.now(UTC) - failed_at < timedelta(seconds=10)
 
         berth.launcher.start_error = None
         answer = await berth.chat()  # the next request tries again
@@ -421,6 +426,8 @@ async def test_an_engine_that_fails(files: Files) -> None:
         assert answer.message == "The engine did not answer."
         [load] = await berth.until_loads_are("loaded")
         assert load["in_flight"] == 0
+        state = await berth.state()
+        assert state["failed"] == state["failed_at"] == {}
 
 
 @pytest.mark.usefixtures("quick_questions")
@@ -487,9 +494,9 @@ async def test_a_client_that_leaves_while_it_waits(files: Files) -> None:
 
 @run_async
 async def test_no_key_and_the_wrong_key_open_nothing(files: Files) -> None:
-    unload = "/api/v1/loads/x/unload"
+    by_hand = [("POST", "/api/v1/loads/x/unload"), ("POST", "/api/v1/requests/x/stop")]
     everything = [("POST", path) for path in INFERENCE_PATHS]
-    everything += [("GET", "/v1/models"), ("GET", STATE), ("POST", unload), ("GET", "/nothing")]
+    everything += [("GET", "/v1/models"), ("GET", STATE), *by_hand, ("GET", "/nothing")]
     async with door(files, FakeEngine(echo)) as berth:
 
         async def refused(method: str, path: str, headers: dict[str, str]) -> None:
@@ -565,6 +572,72 @@ async def test_the_model_list(files: Files) -> None:
         ]
 
 
+async def context_lengths(berth: Door) -> dict[str, int | None]:
+    listed = (await berth.call("GET", "/v1/models")).data["data"]
+    fields = {"id", "object", "created", "owned_by", "max_model_len", "berth"}
+    assert all(set(model) == fields for model in listed)
+    return {model["id"]: model["max_model_len"] for model in listed}
+
+
+@run_async
+async def test_the_model_list_has_the_context_length_of_each_name(files: Files) -> None:
+    files.store["model_defaults"]["coder"] = {"profile": {"context_length": 8192}}
+    files.store["workloads"] |= {
+        # For one request, so not the 65536 that the engine is given for both together.
+        "long": {"alias": "coder", "profile": {"context_length": 32768, "parallel": 2}},
+        "broken": {"alias": "gone"},
+        "too-long": {"alias": "coder", "profile": {"context_length": 65536}},
+        "too-large": {"alias": "coder", "profile": {"context_length": 2048, "memory_gb": 1}},
+    }
+    engine = FakeEngine(echo)
+    async with door(files, engine) as berth:
+        assert await context_lengths(berth) == {
+            "coding": 8192,
+            "coder": 8192,
+            "long": 32768,
+            # oMLX is told none, and these cannot be served.
+            **dict.fromkeys(("chat", "small", "broken", "too-long", "too-large")),
+        }
+        assert berth.launcher.instances == []
+        assert engine.received == []
+
+
+@run_async
+async def test_the_model_list_has_the_default_context_length_of_the_engine(files: Files) -> None:
+    async with door(files, FakeEngine(echo)) as berth:
+        assert (await context_lengths(berth))["coding"] == 4096
+
+
+@run_async
+async def test_the_model_list_has_what_the_engine_gives_while_the_model_is_loaded(
+    files: Files,
+) -> None:
+    files.store["workloads"]["long"] = {"alias": "coder", "profile": {"context_length": 32768}}
+    async with door(files, FakeEngine(echo)) as berth:
+        berth.launcher.context_cut_to = 2048
+        berth.launcher.start_s = 0.3
+        asking = asyncio.create_task(berth.chat())
+        await berth.until_loads_are("loading")
+        assert (await context_lengths(berth))["coding"] == 4096  # not known yet
+        await asking
+        lengths = await context_lengths(berth)
+        # The alias shares the load, and the other workload has one of its own.
+        assert [lengths[name] for name in ("coding", "coder", "long")] == [2048, 2048, 32768]
+
+        berth.launcher.stop_s = 0.3
+        [load] = (await berth.state())["loads"]
+        unloading = asyncio.create_task(
+            berth.call("POST", f"/api/v1/loads/{load['id']}/unload", headers=OPERATOR)
+        )
+        await berth.until_loads_are("unloading")
+        assert (await context_lengths(berth))["coding"] == 4096
+        # The next load of the same names, beside the one that is still unloading.
+        berth.launcher.start_s, berth.launcher.context_cut_to = 0, 1024
+        await unloading
+        await berth.chat()
+        assert (await context_lengths(berth))["coding"] == 1024
+
+
 @run_async
 async def test_state_and_unload(files: Files) -> None:
     engine = FakeEngine(stream)
@@ -608,6 +681,10 @@ async def test_state_and_unload(files: Files) -> None:
             # A busy load is drained: its answer goes on, and it is still there.
             result = await berth.call("POST", unload, headers=OPERATOR)
             assert result.status == 202
+            [before], [after] = load.pop("running_requests"), result.data.pop("running_requests")
+            for time in ("age_s", "last_output_s"):
+                assert 0 <= before.pop(time) <= after.pop(time) < 10
+            assert before == after
             assert result.data == load | {"draining": "unload"}
             assert berth.launcher.alive() != []
             engine.go_on.set()

@@ -1,7 +1,7 @@
 // The page: signing in, which part is shown, and keeping it current.
 
 import { call, whenSignedOut } from "./api.js";
-import { h, refreshed, show } from "./dom.js";
+import { copied, h, refreshed, show } from "./dom.js";
 import { backupPage, modelPage, modelsPage, workloadPage, workloadsPage } from "./entries.js";
 import { actOn, statePage } from "./state.js";
 import { clock } from "./words.js";
@@ -10,7 +10,8 @@ const STATE_EVERY_MS = 2000;
 const FILES_EVERY_MS = 30000; // Reading the entries makes Berth look at the model files again.
 
 const at = (id) => document.getElementById(id);
-const store = { host: null, state: null, entries: null };
+const nothing = () => ({ host: null, state: null, entries: null, searches: {} });
+const store = nothing(); // `searches`: what the user looks for, by page
 let shown = ""; // what the page was last drawn from
 let entriesAt = 0;
 let entriesFrom; // the time of the catalog's list they were read with
@@ -42,6 +43,15 @@ const context = {
       say(error.message, "bad", true);
     }
     refresh();
+  },
+  async copy(name, shownIn) {
+    if (await copied(name, shownIn)) say(`Copied ${name}.`);
+    else say(`The browser does not let this page copy. Select ${name} and copy it yourself.`, "bad");
+    at("said").classList.add("in-view"); // as for a load
+  },
+  search(page, given) {
+    store.searches[page] = { ...store.searches[page], ...given };
+    draw();
   },
 };
 
@@ -111,6 +121,7 @@ async function act(load, what) {
     say("");
   } catch (error) {
     say(error.message, "bad");
+    at("said").classList.add("in-view"); // the button may be far down the page
   }
   refresh();
 }
@@ -169,7 +180,7 @@ at("sign-out").addEventListener("click", async () => {
   } catch (error) {
     if (error.status !== 401) return say(error.message, "bad");
   }
-  Object.assign(store, { host: null, state: null, entries: null });
+  Object.assign(store, nothing());
   show(at("main"));
   say("");
   shown = at("host").textContent = "";
@@ -199,7 +210,8 @@ function askForKey() {
     try {
       if (/[^\x21-\x7e]/.test(given)) throw new Error("That is not a key: it holds a space or a special character.");
       await call("POST", "session", { key: given });
-      await call("GET", "host").catch((error) => {
+      // Asked again, because Berth ends every session when it restarts, and may be another version.
+      store.host = await call("GET", "host").catch((error) => {
         throw error.status === 401
           ? new Error("The browser did not keep the session cookie. Allow cookies for this address.")
           : error;

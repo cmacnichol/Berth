@@ -54,6 +54,13 @@ class Answer(BaseModel):
     )
 
 
+def read_answer[T: Answer](data: bytes, form: type[T], hook: str) -> T:
+    """Raises ConfigError. Its text can go to a client, so it repeats no name that only the catalog
+    has put there: where a role belongs there could be a path."""
+    names = {name for one in Answer.__subclasses__() for name in one.model_fields}
+    return parse(data, form, hook, names | {MODEL, PROJECTOR, DRAFT})
+
+
 class Dependency(Answer):
     alias: Name
     revision: Revision
@@ -150,7 +157,7 @@ class Inventory:
 def read_inventory(data: bytes) -> Inventory:
     """Raises InventoryProblem."""
     try:
-        snapshot = parse(data, _Snapshot, "inventory")
+        snapshot = read_answer(data, _Snapshot, "inventory")
     except ConfigError as error:
         more = f" (and {len(error.problems) - 1} more)" if len(error.problems) > 1 else ""
         raise InventoryProblem(f"{error.problems[0]}{more}") from None

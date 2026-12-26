@@ -8,8 +8,7 @@ host config, and neither it nor a body is logged or shown.
 
 import asyncio
 import logging
-import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Container, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,13 +26,14 @@ from berth.inventory import (
     Revision,
     ServingPath,
     Word,
+    read_answer,
     read_inventory,
 )
 from berth.keys import BadKey, KeyRing, is_key, key_in_file
 from berth.logs import where
+from berth.plain_text import LEFT_OUT, plain
 from berth.problems import ConfigError, Problem, place
 from berth.resolve import Resolved
-from berth.workloads_file import parse
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ class NoAnswer(Exception):
 
 
 class Refused(Exception):
-    """The catalog cannot make a file ready. The message is its reason."""
+    """The catalog cannot make a file ready. The message is its reason, as anybody may see it."""
 
 
 @dataclass(frozen=True)
@@ -130,6 +130,8 @@ class Catalog:
         """For the inventory, so far."""
         self._soon = asyncio.Event()
         self._problem: str | None = "it has not answered yet"
+        self._aliases: frozenset[str] = frozenset()
+        """Of the models in the last inventory. A reason may name them."""
         self._logged: dict[str, str] = {}
         """By hook: the problem that is in the log already."""
         self._keys = keys
@@ -189,6 +191,7 @@ class Catalog:
                 self._note("inventory", str(problem))
                 return
             self._note("inventory", None)
+            self._aliases = frozenset(inventory.models)
             await self._use(inventory)
 
     # Prepare.
@@ -202,7 +205,7 @@ class Catalog:
         limit_s = PREPARE_WITH_CACHE_S if load.has_files else PREPARE_S
         try:
             status, data = await self._call("POST", "/v1/prepare", limit_s, LONGEST_ANSWER, body)
-            answer = _read_prepare(status, data)
+            answer = _read_prepare(status, data, self._aliases.union(load.aliases.values()))
         except NoAnswer as problem:
             self._note("prepare", str(problem))
             raise
@@ -290,20 +293,21 @@ class Catalog:
         self._problem = problem
 
 
-def _read_prepare(status: int, data: bytes) -> Ready | Copying:
-    """Raises Refused, or NoAnswer."""
+def _read_prepare(status: int, data: bytes, aliases: Container[str]) -> Ready | Copying:
+    """Raises Refused, or NoAnswer. A reason may name these aliases."""
     try:
         match status:
             case 200:
-                ready = parse(data, _ReadyForm, "prepare")
+                ready = read_answer(data, _ReadyForm, "prepare")
                 if ready.revisions.keys() != ready.files.keys():
                     raise ValueError("files and revisions do not have the same roles")
                 return Ready(ready.files, ready.revisions)
             case 202:
-                copying = parse(data, _CopyingForm, "prepare")
+                copying = read_answer(data, _CopyingForm, "prepare")
                 return Copying(copying.done_bytes, copying.total_bytes, copying.retry_after_s)
             case 409:
-                raise Refused(_shown(parse(data, _RefusedForm, "prepare").reason))
+                refusal = read_answer(data, _RefusedForm, "prepare")
+                raise Refused(_shown(refusal.reason, aliases))
     except ConfigError as error:
         raise NoAnswer(f"the catalog's answer cannot be used: {error.problems[0]}") from None
     except ValueError as error:
@@ -324,13 +328,14 @@ def _unlisted(status: int) -> NoAnswer:
     return NoAnswer(f"the catalog gives no answer but status {status}{what}")
 
 
-_FOLDER = re.compile(r"""(?<![^\s'"(=:,])(?:[A-Za-z]:)?[\\/](?:[^\s'"\\/]+[\\/])+""")
-
-
-def _shown(reason: str) -> str:
-    """The catalog's reason as a client may see it: one line, no folders and not too long."""
-    text = " ".join("".join(c if c.isprintable() else " " for c in reason).split())
-    text = _FOLDER.sub(".../", text).rstrip(".")
+def _shown(reason: str, aliases: Container[str]) -> str:
+    """The catalog's reason as the log, state and a client have it. It can be the raw text of an
+    error on the catalog's side, so only what is known to be harmless is taken from it."""
+    text = plain(reason.rstrip().rstrip("."), aliases)
+    if not any(c.isalnum() for c in text):
+        if LEFT_OUT in text:
+            return "the catalog gives a reason that Berth does not show"
+        return "the catalog gives no reason"
     if len(text) > LONGEST_REASON:
         text = text[:LONGEST_REASON].rstrip() + "..."
-    return text or "the catalog gives no reason"
+    return text

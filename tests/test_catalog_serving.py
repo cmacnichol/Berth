@@ -13,6 +13,7 @@ from conftest import Files
 from fake_catalog import TOKEN, FakeCatalog
 from fake_engine import FakeEngine
 from serving import run_async
+from test_catalog import LEAKS, PRIVATE
 from test_front_door import OPERATOR, Answer, Door, door, echo, stream
 
 from berth import load_runner as load_runner_module
@@ -303,11 +304,61 @@ async def test_a_refusal_reaches_the_client_and_evicts_nothing(
         assert (await berth.chat()).status == 200
         answer = await berth.chat("other")
         assert answer.error == (503, "model_unavailable")
-        assert answer.message == "The model cannot be served: no room on .../models for it."
+        assert answer.message == "The model cannot be served: no room on ... for it."
         assert "Retry-After" not in answer.headers
         assert [load["phase"] for load in (await berth.state())["loads"]] == ["loaded"]
-        assert (await berth.state())["failed"] == {"other": "no room on .../models for it"}
+        assert (await berth.state())["failed"] == {"other": "no room on ... for it"}
         assert len(berth.launcher.instances) == 1
+
+
+@pytest.mark.parametrize(("reason", "shown"), LEAKS)
+@run_async
+async def test_nothing_private_in_a_refusal_reaches_the_client_state_or_the_log(
+    files: Files,
+    catalog: FakeCatalog,
+    stack: AsyncExitStack,
+    caplog: pytest.LogCaptureFixture,
+    reason: str,
+    shown: str,
+) -> None:
+    catalog.put("other", "other.gguf", refusal=reason)
+    async with stack:
+        berth = await start(stack, files, catalog, log_level="debug")
+        caplog.clear()
+        answer = await berth.chat("other")
+        assert answer.error == (503, "model_unavailable")
+        assert answer.message == f"The model cannot be served: {shown}."
+        assert (await berth.state())["failed"] == {"other": shown}
+        said = [one.getMessage() for one in caplog.records if one.name.startswith("berth")]
+        assert f"the catalog refuses: {shown}" in "\n".join(said)
+        for line in (answer.message, *said):
+            assert not PRIVATE.search(line), line
+
+
+@run_async
+async def test_an_answer_that_cannot_be_used_is_not_quoted_anywhere(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack, caplog: pytest.LogCaptureFixture
+) -> None:
+    private = "/srv/models/x.gguf"
+    catalog.put("far", "far.gguf", on_tier=False)
+    async with stack:
+        berth = await start(stack, files, catalog, hold_s=0.5)
+        bad = json.dumps({"state": "ready", "files": {private: "x"}, "revisions": {}})
+        catalog.answers["prepare"] = web.Response(body=bad.encode())
+        waiting = asyncio.create_task(berth.chat("far"))
+        async with asyncio.timeout(5):
+            while not (loads := (await berth.state())["loads"]) or (
+                loads[0]["preparing"]["problem"] is None
+            ):
+                await asyncio.sleep(0.01)
+        state = await berth.state()
+        answer = await waiting
+        assert answer.error == (503, "model_not_ready")
+        expected = "the catalog's answer cannot be used: prepare: files: "
+        assert state["loads"][0]["preparing"]["problem"].startswith(expected)
+        assert state["catalog"]["problem"].startswith(expected)
+        assert expected in answer.message and expected in caplog.text
+        assert private not in json.dumps(state) + answer.message + caplog.text
 
 
 # --- The catalog changes ---

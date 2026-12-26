@@ -22,6 +22,9 @@ UNAVAILABLE = "unavailable_error"
 ENGINE = "engine_error"
 SERVER = "server_error"
 
+STOPPED = "request_stopped"
+"""The `code` of the answer to a request that the user has stopped."""
+
 RETRY_AFTER_S = 10
 """How long to wait before asking again, unless the catalog has said how long for a copy."""
 
@@ -48,6 +51,13 @@ def error_with(status: int, message: str, code: str, **details: Any) -> web.Resp
 
 def sentence(reason: str) -> str:
     return f"{reason[:1].upper()}{reason[1:]}."
+
+
+def stopped() -> web.Response:
+    """The status is one that no client library repeats by itself, and that the LLM gateway passes
+    on with the code: docs/design.md, "How Berth answers"."""
+    message = "This request was stopped by hand. Nothing is wrong with the request itself."
+    return error(400, message, INVALID, STOPPED)
 
 
 def refusal(refused: RequestRefused) -> web.Response:

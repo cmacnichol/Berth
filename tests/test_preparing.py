@@ -5,6 +5,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,7 @@ from scheduling import (
 )
 from serving import run_async
 from test_load_runner import ask, leave, now
-from test_loads import Host
+from test_loads import NOON, Host
 
 from berth.catalog import Copying, NoAnswer, Ready, Refused
 from berth.doubts import Doubts
@@ -107,6 +108,7 @@ def test_the_hold_ends_with_what_the_catalog_said() -> None:
 def test_a_refusal_stands_until_the_next_request() -> None:
     berth = berth_with(listed("a"))
     waiting = [berth.ask("a"), berth.ask("a")]
+    berth.wait(4)
     berth.loads.refused(berth.preparing.pop("a"), "it is retired")
     berth.decide()
     for request in waiting:
@@ -115,11 +117,12 @@ def test_a_refusal_stands_until_the_next_request() -> None:
     assert berth.phases() == {}
     assert berth.state().failed == {"a": "it is retired"}
     berth.wait(1000)
+    assert berth.state().failed_at == {"a": NOON + timedelta(seconds=4)}
     assert berth.log == ["prepare a"]
     berth.ask("a")
     berth.is_prepared("a")
     berth.settle()
-    assert berth.state().failed == {}
+    assert berth.state().failed == berth.state().failed_at == {}
 
 
 def test_a_moved_alias_keeps_its_load_and_the_next_one_gets_the_new_files() -> None:
@@ -385,6 +388,7 @@ def test_a_resident_model_that_is_not_there_is_not_tried_without_end() -> None:
     berth.wait(100)
     assert berth.log == ["prepare r"]
     assert berth.state().failed == {"r": "it is not there"}
+    assert berth.state().failed_at == {"r": NOON}
 
 
 def test_new_models_that_wait_together_share_one_empty_engine() -> None:

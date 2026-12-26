@@ -72,7 +72,7 @@ Berth calls it for each load, before anything is evicted, and calls it again whi
 |---|---|
 | `200` `{ "state": "ready", "files": { "model": "/opt/ai/models/...", "draft": "/opt/ai/models/..." }, "revisions": { "model": "coder-large@3f2a9c1", "draft": "coder-draft@b81e04d" } }` | Every required role has a verified serving-tier path. `draft` is present only when one was asked for. `revisions` has the same roles as `files` and names the artifact each path holds. Berth loads from these paths |
 | `202` `{ "state": "preparing", "done_bytes": 1, "total_bytes": 2, "retry_after_s": 5 }` | A copy is running. Berth asks again while the request is inside the hold |
-| `409` `{ "state": "refused", "reason": "..." }` | The catalog cannot make a required file ready. Reasons include an unknown or retired artifact, an approval still pending, insufficient room, or a draft that does not match the model. Berth answers the client with the reason, on one line and with folders left out |
+| `409` `{ "state": "refused", "reason": "..." }` | The catalog cannot make a required file ready. Reasons include an unknown or retired artifact, an approval still pending, insufficient room, or a draft that does not match the model. Berth answers the client with the reason, on one line. Everything but plain words, numbers, names of model files and aliases that Berth knows is left out of it ([design.md](design.md), "The catalog's words"), so it should be a sentence that can be understood without paths and addresses |
 
 A `409` without `"state": "refused"` is no answer, not a refusal. A refusal stands for the requests that wait. The next request asks again, because a refusal can pass, such as an approval that is still pending.
 

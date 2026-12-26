@@ -120,6 +120,10 @@ The catalog asking Berth to unload a model so its files can be replaced or remov
 **State**:
 What Berth reports about itself: its workloads, models loaded and loading, engine instances, requests in flight, each model's last request time and how many requests each artifact has had.
 
+**Event**:
+Something that happened to a load or to a multi-model engine, such as an unload with its reason. State has the last 50, for the operator.
+_Avoid_: "log" for that list; "event" for a request
+
 **Entry**:
 One registered model, model default or workload: what an edit creates, changes or deletes. All entries together have one **version**, which an edit has to name.
 _Avoid_: "revision" for this version; a revision is the catalog's

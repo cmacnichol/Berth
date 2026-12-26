@@ -5,10 +5,12 @@ import sys
 from pathlib import Path
 
 from berth import __version__, logs
+from berth.memory import above_gpu_limit
 from berth.problems import ConfigError, Problem
+from berth.processes import gpu_limit, host_memory
 from berth.resolve import Checked, check, memory_limits, memory_maxima
 from berth.serve import serve
-from berth.units import show_gb
+from berth.units import gb_to_bytes, show_gb
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,6 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     _print_problems(checked.problems)
     for note in checked.notes:
         print(f"note: {note}")
+    _print_gpu_limit(checked)
     _print_shared_budget(checked)
     _print_names(checked)
     return 1 if checked.problems else 0
@@ -60,6 +63,13 @@ def _serve(checked: Checked, file: str) -> int:
 def _print_problems(problems: tuple[Problem, ...] | list[Problem]) -> None:
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
+
+
+def _print_gpu_limit(checked: Checked) -> None:
+    total, _ = host_memory() or (None, None)
+    budget = gb_to_bytes(checked.config.memory.budget_gb)
+    if (warning := above_gpu_limit(budget, gpu_limit(), total)) is not None:
+        print(f"note: {warning}")
 
 
 def _print_shared_budget(checked: Checked) -> None:

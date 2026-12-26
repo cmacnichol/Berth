@@ -18,6 +18,7 @@ from berth.host_config import MlxServeEngine
 from berth.instance import EngineError
 from berth.mlx_serve import build_command
 from berth.resolve import Resolved
+from berth.versions import version_in
 
 log = logging.getLogger(__name__)
 
@@ -148,6 +149,9 @@ class MlxServeProgram:
             return own if own is not None else _length(about.get("context_length"))
         given = (await self._ask(url + "/props")).get("default_generation_settings")
         return _length(given.get("n_ctx")) if isinstance(given, dict) else None
+
+    async def version(self, url: str) -> str | None:
+        return version_in(await self._ask(url + "/props"), "server_version")
 
     async def _about_model(self, url: str) -> dict[str, Any]:
         """What its list of models says about the one it has loaded."""

@@ -18,9 +18,33 @@ export function duration(seconds) {
   return count(seconds, "second");
 }
 
+// A time that goes on. It is rounded, to 10 seconds and then to minutes, so that it seldom changes.
+export function roughly(seconds) {
+  const step = seconds < 60 ? 10 : 60;
+  const near = step * Math.round(seconds / step);
+  return near < 10 ? "less than 10 s" : units(near);
+}
+
+// A time that is over.
+export const exactly = (seconds) =>
+  seconds < 60 ? `${seconds.toFixed(1)} s` : units(Math.round(seconds));
+
+function units(seconds) {
+  const [hours, minutes] = [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60)];
+  const parts = [hours && `${hours} h`, minutes && `${minutes} min`, seconds % 60 && `${seconds % 60} s`];
+  return parts.filter(Boolean).join(" ");
+}
+
 export const tokens = (number) => `${number.toLocaleString("en")} tokens`;
 
 export const clock = (iso) => new Date(iso).toLocaleTimeString();
+
+// With the date when it is not today's.
+export function dated(iso) {
+  const at = new Date(iso);
+  const today = at.toDateString() === new Date().toDateString();
+  return today ? clock(iso) : at.toLocaleString();
+}
 
 // The engine of a name, and that the catalog's suggestion chose it.
 export const engineOf = (one) =>

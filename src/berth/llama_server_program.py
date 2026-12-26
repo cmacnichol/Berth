@@ -17,9 +17,10 @@ from berth.host_config import LlamaServerEngine
 from berth.instance import EngineError
 from berth.llama_server import build_command
 from berth.resolve import Resolved
+from berth.versions import version_in
 
 # While it reads a prompt the engine answers only between batches: 4 s was seen on a CPU.
-_SLOTS_TIMEOUT_S = 30
+_ANSWER_TIMEOUT_S = 30
 
 
 class LlamaServerPrograms:
@@ -95,16 +96,23 @@ class LlamaServerProgram:
         lengths = [one for one in given if isinstance(one, int)]
         return min(lengths) if lengths and len(lengths) == len(given) else None
 
+    async def version(self, url: str) -> str | None:
+        return version_in(await self._ask(url + "/props"), "build_info")
+
     async def _slots(self, url: str) -> list[dict[str, Any]] | None:
-        """What the engine says about its slots, or None. Never to be logged: a slot may hold
-        request text."""
-        try:
-            async with (
-                asyncio.timeout(_SLOTS_TIMEOUT_S),
-                self._programs.session.get(url + "/slots") as answer,
-            ):
-                slots = json.loads(await answer.read()) if answer.status == 200 else None
-        except (aiohttp.ClientError, TimeoutError, ValueError):
-            return None
+        """What the engine says about its slots, or None."""
+        slots = await self._ask(url + "/slots")
         whole = isinstance(slots, list) and all(isinstance(slot, dict) for slot in slots)
         return slots if whole else None
+
+    async def _ask(self, url: str) -> Any:
+        """What the engine says about itself, or None. Never to be logged: a slot may hold request
+        text, and other answers have paths."""
+        try:
+            async with (
+                asyncio.timeout(_ANSWER_TIMEOUT_S),
+                self._programs.session.get(url) as answer,
+            ):
+                return json.loads(await answer.read()) if answer.status == 200 else None
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            return None

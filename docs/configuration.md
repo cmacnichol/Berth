@@ -6,7 +6,7 @@ What Berth reads: the **host config**, a YAML file installed with the host, and 
 
 | Command | What it does | Exit code |
 |---|---|---|
-| `berth check --config <path>` | Checks both files, prints each problem, then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
+| `berth check --config <path>` | Checks both files, prints each problem, a note when the memory budget is above [the GPU limit of macOS](#the-gpu-limit-of-macos), then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
 | `berth serve --config <path>` | Makes the same checks, reads the key files, then listens and serves until it is asked to stop. What it answers is in [http-api.md](http-api.md) | `0` after a stop, `1` when it cannot start |
 | `berth --version` | Prints the version | `0` |
 
@@ -207,15 +207,16 @@ Berth writes one line for each event to standard error, with the time, the level
 |---|---|
 | `ERROR` | Something in Berth or on its disk is wrong: an edit that could not be written, an unreadable file, an error in Berth itself with its place in the code |
 | `WARNING` | A client's request that failed, a load that failed, an engine that stopped or does not answer, a catalog that does not answer or refuses, and a setting to change in oMLX |
-| `INFO` | Start and stop, how many files may be open, each load that starts, is ready or is unloaded, with why, and each edit. Also a client that left before its answer was complete, and a request to the management API that was refused, such as an edit that has to be confirmed |
+| `INFO` | Start and stop, how many files may be open, each load that starts, is ready or is unloaded, with why, and each edit. Also a client that left before its answer was complete, a request that was stopped by hand, with its load, and a request to the management API that was refused, such as an edit that has to be confirmed |
 | `DEBUG` | Only with `log_level: debug`: every inference request with how long it waited and took, and what the scheduler does. Answered `GET` requests are left out, because the UI sends one every few seconds |
 
 To follow a problem:
 
-- **A request** has an id of its own, the same in all its lines: `request 3f2a9c1e failed: POST /v1/chat/completions for coding, 502 load_failed after 12.4 s: the engine could not load it`. Find it by its time and model; the client is not told the id. At `debug`, the line about its place names the load that answered.
+- **A request** has an id of its own, the same in all its lines: `request 3f2a9c1e failed: POST /v1/chat/completions for coding, 502 load_failed after 12.4 s: the engine could not load it`. Find it by its time and model; the client is not told the id. [State](http-api.md) shows the same id while the request runs. At `debug`, the line about its place names the load that answered.
 - **A load** is named by the first 8 characters of its `id` in [state](http-api.md), with its alias and engine.
 - **A key that is refused** is logged with the address the request came from, which is the reverse proxy's when there is one. A browser that has not signed in yet shows only at `debug`.
 - **An error that the engine answers** is logged with its status only, because the text can quote the request. The client has the text. An error that an engine sends inside a streamed answer that began with `200` is passed on and not logged.
+- **A reason that the catalog gives** has `...` where Berth left something out: a folder, an address, or a name that it does not know. The catalog has the whole reason.
 - **An engine that ends after it was ready** leaves only its exit code. Its output can quote requests, so Berth does not keep it.
 
 **At no level**: request and response bodies, keys, engine commands and addresses, folders, or a model name that Berth does not know. An engine that the service manager runs has a log of its own with rules of its own: oMLX writes down the part it cannot use of a request it refuses with `422`. `llama-server` writes prompts to disk when it is given an option for that ("Engine options").
@@ -242,7 +243,7 @@ To follow a problem:
 | `keys.inference_file`, `keys.admin_file` | Required | Two different files, see "Key files". They must exist; `berth check` does not read them |
 | `hold_s` | `120` | How long a request waits before `503`. Above 0 |
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
-| `memory.budget_gb` | Required | What loaded models may use together on all engines, pools included. Above 0 |
+| `memory.budget_gb` | Required | What loaded models may use together on all engines, pools included. Above 0. On a Mac see "The GPU limit of macOS" |
 | `memory.keep_free_gb` | None | How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
 | `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` template"); do not edit them. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
@@ -489,6 +490,7 @@ Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default thi
 - They are load settings: two names with other options are two loads.
 - On `llama-server`, `cache-ram` has to be 0 or more, in MiB, and counts towards the size of a chat load. No other option changes the size Berth counts, `prefix-cache-mem` of `mlx-serve` included. State `memory_gb` when one takes much memory.
 - Berth does not know the engine's options. One that the engine does not have, or a wrong value, is found when the model loads: the load fails.
+- The blocked lists below were made from one version of each engine, and a newer one can have options that belong on them. The State page shows that version beside the one that runs, under "Versions".
 - `cache-disk`, `log-prompts-dir` and `slot-save-path` of `llama-server`, and `prefix-cache-disk` and `recall` of `mlx-serve`, write prompts to disk. Berth allows them, and does not look after those files.
 - A profile may give `mlx-serve` some options that its command template may not have: these, `lora` and `glp` with their own options, and `log-level` with `debug`.
 
@@ -579,3 +581,16 @@ The budget is what you allow the models. It cannot know that a model takes more 
 - A smaller load may start before one that waits for free memory, until something has been unloaded for that one.
 - When the system does not say how much is free, the budget alone counts, and the log has a warning.
 - Look at the free memory on the State page before you set it, with and without a model loaded. The number is there without the setting too. It is the system's: memory on a separate graphics card is not in it, so leave the setting out on such a host.
+
+### The GPU limit of macOS
+
+macOS limits how much memory the GPU may use. The setting is `iogpu.wired_limit_mb`, in MiB, and `0` means that none is set. Then the system's own default applies, about three quarters of the memory. Berth reads the setting, once at `berth check` and once when `berth serve` starts, and never changes it.
+
+**When `memory.budget_gb` is above the limit**, `berth check` prints a note with both numbers, and the State page shows the same. With `0` the limit is Berth's estimate from the memory of the host, and the text says so. Models may then not get all of the budget: nobody has seen yet whether the limit counts for all programs together or for each by itself.
+
+It is only a warning. Berth loads and unloads as without it, and `berth check` does not fail because of it. To end it, do one of these:
+
+- Lower `memory.budget_gb` to the number that the warning gives for the GPU.
+- Raise the limit: `sudo sysctl iogpu.wired_limit_mb=<MiB>`. 1 GB of the budget is about 954 MiB. Leave some memory for the system, and restart Berth, which reads the limit again then. The new limit lasts until the Mac restarts.
+
+On Windows and Linux, and when the setting cannot be read, there is no warning.

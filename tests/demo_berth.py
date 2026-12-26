@@ -23,10 +23,11 @@ import yaml
 from fake_catalog import TOKEN, FakeCatalog
 from fake_omlx import FakeOmlx
 
-from berth import logs
+from berth import logs, management
 from berth.inventory import PROJECTOR
 from berth.resolve import check
 from berth.serve import Stop, run
+from berth.units import MIB
 
 PORT = 18100
 INFERENCE_KEY = "demo-inference-key"
@@ -130,10 +131,12 @@ WORKLOADS: dict[str, dict[str, Any]] = {
     "moved": {"alias": "moved-13b-q4"},
     "old-chat": {"alias": "removed-7b-q4"},
 }
-BUSY = {"coding": (3, 8), "chat": (2, 1)}
-"""Workloads in use all the time: how many clients each has, and the seconds an answer takes. oMLX
-takes `OMLX_ANSWER_S` for each."""
+BUSY = {"coding": (2, 8, True), "code-review": (1, 8, False), "chat": (2, 1, False)}
+"""Workloads in use all the time: how many clients each has, the seconds an answer takes, and
+whether it is streamed. oMLX takes `OMLX_ANSWER_S` for each."""
 OMLX_ANSWER_S = 4
+STREAMED_IN = 5
+"""How many parts of output a streamed answer of `fake_llama_server.py` has."""
 ONCE = ["damaged", "vision", "search-rerank", "summaries", "quick-answers"]
 """Asked for once at the start, in this order: `damaged` last would evict `vision`."""
 
@@ -385,7 +388,9 @@ async def make_trouble(omlx: FakeOmlx, catalog: FakeCatalog | None) -> None:
 # --- The clients ---
 
 
-async def ask(session: aiohttp.ClientSession, port: int, name: str, wait_s: float) -> str:
+async def ask(
+    session: aiohttp.ClientSession, port: int, name: str, wait_s: float, stream: bool = False
+) -> str:
     """One request, as a client sends it. Gives the status, and the reason when it is refused."""
     task = WORKLOADS.get(name, {}).get("profile", {}).get("task", "chat")
     path, body = {
@@ -396,18 +401,21 @@ async def ask(session: aiohttp.ClientSession, port: int, name: str, wait_s: floa
     }[task]
     url = f"http://127.0.0.1:{port}/v1/{path}"
     headers = {"Authorization": f"Bearer {INFERENCE_KEY}"}
-    # `wait` is for the fake engines: how long they take to answer.
-    asked = {"model": name, "wait": wait_s, **body}
+    # For the fake engines: how long they take to answer, or how long after each part of it.
+    time = {"stream": True, "pause": wait_s / STREAMED_IN} if stream else {"wait": wait_s}
+    asked = {"model": name, **time, **body}
     async with session.post(url, json=asked, headers=headers) as answer:
         said = await answer.read()
     reason = "" if answer.ok else f": {json.loads(said)['error']['message']}"
     return f"{answer.status}{reason}"
 
 
-async def go_on_asking(session: aiohttp.ClientSession, port: int, name: str, wait_s: float) -> None:
+async def go_on_asking(
+    session: aiohttp.ClientSession, port: int, name: str, wait_s: float, stream: bool
+) -> None:
     while True:
         with contextlib.suppress(aiohttp.ClientError):
-            await ask(session, port, name, wait_s)
+            await ask(session, port, name, wait_s, stream)
         await asyncio.sleep(1)
 
 
@@ -434,6 +442,8 @@ async def serve(root: Path, options: argparse.Namespace) -> None:
     port = options.port
     make_models(root)
     checked = check(write_berths_files(root, port, options.catalog))
+    # Not that of the Mac the demo may run on: the budget is made up too.
+    management.gpu_limit = lambda: 98_304 * MIB if options.trouble else None
     omlx = new_omlx(root, port)
     catalog = new_catalog(root, port) if options.catalog else None
     stop = Stop()
@@ -459,8 +469,8 @@ async def serve(root: Path, options: argparse.Namespace) -> None:
             if not options.quiet:
                 work.append(ask_once(session, port))
                 work += [
-                    go_on_asking(session, port, name, wait_s)
-                    for name, (clients, wait_s) in BUSY.items()
+                    go_on_asking(session, port, name, wait_s, stream)
+                    for name, (clients, wait_s, stream) in BUSY.items()
                     for _ in range(clients)
                 ]
             tasks.extend(asyncio.create_task(one) for one in work)
@@ -470,25 +480,32 @@ async def serve(root: Path, options: argparse.Namespace) -> None:
         await run(checked, "berth.yml", stop, listening)
 
 
-async def ask_the_demo(port: int, name: str, wait_s: float) -> None:
+async def ask_the_demo(port: int, name: str, wait_s: float, stream: bool) -> None:
     async with aiohttp.ClientSession() as session:
         try:
-            print(await ask(session, port, name, wait_s))
+            print(await ask(session, port, name, wait_s, stream))
         except aiohttp.ClientConnectorError:
             raise SystemExit(f"No demo runs on port {port}.") from None
+        except aiohttp.ClientError:
+            print("The answer broke off.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Berth with demo data. See docs/demo.md.")
     parser.add_argument("--port", type=int, default=PORT, help="and up to 39 above it")
     parser.add_argument("--catalog", action="store_true", help="take the models from a catalog")
-    parser.add_argument("--trouble", action="store_true", help="oMLX and the catalog come and go")
+    parser.add_argument(
+        "--trouble",
+        action="store_true",
+        help="oMLX and the catalog come and go, and the GPU limit is too low",
+    )
     parser.add_argument("--quiet", action="store_true", help="send no requests")
     parser.add_argument("--ask", metavar="NAME", help="send one request to the demo that runs")
     parser.add_argument("--wait", type=float, default=1, help="seconds the answer to it takes")
+    parser.add_argument("--stream", action="store_true", help="have it streamed, in five parts")
     options = parser.parse_args()
     if options.ask is not None:
-        return asyncio.run(ask_the_demo(options.port, options.ask, options.wait))
+        return asyncio.run(ask_the_demo(options.port, options.ask, options.wait, options.stream))
     logs.set_up("info")
     logging.getLogger("aiohttp.access").setLevel(logging.WARNING)  # that of the fakes
     # What a killed engine still has open cannot be deleted at once on Windows.

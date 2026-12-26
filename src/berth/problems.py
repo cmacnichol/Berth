@@ -4,8 +4,9 @@ A message never repeats a value that could be a secret or an engine command: the
 place in the file is enough to find it.
 """
 
-from collections.abc import Iterable
+from collections.abc import Container, Iterable
 from dataclasses import dataclass
+from itertools import takewhile
 
 from pydantic import ValidationError
 
@@ -41,7 +42,10 @@ def place(file: str, *parts: str | int) -> str:
     return f"{file}: {path}" if path else file
 
 
-def from_validation(file: str, error: ValidationError) -> list[Problem]:
+def from_validation(
+    file: str, error: ValidationError, names: Container[str] | None = None
+) -> list[Problem]:
+    """With `names`, a place ends before the first name that is not one of them."""
     problems = []
     for detail in error.errors(include_url=False, include_input=False):
         parts = list(detail["loc"])
@@ -51,6 +55,8 @@ def from_validation(file: str, error: ValidationError) -> list[Problem]:
         # It marks a bad key, as opposed to a bad value, this way.
         if parts and parts[-1] == "[key]":
             parts.pop()
+        if names is not None:
+            parts = list(takewhile(lambda part: isinstance(part, int) or part in names, parts))
         problems.append(Problem(place(file, *parts), _reason(detail)))
     return problems
 
