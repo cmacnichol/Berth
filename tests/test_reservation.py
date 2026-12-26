@@ -25,11 +25,13 @@ from berth.loads import (
     AlreadyReserved,
     HostReserved,
     NoReservation,
+    OtherWork,
     Phase,
     Rejected,
     Request,
     UnknownName,
 )
+from berth.reservation import LONGEST_S, Reservation
 
 ID = "id-of-the-test"
 RESERVATION = "/api/v1/reservation"
@@ -123,7 +125,34 @@ def test_a_name_that_can_never_be_served_says_so_also_then() -> None:
     assert isinstance(berth.refused[large], Rejected)
 
 
+def test_a_loaded_model_that_would_not_fit_again_is_kept_for_the_holder_too() -> None:
+    """It is served as long as it is in memory, so the reservation holds for it as for any other."""
+    berth = Host(model("a", 5), model("r", 6))
+    berth.serve("a")
+    reserve(berth)
+    berth.rename(model("a", 5), model("r", 6, resident=True))
+    assert "a" in berth.state().rejected
+    with pytest.raises(HostReserved):
+        berth.ask("a")
+    with pytest.raises(HostReserved):
+        berth.loads.check("a", berth.now)
+    with pytest.raises(HostReserved):
+        berth.loads.arrive("a", berth.now, NOON, measurement=OtherWork())
+    assert ask_with(berth, "a") in berth.placed
+
+
 # --- How long it lasts ---
+
+
+def test_what_is_left_is_rounded_up_and_never_more_than_was_asked_for() -> None:
+    chance = random.Random(0)
+    for _ in range(1000):
+        now = chance.uniform(1_000, 4_000)
+        made = Reservation.begin(ID, "a test", 40, now, NOON)
+        assert made.seconds_left(now) == 40
+        renewed = made.renewed(LONGEST_S, now, NOON)
+        for later, left in ((0, 600), (0.001, 600), (1, 599), (599.999, 1), (600, 0), (601, 0)):
+            assert renewed.seconds_left(now + later) == left
 
 
 def test_it_ends_by_itself_and_can_be_renewed_until_then() -> None:

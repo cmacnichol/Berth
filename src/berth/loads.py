@@ -295,6 +295,13 @@ class Group:
         self.failure, self.failed_at = reason, None
 
     @property
+    def unservable(self) -> str | None:
+        """Why no request for it can ever be served. A model that is in memory is served there, also
+        when it would not fit again."""
+        in_memory = self.load is not None and self.load.phase not in NOT_IN_MEMORY
+        return None if in_memory else self.never_fits
+
+    @property
     def waited_from(self) -> float:
         """When the oldest wait that is still going on began."""
         starts = [request.arrived for request in self.queue[:1]]
@@ -729,17 +736,15 @@ class Loads:
         # A model that can never be served is refused for that: trying again is of no use.
         if (
             reserved is not None
-            and group.never_fits is None
+            and group.unservable is None
             and not reserved.is_named_by(reservation_id)
         ):
             raise HostReserved(reserved, now)
 
     def _servable(self, name: str) -> Group:
         group = self._group_of(name)
-        if group.never_fits is not None and (
-            group.load is None or group.load.phase in NOT_IN_MEMORY
-        ):
-            raise Rejected(group.never_fits)
+        if group.unservable is not None:
+            raise Rejected(group.unservable)
         return group
 
     def _group_of(self, name: str) -> Group:
@@ -1284,8 +1289,8 @@ class Loads:
         """Have a load preparing or waiting for room exactly while something needs one, and time
         the wait for room."""
         load = group.load
-        if group.never_fits is not None and (load is None or load.phase in NOT_IN_MEMORY):
-            self._refuse_queue(group, Rejected(group.never_fits))
+        if group.unservable is not None:
+            self._refuse_queue(group, Rejected(group.unservable))
             group.wanted_since = None
             group.commands.clear()
         by_itself = group.wanted_since is not None and self._reservation is None
