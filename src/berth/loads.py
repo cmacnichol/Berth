@@ -105,6 +105,17 @@ class NotPossible(Exception):
 # --- Loads and requests ---
 
 
+@dataclass
+class OtherWork:
+    """What went on beside a measurement, from its place in the load until it left. Only Berth's own
+    loads are looked at: nothing here knows what other programs do."""
+
+    in_load: bool = False
+    """Its load had another request in flight."""
+    on_host: bool = False
+    """Another load was loading or had a request in flight."""
+
+
 class Phase(StrEnum):
     PREPARING = "preparing"
     """Only with the catalog source: until the catalog says where the files are. Nothing is evicted
@@ -140,11 +151,13 @@ class Preparation:
 
 @dataclass(eq=False)
 class Request:
-    """One client's request. It waits in its group's queue, then has a place in a load."""
+    """One client's request, or a measurement of Berth's own. It waits in its group's queue, then
+    has a place in a load."""
 
     group: "Group"
     arrived: float
     deadline: float
+    """Endless for a measurement."""
     name: str
     """The workload or alias it asked for. Several can share the load."""
     id: str
@@ -161,6 +174,8 @@ class Request:
     dropped: bool = False
     """The same, and the engine is asked whether it still works on it. False when something else
     says that it is done."""
+    measurement: OtherWork | None = None
+    """None for a client's. Otherwise what goes on beside it, which `decide` keeps up to date."""
 
 
 @dataclass(eq=False)
@@ -426,6 +441,8 @@ class RequestState:
     """It has its place only because the engine may still be working on it."""
     stopped: bool
     """The user has ended it, so its client gets no answer."""
+    measurement: bool
+    """It is Berth's own, to measure how fast the load answers. It has no client."""
 
 
 @dataclass(frozen=True)
@@ -681,11 +698,32 @@ class Loads:
         request_id: str = "-",
         endpoint: str = "-",
         *,
+        measurement: OtherWork | None = None,
         reservation_id: str | None = None,
     ) -> Request:
         """A request for `name`. `at` is the time of day. That, `request_id` and `endpoint` are only
-        reported. `reservation_id` is what the request gives as such, and need not be one."""
+        reported. `reservation_id` is what the request gives as such, and need not be one.
+
+        With `measurement` it is Berth's own, which learns there what went on beside it. The same
+        rules hold for it, with two differences: like a load by hand it waits without a limit, and
+        it is no request that anybody is told the time of.
+        """
         group = self._group_of(name)
+        self._keep_out(group, reservation_id, now)
+        deadline = now + self._hold_s if measurement is None else math.inf
+        request = Request(group, now, deadline, name, request_id, endpoint, measurement=measurement)
+        group.queue.append(request)
+        if measurement is None:
+            group.last_request_at = at
+        return request
+
+    def check(self, name: str, now: float) -> None:
+        """Raises what a request for this name would be refused with at once, when it names no
+        reservation."""
+        self._keep_out(self._servable(name), None, now)
+
+    def _keep_out(self, group: Group, reservation_id: str | None, now: float) -> None:
+        """Raises HostReserved for a request that does not name the reservation there is."""
         self._expire_reservation(now)
         reserved = self._reservation
         # A model that can never be served is refused for that: trying again is of no use.
@@ -695,10 +733,14 @@ class Loads:
             and not reserved.is_named_by(reservation_id)
         ):
             raise HostReserved(reserved, now)
-        request = Request(group, now, now + self._hold_s, name, request_id, endpoint)
-        group.queue.append(request)
-        group.last_request_at = at
-        return request
+
+    def _servable(self, name: str) -> Group:
+        group = self._group_of(name)
+        if group.never_fits is not None and (
+            group.load is None or group.load.phase in NOT_IN_MEMORY
+        ):
+            raise Rejected(group.never_fits)
+        return group
 
     def _group_of(self, name: str) -> Group:
         group = self._names.get(name)
@@ -952,10 +994,8 @@ class Loads:
         Raises what a request for this name would get. It is no request: it counts nowhere, and no
         hold ends it. What ends it is `cancel`, or that `name` no longer leads to this load.
         """
-        group = self._group_of(name)
+        group = self._servable(name)
         load, is_new = group.load, group.load is None
-        if group.never_fits is not None and (load is None or load.phase in NOT_IN_MEMORY):
-            raise Rejected(group.never_fits)
         if load is None or load.phase is not Phase.LOADED:
             group.commands.setdefault(name, now)
             self._renew(group, now)
@@ -1129,6 +1169,7 @@ class Loads:
                 group.failed_at = at
             if not group.names and not group.queue and group.load is None:
                 del self._groups[key]
+        self._note_other_work()
         if not self._somebody_needs_memory():
             self._host = None  # the next load to wait gets a measurement of its own
         self._events.at(at)
@@ -1144,7 +1185,8 @@ class Loads:
         if self._reservation is not None:
             times.append(self._reservation.until)
         for group in self._groups.values():
-            times += [request.deadline for request in group.queue[:1]]
+            # In order of arrival, so the first that has a limit is the next one due.
+            times += [one.deadline for one in group.queue if one.measurement is None][:1]
             load = group.load
             if load is None:
                 continue
@@ -1206,6 +1248,20 @@ class Loads:
         )
 
     # The rules.
+
+    def _note_other_work(self) -> None:
+        """At the end of each `decide`, so nothing that got a place or began to load is missed,
+        however short it was."""
+        for load in self._loads.values():
+            for request in load.in_flight:
+                if (seen := request.measurement) is None:
+                    continue
+                seen.in_load |= len(load.in_flight) > 1
+                seen.on_host |= any(
+                    other.phase is Phase.LOADING or bool(other.in_flight)
+                    for other in self._loads.values()
+                    if other is not load
+                )
 
     def _idle_until(self, load: Load) -> float | None:
         """When it is unloaded because nobody uses it, if no request comes before. None when it is
@@ -1800,6 +1856,7 @@ def _request_state(request: Request, now: float) -> RequestState:
         last_output_s=None if last is None else max(0.0, now - last),
         client_left=request.client_left,
         stopped=request.stopped,
+        measurement=request.measurement is not None,
     )
 
 

@@ -135,6 +135,8 @@ BUSY = {"coding": (2, 8, True), "code-review": (1, 8, False), "chat": (2, 1, Fal
 """Workloads in use all the time: how many clients each has, the seconds an answer takes, and
 whether it is streamed. oMLX takes `OMLX_ANSWER_S` for each."""
 OMLX_ANSWER_S = 4
+OMLX_SPEEDS = "1400,62"
+"""Tokens per second in a measurement, of the prompt and of the answer."""
 STREAMED_IN = 5
 """How many parts of output a streamed answer of `fake_llama_server.py` has."""
 ONCE = ["damaged", "vision", "search-rerank", "summaries", "quick-answers"]
@@ -289,7 +291,7 @@ def write_berths_files(root: Path, port: int, from_catalog: bool = False) -> Pat
 
 
 def new_omlx(root: Path, port: int) -> FakeOmlx:
-    omlx = FakeOmlx(load_s=3, answer_s=OMLX_ANSWER_S, port=port + 1)
+    omlx = FakeOmlx(load_s=3, answer_s=OMLX_ANSWER_S, speeds=OMLX_SPEEDS, port=port + 1)
     for name, size in MLX_FILES.items():
         model, *inside = name.split("/")
         if len(inside) == 1:

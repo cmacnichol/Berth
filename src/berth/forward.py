@@ -271,6 +271,11 @@ def _header_value(alias: str) -> str:
     return quote(alias, safe=string.punctuation.replace("%", ""), errors="replace")
 
 
+def is_output(line: bytes) -> bool:
+    """Whether this whole line of an event stream brings output."""
+    return line.startswith(b"data:") and not _NO_OUTPUT.search(line)
+
+
 class _Output:
     """Tells output from the rest of an event stream, which comes in pieces of any size. Every piece
     of every streamed answer goes through here."""
@@ -282,7 +287,7 @@ class _Output:
     def is_in(self, data: bytes) -> bool:
         """Whether a line of output has ended in `data`, or a long one goes on."""
         *lines, self._unfinished = _line_end.split(self._unfinished + data)
-        found = any(line.startswith(b"data:") and not _NO_OUTPUT.search(line) for line in lines)
+        found = any(is_output(line) for line in lines)
         if len(self._unfinished) <= _LONGEST_STATUS_EVENT:
             return found
         if not self._unfinished.startswith(b"data:"):

@@ -415,14 +415,15 @@ function running({ id, running_requests: requests, names, alias }, act) {
 
 // The focus goes to the element `next` when the button has gone.
 function requestLine(request, next, act) {
-  const { id, name, endpoint, age_s: age, last_output_s: last, client_left: left, stopped } = request;
-  const noClient = (stopped && "Stopped by hand") || (left && "Its client has left");
+  const { id, name, endpoint, age_s: age, last_output_s: last, client_left: left, stopped, measurement } = request;
+  const gone = measurement ? "It has ended" : "Its client has left";
+  const noClient = (stopped && "Stopped by hand") || (left && gone);
   return h(
     "li",
     null,
     h("strong", null, name),
     " ",
-    h("span", null, endpoint),
+    h("span", null, measurement ? "Berth measures it" : endpoint),
     " ",
     h("span", null, `Running for ${roughly(age)}`),
     " ",
@@ -440,17 +441,23 @@ function requestLine(request, next, act) {
           id: `stop-${id}`,
           "data-next": next,
           "aria-label": `Stop request ${id} for ${name}`,
-          onclick: () => stop(id, name, act),
+          onclick: () => stop(id, name, measurement, act),
         },
         "Stop",
       ),
   );
 }
 
-async function stop(id, name, act) {
+async function stop(id, name, measurement, act) {
   const agreed = await ask({
     title: `Stop request ${id} for ${name}?`,
-    body: h("p", null, "Its client gets an error, or an answer that breaks off. Other requests go on."),
+    body: h(
+      "p",
+      null,
+      measurement
+        ? "It is Berth's own, and the measurement ends without a result. Other requests go on."
+        : "Its client gets an error, or an answer that breaks off. Other requests go on.",
+    ),
     yes: "Stop the request",
     no: "Let it run",
     danger: true,

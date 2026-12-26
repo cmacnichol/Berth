@@ -3,6 +3,7 @@
 import { call, whenSignedOut } from "./api.js";
 import { ask, copied, h, refreshed, show } from "./dom.js";
 import { backupPage, modelPage, modelsPage, workloadPage, workloadsPage } from "./entries.js";
+import { measurementsPage } from "./measurements.js";
 import { actOn, statePage } from "./state.js";
 import { clock } from "./words.js";
 
@@ -38,9 +39,18 @@ const context = {
     try {
       const { phase } = await call("POST", "loads", { body: { model: name } });
       const isThere = ["loaded", "unknown"].includes(phase); // since the page was drawn
-      say(isThere ? `${name} is loaded already.` : `The load of ${name} has begun.`, "good", true);
+      say(isThere ? `${name} is loaded already.` : `The load of ${name} has begun.`, "good", "State");
     } catch (error) {
-      say(error.message, "bad", true);
+      say(error.message, "bad", "State");
+    }
+    refresh();
+  },
+  async measure(name) {
+    try {
+      await call("POST", "measurements", { body: { model: name } });
+      say(`The measurement of ${name} has begun.`, "good", "Measurements");
+    } catch (error) {
+      say(error.message, "bad", "Measurements");
     }
     refresh();
   },
@@ -70,6 +80,7 @@ function page() {
     if (action === "edit") return { name, draw: () => one(context, entry) };
     return { name, live: true, draw: () => all(context) };
   }
+  if (name === "measurements") return { name, live: true, draw: () => measurementsPage(store, act) };
   if (name === "backup") return { name, draw: () => backupPage(context) };
   return { name: "state", live: true, draw: () => statePage(store, act, endReservation) };
 }
@@ -107,11 +118,12 @@ window.addEventListener("hashchange", () => {
   refresh();
 });
 
-// `ofLoad`: about a load, asked for anywhere in a long list. It stays in view, with the way to State.
-function say(message, look = "good", ofLoad = false) {
-  const link = ofLoad ? [" ", h("a", { href: "#/state" }, "Go to State")] : [];
+// `page`: where to see what comes of something that was asked for anywhere in a long list. The
+// message then stays in view, with the way there.
+function say(message, look = "good", page = null) {
+  const link = page ? [" ", h("a", { href: `#/${page.toLowerCase()}` }, `Go to ${page}`)] : [];
   at("said").replaceChildren(message, ...link);
-  at("said").className = `notice ${look}${ofLoad ? " in-view" : ""}`;
+  at("said").className = `notice ${look}${page ? " in-view" : ""}`;
   at("said").hidden = !message;
 }
 
@@ -126,7 +138,7 @@ async function attempt(done) {
   refresh();
 }
 
-const act = (load, what) => attempt(actOn(load, what));
+const act = (one, what, send = actOn) => attempt(send(one, what));
 
 async function endReservation(holder) {
   const sure = await ask({

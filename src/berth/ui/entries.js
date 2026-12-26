@@ -588,6 +588,7 @@ export function workloadsPage(context) {
                 "p",
                 { class: "actions" },
                 loadButton(context, name, one, `w-${name}`),
+                measureButton(context, name, one, `w-${name}`),
                 h("a", { id: `edit-${name}`, class: "button", href: editing("workloads", name), "aria-label": `Edit ${name}` }, "Edit"),
                 deleteButton(name, () =>
                   remove(
@@ -741,6 +742,7 @@ export function modelsPage(context) {
                 "p",
                 { class: "actions" },
                 loadButton(context, alias, one, `m-${alias}`),
+                measureButton(context, alias, one, `m-${alias}`),
                 h("a", { id: `edit-${alias}`, class: "button", href: editing("models", alias), "aria-label": `${catalog ? "Model default of" : "Edit"} ${alias}` }, catalog ? "Model default" : "Edit"),
                 h(
                   "a",
@@ -1105,6 +1107,17 @@ function loadButton(context, name, one, next) {
   if (!one.served || one.reasons.length || rejected[name]) return null;
   const onclick = () => context.load(name);
   return h("button", { ...place, type: "button", "aria-label": `Load ${name}`, onclick }, "Load");
+}
+
+// Only for chat, loaded or not: Berth loads the model first. While the name is measured, that stands
+// in place of the button, as above.
+function measureButton(context, name, one, next) {
+  const { measurements, rejected } = context.store.state;
+  const place = { id: `measure-${name}`, "data-next": next };
+  if (measurements.running?.name === name) return h("span", { ...place, class: "phase", tabindex: "-1" }, "Measuring");
+  if (one.served?.task !== "chat" || one.reasons.length || rejected[name]) return null;
+  const onclick = () => context.measure(name);
+  return h("button", { ...place, type: "button", "aria-label": `Measure ${name}`, onclick }, "Measure");
 }
 
 const reasonsOf = (one) => one.reasons.map((reason) => h("p", { class: "reason" }, `Unavailable: ${reason}`));

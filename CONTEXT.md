@@ -121,6 +121,10 @@ To stop giving a busy model new requests so that it becomes idle and can be evic
 **Release**:
 The catalog asking Berth to unload a model so its files can be replaced or removed. Berth refuses while the model is loading, while a request is in flight, for a resident model and while its engine does not answer.
 
+**Measurement**:
+One request of Berth's own that shows how fast a workload or model for chat answers, with its load settings on this inference host. It is no use of the model by a client.
+_Avoid_: "benchmark"; "measured memory" is something else
+
 **State**:
 What Berth reports about itself: its workloads, models loaded and loading, engine instances, requests in flight, each model's last request time and how many requests each artifact has had.
 

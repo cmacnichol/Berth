@@ -149,7 +149,7 @@ A model whose files are still being prepared is in neither `loaded` nor `loading
 
 `requests` says how many requests each artifact has had. It is for the catalog's statistics, and protecting files does not depend on it. An older Berth leaves it out.
 
-- **What counts**: a request that Berth hands to an engine, once, whatever the answer is, also when the engine gives none. One that Berth refuses, that runs out of its hold or whose client leaves before that is not counted.
+- **What counts**: a request that Berth hands to an engine, once, whatever the answer is, also when the engine gives none. One that Berth refuses, that runs out of its hold or whose client leaves before that is not counted. Neither is a measurement, which is Berth's own request ([http-api.md](http-api.md), "Measuring how fast a name answers"): it does not change `last_request_at` either. While it runs it is in `in_flight` or `queued`, and a release is refused for it as for any request.
 - **For which files**: each artifact the load was given, so the model, its dependencies and its draft. One that is in a load twice, such as a model with a bundled draft, counts once.
 - **By alias and revision**, as on the load that had the request, and not by load or workload. All loads of one revision add to the same count. It stays when they are unloaded, when a workload changes and when the alias moves. Only artifacts with at least one request are listed, so `counts` can be `[]`.
 - **`since`** is when this Berth started. It keeps the counts in memory only, so they began at 0 then, and while `since` is the same they only go up. A different `since` means that they began again at 0.

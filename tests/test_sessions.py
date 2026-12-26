@@ -107,6 +107,7 @@ async def test_a_request_from_another_page_changes_nothing(files: Files, origin:
         for method, path in (
             *(("PUT", EDIT), ("DELETE", EDIT), ("POST", load), ("POST", "/api/v1/loads")),
             *(("POST", "/api/v1/import?version=x"), ("DELETE", SESSION), ("POST", stop)),
+            ("POST", "/api/v1/measurements"),
             *(("POST", "/api/v1/reservation"), ("DELETE", "/api/v1/reservation")),
         ):
             assert await browser.call(method, path, Origin=origin) == (403, "cross_site")
