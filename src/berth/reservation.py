@@ -36,7 +36,8 @@ class Reservation:
 
     def seconds_left(self, now: float) -> int:
         """Rounded up."""
-        return max(0, math.ceil(self.until - now))
+        # `until` is a sum of floats, so a tiny rest can be left that is no time at all.
+        return max(0, math.ceil(round(self.until - now, 6)))
 
     def is_named_by(self, given: str | None) -> bool:
         """Whether this is its id. As with a key, how long the answer takes tells nothing."""
