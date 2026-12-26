@@ -40,7 +40,7 @@ flowchart TD
     B -- yes --> E[Engine instance]
     B -- no --> P[Prepare: ask the catalog]
     P -- files ready --> M[Evict idle models if needed, then load]
-    P -- copy running --> H{Inside the hold limit?}
+    P -- still preparing --> H{Inside the hold limit?}
     P -- refused --> R[Error with the reason]
     H -- yes --> P
     H -- no --> S[503 with Retry-After]

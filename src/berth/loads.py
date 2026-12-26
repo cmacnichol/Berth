@@ -1843,7 +1843,7 @@ def _being_prepared(preparation: Preparation) -> str:
     if preparation.total_bytes is None or preparation.done_bytes is None:
         return "the catalog has not said yet where the model's files are"
     done, total = show_gb(preparation.done_bytes), show_gb(preparation.total_bytes)
-    return f"the model's files are being copied, {done} of {total} so far"
+    return f"the catalog is making the model's files ready, {done} of {total} so far"
 
 
 def _trouble(status: EngineStatus) -> str | None:

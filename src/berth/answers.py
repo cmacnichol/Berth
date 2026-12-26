@@ -27,7 +27,7 @@ STOPPED = "request_stopped"
 """The `code` of the answer to a request that the user has stopped."""
 
 RETRY_AFTER_S = 10
-"""How long to wait before asking again, unless the catalog has said how long for a copy."""
+"""How long to wait before asking again, unless the catalog has said how long."""
 
 
 def error(

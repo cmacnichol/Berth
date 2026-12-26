@@ -358,7 +358,7 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 | `413` | None | The request is above 128 MB, after decompression |
 | `502` | `load_failed` | The engine did not start, could not load the model, ended, or no longer has the model in memory. The next request tries again |
 | `502` | None | The engine did not answer a request that was forwarded to it |
-| `503` | `model_not_ready` | The hold limit passed. The message says what the request waited for, such as an engine that does not answer or a copy with its progress. With `Retry-After: 10`, or the catalog's number while it copies. A load goes on, and so does a copy |
+| `503` | `model_not_ready` | The hold limit passed. The message says what the request waited for, such as an engine that does not answer or the catalog making the files ready, with its progress. With `Retry-After: 10`, or the catalog's number while it does that. A load goes on, and so does a copy |
 | `503` | `model_not_ready` | At once, without a hold: the model is not loaded and its engine, an oMLX that cannot list its models, can load nothing now. With `Retry-After: 10` |
 | `503` | `model_unavailable` | The name cannot be served, can never fit, or the catalog refuses to make its files ready, with its reason. In that reason, `...` stands for what Berth does not repeat, such as a folder or an address. No `Retry-After`: trying again is no use |
 | `503` | `host_reserved` | At once: the host is reserved, and the request does not name that reservation. `Retry-After` is what is left of it, though it can be renewed or ended before |

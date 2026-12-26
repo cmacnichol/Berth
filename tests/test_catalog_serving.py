@@ -262,7 +262,7 @@ async def test_a_copy_longer_than_the_hold(
         assert (await berth.models())["coding"]["load"] == "preparing"
         answer = await waiting
         assert answer.error == (503, "model_not_ready")
-        assert "being copied, 0.00025 GB of 0.001 GB so far" in answer.message
+        assert "making the model's files ready, 0.00025 GB of 0.001 GB so far" in answer.message
         assert answer.headers["Retry-After"] == "7"
         assert load["size_bytes"] == 1_500_000
         assert (await berth.state())["memory"][0]["used_bytes"] == 0
@@ -291,6 +291,33 @@ async def test_a_copy_that_ends_inside_the_hold(
         }
         coder.on_tier = True
         assert (await waiting).status == 200
+
+
+@run_async
+async def test_a_wait_for_the_catalog_that_ends_by_itself(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack
+) -> None:
+    coder = catalog.artifacts["coder"]
+    catalog.retry_after_s = 0
+    async with stack:
+        berth = await start(stack, files, catalog)
+        assert (await berth.chat()).status == 200
+        coder.commit, coder.on_tier, coder.copied = "b" * 40, False, 0
+        await again(berth)
+        await unload(berth)
+        waiting = asyncio.create_task(berth.chat())
+        async with asyncio.timeout(5):
+            while True:
+                [load] = await berth.until_loads_are("preparing")
+                if load["preparing"]["done_bytes"] is not None:
+                    break
+        assert load["preparing"]["done_bytes"] == 0
+        assert not waiting.done()
+        coder.on_tier = True
+        assert (await waiting).status == 200
+        [load] = await berth.until_loads_are("loaded")
+        assert load["revisions"]["model"] == coder.revision
+        assert not (await berth.state())["failed"]
 
 
 @run_async

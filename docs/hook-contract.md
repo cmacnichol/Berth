@@ -71,8 +71,12 @@ Berth calls it for each load, before anything is evicted, and calls it again whi
 | Answer | Meaning |
 |---|---|
 | `200` `{ "state": "ready", "files": { "model": "/opt/ai/models/...", "draft": "/opt/ai/models/..." }, "revisions": { "model": "coder-large@3f2a9c1", "draft": "coder-draft@b81e04d" } }` | Every required role has a verified serving-tier path. `draft` is present only when one was asked for. `revisions` has the same roles as `files` and names the artifact each path holds. Berth loads from these paths |
-| `202` `{ "state": "preparing", "done_bytes": 1, "total_bytes": 2, "retry_after_s": 5 }` | A copy is running. Berth asks again while the request is inside the hold |
-| `409` `{ "state": "refused", "reason": "..." }` | The catalog cannot make a required file ready. Reasons include an unknown or retired artifact, an approval still pending, insufficient room, or a draft that does not match the model. Berth answers the client with the reason, on one line. Everything but plain words, numbers, names of model files and aliases that Berth knows is left out of it ([design.md](design.md), "The catalog's words"), so it should be a sentence that can be understood without paths and addresses |
+| `202` `{ "state": "preparing", "done_bytes": 1, "total_bytes": 2, "retry_after_s": 5 }` | The files are not ready yet, and nobody has to do anything for it. A copy is running, or waits for its turn, for room that queued work makes, for an agent, or for the older revision to be reported as unloaded. `done_bytes` can stay the same meanwhile, also at 0. Berth asks again while the request is inside the hold. The catalog need not set a limit: the hold limit is the limit |
+| `409` `{ "state": "refused", "reason": "..." }` | The catalog cannot make a required file ready: somebody has to do something, or it will never serve it. A wait that ends by itself is not a refusal. Reasons include an unknown or retired artifact, an approval still pending, insufficient room, or a draft that does not match the model. Berth answers the client with the reason, on one line. Everything but plain words, numbers, names of model files and aliases that Berth knows is left out of it ([design.md](design.md), "The catalog's words"), so it should be a sentence that can be understood without paths and addresses |
+
+A load needs several files: the model, its dependencies and the draft. One that needs somebody makes the whole answer a refusal, also while others are only waiting.
+
+A load that no request waits for, such as that of a resident model or one started by hand, has no hold limit. Berth goes on asking for it while the answer is `preparing`.
 
 A `409` without `"state": "refused"` is no answer, not a refusal. A refusal stands for the requests that wait. The next request asks again, because a refusal can pass, such as an approval that is still pending.
 
