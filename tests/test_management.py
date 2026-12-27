@@ -4,14 +4,13 @@ import asyncio
 import json
 import logging
 import os
-import re
 import shutil
 import socket
 from typing import Any
 from urllib.parse import quote
 
 import pytest
-from conftest import FAKE_COMMAND, Files
+from conftest import FAKE_COMMAND, Files, has_number
 from fake_engine import LAST_CHUNK, FakeEngine, post
 from serving import run_async
 from test_front_door import CHAT, OPERATOR, USER, Answer, Door, door, echo, stream
@@ -861,6 +860,5 @@ async def test_no_answer_holds_a_command_an_address_or_a_key(
         FAKE_COMMAND,
     ):
         assert private not in text
-    # An engine's port, and not the same digits by chance inside an id or a version.
-    assert not re.search(r"(?<![0-9a-f])9100(?![0-9a-f])", text)
+    assert not has_number(text, 9100)  # an engine's port
     assert files.root.name not in "\n".join(record.getMessage() for record in caplog.records)

@@ -4,6 +4,7 @@ import copy
 import json
 import logging
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -198,6 +199,12 @@ def restored_logging() -> Iterator[None]:
     root.setLevel(level)
     for logger, was in zip(own, levels, strict=True):
         logger.setLevel(was)
+
+
+def has_number(text: str, number: int) -> bool:
+    """Whether it is there by itself, and not as some digits of an ID or of a longer number, which
+    happens by chance."""
+    return re.search(rf"(?<![0-9a-f]){number}(?![0-9a-f])", text) is not None
 
 
 def reasons(checked: Checked) -> str:

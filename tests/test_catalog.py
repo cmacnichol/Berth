@@ -121,7 +121,10 @@ LEAKS = [
     ("no room for /srv/my models/hf/model.gguf", "no room for .../model.gguf"),
 ]
 """A reason with something private in it, and what is shown of it."""
-PRIVATE = re.compile(r"://|token|abc123|192|8190|nas|example|srv|models|hf|my|~|sk-|1234567890")
+PRIVATE = re.compile(
+    r"://|token|nas|example|srv|models|hf|my|~|sk-"
+    r"|(?<![0-9a-f])(abc123|192|8190|1234567890)(?![0-9a-f])"  # not by chance inside an ID
+)
 
 
 @pytest.mark.parametrize(
