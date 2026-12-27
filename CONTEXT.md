@@ -14,6 +14,10 @@ The machine that runs the engines. One front door per inference host.
 **LLM gateway**:
 The router clients use to reach every inference host and any cloud provider. It is a client of the front door.
 
+**Client**:
+Who holds an inference key, by the name that the operator wrote beside it, or `unnamed`. Several keys can have one name. The LLM gateway is one client, whoever sends the request to it.
+_Avoid_: "user"; taking it from anything in the request
+
 **Catalog**:
 The service that owns the model files and says which models exist and where they are. It is optional. ModelHarbor is the catalog Berth is built against. Berth never opens or changes a model file.
 

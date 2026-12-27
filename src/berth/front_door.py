@@ -26,7 +26,7 @@ from berth.image_form import ModelPart, find_model_part
 from berth.keys import Access, KeyRing
 from berth.load_runner import LoadRunner, RequestStopped
 from berth.loads import Phase, RequestRefused, UnknownName
-from berth.logs import CODE, REQUEST, RequestNote, short, where
+from berth.logs import CODE, REQUEST, RequestNote, from_client, short, where
 from berth.management import ROOT, Management, cross_site
 from berth.model_field import BadRequestBody, ModelField, find_model
 from berth.profile import Task
@@ -193,7 +193,8 @@ class FrontDoor:
         )
 
     def _refuse(self, request: web.Request) -> web.Response | None:
-        """The answer to a request without the key or session its endpoint needs."""
+        """The answer to a request without the key or session its endpoint needs. For the others,
+        the note about the request gets the name of the client."""
         if request.match_info.handler in self._pages.values():
             return None
         authorization = request.headers.get("Authorization")
@@ -202,7 +203,11 @@ class FrontDoor:
             access = ("inference", "admin")  # No such endpoint, which either key may be told.
         elif request.match_info.handler in self._operator:
             access = ("admin",)
-        if any([self._keys.allows(each, authorization) for each in access]):
+        client = self._keys.client(authorization) if "inference" in access else None
+        operator = "admin" in access and self._keys.allows("admin", authorization)
+        if client is not None or operator:
+            # Only once for each request: the key files can change while it runs.
+            request[REQUEST].client = client
             return None
         if (
             "admin" in access
@@ -349,9 +354,9 @@ def _because(reason: str | None) -> str:
 
 
 def _asked(request: web.Request) -> str:
-    """The endpoint and the model, when Berth knows it."""
+    """The endpoint, and the model and the client when Berth knows them."""
     name = request[REQUEST].name
-    return f"{_endpoint(request)}{f' for {name}' if name else ''}"
+    return f"{_endpoint(request)}{f' for {name}' if name else ''}{from_client(request)}"
 
 
 def _endpoint(request: web.Request) -> str:

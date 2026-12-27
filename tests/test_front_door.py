@@ -533,6 +533,59 @@ async def test_keys_change_without_a_restart(files: Files, monkeypatch: pytest.M
 
 
 @run_async
+async def test_a_key_opens_the_same_with_a_name_and_without(
+    files: Files, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(keys_module, "RECHECK_S", 0)
+    files.store["workloads"]["words"] = {"alias": "coder", "profile": {"task": "embeddings"}}
+    async with door(files, FakeEngine(echo)) as berth:
+        (files.root / "inference.keys").write_text("a-key client=story-app\nb-key\n")
+        for key in ("a-key", "b-key"):
+            headers = {"Authorization": f"Bearer {key}"}
+            for path, task in INFERENCE_PATHS.items():
+                name = "words" if task == "embeddings" else "coding"
+                body = json.dumps({"model": name}).encode()
+                answer = await berth.call("POST", path, body, headers)
+                assert answer.status == (200 if task in ("chat", "embeddings") else 400), path
+            assert (await berth.call("GET", "/v1/models", headers=headers)).status == 200
+            assert (await berth.call("GET", "/nothing", headers=headers)).status == 404
+            for method, path in (("GET", STATE), ("POST", "/api/v1/measurements")):
+                assert (await berth.call(method, path, headers=headers)).status == 401
+
+
+@run_async
+async def test_no_client_and_no_engine_is_told_a_clients_name(
+    files: Files, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(keys_module, "RECHECK_S", 0)
+
+    async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
+        if len(engine.received) == 1:
+            await echo(engine, writer)
+        else:
+            writer.transport.abort()
+
+    engine = FakeEngine(script)
+    async with door(files, engine) as berth:
+        (files.root / "inference.keys").write_text("inference-key client=story-app\n")
+        answers = [
+            await berth.chat(),
+            await berth.chat(),  # which the engine does not answer
+            await berth.chat("nobody"),
+            await berth.chat("coding", "/v1/rerank"),
+            await berth.call("POST", CHAT, b"no JSON"),
+            await berth.call("GET", "/v1/models"),
+            await berth.call("GET", CHAT),
+            await berth.call("GET", "/nothing"),
+            await berth.call("GET", STATE),
+        ]
+    assert [one.status for one in answers] == [200, 502, 404, 400, 400, 200, 405, 404, 401]
+    assert len(engine.received) == 2
+    for text in (str(answers), str(engine.received)):
+        assert "story-app" not in text
+
+
+@run_async
 async def test_no_key_reaches_the_engine(files: Files) -> None:
     engine = FakeEngine(echo)
     async with door(files, engine) as berth:

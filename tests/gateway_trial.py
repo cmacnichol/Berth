@@ -390,7 +390,8 @@ def behind(notes: dict[str, list[list[dict[str, Any]]]], name: str, began: float
 
 def berths_lines(log: Path) -> dict[str, str]:
     """What Berth logged about the end of each request, by model."""
-    ends = r"(ended before its whole answer was sent|failed|answered): POST \S+ for ([^\s,]+), (.*)"
+    what = "ended before its whole answer was sent|failed|answered"
+    ends = rf"({what}): POST \S+ for (\S+) from client [^\s,]+, (.*)"
     lines = {}
     for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
         if found := re.search(rf"request \w+ {ends}", line):

@@ -8,9 +8,12 @@ public_url: https://berth.example.lan   # where browsers open the UI, through th
 trusted_proxies: [192.0.2.30]    # whose forwarded headers Berth believes
 hooks_listen: 127.0.0.1:8767     # where the catalog reads state and asks for a release; catalog source only
 
-keys:
-  inference_file: /usr/local/etc/berth/inference.keys   # one key per line, read again when it changes
-  admin_file: /usr/local/etc/berth/admin.key
+keys:                            # one key per line, read again when a file changes
+  # In inference_file the name of the client may follow its key, for the log: <key> client=story-app
+  # Berth does not start with a mistake in a line. While it runs, it ignores that line and logs it.
+  # A Berth from before 2026-12-27 does not start with names: take them out before going back to one.
+  inference_file: /usr/local/etc/berth/inference.keys
+  admin_file: /usr/local/etc/berth/admin.key   # without names
 
 hold_s: 120                      # how long a request waits before 503 with Retry-After
 drain_after_s: 30                # how long it waits for room before a busy model gets no new requests
