@@ -154,7 +154,8 @@ Delete the folder of the build before once you no longer want to go back to it.
 1. Ask the former build whether it accepts the files of today: `sudo -u service-user /usr/local/berth/<former build>/bin/berth check --config /usr/local/etc/berth/berth.yml`. A Berth refuses a setting that it does not know.
 2. Stop the service.
 3. Only if it refused a file: put back the one you kept, with `sudo cp -p`. With `workloads.json`, every edit since the update is lost, so [export](#backup) first.
-4. Switch the link to the former build, and start the service.
+4. Only if the former build is from before 2026-12-27 and `inference_file` has [names of clients](#key-files): take `client=<name>` out of each line and leave the key. Such a Berth does not start with a name, and says which line is not a key. Step 1 does not find this, because `berth check` does not read the key files.
+5. Switch the link to the former build, and start the service.
 
 ### On Windows
 
@@ -206,20 +207,21 @@ Berth writes one line for each event to standard error, with the time, the level
 | Level | What |
 |---|---|
 | `ERROR` | Something in Berth or on its disk is wrong: an edit that could not be written, an unreadable file, an error in Berth itself with its place in the code |
-| `WARNING` | A client's request that failed, a load that failed, an engine that stopped or does not answer, a catalog that does not answer or refuses, and a setting to change in oMLX |
+| `WARNING` | A client's request that failed, with the client's name, a load that failed, an engine that stopped or does not answer, a catalog that does not answer or refuses, and a setting to change in oMLX |
 | `INFO` | Start and stop, how many files may be open, each load that starts, is ready or is unloaded, with why, and each edit. Also a client that left before its answer was complete, a request that was stopped by hand, with its load, and a request to the management API that was refused, such as an edit that has to be confirmed |
-| `DEBUG` | Only with `log_level: debug`: every inference request with how long it waited and took, and what the scheduler does. Answered `GET` requests are left out, because the UI sends one every few seconds |
+| `DEBUG` | Only with `log_level: debug`: every inference request with the client's name and how long it waited and took, and what the scheduler does. Answered `GET` requests are left out, because the UI sends one every few seconds |
 
 To follow a problem:
 
-- **A request** has an id of its own, the same in all its lines: `request 3f2a9c1e failed: POST /v1/chat/completions for coding, 502 load_failed after 12.4 s: the engine could not load it`. Find it by its time and model; the client is not told the id. [State](http-api.md) shows the same id while the request runs. At `debug`, the line about its place names the load that answered.
+- **A request** has an id of its own, the same in all its lines: `request 3f2a9c1e failed: POST /v1/chat/completions for coding from client story-app, 502 load_failed after 12.4 s: the engine could not load it`. Find it by its time, model and client; the client is not told the id. [State](http-api.md) shows the same id while the request runs. At `debug`, the line about its place names the load that answered.
+- **The client** is the name beside the key in `inference_file`, or `unnamed` ("[Key files](#key-files)"). It says whose key it was, and nothing about where the request came from.
 - **A load** is named by the first 8 characters of its `id` in [state](http-api.md), with its alias and engine.
 - **A key that is refused** is logged with the address the request came from, which is the reverse proxy's when there is one. A browser that has not signed in yet shows only at `debug`.
 - **An error that the engine answers** is logged with its status only, because the text can quote the request. The client has the text. An error that an engine sends inside a streamed answer that began with `200` is passed on and not logged.
 - **A reason that the catalog gives** has `...` where Berth left something out: a folder, an address, or a name that it does not know. The catalog has the whole reason.
 - **An engine that ends after it was ready** leaves only its exit code. Its output can quote requests, so Berth does not keep it.
 
-**At no level**: request and response bodies, keys, engine commands and addresses, folders, or a model name that Berth does not know. What the engines write down is in "What engines keep of requests" below.
+**At no level**: request and response bodies, keys, what is in a wrong line of a key file, engine commands and addresses, folders, or a model name that Berth does not know. What the engines write down is in "What engines keep of requests" below.
 
 **Size**: Berth does not limit or rotate the log. A service manager with a journal does. launchd does not: the file in the example service grows until something shortens it. Berth keeps writing to the file it was started with, so after a tool has renamed that file, restart Berth, which also unloads its models. Not tried on macOS yet. Turn `debug` off again after use.
 
@@ -283,9 +285,34 @@ No two of the listen addresses, engine ports, engine endpoints and the catalog's
 
 UTF-8 text with one key per line. Empty lines and lines that start with `#` are skipped. A key is any run of visible ASCII characters without spaces; use long random ones.
 
-- `inference_file` holds the keys of clients, `admin_file` those of the operator. A key that is in both gives no operator access, and Berth does not start with it.
+- `inference_file` holds the keys of clients, `admin_file` those of the operator. A key that is in both gives no operator access.
 - Changes count within a second, without a restart. To take a key back, remove its line; an empty file lets nobody in.
-- While a file is missing or cannot be read, the keys read last stay valid, because it may be about to be replaced. A line that is no key is ignored. Berth logs both once, without the key or the path.
+- While a file is missing or cannot be read, the keys read last stay valid, because it may be about to be replaced. Berth logs it once, without the path.
+
+**A key in `inference_file` may have the name of its client behind it**, so that the log says who sent a request:
+
+```text
+# clients
+<key> client=story-app
+<key> client=gateway
+<key>
+```
+
+- **A name** has 1 to 40 letters, digits, `-`, `_` and `.`, and comes after spaces and the word `client=`. A line with only a key is valid too: its client is `unnamed`, which cannot be given as a name.
+- **It says who holds the key, and nothing more.** It gives no rights and changes no order. Berth never takes it from the request, and tells it to no client and no engine.
+- **Several keys may have the same name.** To replace a key, add the new one under the same name, and remove the old one when the client has changed.
+- **Keep names few and lasting.** The LLM gateway is one client, whoever sends the request to it.
+- **An older Berth does not start with a file that holds a name**: "[Go back](#go-back)".
+
+What Berth does with a mistake depends on when it finds it:
+
+| Mistake | At the start | While it runs |
+|---|---|---|
+| A line that is no key. In `inference_file` also a wrong name, a name without `client=` or without a key, and anything more on the line, such as a comment | Berth does not start | The line is ignored, and its key opens nothing |
+| The same key on two lines of `inference_file` with different names, or once with a name and once without | Berth does not start | The first line counts |
+| A key of `inference_file` that is also in `admin_file` | Berth does not start | It opens only what an inference key opens |
+
+The message names the setting and the line, and nothing that is on the line. While Berth runs, it logs each mistake once as an `ERROR`. `berth check` does not read the key files.
 
 ### The catalog source
 

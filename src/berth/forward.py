@@ -18,7 +18,7 @@ from aiohttp import web
 from multidict import CIMultiDict, CIMultiDictProxy
 
 from berth.answer_model import Answer, StreamedAnswer, Untouched, WholeAnswer
-from berth.logs import CODE, request_id
+from berth.logs import CODE, from_client, request_id
 
 log = logging.getLogger(__name__)
 
@@ -175,9 +175,10 @@ async def forward(
     except (aiohttp.ClientError, TimeoutError) as error:
         # The type only: the message of some errors quotes what the engine sent.
         log.warning(
-            "request %s, for %s: engine did not answer: %s",
+            "request %s, for %s%s: engine did not answer: %s",
             request_id(request),
             alias,
+            from_client(request),
             type(error).__name__,
         )
         return error_response(502, "The engine did not answer.", "engine_error")
@@ -218,9 +219,10 @@ async def forward(
             # The status has mostly gone out, so the only way to report a cut-off answer is to cut
             # the connection. Ending normally would make it look complete.
             log.warning(
-                "request %s, for %s: engine stopped in the middle of an answer: %s",
+                "request %s, for %s%s: engine stopped in the middle of an answer: %s",
                 request_id(request),
                 alias,
+                from_client(request),
                 type(error).__name__,
             )
             # A `Content-Length` of the engine's stays: then the client sees that too little came.

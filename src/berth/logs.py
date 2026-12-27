@@ -42,6 +42,8 @@ class RequestNote:
 
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
     started: float = field(default_factory=time.monotonic)
+    client: str | None = None
+    """The name of the client whose inference key it came with. None without such a key."""
     name: str | None = None
     """The workload or alias it is for. Never one that Berth does not know."""
     reason: str | None = None
@@ -60,3 +62,9 @@ CODE = web.ResponseKey("berth_code", str)
 def request_id(request: web.Request) -> str:
     note = request.get(REQUEST)
     return note.id if note is not None else "-"
+
+
+def from_client(request: web.Request) -> str:
+    """Whose request it is, to put behind what it is. Empty for one without an inference key."""
+    note = request.get(REQUEST)
+    return f" from client {note.client}" if note is not None and note.client is not None else ""

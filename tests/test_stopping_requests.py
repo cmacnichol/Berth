@@ -320,7 +320,9 @@ async def test_the_log_says_that_it_was_stopped_by_hand_and_nothing_else(
         f"request {one['id']} is stopped by hand: load {load['id'][:8]}, coder on llama"
     )
     what = "ended before its whole answer was sent" if sent else "failed"
-    assert ended.startswith(f"request {one['id']} {what}: POST {CHAT} for coding, ")
+    assert ended.startswith(
+        f"request {one['id']} {what}: POST {CHAT} for coding from client unnamed, "
+    )
     assert ended.endswith(" s: stopped by hand")
     assert ("400 request_stopped" in ended) == (not sent)
     assert [one for one in caplog.records if one.levelno >= logging.WARNING] == []
