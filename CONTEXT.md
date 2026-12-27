@@ -59,14 +59,18 @@ The catalog's storage location that engines read models from, on the inference h
 Berth asking the catalog to make one model's files ready on the serving tier, with its dependencies and the draft Berth names. The answer is the file paths, a "still preparing" with progress, or a refusal with a reason.
 
 **Load**:
-One artifact or registered model in memory on one engine with one set of load settings. Names that agree on all three share one load.
+One artifact or registered model in memory on one engine with one set of load settings. Names that agree on all three share one load. Each request in it still gets the request settings of its own name.
 
 **Engine option**:
-An option of the engine's own, such as `cache-ram` of `llama-server`, that an engine profile gives by name with one value. On oMLX it is one of the settings oMLX saves for a model. All are allowed except a blocked list.
+An option of the engine's own, such as `cache-ram` of `llama-server`, that an engine profile gives by name with one value. On oMLX it is one of the settings oMLX saves for a model. All are allowed except a blocked list. Each is a load setting, or on oMLX a request setting.
 _Avoid_: "argument", "flag"
 
 **Load setting**:
-A setting in an engine profile that the engine is given when it loads the model, such as context length. Two profiles that differ in one need separate loads. Idle unload time and the resident mark are not load settings.
+A setting in an engine profile that the engine is given when it loads the model, such as context length. Two profiles that differ in one need separate loads. Idle unload time, the resident mark and request settings are not load settings.
+
+**Request setting**:
+An engine option of oMLX, such as `temperature`, that it can use for some requests to a loaded model and not for others, so names that differ only in these share a load. Which options are, is a fixed list. With a draft they are load settings, and also while oMLX cannot be given them for each request.
+_Avoid_: "profile" alone for the set of them that Berth keeps in oMLX. That is an oMLX profile, and an engine profile is Berth's
 
 **Loaded**:
 A load that is in memory in an engine instance and able to answer at once.

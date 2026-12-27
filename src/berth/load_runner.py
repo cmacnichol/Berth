@@ -42,6 +42,7 @@ from berth.loads import (
     Drop,
     Failed,
     Forward,
+    KeepProfile,
     Load,
     Loads,
     Look,
@@ -63,6 +64,7 @@ from berth.loads import (
 from berth.logs import short, where
 from berth.memory import HostMemory
 from berth.processes import host_memory
+from berth.profile import GivenOptions
 from berth.reservation import Reservation, new_id
 from berth.resolve import Resolved, with_files, without_files
 from berth.units import show_gb
@@ -99,7 +101,8 @@ class Place:
     url: str
     """The engine instance's base URL."""
     model: str
-    """The name the engine knows, for the request's `model` field."""
+    """The name the engine knows, for the request's `model` field. A request with settings of its
+    own can have another one than the others in the load."""
     headers: Mapping[str, str]
     """What the engine needs besides the client's headers: its own key. Never to be logged."""
     alias: str
@@ -173,6 +176,8 @@ class LoadRunner:
         """What is inside `place` for each request."""
         self._preparing: dict[str, asyncio.Task[None]] = {}
         self._looking: dict[str, asyncio.Task[None]] = {}
+        self._keeping: set[asyncio.Task[None]] = set()
+        """Each has an engine keep a profile with some request settings."""
         self._running: dict[str, asyncio.Task[None]] = {}
         """By load: starts the instance, then watches it."""
         self._asking: dict[str, asyncio.Task[None]] = {}
@@ -188,7 +193,9 @@ class LoadRunner:
         self._closed = False
 
     async def __aenter__(self) -> Self:
-        watched = self._launcher.watch(self._engine_changed, self._loads.waits_in)
+        watched = self._launcher.watch(
+            self._engine_changed, self._loads.waits_in, self._loads.in_use
+        )
         for engine, status in watched.items():
             self._loads.engine_is(engine, status, (), self._now(), at_start=True)
         self.set_names(*self._first_names)
@@ -201,7 +208,11 @@ class LoadRunner:
         if self._timer is not None:
             self._timer.cancel()
         kinds = (self._preparing, self._looking, self._running, self._asking, self._measuring)
-        tasks = [*self._going_on, *(task for tasks in kinds for task in tasks.values())]
+        tasks = [
+            *self._going_on,
+            *self._keeping,
+            *(task for tasks in kinds for task in tasks.values()),
+        ]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -539,6 +550,10 @@ class LoadRunner:
                 if (task := self._looking.get(load.id)) is not None:
                     task.cancel()
                 self._spawn(self._looking, load.id, self._look(load, new_files))
+            case KeepProfile(load, settings):
+                task = asyncio.create_task(self._keep_profile(load, settings))
+                self._keeping.add(task)
+                task.add_done_callback(self._keeping.discard)
             case Measure():
                 self._spawn(self._measuring, "memory", self._measure_for_rules())
             case Short(load, reason):
@@ -553,13 +568,13 @@ class LoadRunner:
                         task.cancel()
                 self._spawn(self._stopping, load.id, self._stop(load))
             # A waiter that is done already belongs to a client that has just left.
-            case Forward(request, load):
+            case Forward(request, load, profile):
                 if not (waiter := self._waiters[request]).done():
                     engine = self._instances[load.id]
                     place = Place(
                         load.id,
                         engine.url,
-                        engine.model,
+                        profile or engine.model,
                         engine.headers,
                         load.given.alias,
                         load.given.engine,
@@ -679,6 +694,16 @@ class LoadRunner:
         except Exception as error:
             log.error("%s: could not ask the engine for it: %s", _named(load), where(error))
         self._loads.looked(load, given, needs_empty=needs_empty, failure=failure)
+        self._step()
+
+    async def _keep_profile(self, load: Load, settings: GivenOptions) -> None:
+        """What comes of it is in the engine's status before this has ended."""
+        try:
+            await self._launcher.keep_profile(load.given, settings)
+        except Exception as error:
+            log.error("%s: its engine cannot be given settings: %s", _named(load), where(error))
+            await asyncio.sleep(ASK_EVERY_S)  # it is asked again while a request waits for it
+        self._loads.profile_answered(load, settings)
         self._step()
 
     async def _measure_for_rules(self) -> None:

@@ -4,7 +4,7 @@ Pure: nothing here reads a file or starts anything.
 """
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, get_args
 
@@ -69,6 +69,13 @@ _MAX_OPTION_VALUE = 8192
 _MAX_NUMBER = 1e18
 
 Option = str | int | float | bool
+GivenOptions = tuple[tuple[str, Option], ...]
+"""By name, each with its value as it was given."""
+
+
+def exactly(options: GivenOptions) -> Hashable:
+    """For comparing options: to Python `1 == True`."""
+    return tuple((name, type(value), value) for name, value in options)
 
 
 def _options(value: Any) -> dict[str, Option] | None:
@@ -131,8 +138,7 @@ class EffectiveProfile:
     idle_unload_s: int
     resident: bool
     memory_gb: float | None
-    options: tuple[tuple[str, Option], ...] = ()
-    """By name, each with its value as it was given."""
+    options: GivenOptions = ()
 
 
 @dataclass(frozen=True)

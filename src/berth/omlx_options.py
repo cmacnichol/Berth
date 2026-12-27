@@ -71,6 +71,38 @@ _FOR_THE_LOAD = (
     "turboquant_",
     "vlm_mtp_",
 )
+# oMLX uses these with each request and none of them at the load, so names that differ only in them
+# can share a load: each has a profile of oMLX's (`berth.omlx_profiles`). Also looked at again with
+# each version: made from `UNIVERSAL_PROFILE_FIELDS` in omlx/model_profiles.py, and each was tried
+# with a real oMLX 0.8.9 on 2026-12-26. An option that is not here separates loads, so one that is
+# missing costs a load and never gives a wrong answer. Two of oMLX's list are left out on purpose:
+# `max-context-window`, which some kinds of model are loaded with, and `gpu-power-limit-w`, which is
+# for the whole computer.
+_FOR_A_REQUEST = frozenset(
+    {
+        "cache-reasoning-output",
+        "chat-template-kwargs",
+        "enable-thinking",
+        "force-sampling",
+        "forced-ct-kwargs",
+        "guided-grammar",
+        "guided-grammar-enabled",
+        "max-tokens",
+        "max-tool-result-tokens",
+        "min-p",
+        "presence-penalty",
+        "preserve-thinking",
+        "reasoning-parser",
+        "repetition-penalty",
+        "temperature",
+        "thinking-budget-enabled",
+        "thinking-budget-tokens",
+        "top-k",
+        "top-p",
+    }
+)
+# In the model's own settings oMLX takes 0 for none at all here. A profile would keep the 0.
+_NONE_AT_0 = {"max-tool-result-tokens", "thinking-budget-tokens"}
 # A profile gives these as JSON text, because an option has one value.
 _JSON: dict[str, type] = {"chat-template-kwargs": dict, "forced-ct-kwargs": list}
 
@@ -80,7 +112,19 @@ def option_problem(name: str, value: Option) -> str | None:
     if (kind := _JSON.get(name)) is not None and not isinstance(_from_json(value), kind):
         what = "an object" if kind is dict else "a list"
         return f"must be {what} of JSON, as text"
+    if not _can_be_shown(_from_json(value) if kind is not None else value):
+        return "has NaN, an endless number or half a character, which oMLX could not show again"
     return why_blocked(name, _BLOCKED, _BLOCKED_BEGINNINGS)
+
+
+def _can_be_shown(value: Any) -> bool:
+    """Python reads and writes more than JSON allows. By its source, oMLX saves that, and then fails
+    to answer its list of models, which has every setting of every model."""
+    try:
+        json.dumps(value, allow_nan=False, ensure_ascii=False).encode()
+    except (ValueError, RecursionError):
+        return False
+    return True
 
 
 def _from_json(value: Option) -> Any:
@@ -96,6 +140,19 @@ def settings_of(options: Sequence[tuple[str, Option]]) -> dict[str, Any]:
         name.replace("-", "_"): _from_json(value) if name in _JSON else value
         for name, value in options
     }
+
+
+def for_a_request(name: str, value: Option) -> bool:
+    """Whether oMLX can use this option for some requests to a loaded model and not for others.
+
+    A profile can only add to the settings of the model, so one that takes a setting back cannot be
+    given so: empty text, and 0 where that means none.
+    """
+    if isinstance(value, str) and not value.strip():
+        return False
+    if name in _NONE_AT_0 and not (type(value) is int and value > 0):
+        return False
+    return name in _FOR_A_REQUEST
 
 
 def used_at_load(settings: Iterable[str]) -> bool:

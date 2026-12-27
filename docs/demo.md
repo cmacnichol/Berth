@@ -42,7 +42,7 @@ The host has a memory budget of 110 GB, 40 GB of it as the memory pool of oMLX. 
 | `quick-answers` | `phi-4-14b-q4` | Engine options. The engine gives a shorter context length than the profile asks for |
 | `search-embeddings` | `minilm-l6-f16` | A resident model, for embeddings, that takes more memory than is reserved for it. State says that it is never unloaded for idleness |
 | `search-rerank` | `bge-reranker-v2-m3-q8` | Rerank |
-| `chat`, `chat-no-thinking` | `qwen3-30b-a3b-4bit` | Two workloads on oMLX that switch one model back and forth |
+| `chat`, `chat-no-thinking` | `qwen3-30b-a3b-4bit` | Two workloads on oMLX that switch one model back and forth. They differ only in thinking, but the model has a draft, and then that needs another load |
 | `summaries` | `gemma-3-12b-4bit` | A stated memory size, and unloading after 5 minutes idle. State shows the time that is left |
 | `long-embeddings` | `qwen3-embedding-4b-4bit` | Embeddings on oMLX. Not loaded until asked for |
 | `pictures` | `flux-schnell-4bit` | Images on `mlx-serve`. Not loaded until asked for |

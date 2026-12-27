@@ -1,8 +1,10 @@
 """An oMLX without models: the endpoints Berth uses, answering as its source says (v0.8.8, with the
-differences of v0.8.5 noted in docs/design.md, "What oMLX does"). Tests change what it does."""
+differences of v0.8.5 noted in docs/design.md, "What oMLX does"). Its profiles do what a real v0.8.9
+was seen to do. Tests change what it does."""
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
@@ -47,15 +49,40 @@ SETTINGS: dict[str, Any] = {
     "vlm_mtp_enabled": False,
     "vlm_mtp_draft_model": None,
     "active_profile_name": None,
-    "temperature": None,
-    "top_k": None,
-    "enable_thinking": None,
-    "max_tool_result_tokens": None,
-    "chat_template_kwargs": None,
     "qwen35_ane_prefill_dual_ane": True,
     "qwen4_ple_ssd_offload": False,
 }
 """Some of what it saves for each model, with the defaults. It shows them all once one is saved."""
+FOR_THE_PROMPT: dict[str, Any] = {
+    "enable_thinking": None,
+    "preserve_thinking": None,
+    "thinking_budget_enabled": False,
+    "thinking_budget_tokens": None,
+    "reasoning_parser": None,
+    "cache_reasoning_output": None,
+    "max_tool_result_tokens": None,
+    "chat_template_kwargs": None,
+    "forced_ct_kwargs": None,
+    "guided_grammar_enabled": False,
+    "guided_grammar": None,
+}
+"""Those that it looks up before it prepares the prompt of a request."""
+FOR_THE_ANSWER: dict[str, Any] = {
+    "temperature": None,
+    "top_p": None,
+    "top_k": None,
+    "min_p": None,
+    "repetition_penalty": None,
+    "presence_penalty": None,
+    "force_sampling": False,
+    "max_tokens": None,
+    "max_context_window": None,
+}
+"""Those that it looks up after that, by the name in the request again."""
+FOR_A_REQUEST = FOR_THE_PROMPT | FOR_THE_ANSWER
+"""All that it takes from a profile for a request. Any other in a profile is for the load."""
+SETTINGS |= FOR_A_REQUEST
+PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 
 
 @dataclass
@@ -83,6 +110,10 @@ class Model:
     """Its type by its files. A rescan gives it back."""
     drafts_with: str | None = None
     """The draft it really uses, which it says only in its log."""
+    profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """By name, as it gives them. They outlive its process."""
+    loaded_with: dict[str, Any] = field(default_factory=dict)
+    """The settings for the load that it has in memory."""
 
     @property
     def engine_type(self) -> str:
@@ -100,6 +131,10 @@ class Model:
             if now.get(f"{kind}_enabled") and now.get(f"{kind}_draft_model"):
                 return kind, now[f"{kind}_draft_model"]
         return None
+
+    def for_load(self, profile: dict[str, Any]) -> dict[str, Any]:
+        now = (self.settings or SETTINGS) | profile
+        return {n: v for n, v in now.items() if n not in (*FOR_A_REQUEST, "active_profile_name")}
 
     def set(self, **settings: Any) -> None:
         """By hand, on oMLX's own page, while the model is not in memory."""
@@ -152,6 +187,22 @@ class FakeOmlx:
     log: list[str] = field(default_factory=list)
     """Loads and unloads that happened, and rescans."""
     received: list[tuple[dict[str, Any], dict[str, str]]] = field(default_factory=list)
+    used: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    """The model that answered each of these, and the settings for the answer that were not its
+    defaults."""
+    profile_calls: list[str] = field(default_factory=list)
+    """Each question about profiles and each change of one."""
+    profiles_fail: int | None = None
+    """While set, the status with which it refuses to make one."""
+    profiles_fail_late: bool = False
+    """While set, it answers `500` when it has made one: its file cannot be written, and it goes on
+    with what it has in memory."""
+    profiles_unclear: bool = False
+    """While set, its list of them is no JSON."""
+    profile_s: float = 0
+    """How long it takes to make one."""
+    lacks: set[str] = field(default_factory=set)
+    """Settings that it does not know, as an older version."""
     asked: int = 0
     """How often it has been asked what is in memory."""
     most_active: int = 0
@@ -163,10 +214,18 @@ class FakeOmlx:
     """While set, a model stays in memory, as after a client has left a very long prompt."""
     idle_timeout: int | None = None
     single_model_mode: bool = False
+    model_fallback: Any = False
+    """Whether the default model, which is the first one, answers for a name that it does not find.
+    None leaves it out of its settings."""
+    settings_status: int = 200
+    settings_failures: int = 0
+    """How often it still fails to show them, whatever that says."""
     guard_from: int | None = None
     go_on: asyncio.Event = field(default_factory=asyncio.Event)
     """While `hold` is set, an answer waits for this."""
     hold: bool = False
+    holds_prompt: bool = False
+    """While set, a request waits for the same between its two looks for its settings."""
     _pool_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _tasks: set[asyncio.Task[None]] = field(default_factory=set)
 
@@ -191,6 +250,10 @@ class FakeOmlx:
         app = web.Application(middlewares=[self._check_key])
         app.router.add_get("/admin/api/models", self._list)
         app.router.add_put("/admin/api/models/{id}/settings", self._change)
+        app.router.add_get("/admin/api/models/{id}/profiles", self._show_profiles)
+        app.router.add_post("/admin/api/models/{id}/profiles", self._make_profile)
+        app.router.add_put("/admin/api/models/{id}/profiles/{name}", self._change_profile)
+        app.router.add_delete("/admin/api/models/{id}/profiles/{name}", self._delete_profile)
         app.router.add_get("/admin/api/activity", self._activity)
         app.router.add_get("/api/status", self._status)
         app.router.add_get("/admin/api/global-settings", self._settings)
@@ -254,7 +317,10 @@ class FakeOmlx:
             if self.tells_draft_failed:
                 one |= {"is_dflash_draft": model.dflash_draft, "drafter_error": model.drafter_error}
             if model.settings is not None:
-                one["settings"] = dict(model.settings)
+                one["settings"] = {n: v for n, v in model.settings.items() if n not in self.lacks}
+            one["exposed_profiles"] = [
+                profile for profile in model.profiles.values() if profile["expose_as_model"]
+            ]
             models.append(one)
         models.append(
             {
@@ -275,13 +341,13 @@ class FakeOmlx:
         """Only what is sent is changed. A draft that does not fit is refused only here."""
         model = self.known.get(request.match_info["id"])
         sent = await request.json()
-        if any(name not in SETTINGS for name in sent):
+        if any(name not in SETTINGS or name in self.lacks for name in sent):
             return _detail(422, "Extra inputs are not permitted")
         if model is None:
             return _detail(404, f"Model not found: {request.match_info['id']}")
         now = dict(model.settings or SETTINGS)
         for name, value in sent.items():
-            if name == "temperature" and value is not None and type(value) not in (int, float):
+            if _is_wrong(name, value):
                 return _detail(422, "Input should be a valid number")
             if name == "qwen4_ple_ssd_offload":  # and says 200
                 value = bool(value) and model.config_type == "qwen4_exp"
@@ -309,6 +375,11 @@ class FakeOmlx:
             if used and not (Path(draft) / "config.json").is_file():
                 return _detail(422, f"Draft model has no config.json: {draft}")
 
+        if (applied := model.profiles.get(now["active_profile_name"])) is not None:
+            if any(now[one] != value for one, value in applied["settings"].items()):
+                now["active_profile_name"] = None
+            else:  # it takes over all that is saved for the model
+                applied["settings"] |= _kept(now | {"active_profile_name": None})
         saved, before = model.settings or SETTINGS, model.draft
         model.settings = now
         self.written.append((model.id, sent, model.in_memory))
@@ -333,6 +404,71 @@ class FakeOmlx:
                 "reload_deferred": reload and not unloaded,
             }
         )
+
+    async def _show_profiles(self, request: web.Request) -> web.Response:
+        self.profile_calls.append("GET")
+        if self.profiles_unclear:
+            return web.Response(text="{", content_type="application/json")
+        model = self.known.get(request.match_info["id"])
+        if model is None:
+            return _detail(404, "Model not found")
+        return web.json_response({"profiles": list(model.profiles.values())})
+
+    async def _make_profile(self, request: web.Request) -> web.Response:
+        model = self.known.get(request.match_info["id"])
+        sent = await request.json()
+        self.profile_calls.append(f"POST {sent['name']}")
+        await asyncio.sleep(self.profile_s)
+        if self.profiles_fail is not None:
+            return _detail(self.profiles_fail, "cannot save /private/profiles")
+        # It says nothing about a setting that it does not know, and leaves it out.
+        settings = self._known(sent["settings"])
+        if any(_is_wrong(name, value) for name, value in settings.items()):
+            return _detail(422, "Input should be a valid number")
+        if model is None:
+            return _detail(404, "Model not found")
+        if not PROFILE_NAME.fullmatch(sent["name"]):
+            return _detail(400, "Invalid profile name")
+        if sent["name"] in model.profiles:
+            return _detail(409, f"Profile '{sent['name']}' already exists")
+        profile = self.make_profile(
+            model.id,
+            sent["name"],
+            sent.get("api_name") or sent["name"],
+            expose_as_model=sent.get("expose_as_model", False),
+            **settings,
+        )
+        if self.profiles_fail_late:
+            return _detail(500, "cannot save /private/profiles")
+        return web.json_response({"profile": profile})
+
+    async def _change_profile(self, request: web.Request) -> web.Response:
+        """At once: no request sees it without its settings."""
+        model, name = self.known.get(request.match_info["id"]), request.match_info["name"]
+        sent = await request.json()
+        self.profile_calls.append(f"PUT {name}")
+        if self.profiles_fail is not None:
+            return _detail(self.profiles_fail, "cannot save /private/profiles")
+        settings = self._known(sent["settings"])
+        if any(_is_wrong(name, value) for name, value in settings.items()):
+            return _detail(422, "Input should be a valid number")
+        if model is None or name not in model.profiles:
+            return _detail(404, "Profile not found")
+        profile = self.make_profile(
+            model.id, name, sent["api_name"], expose_as_model=sent["expose_as_model"], **settings
+        )
+        return web.json_response({"profile": profile})
+
+    def _known(self, settings: dict[str, Any]) -> dict[str, Any]:
+        return {n: v for n, v in settings.items() if n in SETTINGS and n not in self.lacks}
+
+    async def _delete_profile(self, request: web.Request) -> web.Response:
+        model, name = self.known.get(request.match_info["id"]), request.match_info["name"]
+        self.profile_calls.append(f"DELETE {name}")
+        if model is None or name not in model.profiles:
+            return _detail(404, "Profile not found")
+        self.delete_profile(model.id, name)
+        return web.json_response({"deleted": True, "name": name})
 
     async def _activity(self, request: web.Request) -> web.Response:
         models = []
@@ -365,10 +501,18 @@ class FakeOmlx:
         return web.json_response(answer)
 
     async def _settings(self, request: web.Request) -> web.Response:
+        if self.settings_failures > 0:
+            self.settings_failures -= 1
+            return _detail(500, "Server not initialized")
+        if self.settings_status != 200:
+            return _detail(self.settings_status, "Server not initialized")
+        model = {"single_model_mode": self.single_model_mode, "model_dirs": ["/private"]}
+        if self.model_fallback is not None:
+            model["model_fallback"] = self.model_fallback
         return web.json_response(
             {
                 "idle_timeout": {"idle_timeout_seconds": self.idle_timeout},
-                "model": {"single_model_mode": self.single_model_mode, "model_dirs": ["/private"]},
+                "model": model,
                 "auth": {"sub_keys": [{"key": "a-sub-key"}]},
             }
         )
@@ -418,19 +562,37 @@ class FakeOmlx:
         if request.content_type != "application/json":
             return _detail(422, "body: Input should be a valid dictionary")
         body = await request.json()
-        model = self.known.get(body["model"])
+        model, profile = self._find(body["model"])
+        if model is None and self.model_fallback:
+            model = next(iter(self.known.values()))  # and nothing in its answer says so
         if model is None:
-            return _detail(404, "Model not found")
+            return _detail(404, f"Model '{body['model']}' not found. Available models: ...")
+        if model.loaded and model.loaded_with != model.for_load(profile):
+            if model.active:
+                return _detail(409, "Cannot reload: the model is busy")
+            self._drop(model)
         if not model.loaded:
             self.log.append(f"self-load {model.id}")  # Berth must never cause this
-            if (problem := await self._get(model)) is not None:
+            if (problem := await self._get(model, profile)) is not None:
                 return problem
+        now = (model.settings or SETTINGS) | profile
+        gets = {name: now[name] for name in FOR_THE_PROMPT}
         self.received.append((body, dict(request.headers)))
         began = time.perf_counter()
         model.active += 1
         self.most_active = max(self.most_active, model.active)
         goes_on_s = 0.0
         try:
+            if self.holds_prompt:
+                await self.go_on.wait()
+            # A name that it does not find any more gets the defaults here, and no error. From now
+            # on a change of the profile does not reach the request.
+            found, profile = self._find(body["model"])
+            now = (SETTINGS if found is None else found.settings or SETTINGS) | profile
+            gets |= {name: now[name] for name in FOR_THE_ANSWER}
+            self.used.append(
+                (model.id, {n: v for n, v in gets.items() if v is not FOR_A_REQUEST[n]})
+            )
             if body.get("stream"):
                 response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
                 await response.prepare(request)
@@ -448,7 +610,7 @@ class FakeOmlx:
                 await response.write(TOKEN + b"data: [DONE]\n\n")
                 return response
             await self._work()
-            return web.json_response({"model": model.id, "path": request.path})
+            return web.json_response({"model": body["model"], "path": request.path})
         except asyncio.CancelledError:
             goes_on_s = self.notices_s
             raise
@@ -473,16 +635,28 @@ class FakeOmlx:
         if self.hold:
             await self.go_on.wait()
 
-    async def _get(self, model: Model) -> web.Response | None:
+    def _find(self, name: str) -> tuple[Model | None, dict[str, Any]]:
+        """The model that a request names, and the settings of the profile if it names one."""
+        for model in self.known.values():
+            if name == model.id:
+                return model, {}
+            for profile in model.profiles.values():
+                if profile["expose_as_model"] and name == f"{model.id}:{profile['api_name']}":
+                    return model, profile["settings"]
+        return None, {}
+
+    async def _get(
+        self, model: Model, profile: dict[str, Any] | None = None
+    ) -> web.Response | None:
         """Load it in a task of its own, because a caller that leaves does not stop a load."""
         if model.failed:
             return _detail(409, f"unavailable after a previous load failure: {model.path}")
-        await asyncio.shield(self._in_background(self._bring_in(model)))
+        await asyncio.shield(self._in_background(self._bring_in(model, profile or {})))
         if model.loaded:
             return None
         return _detail(409 if model.failed else 500, f"failed to load: cannot read {model.path}")
 
-    async def _bring_in(self, model: Model) -> None:
+    async def _bring_in(self, model: Model, profile: dict[str, Any]) -> None:
         async with self._pool_lock:
             if model.loaded:
                 return
@@ -500,6 +674,7 @@ class FakeOmlx:
                 if falls_back:  # it stays text, also after an unload, and is said nowhere else
                     model.found_as, model.type = model.type, "llm"
                 model.loaded, model.last_access = True, time.time()
+                model.loaded_with = model.for_load(profile)
                 await self._attach_draft(model)
                 with_draft = f" with {model.drafts_with}" if model.drafts_with else ""
                 self.log.append(f"load {model.id}{with_draft}")
@@ -534,10 +709,57 @@ class FakeOmlx:
     # Something other than Berth.
 
     async def load_from_outside(self, name: str) -> None:
-        await self._bring_in(self.known[name])
+        await self._bring_in(self.known[name], {})
 
     def unload_from_outside(self, name: str) -> None:
         self._drop(self.known[name])
+
+    def make_profile(
+        self, model: str, name: str, api_name: str | None = None, **settings: Any
+    ) -> dict[str, Any]:
+        """As on its own page. It drops what has no value, and gives another `api_name` than was
+        asked for when that is taken."""
+        exposed = settings.pop("expose_as_model", True)
+        profiles = self.known[model].profiles
+        taken = {one["api_name"] for other, one in profiles.items() if other != name}
+        base = given = api_name or name
+        number = 2
+        while given in taken:
+            given, number = f"{base}-{number}", number + 1
+        profiles[name] = {
+            "name": name,
+            "display_name": name,
+            "api_name": given,
+            "settings": _kept(settings),
+            "expose_as_model": exposed,
+            "model_id": f"{model}:{given}",
+        }
+        return profiles[name]
+
+    def rename_profile(self, model: str, name: str, new: str) -> None:
+        """On its own page. Its `api_name` stays, so requests find it as before."""
+        profiles = self.known[model].profiles
+        profiles[new] = profiles.pop(name) | {"name": new}
+
+    def delete_profile(self, model: str, name: str) -> None:
+        one = self.known[model]
+        del one.profiles[name]
+        if one.settings is not None and one.settings["active_profile_name"] == name:
+            one.settings["active_profile_name"] = None
+
+    def apply_profile(self, model: str, name: str) -> None:
+        """On its own page: the settings become those of the model itself."""
+        one = self.known[model]
+        one.set(**FOR_A_REQUEST | one.profiles[name]["settings"] | {"active_profile_name": name})
+
+
+def _kept(settings: dict[str, Any]) -> dict[str, Any]:
+    return {name: value for name, value in settings.items() if value is not None and value != ""}
+
+
+def _is_wrong(name: str, value: Any) -> bool:
+    number = name in ("temperature", "top_p", "top_k", "min_p", "max_tokens", "max_context_window")
+    return number and value is not None and type(value) not in (int, float)
 
 
 def _detail(status: int, text: str) -> web.Response:

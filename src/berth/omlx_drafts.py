@@ -11,6 +11,7 @@ from typing import Any
 
 from berth.instance import EngineError
 from berth.omlx_options import not_set, shown
+from berth.omlx_profiles import PREFIX
 
 DraftSettings = dict[str, bool | str]
 """Some of `dflash_enabled`, `dflash_draft_model`, `vlm_mtp_enabled`, `vlm_mtp_draft_model`."""
@@ -57,6 +58,12 @@ class Listed:
     @property
     def uses_own_heads(self) -> bool:
         return bool(self.settings.get("mtp_enabled"))
+
+    @property
+    def applied(self) -> str | None:
+        """The profile of Berth's whose settings somebody has made those of the model itself."""
+        name = str(self.settings.get("active_profile_name") or "")
+        return name if name.startswith(PREFIX) else None
 
 
 def listed(one: Mapping[str, Any]) -> Listed:

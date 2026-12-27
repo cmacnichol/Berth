@@ -5,11 +5,17 @@ The scheduler works against these interfaces only, so it can be tested with a fa
 `berth.engines` picks between them.
 """
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
+from berth.profile import GivenOptions, exactly
 from berth.resolve import Resolved
+
+
+def profile_key(alias: str, settings: GivenOptions) -> Hashable:
+    """For `EngineStatus.profiles`: the model with this alias, and these request settings."""
+    return alias, exactly(settings)
 
 
 class EngineError(Exception):
@@ -43,6 +49,13 @@ class EngineStatus:
     may_have_others: bool = False
     """It has a model in memory that Berth did not load, or nobody can say that it has none. What
     it takes is then not known, so in a shared budget its whole maximum counts."""
+    no_profiles: bool = False
+    """No request may be given settings of its own there now, so names that differ in them cannot
+    share a load. `problems` says why."""
+    profiles: Mapping[Hashable, str | None] = field(default_factory=dict)
+    """By `profile_key`, for the models that Berth has loaded there: the name under which a request
+    is given these settings. None when there can be no such name, and `problems` says why. One that
+    is missing is not known: `Launcher.keep_profile` finds out."""
 
 
 @dataclass(frozen=True)
@@ -160,12 +173,21 @@ class Launcher(Protocol):
         """
         ...
 
-    def watch(self, changed: "EngineChanged", waiting: "LoadsWait") -> Mapping[str, EngineStatus]:
+    async def keep_profile(self, load: Resolved, settings: GivenOptions) -> None:
+        """Have a multi-model engine give these settings to single requests for this model, which it
+        has loaded. It returns once `EngineStatus.profiles` says under which name, or that there
+        can be none, or once the model is not loaded any more."""
+        ...
+
+    def watch(
+        self, changed: "EngineChanged", waiting: "LoadsWait", in_use: "InUse"
+    ) -> Mapping[str, EngineStatus]:
         """Watch the multi-model engines from now on, and give what is known of each now.
 
         `changed` is called with the engine's name and new status, and with the instances whose
         model has left its memory without Berth, both at once. `waiting` says whether a load waits
-        for room in the engine with this name.
+        for room in the engine with this name. What `in_use` does not give for an engine needs no
+        profile there any more.
         """
         ...
 
@@ -190,6 +212,9 @@ class Launcher(Protocol):
 
 EngineChanged = Callable[[str, EngineStatus, Sequence[EngineInstance]], None]
 LoadsWait = Callable[[str], bool]
+InUse = Callable[[str], Iterable[Resolved]]
+"""By engine: what each name on it stands for, and what the requests there that are not over were
+given."""
 Others = Mapping[str, Sequence[OtherModel] | None]
 """By multi-model engine. None when it did not say what it has."""
 OthersNow = Callable[[], Others]

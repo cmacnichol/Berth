@@ -8,7 +8,7 @@ opens the last inventory instead, looks at no model file and asks the catalog no
 import os
 import re
 import shutil
-from collections.abc import Hashable, Iterable, Mapping
+from collections.abc import Collection, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
@@ -48,6 +48,7 @@ from berth.profile import (
     EngineProfile,
     Layer,
     Task,
+    exactly,
     resolve_profile,
 )
 from berth.units import gb_to_bytes
@@ -123,13 +124,22 @@ class Resolved:
             self.real_model is not None and self.real_model == other.real_model
         )
 
-    def load_key(self, engine: Engine) -> Hashable:
+    def for_load(self, engine: Engine) -> "Resolved":
+        """What the engine is given for a load that names with other request settings share."""
+        with_requests = {name for name, _ in engine.request_options(self.profile)}
+        if not with_requests:
+            return self
+        options = tuple(one for one in self.profile.options if one[0] not in with_requests)
+        return replace(self, profile=replace(self.profile, options=options))
+
+    def load_key(self, engine: Engine, *, shares: bool = True) -> Hashable:
         """Names with the same key share one load.
 
         It holds aliases and no paths or revisions: when an alias moves to other files, the load it
-        has goes on answering until it is unloaded.
+        has goes on answering until it is unloaded. Nor does it hold the options that the engine
+        can be given with each request, unless it cannot be given them so now (`shares`).
         """
-        profile = self.profile
+        profile = self.for_load(engine).profile if shares else self.profile
         return (
             self.alias,
             self.engine,
@@ -137,7 +147,7 @@ class Resolved:
             profile.context_length,
             self.draft.alias if self.draft is not None else None,
             profile.gpu_layers,
-            tuple((name, type(value), value) for name, value in profile.options),  # True == 1
+            exactly(profile.options),
             profile.parallel if engine.parallel_is_load_setting else None,
         )
 
@@ -860,20 +870,24 @@ def _apply_memory(checked: Checked, keep: Mapping[str, Resolved]) -> None:
                     del checked.rejected[name]
                     _keep(checked, keep[name])
         if limit.engine is not None:
-            _refuse_displaced(checked, shared)
+            for name, reason in displaced(shared.values(), checked.names).items():
+                _refuse(checked, name, reason)
 
 
-def _refuse_displaced(checked: Checked, loads: dict[Hashable, SharedLoad]) -> None:
-    """A multi-model engine holds a model once, so a resident load keeps out its other loads.
+def displaced(loads: Collection[SharedLoad], names: Mapping[str, Resolved]) -> dict[str, str]:
+    """The names that no load can be had for, with the reason: a multi-model engine holds a model
+    once, so a resident load keeps out its other loads. `loads` are those of one such engine, and a
+    name of theirs that is not in `names` has been refused already.
 
     Two aliases of the same files are the same model to the engine.
     """
-    residents = [(checked.names[load.names[0]], load) for load in loads.values() if load.resident]
-    for load in loads.values():
+    reasons = {}
+    residents = [(names[load.names[0]], load) for load in loads if load.resident]
+    for load in loads:
         for name in load.names:
-            if name not in checked.names:
-                continue  # already refused
-            served = checked.names[name]
+            if name not in names:
+                continue
+            served = names[name]
             alias, resident = next(
                 ((one.alias, load) for one, load in residents if one.is_same_model(served)),
                 (None, load),
@@ -882,12 +896,11 @@ def _refuse_displaced(checked: Checked, loads: dict[Hashable, SharedLoad]) -> No
                 continue
             what = "load settings differ" if alias == served.alias else "alias differs"
             than = "those" if alias == served.alias else "that"
-            _refuse(
-                checked,
-                name,
+            reasons[name] = (
                 f"its {what} from {than} of {'/'.join(resident.names)}, which is resident, and "
-                "this engine cannot hold one model twice",
+                "this engine cannot hold one model twice"
             )
+    return reasons
 
 
 def switching(checked: Checked) -> dict[str, list[str]]:
