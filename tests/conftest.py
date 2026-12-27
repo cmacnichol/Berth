@@ -1,5 +1,6 @@
 """A host config and models and workloads file that pass, for a test to change."""
 
+import argparse
 import copy
 import json
 import logging
@@ -8,6 +9,7 @@ import re
 import socket
 import subprocess
 import sys
+import zlib
 from collections.abc import Iterator
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -34,6 +36,37 @@ ALL_LLAMA_SETTINGS = [
     "memory_gb",
     "options",
 ]
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--part",
+        metavar="K/N",
+        type=part,
+        help="run only the K-th of N parts of the tests. All N together are all tests",
+    )
+
+
+def part(text: str) -> tuple[int, int]:
+    number, _, of = text.partition("/")
+    if not (number.isdecimal() and of.isdecimal() and 1 <= int(number) <= int(of)):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a part such as 1/3")
+    return int(number), int(of)
+
+
+def part_of(test: str, parts: int) -> int:
+    """From 1. By the test's name alone, so that computers that never speak to each other leave no
+    test out, in whatever order each of them finds the tests."""
+    return zlib.crc32(test.encode()) % parts + 1
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    if (wanted := config.getoption("part")) is None:
+        return
+    number, of = wanted
+    others = [item for item in items if part_of(item.nodeid, of) != number]
+    items[:] = [item for item in items if part_of(item.nodeid, of) == number]
+    config.hook.pytest_deselected(items=others)
 
 
 class Files:

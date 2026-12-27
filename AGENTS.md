@@ -88,7 +88,7 @@ Client → LLM gateway (another host; routing, client keys, cloud providers) →
 
 - Python 3.12+, typed, `ruff` clean. The memory and eviction logic stays pure (no I/O) so it is fully unit-tested.
 - Before reporting a change as done: `uv run pytest`, `uv run ruff check` and `uv run ruff format --check`.
-- GitHub runs the same for each pull request and on `main`, on macOS, Linux and Windows, and installs the built package alone (`.github/workflows/ci.yml`). It uses fake engines only, so it replaces no check with a real one. Changes reach `main` through a pull request on which macOS and Linux have passed (owner, 2026-12-27).
+- GitHub runs the same for each pull request and on `main`, on macOS, Linux and Windows, and installs the built package alone (`.github/workflows/ci.yml`). On each system the tests run in three parts at once, each on a computer of its own (`uv run pytest --part 1/3`). It uses fake engines only, so it replaces no check with a real one. Changes reach `main` through a pull request on which macOS and Linux have passed (owner, 2026-12-27).
 - A change that users notice goes into [CHANGELOG.md](CHANGELOG.md) too: what is new, which host configs need a change, and what to do before going back. The version is in `pyproject.toml`, `uv.lock` and `src/berth/__init__.py`. **The owner tags and publishes a release.** Its wheel and `requirements.txt` are attached to the GitHub release.
 - Security problems are reported as public issues ([SECURITY.md](SECURITY.md)).
 - Update [docs/plan.md](docs/plan.md) in the same change when a step finishes or a fact is confirmed.
