@@ -20,9 +20,9 @@ from typing import Any
 
 import aiohttp
 
+from berth.answer_facts import is_output
 from berth.answers import why
 from berth.entries import Entries
-from berth.forward import is_output
 from berth.instance import Measured
 from berth.load_runner import LoadRunner, Place, RequestStopped
 from berth.loads import LoadState, NotPossible, OtherWork, Phase, RequestRefused

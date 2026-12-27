@@ -32,7 +32,7 @@ from test_sessions import Browser
 
 from berth import omlx as omlx_module
 from berth import speed
-from berth.forward import is_output
+from berth.answer_facts import is_output
 from berth.instance import Measured
 from berth.loads import (
     HoldExpired,

@@ -8,6 +8,7 @@ totals".
 """
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -38,6 +39,24 @@ _NULL = b"null"
 _LAST_EVENTS = (b'"response.completed"', b'"response.incomplete"')
 """Of a stream of `/v1/responses`. The third, `response.failed`, brings an error."""
 
+# Events that are no output, whenever they come. An engine sends them while it still reads the
+# prompt. `llama-server`: its progress, when the request asks for that, and the first two of
+# `/v1/responses`. oMLX: those too, chunks with empty text, at once and every 10 s, and a chat chunk
+# with a role and nothing else. Text in an answer cannot look like these, because JSON escapes its
+# quotes.
+NO_OUTPUT = re.compile(
+    rb'"prompt_progress"\s*:|"type"\s*:\s*"response\.(?:created|in_progress)"'
+    rb'|"delta"\s*:\s*\{\s*"role"\s*:\s*"assistant"\s*,\s*"content"\s*:\s*""\s*\}'
+    rb'\s*,\s*"finish_reason"\s*:\s*null'
+    rb'|"delta"\s*:\s*\{\s*"role"\s*:\s*"assistant"\s*\}'
+    rb'|"text"\s*:\s*""\s*,\s*"logprobs"\s*:\s*null\s*,\s*"finish_reason"\s*:\s*null'
+)
+
+
+def is_output(line: bytes) -> bool:
+    """Whether this whole line of an event stream brings output."""
+    return line.startswith(b"data:") and not NO_OUTPUT.search(line)
+
 
 @dataclass(frozen=True, slots=True)
 class Tokens:
@@ -56,6 +75,9 @@ class AnswerFacts:
         and None that they are not to be read."""
         self.error = False
         """The answer is an error, or has one in it, whatever its status."""
+        self.had_output = False
+        """A stream had output before any error. An error looks like output until its event is read,
+        and both can come in one piece."""
         self.finished = False
         """A stream has said that nothing more follows."""
         self.broken = False

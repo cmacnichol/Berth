@@ -18,7 +18,7 @@ import aiohttp
 from aiohttp import web
 from multidict import CIMultiDict, CIMultiDictProxy
 
-from berth.answer_facts import AnswerFacts
+from berth.answer_facts import NO_OUTPUT, AnswerFacts, is_output
 from berth.answer_model import Answer, StreamedAnswer, Untouched, WholeAnswer
 from berth.logs import CODE, from_client, request_id
 
@@ -62,18 +62,6 @@ RESERVATION_HEADER = "X-Berth-Reservation"
 """Where a request names the reservation of the host that it belongs to. It holds a secret."""
 
 
-# Events that are no output, whenever they come. An engine sends them while it still reads the
-# prompt. `llama-server`: its progress, when the request asks for that, and the first two of
-# `/v1/responses`. oMLX: those too, chunks with empty text, at once and every 10 s, and a chat chunk
-# with a role and nothing else. Text in an answer cannot look like these, because JSON escapes its
-# quotes.
-_NO_OUTPUT = re.compile(
-    rb'"prompt_progress"\s*:|"type"\s*:\s*"response\.(?:created|in_progress)"'
-    rb'|"delta"\s*:\s*\{\s*"role"\s*:\s*"assistant"\s*,\s*"content"\s*:\s*""\s*\}'
-    rb'\s*,\s*"finish_reason"\s*:\s*null'
-    rb'|"delta"\s*:\s*\{\s*"role"\s*:\s*"assistant"\s*\}'
-    rb'|"text"\s*:\s*""\s*,\s*"logprobs"\s*:\s*null\s*,\s*"finish_reason"\s*:\s*null'
-)
 _LONGEST_STATUS_EVENT = 4096
 _line_end = re.compile(rb"[\r\n]")
 
@@ -287,11 +275,6 @@ def _header_value(alias: str) -> str:
     return quote(alias, safe=string.punctuation.replace("%", ""), errors="replace")
 
 
-def is_output(line: bytes) -> bool:
-    """Whether this whole line of an event stream brings output."""
-    return line.startswith(b"data:") and not _NO_OUTPUT.search(line)
-
-
 class _Output:
     """Tells output from the rest of an event stream, which comes in pieces of any size. Every piece
     of every streamed answer goes through here."""
@@ -310,7 +293,7 @@ class _Output:
             self._unfinished = b":"  # as a comment, which is no output either
             return found
         # The first events of `/v1/responses` can be long: they may repeat the client's tools.
-        status = _NO_OUTPUT.search(self._unfinished)
+        status = NO_OUTPUT.search(self._unfinished)
         self._unfinished = b"data:" + (status[0] if status is not None else b"")
         return found or status is None
 

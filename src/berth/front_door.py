@@ -73,8 +73,6 @@ class _Call:
     placed_at: float = 0
     """In seconds from its arrival, as the next one."""
     first_output_at: float | None = None
-    outputs: int = 0
-    """How often output came, up to an error in the answer. The error itself looks like output."""
     outcome: Outcome | None = None
 
     def came_to_an_end(self) -> None:
@@ -316,8 +314,8 @@ class FrontDoor:
         elif (now := self._entries.checked.names.get(note.name)) is not None:
             alias, revision, engine = now.alias, now.revisions.get(MODEL, ""), now.engine
         first = call.first_output_at
-        if facts.error and call.outputs == 1:
-            first = None  # that was the error
+        if facts.error and not facts.had_output:
+            first = None  # what came first was the error
         self._usage.count(
             Ended(
                 client=note.client or UNNAMED,
@@ -388,8 +386,6 @@ class FrontDoor:
                     place.free_at_once = True
                     if task != "images":  # what comes before a picture is only progress
                         place.output_came()
-                        if not facts.error:
-                            call.outputs += 1
                         if call.first_output_at is None:
                             call.first_output_at = note.seconds
 

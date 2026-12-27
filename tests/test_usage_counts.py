@@ -34,6 +34,7 @@ DONE = b"data: [DONE]\n\n"
 COUNTS = b'"usage":{"prompt_tokens":100,"completion_tokens":20}'
 USAGE = b'data: {"model":"coder","choices":[],%b}\n\n' % COUNTS
 ERROR = b'data: {"error":{"message":"PRIVATE"}}\n\n'
+LONG_ERROR = ERROR.replace(b"PRIVATE", b"PRIVATE" * 3000)
 
 Script = Callable[[FakeEngine, asyncio.StreamWriter], Awaitable[None]]
 
@@ -545,11 +546,17 @@ async def test_the_times(files: Files) -> None:
     [
         (events(ERROR, DONE), 0),
         (events(TOKEN, ERROR, DONE), 1),
+        (events(TOKEN + ERROR + DONE), 1),
+        (events(ERROR + TOKEN + DONE), 0),
+        (events(*(LONG_ERROR[at : at + 5000] for at in range(0, len(LONG_ERROR), 5000))), 0),
         (events(TOKEN, ends=False), 1),
         (events(b": nothing\n\n", ends=False), 0),
         (whole(b'{"model":"coder"}'), 0),
     ],
-    ids=["only an error", "an error later", "cut off later", "no output", "not streamed"],
+    ids=[
+        *("only an error", "an error later", "an error in the same piece", "an error first"),
+        *("an error in several pieces", "cut off later", "no output", "not streamed"),
+    ],
 )
 @run_async
 async def test_an_error_is_no_first_token(files: Files, script: Script, requests: int) -> None:

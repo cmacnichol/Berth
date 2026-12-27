@@ -13,7 +13,7 @@ import json
 import re
 from typing import NamedTuple, Protocol
 
-from berth.answer_facts import ERROR, MODEL, TIMINGS, TYPE, USAGE, AnswerFacts
+from berth.answer_facts import ERROR, MODEL, TIMINGS, TYPE, USAGE, AnswerFacts, is_output
 
 _SPACES = b" \t\r\n"
 _S = rb"[ \t\r\n]*+"
@@ -220,6 +220,8 @@ class StreamedAnswer:
                 models.append((start, end))
             else:
                 self._facts.add(name, data[start:end], streamed=True)
+        if not (self._facts.had_output or self._facts.error):
+            self._facts.had_output = any(map(is_output, _line_end.split(event)))
         for start, end in reversed(models):
             if data is not event:
                 start, end = _in_event(lines, start), _in_event(lines, end - 1) + 1
