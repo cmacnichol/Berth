@@ -1,6 +1,7 @@
 """The decisions alone: no tasks, no engine, and the time is a number."""
 
 import random
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import count
@@ -1228,6 +1229,107 @@ def test_a_new_resident_mark_loads_the_model_and_goes_first() -> None:
     berth.finish(busy)
     berth.settle()
     assert berth.log == ["start a", "start b", "stop a", "start r"]
+
+
+@pytest.mark.parametrize(
+    ("make", "config"),
+    [(model, host(budget_gb=8)), (pooled, host(budget_gb=10, pool_gb=8))],
+    ids=["llama-server", "omlx"],
+)
+def test_a_drain_for_room_ends_when_the_model_becomes_resident(
+    make: Callable[..., Resolved], config: HostConfig
+) -> None:
+    berth = Host(make("a", 5, parallel=2), make("b", 5), config=config)
+    running = berth.ask("a")
+    berth.settle()
+    waiting = berth.ask("b")
+    berth.wait(30)
+    queued = berth.ask("a")
+    assert berth.load("a").draining == "room"
+    assert queued not in berth.placed
+    berth.rename(make("a", 5, parallel=2, resident=True), make("b", 5))
+    assert isinstance(berth.refused[waiting], Rejected)  # it can never fit now
+    assert berth.load("a").draining is None
+    assert queued in berth.placed
+    berth.finish(running, queued)
+    berth.wait(2000)
+    assert berth.log == ["start a"]
+    assert berth.phases() == {"a": "loaded"}
+
+
+@pytest.mark.parametrize("measuring", [False, True])
+def test_another_model_makes_room_when_the_drained_one_becomes_resident(measuring: bool) -> None:
+    """Also when nothing is decided about room, because the host's memory is being measured."""
+    berth = on(50, model("a", 4), model("c", 4), model("b", 5), budget_gb=10)
+    busy = {}
+    for name in "ac":
+        busy[name] = berth.ask(name)
+        berth.settle()
+        berth.now += 1
+    waiting = berth.ask("b")
+    berth.wait(30)
+    assert [berth.load(name).draining for name in "ac"] == ["room", None]
+    if measuring:
+        berth.answers_measure = False
+        berth.wait(2)
+    berth.rename(model("a", 4, resident=True), model("c", 4), model("b", 5))
+    berth.finish(busy["a"])
+    if measuring:
+        berth.answers_measure = True
+        berth.measure()
+    assert [berth.load(name).draining for name in "ac"] == [None, "room"]
+    berth.finish(busy["c"])
+    berth.settle()
+    assert berth.log == ["start a", "start c", "stop c", "start b"]
+    assert waiting in berth.placed
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_resident_mark_does_not_take_back_an_unload_by_hand(cancelled: bool) -> None:
+    berth = Host(model("a"), model("b"))
+    running = berth.ask("a")
+    berth.settle()
+    berth.ask("b")
+    berth.wait(30)  # it is drained for b before the user asks for that too
+    berth.loads.unload(berth.load("a").id)
+    berth.rename(model("a", resident=True), model("b"))
+    assert berth.load("a").draining == "unload"
+    if cancelled:
+        berth.cancel("a")
+        assert berth.load("a").draining is None
+    berth.finish(running)
+    berth.settle()
+    berth.wait(2000)
+    assert berth.log == (["start a"] if cancelled else ["start a", "stop a"])
+
+
+def test_a_model_that_becomes_resident_stays_though_its_engine_should_be_emptied() -> None:
+    berth = attached(pooled("a"), pooled("new"))
+    berth.unknown = {"new"}
+    running = berth.ask("a")
+    berth.settle()
+    new = berth.ask("new")
+    berth.wait(30)
+    assert berth.load("a").draining == "room"
+    berth.rename(pooled("a", resident=True), pooled("new"))
+    assert "a resident model stays there" in str(berth.refused[new])
+    berth.finish(running)
+    berth.wait(2000)
+    assert berth.log == ["start a"]
+
+
+def test_a_model_that_becomes_resident_stays_though_it_is_needed_with_other_settings() -> None:
+    berth = attached(pooled("a"), pooled("embed", alias="a", task="embeddings"))
+    running = berth.ask("a")
+    berth.settle()
+    waiting = berth.ask("embed")
+    berth.wait(30)
+    assert [load.draining for load in berth.state().loads] == ["room", None]
+    berth.rename(pooled("a", resident=True), rejected={"embed": ["a is resident"]})
+    berth.finish(running)
+    berth.wait(2000)
+    assert berth.log == ["start a"]
+    assert "in use with other load settings" in str(berth.refused[waiting])
 
 
 def test_a_failed_resident_load_is_shown_and_tried_again_on_the_next_request() -> None:
