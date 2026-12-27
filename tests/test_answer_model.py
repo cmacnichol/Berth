@@ -3,19 +3,21 @@ import random
 
 import pytest
 
-from berth.answer_model import Answer, StreamedAnswer, Untouched, WholeAnswer, find_models
+from berth.answer_facts import AnswerFacts
+from berth.answer_model import Answer, StreamedAnswer, Untouched, WholeAnswer, find_fields
 
 NAME = 'my "wörkload"'
 QUOTED = json.dumps(NAME).encode()
+CHAT = "/v1/chat/completions"
 
 
 def whole(*pieces: bytes) -> tuple[list[bytes], bytes]:
     """What went out for each piece, and at the end."""
-    return passed(WholeAnswer(NAME), *pieces)
+    return passed(WholeAnswer(NAME, AnswerFacts(CHAT)), *pieces)
 
 
 def streamed(*pieces: bytes) -> tuple[list[bytes], bytes]:
-    return passed(StreamedAnswer(NAME), *pieces)
+    return passed(StreamedAnswer(NAME, AnswerFacts(CHAT)), *pieces)
 
 
 def passed(answer: Answer, *pieces: bytes) -> tuple[list[bytes], bytes]:
@@ -162,15 +164,15 @@ def test_spaces_go_out_at_once_and_the_rest_when_it_is_complete() -> None:
 
 
 def test_what_is_no_object_is_not_held() -> None:
-    answer = WholeAnswer(NAME)
+    answer = WholeAnswer(NAME, AnswerFacts(CHAT))
     assert (answer.feed(b" "), answer.unchanged) == (b" ", False)
     assert (answer.feed(b"\nno"), answer.unchanged) == (b"\nno", True)
     assert (answer.feed(b'{"model":"m"}'), answer.end()) == (b'{"model":"m"}', b"")
 
 
 def test_what_is_held_of_an_answer_that_is_cut_off() -> None:
-    assert (WholeAnswer(NAME).held(), Untouched().held()) == (b"", b"")
-    answer = WholeAnswer(NAME)
+    assert (WholeAnswer(NAME, AnswerFacts(CHAT)).held(), Untouched().held()) == (b"", b"")
+    answer = WholeAnswer(NAME, AnswerFacts(CHAT))
     answer.feed(b' {"model":"m"')
     assert answer.held() == b'{"model":"m"'
 
@@ -219,7 +221,7 @@ def test_a_stream_cut_anywhere() -> None:
 @pytest.mark.parametrize("ending", [b"\n", b"\r\n", b"\r"], ids=["LF", "CRLF", "CR"])
 def test_an_event_goes_out_with_the_byte_that_completes_it(ending: bytes) -> None:
     event = b'data: {"model":"m"}' + ending
-    answer = StreamedAnswer(NAME)
+    answer = StreamedAnswer(NAME, AnswerFacts(CHAT))
     for _ in range(2):
         assert answer.feed(event) == b""
         # With CRLF it is complete at the CR already. The LF follows by itself.
@@ -251,11 +253,11 @@ def test_the_unfinished_event_at_the_end() -> None:
 
 
 def test_what_is_held_of_a_stream_that_is_cut_off() -> None:
-    answer = StreamedAnswer(NAME)
+    answer = StreamedAnswer(NAME, AnswerFacts(CHAT))
     assert answer.feed(b'data: 1\n\ndata: {"model":"m"}\nda') == b"data: 1\n\n"
     assert answer.held() == b'data: {"model":"m"}\nda'
 
 
 def test_positions_are_inside_the_part_that_was_asked_for() -> None:
-    assert find_models(b'x{"model":"m"}y', 1, 14) == [(10, 13)]
-    assert find_models(b'x{"model":"m"}y', 1, 13) == []
+    assert find_fields(b'x{"model":"m"}y', 1, 14) == [(b'"model"', 10, 13)]
+    assert find_fields(b'x{"model":"m"}y', 1, 13) == []

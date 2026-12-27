@@ -68,7 +68,7 @@ def test_the_source_package_has_only_what_it_should(source: Path) -> None:
 
 def test_service_managers_give_berth_the_time_it_needs() -> None:
     """The examples have to allow more than Berth can take, with something to spare."""
-    needed = FINISH_S + 2 * CUT_OFF_S + STOP_TIMEOUT_S
+    needed = FINISH_S + 4 * CUT_OFF_S + STOP_TIMEOUT_S  # Berth cuts off, then aiohttp
     unit = configparser.ConfigParser(interpolation=None)
     unit.read(CONFIG / "berth.systemd.example.service", encoding="utf-8")
     assert int(unit["Service"]["TimeoutStopSec"]) > needed + 5

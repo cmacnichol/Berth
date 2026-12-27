@@ -1,4 +1,5 @@
 """Send a client's request to an engine and pass the answer back, with the client's model name.
+What the answer says about itself, such as its token counts, is noted on the way.
 
 aiohttp is both the server and the client. Why, and what was measured: docs/design.md,
 "Transport". Request and response bodies are never stored or logged here.
@@ -17,6 +18,7 @@ import aiohttp
 from aiohttp import web
 from multidict import CIMultiDict, CIMultiDictProxy
 
+from berth.answer_facts import AnswerFacts
 from berth.answer_model import Answer, StreamedAnswer, Untouched, WholeAnswer
 from berth.logs import CODE, from_client, request_id
 
@@ -140,6 +142,7 @@ async def forward(
     engine_headers: Mapping[str, str] = MappingProxyType({}),
     content_type: str = "application/json",
     left: Callable[[Awaitable[None]], None] | None = None,
+    facts: AnswerFacts | None = None,
 ) -> web.StreamResponse:
     """Forward `request` with `body` to the same path on the engine.
 
@@ -159,7 +162,11 @@ async def forward(
     `left` is for an engine that would go on without the client and not say so. When the client
     leaves before the engine has answered, its request there stays open, and `left` is given what
     ends once the engine is done with it.
+
+    `facts` learns what the answer says about itself, and how far it came.
     """
+    if facts is None:
+        facts = AnswerFacts(request.path)
     headers = _passed_on(request.headers, _NOT_TO_ENGINE)
     headers["Content-Type"] = content_type
     headers["Accept-Encoding"] = "identity"
@@ -173,6 +180,7 @@ async def forward(
     try:
         answer = await (asked if left is None else _kept_open(asked, left))
     except (aiohttp.ClientError, TimeoutError) as error:
+        facts.broken = True
         # The type only: the message of some errors quotes what the engine sent.
         log.warning(
             "request %s, for %s%s: engine did not answer: %s",
@@ -184,6 +192,7 @@ async def forward(
         return error_response(502, "The engine did not answer.", "engine_error")
 
     async with answer:
+        facts.broken = answer.status >= 400
         response = web.StreamResponse(
             status=answer.status,
             reason=answer.reason,
@@ -191,7 +200,7 @@ async def forward(
         )
         response.headers[ALIAS_HEADER] = _header_value(alias)
         streamed = answer.content_type == "text/event-stream"
-        passing = _reader(answer, streamed, name)
+        passing = _reader(answer, streamed, name, facts)
 
         async def begin() -> None:
             """Send the status. How long the answer will be is known here only if it stays as it
@@ -211,11 +220,13 @@ async def forward(
                 if ready := passing.feed(data):
                     await begin()
                     await response.write(ready)
+                    facts.whole_sent = facts.finished
         except (
             aiohttp.ClientPayloadError,
             aiohttp.ServerDisconnectedError,
             aiohttp.ClientOSError,
         ) as error:
+            facts.broken = True
             # The status has mostly gone out, so the only way to report a cut-off answer is to cut
             # the connection. Ending normally would make it look complete.
             log.warning(
@@ -240,6 +251,7 @@ async def forward(
             response.content_length = len(rest)
             await response.prepare(request)
         await response.write_eof(rest)
+        facts.whole_sent = True
         return response
 
 
@@ -260,11 +272,13 @@ async def _until_answered(answer: asyncio.Future[aiohttp.ClientResponse]) -> Non
         (await answer).close()
 
 
-def _reader(answer: aiohttp.ClientResponse, streamed: bool, name: str) -> Answer:
+def _reader(
+    answer: aiohttp.ClientResponse, streamed: bool, name: str, facts: AnswerFacts
+) -> Answer:
     encodings = ",".join(answer.headers.getall("Content-Encoding", []))
     if encodings.strip().lower() not in ("", "identity"):
         return Untouched()  # Compressed, although Berth asked for it not to be.
-    return StreamedAnswer(name) if streamed else WholeAnswer(name)
+    return StreamedAnswer(name, facts) if streamed else WholeAnswer(name, facts)
 
 
 def _header_value(alias: str) -> str:

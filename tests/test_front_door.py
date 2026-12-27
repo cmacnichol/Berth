@@ -32,6 +32,8 @@ from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
 from berth.resolve import Resolved
 from berth.serve import catalog_of
+from berth.usage import Usage
+from berth.usage_file import FILE_NAME as USAGE_FILE
 
 CHAT = "/v1/chat/completions"
 STATE = "/api/v1/state"
@@ -72,8 +74,10 @@ class Launcher(FakeLauncher):
 
 
 class Door:
-    def __init__(self, port: int, launcher: Launcher, loads: LoadRunner) -> None:
-        self.port, self.launcher, self.loads = port, launcher, loads
+    def __init__(
+        self, port: int, launcher: Launcher, loads: LoadRunner, front: FrontDoor | None = None
+    ) -> None:
+        self.port, self.launcher, self.loads, self.front = port, launcher, loads, front
         self.hooks_port = 0
         """Where the catalog calls, with the catalog source."""
         self.session = new_engine_session()
@@ -97,6 +101,12 @@ class Door:
 
     async def state(self) -> Any:
         return (await self.call("GET", STATE, headers=OPERATOR)).data
+
+    async def usage(self, by: str = "") -> list[dict[str, Any]]:
+        """All there is, in one row for each combination: a test takes less than a month."""
+        answer = await self.call("GET", f"/api/v1/usage?step=month&by={by}", headers=OPERATOR)
+        assert (answer.status, answer.data["state"]) == (200, "ok")
+        return answer.data["rows"]
 
     async def models(self) -> dict[str, dict[str, Any]]:
         data = (await self.call("GET", "/v1/models")).data
@@ -128,16 +138,17 @@ async def door(files: Files, engine: FakeEngine) -> AsyncIterator[Door]:
         LoadRunner(
             checked.config, checked.names, checked.rejected, launcher, catalog, doubts
         ) as loads,
+        Usage(checked.config.data_dir / USAGE_FILE, checked.config.usage_keep_days) as usage,
         AsyncExitStack() as stack,
     ):
         entries = Entries(checked, loads.set_names, loads.names_with_a_load)
         if catalog is not None:
             catalog.watch(entries.use_inventory)
-        app = FrontDoor(entries, loads, keys, session, catalog).app()
-        runner = new_runner(app, shutdown_timeout=1)
+        front = FrontDoor(entries, loads, keys, session, catalog, usage)
+        runner = new_runner(front.app(), shutdown_timeout=1)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", 0).start()
-        opened = Door(runner.addresses[0][1], launcher, loads)
+        opened = Door(runner.addresses[0][1], launcher, loads, front)
         if catalog is not None:
             address = stack.enter_context(socket.create_server(("127.0.0.1", 0)))
             opened.hooks_port = address.getsockname()[1]

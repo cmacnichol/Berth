@@ -2,8 +2,9 @@
 Berth also listens where the catalog calls it.
 
 Stopping: no new connections, and the catalog gets no answer any more. Requests that wait are
-refused, running answers get `FINISH_S` to end, then the engine instances Berth started are stopped
-and its models in other engines unloaded. Being asked a second time skips the wait for answers.
+refused, running answers get `FINISH_S` to end and are then cut off, the last usage totals are
+written, the engine instances Berth started are stopped and its models in other engines unloaded.
+Being asked a second time skips the wait for answers.
 """
 
 import asyncio
@@ -33,6 +34,8 @@ from berth.load_runner import LoadRunner
 from berth.open_files import raise_limit
 from berth.problems import ConfigError, Problem, place
 from berth.resolve import Checked
+from berth.usage import Usage
+from berth.usage_file import FILE_NAME as USAGE
 
 log = logging.getLogger(__name__)
 
@@ -77,12 +80,18 @@ async def run(
     # The addresses are taken first: when one is in use, no resident model is loaded in vain.
     with _take(config.listen, file, "listen") as address, _taken_for_hooks(config, file) as hooks:
         async with (
+            contextlib.AsyncExitStack() as to_the_end,
             new_engine_session() as session,
             Engines(config, session, file) as engines,
             catalog_of(config, session, keys, file) as catalog,
             LoadRunner(config, checked.names, checked.rejected, engines, catalog, doubts) as loads,
             contextlib.AsyncExitStack() as hooks_open,
         ):
+            # Only now does no other Berth use the data folder. The last write goes on while the
+            # engines are stopped.
+            usage = await to_the_end.enter_async_context(
+                Usage(config.data_dir / USAGE, config.usage_keep_days)
+            )
             entries = Entries(checked, loads.set_names, loads.names_with_a_load)
             if catalog is not None:
                 catalog.watch(entries.use_inventory)
@@ -90,7 +99,7 @@ async def run(
                     await hooks_open.enter_async_context(
                         Hooks(entries, loads, catalog).listening(hooks)
                     )
-            door = FrontDoor(entries, loads, keys, session, catalog)
+            door = FrontDoor(entries, loads, keys, session, catalog, usage)
             runner = new_runner(door.app(), shutdown_timeout=CUT_OFF_S)
             await runner.setup()
             try:
@@ -105,8 +114,10 @@ async def run(
                 await site.stop()
                 loads.refuse_waiting()
                 await door.finish(FINISH_S, stop.hurry)
+                await door.cut_off(CUT_OFF_S)
             finally:
                 await runner.cleanup()
+                usage.write_last()
     log.info("stopped")
 
 

@@ -105,7 +105,7 @@ flowchart TD
 | Platform | Built for macOS on Apple silicon, where the inference host is. It must also run on Linux and Windows against `llama-server` or a fake engine, for development and tests | The engines that matter are on the Mac; the work is not |
 | User interface | A small web UI over the management API. See "Workloads, the management API and the UI" | A standalone Berth needs a way to edit workloads other than a file |
 | Language | Python 3.12, `uv`, `ruff`, `pytest` | Same toolchain as the catalog; one host with a few streams does not need more |
-| Bodies | Berth never stores or logs request and response bodies. An engine does when the operator gives it an option for that, such as `cache-disk`, and oMLX does without one ([configuration.md](configuration.md), "What engines keep of requests") | Prompts are private, and the operator may still decide otherwise for a model. The owner decided on 2026-12-26 to ask the oMLX project for a setting, and that Berth only documents it until then: that stops the files where they are written, also for clients that call oMLX directly. Not chosen: **a warning in state**, which nobody could clear while oMLX has no setting; **refusing a request without `store: false`**, because clients that cannot send it would stop working; **putting it into the request**, because a client that continues an answer would get a `404`. The last two also read or change more of a request than `model` |
+| Bodies | Berth never stores or logs request and response bodies. An engine does when the operator gives it an option for that, such as `cache-disk`, and oMLX does without one ([configuration.md](configuration.md), "What engines keep of requests") | Prompts are private, and the operator may still decide otherwise for a model. The owner decided on 2026-12-26 to ask the oMLX project for a setting, and that Berth only documents it until then: that stops the files where they are written, also for clients that call oMLX directly. Not chosen: **a warning in state**, which nobody could clear while oMLX has no setting; **refusing a request without `store: false`**, because clients that cannot send it would stop working; **putting it into the request**, because a client that continues an answer would get a `404`. The last two also read or change more of a request than `model`. What Berth reads of an answer is in "Usage totals" |
 | HTTP library | `aiohttp`, as server and client | See "Transport" |
 
 ### The fixed part of a load's size
@@ -735,6 +735,35 @@ Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and e
 
 For about 0.1 s after an engine instance has died, until Berth notices, a request can still be forwarded to it and gets `502`.
 
+### Usage totals
+
+Built on 2026-12-27 (issue 87): hourly totals of requests and tokens, by client, model and engine. What counts as what, every field and the endpoint are in [http-api.md](http-api.md), "Usage totals". `src/berth/answer_facts.py` holds what an answer says about itself, `src/berth/usage.py` the totals, and `src/berth/usage_file.py` the file.
+
+**Who counts what**: whoever does the work measures it. Berth has requests, failures, tokens and times, the catalog has space, copies and transfers. Its count of requests for each model stays as small as it is, and learns no workload and no client.
+
+**What Berth reads of an answer**: the scan that finds `model` also finds `usage`, `timings`, `error` and `type` at the top of an answer or event, and `usage` and `error` directly inside its `response`. Of these it keeps the token counts, whether there was an error, and whether a stream has said its last word. Text that only looks like one of them is inside a JSON string, so it is never taken for one. Nothing waits for this, and what the client gets is as before.
+
+**What it costs**: 0.4 µs more for each token of an ordinary chat stream, and 2 to 4 µs when an engine sends `usage` or `timings` with every event. Putting in the model's name took 14 µs in the same run (measured on Windows on 2026-12-27, the best of 300 rounds).
+
+| Question | Choice | Why |
+|---|---|---|
+| Hours or requests | One row for each hour and combination of client, name, model, engine and task | A row for each request would answer any question later, but also shows when somebody used what (owner, 2026-12-23) |
+| Where they are kept | `usage.sqlite3` in `data_dir`, with Python's own `sqlite3` | For workloads SQLite was not chosen, because a person should be able to read and edit that file. Nobody edits totals. There are many rows, each is raised again and again, and a question adds up a part of them. **Not chosen**: Prometheus alone, which is not made for exact totals ([research](research/2026-12-24-metrics-standards.md)) |
+| When they are written | Every 10 s, before an answer of the API, and when Berth stops. A thread of its own does it, one use after the other | A request adds a few numbers in memory, and never waits for the disk or fails because of it. A crash loses the last seconds |
+| An open file | It is opened for each use and closed after it, with SQLite's ordinary journal | It costs milliseconds, and a file that was put back or moved away is noticed. **Not chosen**: the write-ahead log. It keeps a part of the totals in a second file, which a copy would miss |
+| The file cannot be written | The totals stay in memory and are tried again, up to 10,000 rows | A full disk must not stop inference |
+| The file is damaged | It gets another name, and Berth begins a new one. So does a file that is a database of something else | Berth cannot repair it, and somebody else perhaps can |
+| The last write | When the last request has ended, while the engines are stopped. It has 3 s, then Berth ends without it | A disk that hangs must not hold up a stop, or the service manager kills Berth |
+| Where a request is counted | At one place, when its handler ends: `FrontDoor._count` | So each counts once. The counters of issue 88 belong there too |
+| Client gone, or Berth stopping | Berth cuts off the last answers itself, notes which, and waits until they have ended | aiohttp cancels a handler in the same way for both, and does not wait for it, so the last requests would be counted wrongly or not at all |
+| A request stopped by hand | `failed` | An engine had it, its client was still there, and no whole answer came back. `refused` is for requests that no engine got |
+| A client that leaves after the last event of a stream | `answered` | It has the whole answer. Some client libraries close the connection at `[DONE]`, a moment before the engine has ended its answer |
+| An error first, and then the client leaves | `failed` | The error came first, and is probably why |
+| A measurement | Not counted | It is Berth's own request, and comes to no endpoint for inference |
+| A request refused because the host is reserved | `refused` | Berth gave the error, and no engine got it |
+| Counts that are not complete | Not known, when the input or the output is missing | Half of them would make the sums wrong without a sign of it. Only a missing count of cached tokens is taken as none |
+| What the measurement reads ("Why Berth measures how fast a model answers") | It keeps a reader of its own | It needs the text of each event, builds objects from every line, and treats a count of 0 as not known. For all answers of all clients that costs too much, and 0 is a count here |
+
 ## How loads are scheduled
 
 Built on 2026-12-22 (issue 4). `src/berth/loads.py` makes every decision and is pure: it is told what happened and the time, and answers what to start, stop, forward and refuse. `src/berth/load_runner.py` carries that out in tasks of its own. The rules are in the table under "Decisions"; these are the choices made where the table left room:
@@ -1119,7 +1148,7 @@ Built on 2026-12-22 (issue 5): `src/berth/launcher.py` and `src/berth/processes.
 - **A new central service for several hosts.** Another service to run and back up, for what one Berth's UI can do through the others' APIs.
 - **A separate listener for the management API and UI**, on loopback or with TLS of its own. Chosen against on 2026-12-22: the service is internal and sits behind the internal reverse proxy.
 - **Have the catalog mark models for personal use only.** Berth serves only on its own host and would do nothing with the mark. Keeping such models off cloud routes is the LLM gateway's job.
-- **SQLite for workloads.** Safe concurrent writes, which one process does not need, against a file a person can read.
+- **SQLite for workloads.** Safe concurrent writes, which one process does not need, against a file a person can read. The usage totals are another matter: "Usage totals".
 - **Go.** A single binary and simpler process handling, against a second toolchain.
 
 ## Workloads, the management API and the UI

@@ -44,6 +44,8 @@ from berth.omlx_options import (
 )
 from berth.problems import ConfigError
 from berth.serve import Stop, catalog_of, run
+from berth.usage import Usage
+from berth.usage_file import FILE_NAME as USAGE_FILE
 
 EMBED = "/v1/embeddings"
 NO_LIST = "engine omlx cannot list its models; a model folder with missing files can be the cause"
@@ -99,12 +101,13 @@ async def berth_with(files: Files, omlx: FakeOmlx) -> AsyncIterator[Door]:
         catalog_of(checked.config, session, keys, "berth.yml") as catalog,
         Engines(checked.config, session, "berth.yml") as engines,
         LoadRunner(checked.config, checked.names, checked.rejected, engines, catalog) as loads,
+        Usage(checked.config.data_dir / USAGE_FILE, checked.config.usage_keep_days) as usage,
         AsyncExitStack() as stack,
     ):
         entries = Entries(checked, loads.set_names, loads.names_with_a_load)
         if catalog is not None:
             catalog.watch(entries.use_inventory)
-        app = FrontDoor(entries, loads, keys, session, catalog).app()
+        app = FrontDoor(entries, loads, keys, session, catalog, usage).app()
         runner = new_runner(app, shutdown_timeout=1)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", 0).start()
@@ -186,6 +189,11 @@ async def test_a_streamed_answer(files: Files, omlx: FakeOmlx) -> None:
             headers=USER,
         )
         assert (await answer.read()).endswith(b"data: [DONE]\n\n")
+        [row] = await berth.usage("alias,engine")
+        assert (row["alias"], row["engine"], row["answered"]) == ("small", "omlx", 1)
+        # oMLX gives counts only to a client that asks for them, and Berth does not.
+        assert (row["tokens_unknown"], row["input_tokens"]) == (1, 0)
+        assert row["time_to_first_token_requests"] == 1
 
 
 @run_async

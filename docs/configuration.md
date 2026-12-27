@@ -153,9 +153,11 @@ Delete the folder of the build before once you no longer want to go back to it.
 
 1. Ask the former build whether it accepts the files of today: `sudo -u service-user /usr/local/berth/<former build>/bin/berth check --config /usr/local/etc/berth/berth.yml`. A Berth refuses a setting that it does not know.
 2. Stop the service.
-3. Only if it refused a file: put back the one you kept, with `sudo cp -p`. With `workloads.json`, every edit since the update is lost, so [export](#backup) first.
+3. Only if it refused a file: put back the one you kept, with `sudo cp -p`. With `workloads.json`, every edit since the update is lost, so [export](#backup) first. A Berth from before 2026-12-27 refuses `usage_keep_days` in the host config: there it is enough to take that line out.
 4. Only if the former build is from before 2026-12-27 and `inference_file` has [names of clients](#key-files): take `client=<name>` out of each line and leave the key. Such a Berth does not start with a name, and says which line is not a key. Step 1 does not find this, because `berth check` does not read the key files.
 5. Switch the link to the former build, and start the service.
+
+Leave `usage.sqlite3` where it is. A Berth from before 2026-12-27 does not know it, and the usage totals go on after the next update, without the time in between. A later one that finds a file with a newer layout than its own leaves it alone, says so in the log, and keeps its totals in memory only.
 
 ### On Windows
 
@@ -185,6 +187,13 @@ What else to keep:
 - **The host config and the service definition**, wherever the host is set up from.
 - **The keys**, in a store for secrets and not beside the rest. Or make new ones after a loss, and give them to the clients.
 - **`omlx-settings.json` and `omlx-profiles.json`** in `data_dir`, if they are there. They are of use only with the same oMLX.
+- **`usage.sqlite3`** in `data_dir`, the [usage totals](http-api.md#usage-totals). Nothing else has them. It holds the names of clients, and no key and nothing of a request or answer. While Berth runs, do not copy the file itself: Berth may be writing it. Have SQLite make the copy, which is whole at any time. It lacks what Berth has not written yet, 10 s at most:
+
+  ```sh
+  sudo -u service-user sqlite3 /usr/local/var/berth/usage.sqlite3 ".backup '/usr/local/var/berth/usage.backup'"
+  ```
+
+  To restore it, stop Berth, and put the copy in the place of `usage.sqlite3`.
 
 Leave out everything else in `data_dir`, and the inventory. They say what was true at that moment. With the catalog source, let Berth start while the catalog answers after a restore.
 
@@ -207,7 +216,7 @@ Berth writes one line for each event to standard error, with the time, the level
 | Level | What |
 |---|---|
 | `ERROR` | Something in Berth or on its disk is wrong: an edit that could not be written, an unreadable file, an error in Berth itself with its place in the code |
-| `WARNING` | A client's request that failed, with the client's name, a load that failed, an engine that stopped or does not answer, a catalog that does not answer or refuses, and a setting to change in oMLX |
+| `WARNING` | A client's request that failed, with the client's name, a load that failed, an engine that stopped or does not answer, a catalog that does not answer or refuses, a setting to change in oMLX, and a file of usage totals that cannot be used: once, until it can be again |
 | `INFO` | Start and stop, how many files may be open, each load that starts, is ready or is unloaded, with why, and each edit. Also a client that left before its answer was complete, a request that was stopped by hand, with its load, and a request to the management API that was refused, such as an edit that has to be confirmed |
 | `DEBUG` | Only with `log_level: debug`: every inference request with the client's name and how long it waited and took, and what the scheduler does. Answered `GET` requests are left out, because the UI sends one every few seconds |
 
@@ -267,8 +276,9 @@ The files of oMLX and its log line for a `422` were seen with a real one. The re
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
 | `memory.budget_gb` | Required | What loaded models may use together on all engines, pools included. Above 0. On a Mac see "The GPU limit of macOS" |
 | `memory.keep_free_gb` | None | How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
-| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` template"); do not edit them. One Berth per folder |
+| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` template"); do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
+| `usage_keep_days` | `400` | How many days the [usage totals](http-api.md#usage-totals) are kept, in `usage.sqlite3` in `data_dir`. `0` turns them off: Berth then neither reads nor writes the file, and does not delete it. At most 36,500 |
 | `log_level` | `info` | `info` or `debug`, see [The log](#the-log). It takes a restart |
 | `models.source` | `local` | `local` or `catalog`, see "The catalog source" |
 | `models.folders` | None | The only folders Berth looks for model files in. Required with `source: local` |
@@ -289,7 +299,7 @@ UTF-8 text with one key per line. Empty lines and lines that start with `#` are 
 - Changes count within a second, without a restart. To take a key back, remove its line; an empty file lets nobody in.
 - While a file is missing or cannot be read, the keys read last stay valid, because it may be about to be replaced. Berth logs it once, without the path.
 
-**A key in `inference_file` may have the name of its client behind it**, so that the log says who sent a request:
+**A key in `inference_file` may have the name of its client behind it**, so that the log and the [usage totals](http-api.md#usage-totals) say who sent a request:
 
 ```text
 # clients

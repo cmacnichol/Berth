@@ -412,6 +412,14 @@ async def test_an_alias_that_moves_while_its_older_revision_is_loaded(
         assert load["revisions"] == {"model": "coder@" + "b" * 40}
         assert not load["outdated"] and load["size_bytes"] == 3_000_000
 
+        # Each request counts for the revision that answered it. One without a load counts for
+        # what the name stands for now.
+        assert (await berth.chat(path="/v1/rerank")).status == 400
+        assert {
+            row["revision"]: (row["answered"], row["refused"])
+            for row in await berth.usage("revision")
+        } == {"coder@" + "a" * 40: (2, 0), "coder@" + "b" * 40: (1, 1)}
+
 
 @run_async
 async def test_a_move_that_berth_hears_of_from_prepare(

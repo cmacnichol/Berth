@@ -1,6 +1,6 @@
-"""The management API, under `/api/v1/`: state, loads, measurements, and the registered models,
-model defaults and workloads. Every part needs the admin key, which `berth.front_door` checks. What
-each endpoint takes and answers: docs/http-api.md.
+"""The management API, under `/api/v1/`: state, loads, measurements, usage totals, and the
+registered models, model defaults and workloads. Every part needs the admin key, which
+`berth.front_door` checks. What each endpoint takes and answers: docs/http-api.md.
 
 No answer holds an engine command, an engine address, a key or the path of a key file. Paths of
 model files are never answered to an inference key. Outside this module only the state hook has any.
@@ -10,7 +10,7 @@ import asyncio
 import socket
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -72,6 +72,7 @@ from berth.speed import (
     SpeedMeter,
 )
 from berth.units import gb_to_bytes
+from berth.usage import BadQuestion, Question, Usage, as_text
 from berth.workloads_file import (
     ModelDefault,
     RegisteredModel,
@@ -127,7 +128,8 @@ class Management:
         loads: LoadRunner,
         speeds: SpeedMeter,
         sessions: Sessions | None,
-        catalog: Catalog | None = None,
+        catalog: Catalog | None,
+        usage: Usage,
     ) -> None:
         """`sessions` is None when the UI is turned off: only a browser needs them. `catalog` is
         None with the local source."""
@@ -136,6 +138,7 @@ class Management:
         self._speeds = speeds
         self._sessions = sessions
         self._catalog = catalog
+        self._usage = usage
         self._gpu_limit = gpu_limit()
         """As it was when Berth started."""
 
@@ -143,6 +146,7 @@ class Management:
         routes: list[tuple[str, str, Handler]] = [
             ("GET", "/host", self._show_host),
             ("GET", "/state", self._show_state),
+            ("GET", "/usage", self._show_usage),
             ("POST", "/loads", self._load_model),
             ("POST", "/loads/{load_id}/unload", self._by_hand(self._loads.unload)),
             ("POST", "/loads/{load_id}/reload", self._by_hand(self._loads.reload)),
@@ -298,6 +302,24 @@ class Management:
                     "failed": [_failure(one) for one in self._speeds.failures],
                 },
                 "events": [asdict(one) | _times(one) for one in state.events],
+            }
+        )
+
+    async def _show_usage(self, request: web.Request) -> web.Response:
+        try:
+            given = {name: request.query.getall(name) for name in request.query}
+            question = Question.read(given, datetime.now(UTC))
+            answer = await self._usage.ask(question)
+        except BadQuestion as problem:
+            return error(400, sentence(str(problem)))
+        return web.json_response(
+            {
+                "state": answer.state,
+                "since": answer.since,
+                "from": as_text(question.begin),
+                "to": as_text(question.end),
+                "step": question.step,
+                "rows": answer.rows,
             }
         )
 
