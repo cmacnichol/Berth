@@ -12,21 +12,21 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Each system runs the tests in three parts at once, each on a computer of its own, so that no part
+# slows down another. Then one job says how all three ended.
 jobs:
-  tests:
-    name: tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    strategy:
+  macos:
+    name: macos, part ${{ matrix.part }} of 3
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy: &parts
       fail-fast: false
       matrix:
-        # `main` requires macOS and Linux. Windows is for development and tests: take it out here
-        # if its job proves too slow.
-        os: [macos-latest, ubuntu-latest, windows-latest]
-    defaults:
+        part: [1, 2, 3]
+    defaults: &bash
       run:
         shell: bash
-    steps:
+    steps: &steps
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
@@ -36,15 +36,17 @@ jobs:
       - name: Install
         run: uv sync --locked
       - name: Lint
+        if: matrix.part == 1
         run: |
           uv run ruff check
           uv run ruff format --check
       # The fake engines only: no model, no real engine and no secret. -rs names what was skipped.
       # Ten failures tell enough, and each can take a minute.
       - name: Test
-        run: uv run pytest -q -rs --durations=15 --maxfail=10
+        run: uv run pytest -q -rs --durations=15 --maxfail=10 --part ${{ matrix.part }}/3
       # As in docs/configuration.md, "Build" and "Install a build". Nothing is published.
       - name: The package installs alone
+        if: matrix.part == 1
         run: |
           uv build
           uv export --quiet --locked --no-dev --no-emit-project --output-file dist/requirements.txt
@@ -53,3 +55,46 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/alone" --no-deps dist/berth-*.whl
           said=$("$RUNNER_TEMP"/alone/*/berth* --version)
           test "$said" = "berth $(uv version --short)"
+
+  linux:
+    name: linux, part ${{ matrix.part }} of 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy: *parts
+    defaults: *bash
+    steps: *steps
+
+  # For development and tests: `main` does not require it.
+  windows:
+    name: windows, part ${{ matrix.part }} of 3
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy: *parts
+    defaults: *bash
+    steps: *steps
+
+  # The rules of `main` require the first two of these by name. Without `always()` a failed part
+  # would skip its job here, and GitHub counts a required job that was skipped as passed.
+  all-macos:
+    name: tests (macos-latest)
+    needs: macos
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.macos.result }}" = success
+
+  all-linux:
+    name: tests (ubuntu-latest)
+    needs: linux
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.linux.result }}" = success
+
+  all-windows:
+    name: tests (windows-latest)
+    needs: windows
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.windows.result }}" = success
