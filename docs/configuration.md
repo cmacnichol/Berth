@@ -90,20 +90,20 @@ Tried on Windows 11 without a service, with the installed `berth.exe` and a fake
 
 ## Installing, updating and going back
 
-One package serves every OS, with the web UI in it. It is not on a package index: build it from this repository. Each build gets a folder of its own on the host, and a link, `current`, says which one the service runs. The one before stays there, so going back needs no build and no download.
+One package serves every OS, with the web UI in it. Each [release](https://github.com/cmacnichol/Berth/releases) has it attached, as `berth-<version>-py3-none-any.whl` with the `requirements.txt` that belongs to it. For any other commit, build it from this repository. **It is not on a package index**: `pip install berth` installs an unrelated project. Each build gets a folder of its own on the host, and a link, `current`, says which one the service runs. The one before stays there, so going back needs no build and no download.
 
 The commands are for bash and zsh, on Linux and macOS, with the paths of the examples. `<build>` stands for a name you choose for a build, such as its date and commit: the version number does not change with every commit. They were run on Ubuntu 24.04, not yet on macOS.
 
 ### Build
 
-In the repository, on any machine with [uv](https://docs.astral.sh/uv/), at the commit you want:
+Not needed for a release: download its two files instead. Otherwise, in the repository, on any machine with [uv](https://docs.astral.sh/uv/), at the commit you want:
 
 ```sh
 uv build
 uv export --quiet --locked --no-dev --no-emit-project --output-file dist/requirements.txt
 ```
 
-Copy `dist/berth-*.whl` and `dist/requirements.txt` to the host. The second file names the exact version and checksum of every package Berth needs, as it was tested. For the first install, copy the example host config and the service example too.
+Copy the two files, `berth-*.whl` and `requirements.txt`, to the host. The second file names the exact version and checksum of every package Berth needs, as it was tested. For the first install, copy the example host config and the service example too.
 
 ### Install a build
 
@@ -141,7 +141,7 @@ Then install the service: [on macOS](#as-a-service-on-macos) or [on Linux](#as-a
 
 ### Update
 
-1. Read "What changed" in [plan.md](plan.md) since your build. It says when existing host configs need a change.
+1. Read [CHANGELOG.md](../CHANGELOG.md) for every version since your build. It says which host configs need a change, and what to do before you go back.
 2. Install the new build beside the old one, with the first block above.
 3. Check your files with it, while the old one goes on serving: `sudo -u service-user $build/bin/berth check --config /usr/local/etc/berth/berth.yml`.
 4. Keep both files as they are now, in the folder of the build they belong to: `sudo cp -p /usr/local/etc/berth/berth.yml /usr/local/var/berth/workloads.json /usr/local/berth/<former build>/`
@@ -297,6 +297,7 @@ UTF-8 text with one key per line. Empty lines and lines that start with `#` are 
 
 - `inference_file` holds the keys of clients, `admin_file` those of the operator. A key that is in both gives no operator access.
 - Changes count within a second, without a restart. To take a key back, remove its line; an empty file lets nobody in.
+- Add a new key here before its client uses it. The LLM gateway stays away for 5 minutes after one `401` ([design.md](design.md), "What the LLM gateway does with Berth's answers").
 - While a file is missing or cannot be read, the keys read last stay valid, because it may be about to be replaced. Berth logs it once, without the path.
 
 **A key in `inference_file` may have the name of its client behind it**, so that the log and the [usage totals](http-api.md#usage-totals) say who sent a request:

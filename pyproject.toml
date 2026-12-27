@@ -1,6 +1,6 @@
 [project]
 name = "berth"
-version = "0.0.1"
+version = "1.0.0rc1"
 description = "Front door for local inference engines: loads the model a request names, holds the request until it is ready, and keeps loaded models inside a memory budget"
 readme = "README.md"
 license = "MIT"
@@ -39,6 +39,8 @@ only-include = [
     "config/berth.example.yml",
     "config/berth.launchd.example.plist",
     "config/berth.systemd.example.service",
+    "CHANGELOG.md",
+    "SECURITY.md",
     "uv.lock",
 ]
 

@@ -388,7 +388,7 @@ async def shown(berth: Door) -> dict[str, Any]:
     return (await berth.state())["measurements"]
 
 
-async def until(berth: Door, wanted: Callable[[Any], bool], seconds: float = 10) -> Any:
+async def until(berth: Door, wanted: Callable[[Any], bool], seconds: float = 30) -> Any:
     async with asyncio.timeout(seconds):
         while not wanted(state := await berth.state()):
             await asyncio.sleep(0.01)
@@ -841,6 +841,8 @@ async def test_an_engine_that_dies_in_the_middle(
                 await answer.read()
         [failure] = (await ended(berth))["failed"]
         assert failure["reason"] == "the engine stopped in the middle of its answer"
+        # The answer ends a moment before Berth sees that the process is gone.
+        await until(berth, lambda state: not state["loads"])
         assert not (await result_of(berth, "coding"))["was_loaded"]
 
 

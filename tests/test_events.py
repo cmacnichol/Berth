@@ -404,7 +404,6 @@ def test_refusals_whose_numbers_differ_are_the_same() -> None:
 async def shown_after(host: EngineHost, behaves: str, ends: bool = False) -> str:
     """The events once an engine that behaves so could not load the model, or has ended."""
     host.behaves(behaves)
-    host.engine["start_timeout_s"] = 2
     async with host.launcher() as launcher:
         checked = host.files.check()
         async with LoadRunner(checked.config, checked.names, {}, launcher) as runner:

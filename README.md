@@ -6,14 +6,14 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Berth serves GGUF models with `llama-server`, and MLX models with oMLX or `mlx-serve`.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. It has been tested on Windows and on macOS, which it is made for, there also with a real oMLX, and on Linux with `llama-server` on the CPU. `mlx-serve` is new: a real one has only answered a few chat requests on macOS, and the rest, drafts, embeddings and making images, has been tested with a stand-in. Berth can also take its models from a catalog. That has been tested on Windows, and has served two models on macOS, but not yet with a real oMLX. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
+**Berth serves GGUF models with `llama-server`, and MLX models with oMLX or `mlx-serve`.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. On macOS, which it is made for, it has run with all three engines side by side, with models registered in Berth and with models from a catalog. On Windows and Linux it has run with `llama-server`. **Making images with `mlx-serve` has only been tested with a stand-in.** There is no release yet: 1.0 is being prepared, and [CHANGELOG.md](CHANGELOG.md) says what it does and what has not been checked with a real engine. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|
-| 1 | Front door with `llama-server` only, models and workloads from a hand-written file | Built, run on Windows and macOS |
-| 2 | Management API and a small web UI to register models and edit workloads | Built, run on Windows and macOS |
-| 3 | oMLX: load and unload through its API, inside the shared memory budget | Built and run with a real oMLX, drafting included |
-| 4 | An optional catalog (ModelHarbor) as the source of models | Built, tested on Windows. On macOS, two models served so far |
+| 1 | Front door with `llama-server` only, models and workloads from a hand-written file | Built, run on macOS, Windows and Linux |
+| 2 | Management API and a small web UI to register models and edit workloads | Built, run on macOS, Windows and Linux |
+| 3 | oMLX: load and unload through its API, inside the shared memory budget | Built, run on macOS with a real oMLX, drafting included |
+| 4 | An optional catalog (ModelHarbor) as the source of models | Built, run on macOS with real engines and a test ModelHarbor |
 | 5 | Sync workload names to the LLM gateway | Not started |
 | 6 | One UI for the Berths of several inference hosts | Not planned until there is a second host |
 
@@ -56,7 +56,7 @@ A request for a loaded model calls no hook, so a loaded model keeps answering wh
 
 **With a catalog**: the catalog supplies the models, and Berth still owns the workloads. Berth asks it two things over a small HTTP contract: which models exist (**inventory**), and to make one model's files ready (**prepare**). The catalog reads Berth's **state** and may ask it to **release** a model. The contract is in [docs/hook-contract.md](docs/hook-contract.md).
 
-[ModelHarbor](https://github.com/cmacnichol/ModelHarbor) is the catalog Berth is built against. Its inventory and prepare work with Berth, and what Berth needed from it for real use is built. What has not been tried yet is in [docs/plan.md](docs/plan.md), "Unverified".
+[ModelHarbor](https://github.com/cmacnichol/ModelHarbor) is the catalog Berth is built against. All four calls have run between the two on macOS, with real engines. What has not been tried yet is in [docs/plan.md](docs/plan.md), "Unverified".
 
 ## Configuration
 
@@ -101,12 +101,17 @@ uv run ruff check
 uv run berth --version
 ```
 
-Conventions and guardrails for contributors and coding agents are in [AGENTS.md](AGENTS.md); the vocabulary is in [CONTEXT.md](CONTEXT.md).
+GitHub runs the tests on macOS, Linux and Windows for each pull request, with fake engines. Conventions and guardrails for contributors and coding agents are in [AGENTS.md](AGENTS.md); the vocabulary is in [CONTEXT.md](CONTEXT.md).
+
+## Security
+
+Berth is meant for a network you trust. How to report a problem, in public, is in [SECURITY.md](SECURITY.md).
 
 ## Documentation
 
 | Document | Holds |
 |---|---|
+| [CHANGELOG.md](CHANGELOG.md) | What each release does, what to change when you update, and what to do before going back |
 | [docs/plan.md](docs/plan.md) | Build order, what is unverified, open questions |
 | [docs/configuration.md](docs/configuration.md) | The commands, both files and every setting, installing, running as a service, backup |
 | [docs/http-api.md](docs/http-api.md) | Endpoints, the model list, the management API and errors |
@@ -114,6 +119,7 @@ Conventions and guardrails for contributors and coding agents are in [AGENTS.md]
 | [docs/omlx-check.md](docs/omlx-check.md) | Checking a real oMLX by hand |
 | [docs/mlx-serve-check.md](docs/mlx-serve-check.md) | Checking a real `mlx-serve` by hand, alone and beside the other engines |
 | [docs/mlx-serve-images-check.md](docs/mlx-serve-images-check.md) | Trying image models on `mlx-serve` by hand, then with Berth. Not run yet |
+| [docs/gateway-pilot.md](docs/gateway-pilot.md) | The pilot: one chat model through the LLM gateway, and the way back. Not run yet |
 | [docs/demo.md](docs/demo.md) | Trying the web UI with made-up models and fake engines |
 | [docs/design.md](docs/design.md) | Every decision and why |
 | [docs/hook-contract.md](docs/hook-contract.md) | The contract with the catalog |

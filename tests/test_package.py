@@ -8,6 +8,7 @@ hand: docs/plan.md.
 import configparser
 import plistlib
 import tarfile
+import tomllib
 import zipfile
 from contextlib import chdir
 from pathlib import Path
@@ -15,6 +16,7 @@ from pathlib import Path
 import pytest
 from hatchling import build
 
+from berth import __version__
 from berth.processes import STOP_TIMEOUT_S
 from berth.serve import CUT_OFF_S, FINISH_S
 from berth.web_ui import pages
@@ -47,6 +49,14 @@ def files_in(folder: Path) -> set[str]:
     }
 
 
+def test_the_version_is_the_same_everywhere() -> None:
+    """The package has it from pyproject.toml. Berth says the one in `berth.__version__`."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    locked = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]
+    assert project["version"] == __version__
+    assert [one["version"] for one in locked if one["name"] == "berth"] == [__version__]
+
+
 def test_the_wheel_has_every_file_of_berth_and_no_other(source: Path, tmp_path: Path) -> None:
     with chdir(source):
         wheel = tmp_path / build.build_wheel(str(tmp_path))
@@ -61,7 +71,8 @@ def test_the_source_package_has_only_what_it_should(source: Path) -> None:
     """A checkout can hold real values and other worktrees, which hatchling would take along."""
     assert {path.name for path in source.iterdir()} == {
         *("src", "tests", "docs", "config"),
-        *("pyproject.toml", "uv.lock", "README.md", "LICENSE", "PKG-INFO", ".gitignore"),
+        *("pyproject.toml", "uv.lock", "README.md", "CHANGELOG.md", "SECURITY.md"),
+        *("LICENSE", "PKG-INFO", ".gitignore"),
     }
     assert files_in(source / "config") == EXAMPLES
 
