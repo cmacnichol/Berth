@@ -39,6 +39,9 @@ class Artifact:
     silent: bool = False
     """Prepare gives no answer for it."""
     copied: int = 0
+    waits_for_unload: bool | None = None
+    """Whether it is not on the tier only because an older revision is in memory. None is a catalog
+    that does not say."""
 
     @property
     def revision(self) -> str:
@@ -202,7 +205,9 @@ class FakeCatalog:
                 return 409, {"state": "refused", "reason": part.refusal}
         if not all(part.on_tier for part in parts.values()):
             done = sum(part.bytes if part.on_tier else part.copied for part in parts.values())
-            return 202, {
+            waits = [part.waits_for_unload for part in parts.values() if not part.on_tier]
+            said = {} if None in waits else {"waits_for_unload": all(waits)}
+            return 202, said | {
                 "state": "preparing",
                 "done_bytes": done,
                 "total_bytes": sum(part.bytes for part in parts.values()),
