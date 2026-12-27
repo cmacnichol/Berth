@@ -955,6 +955,7 @@ async def test_a_load_on_each_engine_sends_it_no_request(
 ) -> None:
     files.store["workloads"]["third"] = {"alias": "other"}
     names = {"workload": ("coding", "chat", "third"), "alias": ("coder", "small", "other")}[by]
+    engines.load_s = 0.1
     async with engines.running(), berth_with(files, engines) as berth:
         begun = [await command(berth, name) for name in names]
         assert [answer.status for answer in begun] == [202] * 3
@@ -962,8 +963,9 @@ async def test_a_load_on_each_engine_sends_it_no_request(
         assert [load["engine"] for load in loads] == ["llama", "quick", "omlx"]
         for name, load in zip(names, loads, strict=True):
             assert await requests_seen(berth, engines, load) == 0
-            # The fakes that are processes say they are ready 0.4 s after they have started.
-            assert load["times"]["loading_s"] >= (0.02 if load["engine"] == "omlx" else 0.4)
+            # The fakes that are processes say they are ready 0.4 s after they have started. The
+            # clock of Windows goes in steps of 16 ms, so a wait can look shorter by one of them.
+            assert load["times"]["loading_s"] >= (0.08 if load["engine"] == "omlx" else 0.4)
             assert (load["times"]["preparing_s"], load["last_request_at"]) == (None, None)
 
             await answered(berth, name)

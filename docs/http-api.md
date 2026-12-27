@@ -58,10 +58,14 @@ Berth passes requests and answers on, so what a request may ask is up to the eng
 |---|---|---|
 | The picture | A link or base64 | One PNG as base64, in `data[0].b64_json`. No `usage`, and `created` is `0` |
 | `n`, `response_format`, `output_format` for generating | Followed | Ignored |
-| `stream: true` for generating | Events such as `image_generation.partial_image` | Events of its own with the `type` `progress`, `complete` or `error`, and no partial pictures |
+| `size` | Followed | Width and height, such as `1024x1024`. **The engine changes a size that the model cannot make, without an error**: see below |
+| `stream: true` for generating | Events such as `image_generation.partial_image` | Events of its own with the `type` `progress`, `complete` or `error`. With `preview: true` as well, the `progress` of each step has a small JPEG as base64 in `preview`. FLUX.2 and Qwen-Image can do that, not every model |
 | Changing a picture | The edits endpoint | That, or JSON on the generations endpoint with `mode: "edit"`, the picture as base64 in `image` and more of them in `ref_images`. The model has to be able to |
+| A new picture that starts from another one | Not on its generations endpoint | JSON on the generations endpoint with `mode: "variation"` and the picture in `image`. `strength`, above 0 and up to 1, says how far the new one may go from it, and is 0.6 when left out. **An `image` without a `mode` means this too, and not an edit** |
 | `mask`, `stream`, `n` above 1, `response_format: url`, or another `output_format` than `png` in an edit form | Followed | `400` from the engine |
 | Settings of its own | | Such as `steps`, `seed`, `guidance_scale` and `negative_prompt` |
+
+**The size of a picture.** Each side is moved into what the model can make, 256 to 1536 for FLUX.2 klein and up to 2048 for Qwen-Image-2.1, and rounded to a multiple of 16 or 32. The answer does not say so: only the picture shows its real size. Without a `size`, or with one that the engine cannot read, such as `auto`, a picture is 1024x1024, and an edit takes its shape from a picture it was given.
 
 **The edits endpoint takes a multipart form only**, as OpenAI's does. Berth reads the part `model`, replaces its value and passes on every other byte. It takes forms as the usual clients write them, and refuses any that the engine might read differently, for example with text before the first part.
 
