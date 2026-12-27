@@ -40,8 +40,9 @@ jobs:
           uv run ruff check
           uv run ruff format --check
       # The fake engines only: no model, no real engine and no secret. -rs names what was skipped.
+      # Ten failures tell enough, and each can take a minute.
       - name: Test
-        run: uv run pytest -q -rs --durations=15
+        run: uv run pytest -q -rs --durations=15 --maxfail=10
       # As in docs/configuration.md, "Build" and "Install a build". Nothing is published.
       - name: The package installs alone
         run: |
