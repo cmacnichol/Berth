@@ -38,6 +38,18 @@ Every answer from an engine, an error too, has the header `Berth-Alias` with the
 | `ready` | Whether the name can be served. When it is `false`, a request gets the reason |
 | `load` | `unloaded`, `preparing` (the catalog makes its files ready), `waiting` (for room in memory), `loading`, `loaded`, `unknown` or `unloading`. `unknown` means that Berth had loaded the model in an engine that it cannot use now, so it cannot tell whether the model is still in memory. Requests wait up to the hold limit |
 
+### Continuing a response
+
+A request to `/v1/responses` can continue an earlier answer by naming its `id` in `previous_response_id`. For that the engine has to keep the earlier request and its answer. **It does so unless that request has `store: false`**, on oMLX as text on disk ([configuration.md](configuration.md#what-engines-keep-of-requests)). With `store: false`, send the whole conversation in each request instead.
+
+| Engine | `previous_response_id` |
+|---|---|
+| oMLX | Works for the last 1,000 answers, also after an unload or a restart |
+| `mlx-serve` | Works for the last 256, until the model is unloaded |
+| `llama-server` | Refused by the engine. It keeps nothing, whatever `store` says |
+
+An `id` that the engine does not have gets its `404`. Berth has no endpoint to read or delete a kept answer. All of this was read in the engines' source, and not run through Berth.
+
 ### Images
 
 Berth passes requests and answers on, so what a request may ask is up to the engine. `mlx-serve` is the only one that makes images. The table is what its source says (26.12.6), and was not seen in a run.
