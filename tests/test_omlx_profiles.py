@@ -710,6 +710,7 @@ async def test_a_profile_of_berths_that_is_applied_to_the_model_is_a_problem(
         shared.apply_profile(MODEL, name_for(COLD))
         shown = await until_problem(berth, APPLIED)
         assert f"set back each setting that {name_for(COLD)} has" in shown
+        assert "oMLX has cleared others that were saved" in shown
         assert (await Manager(berth).edit("DELETE", "workloads/cold")).status == 200
         await asyncio.sleep(0.4)
         shared.unload_from_outside(MODEL)

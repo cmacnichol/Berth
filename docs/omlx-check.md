@@ -6,10 +6,11 @@ A check by hand that Berth works with a real oMLX ([issue 28](https://github.com
 |---|---|---|
 | 2026-12-22, sections 1 to 3 | oMLX 0.8.8, two chat models of 19 and 26 GB, one of 60 GB with a DFlash draft, and an embedding model | "Tokenizer", "Failed load", "A draft that cannot be loaded" |
 | 2026-12-25, all sections | oMLX 0.8.9, a small chat model, one of 3.6 GB with a Gemma assistant as its draft, and an embedding model. For section 5 a test ModelHarbor at 1d7d11b | "Tokenizer" (no such model on the Mac), "Client leaves while the prompt is read" |
+| 2026-12-26, section 4 with "Request settings" | oMLX 0.8.9 on macOS 27.2.1, two small chat models of 1 and 3.6 GB. What is done on oMLX's page here went through the admin API that the page uses | – |
 
 Every step that was run passed. Two small defects turned up beside them (issues [118](https://github.com/cmacnichol/Berth/issues/118) and [119](https://github.com/cmacnichol/Berth/issues/119)), and one between Berth and ModelHarbor ([issue 120](https://github.com/cmacnichol/Berth/issues/120)). All three have been corrected since, the last one in ModelHarbor, and not run again.
 
-**Changed on 2026-12-26 and not run since** (issue 133): section 4 used `temperature` where it now has `max-context-window`, because `temperature` is a request setting now, and "Request settings" at its end is new. It needs the owner's yes.
+**Changed on 2026-12-26** (issue 133): section 4 used `temperature` where it now has `max-context-window`, because `temperature` is a request setting now, and "Request settings" at its end is new. The owner approved the run of that day only.
 
 **The owner approved it on 2026-12-22**, to be run directly on the Mac when the macOS testing is done ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). The approval covers the check as this page describes it: a second, separate oMLX, not the installed one. The step "Client leaves while the prompt is read" was added afterwards, and the owner approved it too, on the same day. Any change to the inference host itself, such as its services, firewall, installed engines or LLM gateway, still needs an approval of its own. Section 3, "Drafting", was approved on the same day, with the same two chat models, and then with a third one of 60 GB and its DFlash draft. "A draft that cannot be loaded" needs a new folder among the models and has not been run. Other models need the owner's yes.
 
@@ -196,9 +197,9 @@ turboquant-kv-enabled = true
 
 ### Request settings
 
-Not run yet. Nobody has tried Berth's own profiles with a real oMLX: what Berth relies on was seen without it ([design.md](design.md), "Requests under a profile's name").
+What was seen is in [design.md](design.md), "Requests under a profile's name".
 
-Delete `warm`. On the test oMLX's own page make a profile `mine` for `<first>`, with any temperature. Then add three workloads for `first`, each with one engine option: `brief` with `max-tokens = 20`, `calm` with `temperature = 0`, and `quiet` with `enable-thinking = false` (it shows something only with a model that can think). In the first terminal:
+Delete `warm`. On the test oMLX's own page make a profile `mine` for `<first>`, with any temperature. Then add three workloads for `first`, each with one engine option: `brief` with `max-tokens = 20`, `calm` with `temperature = 0`, and `quiet` with `enable-thinking = false`, or `true` for a model that can think and does not by itself. In the first terminal:
 
 ```zsh
 say() { curl -s $B/v1/chat/completions -H "$U" -d "{\"model\":\"$1\",\"messages\":[{\"role\":\"user\",\"content\":\"Count from one to fifty in words.\"}]}" | python3 -c 'import json,sys; a=json.load(sys.stdin); print(a.get("model"), (a.get("usage") or {}).get("completion_tokens"), a.get("error"))'; }
@@ -215,7 +216,7 @@ profiles() { curl -s $O/admin/api/models/<first>/profiles -H "$K" | python3 -c '
 | An edit | `say first &`, then change `brief` to `max-tokens = 40`, `say brief; wait; sleep 3; profiles` | 40 tokens, and no other load. The profile with 20 is gone |
 | Nobody needs it | Delete `calm`, `sleep 3; profiles`. Then stop Berth, take `quiet` out of `workloads.json`, start Berth, `sleep 5; profiles` | Each time the profile is gone. `mine` is as it was |
 | By hand | `say brief`, delete its profile on oMLX's page, wait 3 s, `state; say brief` | A problem under `engines`, then 40 tokens, and no other load |
-| Applied by hand | Apply the profile of `brief` to the model on oMLX's page, wait a minute, `state`. Then delete the workload `brief`, wait a minute, `state; profiles`. Then set the model's `max_tokens` back there, wait a minute, `state; profiles` | A problem that says what to set back. It stays, and so does the profile, until `max_tokens` is set back. Then both are gone |
+| Applied by hand | Apply the profile of `brief` to the model on oMLX's page, wait a minute, `state`. Then delete the workload `brief`, wait a minute, `state; profiles`. Then set the model's `max_tokens` back there, wait a minute, `state; profiles` | A problem that says what to set back. It stays, and so does the profile, until `max_tokens` is set back. Then both are gone, the profile up to a minute later. A `temperature` that was saved for the model stays gone |
 | Model fallback | Turn `model_fallback` on in the test oMLX's settings, wait 15 s, `state; say brief; say first`. Turn it off, wait 15 s, `say brief; say first` | A problem, both answers right, and a load for each. After it is off, one more load at most, and no problem |
 | A restart | `say brief`, stop the test oMLX, start it, `say brief` | 40 tokens. Berth loaded the model, so oMLX's log has a load call before the request |
 | A load option too | Add a workload with `max-tokens = 20` and `turboquant-kv-enabled = true`, and ask for it and `brief` in turn | Berth asks before it saves that. The model is loaded for each, and each stops at its own number |

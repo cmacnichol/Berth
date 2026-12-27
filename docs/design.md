@@ -200,7 +200,7 @@ Built on 2026-12-23: `src/berth/omlx_options.py` has the rules, `src/berth/omlx_
 
 ### Request settings on oMLX
 
-Built on 2026-12-26 (issue 133): `src/berth/omlx_profiles.py` makes, compares and removes the profiles in oMLX, `src/berth/omlx.py` says when, and `src/berth/loads.py` decides which names share a load. **Tested with the fake oMLX only.** What the fake does was seen with a real oMLX 0.8.9 ("What oMLX does").
+Built on 2026-12-26 (issue 133): `src/berth/omlx_profiles.py` makes, compares and removes the profiles in oMLX, `src/berth/omlx.py` says when, and `src/berth/loads.py` decides which names share a load. Run with a real oMLX 0.8.9 on the same day ("What oMLX does").
 
 Two workloads that differ only in an option such as `temperature` need no other load, because oMLX uses it for a request. It answers both from one load, each under the name of a profile that is kept there, `<model>:<profile>`. **The owner decided on 2026-12-26 that Berth may write profiles into oMLX, within these limits:** it creates, changes and deletes only those that have its own beginning in their name, `berth-`, and never one of the operator's. Accepted with that: a client that calls oMLX directly sees them in its model list, and some can stay behind when Berth is removed.
 
@@ -220,7 +220,7 @@ The worst outcome would be an answer with the wrong settings, or a model outside
 | How does Berth know that it is still right? | At each look it compares those that requests use. A wrong or missing one gets no more requests and is a problem in state while the model is loaded. For the next request a missing one is made again, and a wrong one is put right in place, not deleted first, because a request may be using it. When the model leaves the memory or oMLX is away, Berth starts from nothing | **Not chosen**: asking before each request, which costs a round trip each time and still leaves a moment in between |
 | oMLX's `model_fallback` | While it is on, or Berth cannot see that it is off, no profiles are used, and a problem says so. Berth looks every 10 s while a name has request settings, and otherwise once a minute. After one answer that it cannot read it asks again at the next look, and only a second one counts. After oMLX was away nothing is assumed: no profiles until a good answer | A name that oMLX does not know is then answered by its default model, and the answer does not show it |
 | oMLX cannot have a profile | For a reason that can pass, Berth tries again once a minute. When oMLX refuses the settings themselves, it tries again after a rescan or a restart. Until then the names with these settings take turns with the others, and a problem says why | It costs loads, and every answer has the right settings |
-| Somebody applies a profile of Berth's to the model itself in oMLX | Its settings then act on every name, and a problem says so until each is set back on the page of the model there. Until then Berth neither changes nor deletes that profile, and a load that would have to change saved settings of the model fails with the reason | By its source, oMLX forgets which profile was applied when that is deleted, or when saved settings no longer agree with it. The problem would go and the settings would stay |
+| Somebody applies a profile of Berth's to the model itself in oMLX | Its settings then act on every name, and oMLX clears the other request settings and the context window that were saved for the model. A problem says so until each setting of the profile is set back on the page of the model there. Until then Berth neither changes nor deletes that profile, and a load that would have to change saved settings of the model fails with the reason | By its source, oMLX forgets which profile was applied when that is deleted, or when saved settings no longer agree with it. The problem would go and the settings would stay |
 
 **How names take turns again.** The status that Berth keeps of each oMLX says whether requests can be given settings there at all (`no_profiles`), and for each set of settings the name to use, or that there is none (`profiles`). The scheduler decides by that alone, so it stays pure. When it changes, the scheduler puts the names, and the requests that wait, into other groups: those whose settings cannot be given with a request need a load of their own, which has them as load settings. Requests that run go on, and those that wait keep their place in time and their hold. Loads that were one count as much memory each as the one, so what fitted together still does.
 
@@ -578,7 +578,22 @@ Drafting, on the same day: refusals with the same two chat models, neither of wh
 | Pictures | Read as under the model's own name |
 | Names | A second profile of the same name gets `409`, a name with a space or a capital `400`, an unknown one `404` when it is deleted |
 | A rescan and a restart | Profiles stay. They are in `model_profiles.json` under `--base-path`, and nothing of them is left there or in the usage numbers once they are deleted |
-| Applying a profile on oMLX's page | Writes its settings into the model's own, where they act on every name |
+| Applying a profile on oMLX's page | Writes its settings into the model's own, where they act on every name. **It also clears every other setting of this kind that was saved for the model**: with a profile of only `max_tokens`, a saved `temperature` was gone, and it did not come back when `max_tokens` was set back. By the source these are the request settings, `max_context_window` and `gpu_power_limit_w` |
+
+**The same with Berth's own profiles** (issue 133), seen later that day with the same versions and the steps in [omlx-check.md](omlx-check.md), "Request settings". The models were the Gemma 4 one and a `qwen3_5` one of 1 GB, and oMLX's admin API stood in for its page.
+
+| Question | Seen |
+|---|---|
+| Does oMLX give a setting back as it was sent? | Yes, each of the 19, one profile for each, with no other load. It refused a `reasoning-parser` that it does not have, and took four of those it lists |
+| What does the first request lose? | 1 to 2 ms when the profile has to be made or compared, once 15 ms. Later ones lose nothing |
+| Five names, two requests at once, an edit under a running request | One load. Each answer had its own settings and its own name |
+| The alias gets other files while its model is loaded | The profile stayed for 14 s of requests, and none was made again |
+| A resident name with a value that oMLX refuses | `503` with the reason for that name. The others kept the load |
+| `model_fallback` is turned on | Seen by Berth after 4 s. That alone loaded nothing, and the names then took turns with the right settings. One load after it was off |
+| oMLX restarts | A request that waited was answered with its settings, after Berth had loaded the model |
+| A profile is changed, deleted or renamed by hand | A changed one acted at once and was put right within 1 s. A deleted one was made again. With a renamed one the names took turns |
+| A profile is applied by hand | A problem after 1 s. With the workload gone, it and the profile were still there after a minute. Once `max_tokens` was set back, the problem went in 8 s and the profile in 40 s |
+| Request settings that an earlier Berth had saved for the model | Put back at the next load |
 
 Not run: a DFlash draft with profiles. Anthropic's Messages API took a profile's name, but its requests have to give `max_tokens`, so that did not show whether the profile was used.
 

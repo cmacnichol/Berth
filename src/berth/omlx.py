@@ -462,8 +462,9 @@ class Omlx:
         found += self._model_problems
         found += [
             f"a profile that Berth keeps was applied to {model} in oMLX, so its settings act on "
-            "all names of the model; on the page of the model there, set back each setting that "
-            f"{profile} has"
+            "all names of the model, and oMLX has cleared others that were saved for it, such as "
+            "the temperature or the context window; on the page of the model there, set back each "
+            f"setting that {profile} has, and enter again what you had saved"
             for model, profile in self._applied.items()
         ]
         found += [
