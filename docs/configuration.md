@@ -219,9 +219,29 @@ To follow a problem:
 - **A reason that the catalog gives** has `...` where Berth left something out: a folder, an address, or a name that it does not know. The catalog has the whole reason.
 - **An engine that ends after it was ready** leaves only its exit code. Its output can quote requests, so Berth does not keep it.
 
-**At no level**: request and response bodies, keys, engine commands and addresses, folders, or a model name that Berth does not know. An engine that the service manager runs has a log of its own with rules of its own: oMLX writes down the part it cannot use of a request it refuses with `422`. `llama-server` writes prompts to disk when it is given an option for that ("Engine options").
+**At no level**: request and response bodies, keys, engine commands and addresses, folders, or a model name that Berth does not know. What the engines write down is in "What engines keep of requests" below.
 
 **Size**: Berth does not limit or rotate the log. A service manager with a journal does. launchd does not: the file in the example service grows until something shortens it. Berth keeps writing to the file it was started with, so after a tool has renamed that file, restart Berth, which also unloads its models. Not tried on macOS yet. Turn `debug` off again after use.
+
+## What engines keep of requests
+
+Berth stores no request and no answer. Each engine has rules of its own, and Berth neither changes them nor looks after the files.
+
+| | `llama-server` | `mlx-serve` | oMLX |
+|---|---|---|---|
+| Requests to `/v1/responses`, with their answers | Nothing | The last 256, in memory until the model is unloaded | **The last 1,000, as text in files.** They outlast an unload and a restart |
+| What any request leaves on disk | Nothing, unless an option asks for it ("Engine options") | The same | **The prompt cache, on by default**: what the model has computed from prompts and answers |
+| Its log | Berth keeps none of its output | The same, and no log file, because the template has to turn that off | The part it cannot use of a request it refuses with `422`. At its log level `trace` also the text of requests and answers. With its setting "Save logs to disk" off there is no log file |
+
+The files of oMLX and its log line for a `422` were seen with a real one. The rest was read in the source: `llama-server` of commit 1d113fe07, `mlx-serve` of 9b6e8e1 and oMLX 0.8.9.
+
+**The files with `/v1/responses` on oMLX** are in the folder `response-state` inside its cache folder, which is `cache` under its `--base-path` unless it was given another.
+
+- **A client prevents them with `store: false` in each request.** Berth passes it on. It works for the memory of `mlx-serve` too. What the client gives up is in [http-api.md](http-api.md#continuing-a-response). Requests to `/v1/chat/completions` never get such a file.
+- **oMLX 0.8.9 has no setting against them.** Turning its cache off with `--no-cache`, or keeping the cache in memory only, does not stop them.
+- **To remove them**, delete the files in that folder and restart oMLX, which has them in memory as well. Clearing the SSD cache on oMLX's page leaves them there. Not tried.
+
+**The prompt cache of oMLX** is not written with `--no-cache`. oMLX then keeps none in memory either, so it reads the whole prompt of every request again. A client can keep a single request out of it with the header `X-oMLX-Cache-Store: off`, which Berth passes on. Not tried.
 
 ## Units and values
 
@@ -320,6 +340,8 @@ For drafting, oMLX also has to be **0.8.8 or newer**, and the draft has to be in
 **Before each load Berth sets the model's DFlash and VLM MTP switches and draft in oMLX**, when they differ from what the load needs. oMLX saves that, so what was set there by hand is replaced, and an oMLX profile applied to the model may be detached or updated. Set drafting in Berth, not there.
 
 The problems are in the web UI's State page, in `GET state` and in the log. Berth looks at the settings once a minute.
+
+**oMLX writes requests to disk by default**, some of them as text: see "What engines keep of requests" above. Berth does not show that as a problem.
 
 When ModelHarbor's agent also lists this oMLX, its entry there needs `front_door:` with the name of the Berth entry. Otherwise ModelHarbor has oMLX rescan too, which can unload a model Berth is using ([its host agent guide](https://github.com/cmacnichol/ModelHarbor/blob/main/docs/host-agent.md#omlx-behind-berth)).
 
