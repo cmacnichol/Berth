@@ -183,7 +183,7 @@ What else to keep:
 
 - **The host config and the service definition**, wherever the host is set up from.
 - **The keys**, in a store for secrets and not beside the rest. Or make new ones after a loss, and give them to the clients.
-- **`omlx-settings.json`** in `data_dir`, if there is one. It is of use only with the same oMLX.
+- **`omlx-settings.json` and `omlx-profiles.json`** in `data_dir`, if they are there. They are of use only with the same oMLX.
 
 Leave out everything else in `data_dir`, and the inventory. They say what was true at that moment. With the catalog source, let Berth start while the catalog answers after a restore.
 
@@ -245,7 +245,7 @@ To follow a problem:
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
 | `memory.budget_gb` | Required | What loaded models may use together on all engines, pools included. Above 0. On a Mac see "The GPU limit of macOS" |
 | `memory.keep_free_gb` | None | How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
-| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` template"); do not edit them. One Berth per folder |
+| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` template"); do not edit them. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
 | `log_level` | `info` | `info` or `debug`, see [The log](#the-log). It takes a restart |
 | `models.source` | `local` | `local` or `catalog`, see "The catalog source" |
@@ -300,7 +300,7 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 
 ### Setting up oMLX
 
-Berth attaches to an oMLX that the service manager keeps running. Of its settings it changes only those of a model it is about to load: its draft, as described below, and what a profile gives in `options` ("Engine options"). Berth has to be its only client: **a model that Berth did not load is unloaded as soon as nobody uses it.** What oMLX has to be set to:
+Berth attaches to an oMLX that the service manager keeps running. Of its settings it changes only those of a model it is about to load: its draft, as described below, and what a profile gives in `options` ("Engine options"). For some of these it keeps profiles of its own in oMLX, named `berth-…` ("Engine options on oMLX"). Berth has to be its only client: **a model that Berth did not load is unloaded as soon as nobody uses it.** What oMLX has to be set to:
 
 | In oMLX | Set to | Otherwise |
 |---|---|---|
@@ -310,6 +310,7 @@ Berth attaches to an oMLX that the service manager keeps running. Of its setting
 | Pinned models | None. Use `resident` in Berth | oMLX loads them without Berth. Shown as a problem |
 | Single model mode | Off | Each load unloads the others. Shown as a problem |
 | Memory guard | A fixed number of GB (`--memory-guard-gb`), clearly above `memory_pool_gb` or `memory_max_gb`, whichever is set: it unloads from a limit below that number, and its caches count too | It unloads models that Berth has loaded. Shown as a problem when its limit is below the pool or maximum. A tier such as `balanced` moves with the free memory, so that may come and go. With `memory_max_gb` a tier is worse still: each model on another engine lowers it |
+| Model fallback (`model_fallback`) | Off, as it is from the start | Workloads that differ only in request settings take turns, each time with a load. Shown as a problem when there are such settings |
 | Parallel requests for each model | At least the highest `parallel` of any profile on this engine | Requests wait inside oMLX. Berth does not check this |
 
 | SpecPrefill, per model | Off | It loads a second model that Berth does not count. The load fails with that reason |
@@ -319,7 +320,7 @@ For drafting, oMLX also has to be **0.8.8 or newer**, and the draft has to be in
 
 **Before each load Berth sets the model's DFlash and VLM MTP switches and draft in oMLX**, when they differ from what the load needs. oMLX saves that, so what was set there by hand is replaced, and an oMLX profile applied to the model may be detached or updated. Set drafting in Berth, not there.
 
-The problems are in the web UI's State page, in `GET state` and in the log. Berth looks at the settings once a minute.
+The problems are in the web UI's State page, in `GET state` and in the log. Berth looks at the settings once a minute, and every 10 seconds while a workload or model default has request settings.
 
 When ModelHarbor's agent also lists this oMLX, its entry there needs `front_door:` with the name of the Berth entry. Otherwise ModelHarbor has oMLX rescan too, which can unload a model Berth is using ([its host agent guide](https://github.com/cmacnichol/ModelHarbor/blob/main/docs/host-agent.md#omlx-behind-berth)).
 
@@ -487,7 +488,7 @@ Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default thi
 - The value is a number or text. On a command line, `true` is for an option that takes no value, and `false` leaves out an option that the model default has.
 - Text may not start with `-`, unless it is a number, and has up to 8192 characters. An option that takes two values cannot be given.
 - **Each option by itself** comes from the workload, else from the model default. The two groups are joined.
-- They are load settings: two names with other options are two loads.
+- They are load settings: two names with other options are two loads. On oMLX some are not: "Engine options on oMLX".
 - On `llama-server`, `cache-ram` has to be 0 or more, in MiB, and counts towards the size of a chat load. No other option changes the size Berth counts, `prefix-cache-mem` of `mlx-serve` included. State `memory_gb` when one takes much memory.
 - Berth does not know the engine's options. One that the engine does not have, or a wrong value, is found when the model loads: the load fails.
 - The blocked lists below were made from one version of each engine, and a newer one can have options that belong on them. The State page shows that version beside the one that runs, under "Versions".
@@ -526,14 +527,26 @@ Blocked for `mlx-serve`:
 { "alias": "writer", "engine": "omlx", "profile": { "options": { "temperature": 0.7, "max-context-window": 32768, "turboquant-kv-enabled": true } } }
 ```
 
-The names are those of a model's settings in oMLX's API, with `-` for `_`. oMLX has no settings for one load: **it saves them for the model, for good.** So:
+The names are those of a model's settings in oMLX's API, with `-` for `_`. There are two kinds.
+
+**Request settings** are for single requests to a loaded model. Workloads that differ only in these **share one load**, can run at the same time, and an edit of one needs no new load:
+
+`temperature`, `top-p`, `top-k`, `min-p`, `repetition-penalty`, `presence-penalty`, `force-sampling`, `max-tokens`, `enable-thinking`, `preserve-thinking`, `thinking-budget-enabled`, `thinking-budget-tokens`, `reasoning-parser`, `cache-reasoning-output`, `max-tool-result-tokens`, `chat-template-kwargs`, `forced-ct-kwargs`, `guided-grammar-enabled`, `guided-grammar`
+
+- **Berth keeps them in oMLX as profiles of oMLX's own**, one for each set of settings, named `berth-…`. It makes one when a request needs it and deletes it when no workload does. Do not change, rename or apply them on oMLX's page. Berth puts a changed one right and shows a problem. With a renamed one it cannot use these settings until you delete it or give its name back. An applied one acts on every workload of the model until you set each of its settings back on the page of the model. Your own profiles are left alone, whatever their name.
+- **`omlx-profiles.json`** in `data_dir` says which are Berth's. Without the file Berth deletes none of those it made before, and you can delete them on oMLX's page.
+- What a workload leaves out comes from the settings that you have saved for the model in oMLX. What a client sends with its request goes before both, with two exceptions: `force-sampling` keeps `temperature`, `top-p` and `top-k` as they are here, and no other setting, and `forced-ct-kwargs` does so for the keys of `chat-template-kwargs` that it names. For `top-p`, `top-k` and `forced-ct-kwargs` that was read in oMLX's source, not tried.
+- **When Berth cannot use profiles**, these options are load settings like the others, and the State page says why: oMLX's model fallback is on, oMLX refuses one, or there is another profile with the name that Berth needs.
+- **They are always load settings** with `drafting` on, and for embeddings and rerank. So is a value that takes a setting back: an empty text, or `0` for `max-tool-result-tokens` or `thinking-budget-tokens`.
+
+**All other options are load settings**, also `max-context-window`, `gpu-power-limit-w` and any that Berth does not know. oMLX has no settings for one load: **it saves them for the model, for good.** So:
 
 - **Berth writes them just before it loads the model**, and remembers in `omlx-settings.json` in `data_dir` what was there. The next load of the model by Berth that does not give an option gets that back. Until then it stays in oMLX, also after Berth has stopped. Do not delete the file: Berth would take its own values for yours.
 - **A setting that you change in oMLX meanwhile is yours**: Berth shows it as a problem while the model is loaded, and does not put the older value back. The next load that gives the option replaces it again.
 - `true` and `false` are values like any other. `false` does not leave an option out.
-- **Two workloads with other options for one model take turns**, because oMLX holds a model once. Each switch loads the model again, also for an option such as `temperature`, which a client can send with its request instead.
-- `chat-template-kwargs` and `forced-ct-kwargs` take JSON as text, such as `"{\"key\": 1}"`.
-- An option that this oMLX does not know, or does not use with the model, fails the load with that reason. For a value it refuses Berth names the options it wanted to change. oMLX's own message is not shown, because it can hold paths.
+- **Two workloads that differ in one of these take turns**, because oMLX holds a model once. Each switch loads the model again. Berth says so when you save such a workload.
+- `chat-template-kwargs` and `forced-ct-kwargs` take JSON as text, such as `"{\"key\": 1}"`. `NaN`, endless numbers such as `1e400` and half a character (`\ud800` alone) are refused, in other options too: by its source, oMLX would save them and then fail to show its list of models.
+- An option that this oMLX does not know, or does not use with the model, fails the load with that reason. A request setting with a value that oMLX refuses concerns its own workload only: that load fails, or while another workload shares a resident model the workload is not served, and `rejected` in state says why. For a value it refuses Berth names the options it wanted to change. oMLX's own message is not shown, because it can hold paths.
 - An oMLX profile applied to the model may be detached or updated by a change.
 - `mtp-enabled` set to `false` turns Lightning MTP off for a load, so that it can use a draft.
 
@@ -559,7 +572,7 @@ A load counts as `memory_gb`, or as the bytes of its files (model, projector, an
 
 - Resident loads must fit together: in the pool of an `omlx` that has one, otherwise in the budget less all pools. Those of an `omlx` with `memory_max_gb` must also fit in that.
 - Any other load must fit in what the resident ones leave.
-- On `omlx`, a resident load keeps out the same model with other load settings or under another alias. The load settings there are `task` and the draft.
+- On `omlx`, a resident load keeps out the same model with other load settings or under another alias. The load settings there are `task`, the draft and the engine options that are no request settings. While Berth cannot use profiles in oMLX, a resident load also keeps out workloads that differ from it in request settings.
 
 ### Sharing the budget with oMLX
 

@@ -206,7 +206,7 @@ def test_a_wait_whose_numbers_change_is_told_once_for_each_load_and_counted() ->
 def one_model_twice() -> Host:
     models = [
         model("chat", 2, engine="omlx"),
-        model("plain", 2, alias="chat", engine="omlx", options=(("top-k", 1),)),
+        model("plain", 2, alias="chat", engine="omlx", options=(("mtp-enabled", True),)),
     ]
     return Host(*models, config=host(pool_gb=9))
 

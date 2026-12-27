@@ -64,6 +64,11 @@ class SharedLoad:
         self._sizes.append(size)
         self.resident = self.resident or resident
 
+    def part(self, names: list[str], resident: bool, *more: Size) -> "SharedLoad":
+        """For some of its names, when they need a load of their own. It is as big as this one,
+        because it has the same files, unless `more` says that it is bigger."""
+        return SharedLoad(names, resident, [*self._sizes, *more])
+
     @property
     def stated(self) -> bool:
         return any(size.stated for size in self._sizes)

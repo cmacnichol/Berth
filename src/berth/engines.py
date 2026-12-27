@@ -13,12 +13,16 @@ from berth.instance import (
     EngineInstance,
     EngineMemory,
     EngineStatus,
+    InUse,
     LoadsWait,
     OthersNow,
 )
 from berth.launcher import OneModelLauncher
 from berth.omlx import Omlx
+from berth.omlx_profiles import FILE_NAME as PROFILES_FILE
+from berth.omlx_profiles import OwnProfiles
 from berth.omlx_settings import FILE_NAME, SettingsBefore
+from berth.profile import GivenOptions
 from berth.resolve import Resolved
 
 
@@ -32,8 +36,9 @@ class Engines:
     def __init__(self, config: HostConfig, session: aiohttp.ClientSession, file: str) -> None:
         self._one_model = OneModelLauncher(config, session)
         before = SettingsBefore.read(config.data_dir / FILE_NAME)
+        profiles = OwnProfiles.read(config.data_dir / PROFILES_FILE)
         self._attached = {
-            name: Omlx(name, engine, session, file, before)
+            name: Omlx(name, engine, session, file, before, profiles)
             for name, engine in config.engines.items()
             if isinstance(engine, OmlxEngine)
         }
@@ -59,8 +64,15 @@ class Engines:
         if (attached := self._attached.get(load.engine)) is not None:
             await attached.look_for(load, new_files)
 
-    def watch(self, changed: EngineChanged, waiting: LoadsWait) -> Mapping[str, EngineStatus]:
-        return {name: engine.watch(changed, waiting) for name, engine in self._attached.items()}
+    async def keep_profile(self, load: Resolved, settings: GivenOptions) -> None:
+        if (attached := self._attached.get(load.engine)) is not None:
+            await attached.keep_profile(load, settings)
+
+    def watch(
+        self, changed: EngineChanged, waiting: LoadsWait, in_use: InUse
+    ) -> Mapping[str, EngineStatus]:
+        attached = self._attached.items()
+        return {name: engine.watch(changed, waiting, in_use) for name, engine in attached}
 
     def memory(self) -> Mapping[str, EngineMemory]:
         return {name: engine.memory for name, engine in self._attached.items()}

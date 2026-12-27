@@ -14,13 +14,14 @@ from berth.instance import (
     EngineError,
     EngineMemory,
     EngineStatus,
+    InUse,
     LoadsWait,
     Measured,
     Others,
     OthersNow,
 )
 from berth.memory import load_size
-from berth.profile import EffectiveProfile
+from berth.profile import EffectiveProfile, GivenOptions
 from berth.resolve import DraftFile, Resolved, with_files, without_files
 
 GB = 1_000_000_000
@@ -249,6 +250,7 @@ class FakeLauncher:
         """What each new instance gives in place of what its profile asks for."""
         self.look_error: Exception | None = None
         self.looked_for: list[tuple[str, bool]] = []
+        self.kept: list[tuple[str, GivenOptions]] = []
         self.stop_errors: list[Exception] = []
         self.budget = budget_gb * GB
         self.most_used = 0
@@ -270,8 +272,13 @@ class FakeLauncher:
         if self.look_error is not None:
             raise self.look_error
 
-    def watch(self, changed: EngineChanged, waiting: LoadsWait) -> dict[str, EngineStatus]:
-        self.changed, self.waiting = changed, waiting
+    async def keep_profile(self, load: Resolved, settings: GivenOptions) -> None:
+        self.kept.append((load.alias, settings))
+
+    def watch(
+        self, changed: EngineChanged, waiting: LoadsWait, in_use: InUse
+    ) -> dict[str, EngineStatus]:
+        self.changed, self.waiting, self.in_use = changed, waiting, in_use
         return dict(self.engines)
 
     def memory(self) -> dict[str, EngineMemory]:

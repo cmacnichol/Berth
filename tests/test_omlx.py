@@ -54,6 +54,7 @@ STRANGER = "engine omlx has a model in memory that Berth did not load"
 def quick(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("LOOK_EVERY_S", "LOOK_AWAY_EVERY_S", "LIST_AGAIN_S", "RETRY_S"):
         monkeypatch.setattr(omlx_module, name, 0.03, raising=False)
+    monkeypatch.setattr(omlx_module, "FALLBACK_EVERY_S", 0.05)
     monkeypatch.setattr(load_runner_module, "ASK_EVERY_S", 0.05)
     monkeypatch.setattr(load_runner_module, "STOP_RETRY_S", 0.1)
     monkeypatch.setattr("berth.loads.SETTLE_S", 0.05)
@@ -795,9 +796,10 @@ async def until_problem(berth: Door, text: str) -> str:
 
 @pytest.fixture
 def options(files: Files, omlx: FakeOmlx) -> FakeOmlx:
-    """`chat` is `small` with options of its own, and `small` itself has none."""
+    """`chat` is `small` with options of its own, all for the load, and `small` itself has none.
+    Those for a request are in `test_omlx_profiles`."""
     files.host["engines"]["omlx"]["settings"].append("options")
-    give(files, **{"temperature": 0.5, "turboquant-kv-enabled": True})
+    give(files, **{"max-context-window": 500, "turboquant-kv-enabled": True})
     return omlx
 
 
@@ -821,66 +823,59 @@ def remembered(files: Files) -> Any:
 async def test_options_are_written_for_a_load_and_put_back_for_the_next(
     files: Files, options: FakeOmlx
 ) -> None:
-    options.known["small-mlx"].set(temperature=0.9, top_k=20)
+    options.known["small-mlx"].set(max_context_window=900, top_k=20)
     async with both(files, options) as berth:
         entries = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
         assert entries["workloads"]["chat"]["switches_with"] == []  # only workloads are named
-        given = {"temperature": 0.5, "turboquant-kv-enabled": True}
+        given = {"max-context-window": 500, "turboquant-kv-enabled": True}
         assert entries["workloads"]["chat"]["served"]["options"] == given
+        names = ("max_context_window", "turboquant_kv_enabled", "top_k")
         for _ in range(2):
             assert (await berth.chat("chat")).status == 200
-            assert saved(options, "temperature", "turboquant_kv_enabled", "top_k") == [
-                0.5,
-                True,
-                20,
-            ]
+            assert saved(options, *names) == [500, True, 20]
             assert (await berth.chat("small")).status == 200
-            assert saved(options, "temperature", "turboquant_kv_enabled", "top_k") == [
-                0.9,
-                False,
-                20,
-            ]
+            assert saved(options, *names) == [900, False, 20]
             assert remembered(files) == {}
-    ours = {"temperature": 0.5, "turboquant_kv_enabled": True}
-    back = {"temperature": 0.9, "turboquant_kv_enabled": False}
+    ours = {"max_context_window": 500, "turboquant_kv_enabled": True}
+    back = {"max_context_window": 900, "turboquant_kv_enabled": False}
     assert options.written == [("small-mlx", ours, False), ("small-mlx", back, False)] * 2
 
 
 @run_async
 async def test_what_was_there_outlives_berth(files: Files, options: FakeOmlx) -> None:
-    options.known["small-mlx"].set(temperature=0.9)
+    options.known["small-mlx"].set(max_context_window=900)
     async with options.running():
         async with berth_with(files, options) as berth:
             assert (await berth.chat("chat")).status == 200
-        assert remembered(files)["temperature"] == {"before": 0.9, "written": [0.5]}
-        give(files, temperature=0.1)  # another value of its own is not what was there
+        assert remembered(files)["max_context_window"] == {"before": 900, "written": [500]}
+        give(files, **{"max-context-window": 100})  # another value of its own is not what was there
         async with berth_with(files, options) as berth:
             assert (await berth.chat("chat")).status == 200
-            assert saved(options, "temperature", "turboquant_kv_enabled") == [0.1, False]
+            assert saved(options, "max_context_window", "turboquant_kv_enabled") == [100, False]
         del files.store["workloads"]["chat"]
         async with berth_with(files, options) as berth:
             assert (await berth.chat("small")).status == 200
-    assert saved(options, "temperature") == [0.9]
+    assert saved(options, "max_context_window") == [900]
 
 
 @run_async
 async def test_a_model_without_saved_settings_is_asked_for_them_first(
     files: Files, options: FakeOmlx
 ) -> None:
-    give(files, **{"qwen35-ane-prefill-dual-ane": False, "enable-thinking": False})
+    give(files, **{"qwen35-ane-prefill-dual-ane": False, "max-context-window": 500})
     async with both(files, options) as berth:
         assert options.known["small-mlx"].settings is None
         assert (await berth.chat("chat")).status == 200
-        names = ("qwen35_ane_prefill_dual_ane", "enable_thinking")
+        names = ("qwen35_ane_prefill_dual_ane", "max_context_window")
         assert options.written[0] == ("small-mlx", {}, False)
-        assert saved(options, *names) == [False, False]
+        assert saved(options, *names) == [False, 500]
         assert (await berth.chat("small")).status == 200
         assert saved(options, *names) == [True, None]  # its own defaults
 
 
 @run_async
 async def test_an_option_that_is_so_already_is_not_berths(files: Files, options: FakeOmlx) -> None:
-    options.known["small-mlx"].set(temperature=0.5, turboquant_kv_enabled=True)
+    options.known["small-mlx"].set(max_context_window=500, turboquant_kv_enabled=True)
     async with both(files, options) as berth:
         assert (await berth.chat("chat")).status == 200
         assert (await berth.chat("small")).status == 200
@@ -891,14 +886,14 @@ async def test_an_option_that_is_so_already_is_not_berths(files: Files, options:
 async def test_a_setting_changed_by_hand_is_kept(files: Files, options: FakeOmlx) -> None:
     async with both(files, options) as berth:
         assert (await berth.chat("chat")).status == 200
-        options.known["small-mlx"].set(temperature=0.7)
-        problem = await until_problem(berth, "temperature")
+        options.known["small-mlx"].set(max_context_window=700)
+        problem = await until_problem(berth, "max-context-window")
         assert "was changed in oMLX after Berth had loaded it" in problem
         assert (await berth.chat("small")).status == 200
-        assert saved(options, "temperature", "turboquant_kv_enabled") == [0.7, False]
+        assert saved(options, "max_context_window", "turboquant_kv_enabled") == [700, False]
         assert (await berth.chat("chat")).status == 200
         assert (await berth.chat("small")).status == 200
-        assert saved(options, "temperature") == [0.7]
+        assert saved(options, "max_context_window") == [700]
 
 
 @run_async
@@ -933,7 +928,10 @@ async def test_own_heads_that_a_profile_asks_for_are_no_problem(
     ("given", "expected"),
     [
         ({"no-such-option": 1}, "this oMLX does not know the option no-such-option"),
-        ({"temperature": "warm"}, "oMLX refuses the change of temperature: a value cannot be used"),
+        (
+            {"max-context-window": "warm"},
+            "oMLX refuses the change of max-context-window: a value cannot be used",
+        ),
         (
             {"qwen4-ple-ssd-offload": True, "top-k": 5},
             "oMLX does not use qwen4-ple-ssd-offload as given with this model",
@@ -952,16 +950,16 @@ async def test_an_option_that_omlx_does_not_take(
         assert "warm" not in answer.data["error"]["message"]
         assert "load small-mlx" not in options.log
         assert (await berth.chat("small")).status == 200
-        assert saved(options, "top_k", "temperature") == [None, None]
+        assert saved(options, "top_k", "max_context_window") == [None, None]
 
 
 @run_async
 async def test_an_option_changed_while_the_model_is_loaded(files: Files, options: FakeOmlx) -> None:
-    options.before_load = lambda model: model.set(temperature=0.7)
+    options.before_load = lambda model: model.set(max_context_window=700)
     async with both(files, options) as berth:
         answer = await berth.chat("chat")
         assert answer.status == 502
-        assert "temperature was changed in oMLX while" in answer.data["error"]["message"]
+        assert "max-context-window was changed in oMLX while" in answer.data["error"]["message"]
         assert options.in_memory() == []
 
 
@@ -969,7 +967,7 @@ async def test_an_option_changed_while_the_model_is_loaded(files: Files, options
 async def test_nothing_is_changed_when_it_cannot_be_remembered(
     files: Files, options: FakeOmlx
 ) -> None:
-    options.known["small-mlx"].set(temperature=0.9)
+    options.known["small-mlx"].set(max_context_window=900)
     (files.root / "data" / "omlx-settings.json.new").mkdir()
     async with both(files, options) as berth:
         answer = await berth.chat("chat")
@@ -992,14 +990,14 @@ async def test_a_file_of_changes_that_cannot_be_read(
 @run_async
 async def test_zero_is_a_value(files: Files, options: FakeOmlx) -> None:
     """oMLX keeps it for one setting, and saves nothing for another."""
-    give(files, **{"temperature": 0, "max-tool-result-tokens": 0})
+    give(files, **{"max-context-window": 0, "max-tool-result-tokens": 0})
     options.known["small-mlx"].set(max_tool_result_tokens=100)
     async with both(files, options) as berth:
         for _ in range(2):
             assert (await berth.chat("chat")).status == 200
-            assert saved(options, "temperature", "max_tool_result_tokens") == [0, None]
+            assert saved(options, "max_context_window", "max_tool_result_tokens") == [0, None]
             assert (await berth.chat("small")).status == 200
-            assert saved(options, "temperature", "max_tool_result_tokens") == [None, 100]
+            assert saved(options, "max_context_window", "max_tool_result_tokens") == [None, 100]
 
 
 def test_a_crash_between_remembering_and_writing() -> None:
@@ -1033,6 +1031,24 @@ def test_options_that_are_json() -> None:
     assert settings_of(given) == wanted
     for value in ("[1]", "{", 3, True):
         assert option_problem("chat-template-kwargs", value) == "must be an object of JSON, as text"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("chat-template-kwargs", '{"a": NaN}'),
+        ("chat-template-kwargs", '{"a": [-Infinity]}'),
+        ("chat-template-kwargs", '{"a": 1e400}'),
+        ("chat-template-kwargs", '{"a": "\\ud800"}'),
+        ("chat-template-kwargs", '{"\\udfff": 1}'),
+        ("forced-ct-kwargs", "[Infinity]"),
+        ("forced-ct-kwargs", '["\\ud800"]'),
+        ("guided-grammar", "\ud800"),
+    ],
+)
+def test_a_value_that_omlx_could_save_and_not_show_again(name: str, value: str) -> None:
+    """It could not answer its list then, for any model."""
+    assert "which oMLX could not show again" in str(option_problem(name, value))
 
 
 @pytest.mark.parametrize(
@@ -1147,19 +1163,20 @@ async def test_a_failure_with_other_settings_is_over(
 
 
 @run_async
-async def test_a_failure_is_not_over_with_other_settings_for_sampling(
+async def test_a_failure_is_not_over_with_other_settings_that_are_not_for_the_load(
     files: Files, options: FakeOmlx, caplog: pytest.LogCaptureFixture
 ) -> None:
     """oMLX goes on refusing the model, because it would load it the same way again."""
     files.host["engines"]["omlx"]["memory_pool_gb"] = 5
-    give(files, "cold", temperature=0)
-    give(files, "warm", temperature=0.9)
+    give(files, "short", **{"max-context-window": 100})
+    give(files, "long", **{"max-context-window": 900})
     options.broken.add("small-mlx")
     async with both(files, options) as berth:
         assert (await berth.chat("other")).status == 200
-        for name in ("cold", "warm", "cold"):
+        for name in ("short", "long", "short"):
             await why_not(berth, name)
-        assert [one["temperature"] for _, one, _ in options.written if one] == [0, 0.9, 0]
+        written = [one["max_context_window"] for _, one, _ in options.written if one]
+        assert written == [100, 900, 100]
         assert options.log == ["load other-mlx", "fail small-mlx"]
         said = [one.partition(", ")[2] for one in caplog.messages if FAILS in one]
         assert said == [FAILS, FAILED_BEFORE, FAILED_BEFORE]

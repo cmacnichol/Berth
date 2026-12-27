@@ -25,6 +25,7 @@ from berth.instance import (
     EngineError,
     EngineMemory,
     EngineStatus,
+    InUse,
     LoadsWait,
     Measured,
 )
@@ -146,7 +147,9 @@ class OneModelLauncher:
             raise ValueError(f"engine {load.engine} is not a one-model engine")
         return OneModelInstance(self, engine, self._programs[type(engine)].new(engine, load), load)
 
-    def watch(self, changed: EngineChanged, waiting: LoadsWait) -> Mapping[str, EngineStatus]:
+    def watch(
+        self, changed: EngineChanged, waiting: LoadsWait, in_use: InUse
+    ) -> Mapping[str, EngineStatus]:
         return {}  # a one-model engine has no process of its own to watch
 
     def memory(self) -> Mapping[str, EngineMemory]:

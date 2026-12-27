@@ -11,20 +11,21 @@ import re
 import uuid
 from collections import Counter
 from collections.abc import Callable, Collection, Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Literal
 
 from berth.events import Event, Events, called
 from berth.host_config import HostConfig
-from berth.instance import EngineStatus
+from berth.instance import EngineStatus, profile_key
 from berth.memory import (
     HostMemory,
     SharedLoad,
     loads_that_never_fit,
     residents_that_do_not_fit,
 )
+from berth.profile import GivenOptions
 from berth.reservation import Reservation
 from berth.resolve import (
     Resolved,
@@ -163,6 +164,9 @@ class Request:
     id: str
     """The one in the lines of the log. Only reported, as is the endpoint."""
     endpoint: str
+    given: Resolved
+    """What its name stood for when it came. It gets the request settings of that, whatever an edit
+    has changed since."""
     load: "Load | None" = None
     placed: float = 0
     last_output: float | None = None
@@ -202,6 +206,9 @@ class Load:
     answer and what was forwarded since. An answer that ends does not lower it, because the engine
     may have been done with that one before."""
     last_used: float = 0
+    asked_for: set[Hashable] = field(default_factory=set)
+    """The request settings, by `profile_key`, that its engine is being asked to give to single
+    requests."""
     look: Literal["no", "asked", "done"] = "no"
     """Whether its multi-model engine has said if it knows the model. It is asked before anything
     is unloaded for the load: a catalog can put a model there at any time, and an engine that
@@ -250,8 +257,19 @@ class Load:
         return self.by_hand is not None or self.room_for is not None
 
     @property
+    def waits_for_profile(self) -> bool:
+        """A request has a place in it as soon as its engine has the settings for it."""
+        return bool(self.asked_for and self.group.load is self and self.group.queue)
+
+    @property
     def resident(self) -> bool:
         return self.group.share.resident
+
+    @property
+    def stands_in(self) -> bool:
+        """Its names need other load settings since its engine can give requests their own again, or
+        cannot any more. As a resident load it stays until one with those is needed."""
+        return self.resident and not self.group.names
 
 
 @dataclass(eq=False)
@@ -268,6 +286,9 @@ class Group:
     parallel: int = 1
     idle_unload_s: float = 0
     never_fits: str | None = None
+    kept_out: str | None = None
+    """Why it can have no load: a resident one of the same model stays, and its engine cannot give
+    these requests their settings in that."""
     queue: list[Request] = field(default_factory=list)
     wanted_since: float | None = None
     """Loaded without a request: a resident mark was set, or the user asked for a reload. While the
@@ -298,8 +319,11 @@ class Group:
     def unservable(self) -> str | None:
         """Why no request for it can ever be served. A model that is in memory is served there, also
         when it would not fit again."""
-        in_memory = self.load is not None and self.load.phase not in NOT_IN_MEMORY
-        return None if in_memory else self.never_fits
+        return None if self.in_memory else self.kept_out or self.never_fits
+
+    @property
+    def in_memory(self) -> bool:
+        return self.load is not None and self.load.phase not in NOT_IN_MEMORY
 
     @property
     def waited_from(self) -> float:
@@ -370,6 +394,15 @@ class Look:
 
 
 @dataclass(frozen=True)
+class KeepProfile:
+    """Have the multi-model engine give these settings to single requests in this load. Its status
+    then says how. Tell `Loads.profile_answered` when that is over."""
+
+    load: Load
+    settings: GivenOptions
+
+
+@dataclass(frozen=True)
 class Measure:
     """Measure the host's memory and what the loads have of it, and tell `Loads.measured`. No load
     is started before."""
@@ -389,6 +422,9 @@ class Forward:
 
     request: Request
     load: Load
+    profile: str | None = None
+    """The name its engine has for the model with the settings of this request. None for the
+    model's own."""
 
 
 @dataclass(frozen=True)
@@ -401,6 +437,7 @@ Action = (
     Prepare
     | Drop
     | Look
+    | KeepProfile
     | Measure
     | Short
     | Start
@@ -616,8 +653,13 @@ class Loads:
         self._host_room = _HostRoom()
         self._first_phase = Phase.PREPARING if config.models.source == "catalog" else Phase.WAITING
         self._new_id = new_id
+        self._given: Mapping[str, Resolved] = {}
+        """What `set_names` was given last."""
+        self._refused: Mapping[str, list[str]] = {}
+        """The same, for the names that cannot be served."""
         self._names: dict[str, Group] = {}
         self._rejected: dict[str, list[str]] = {}
+        """`_refused`, and the names that no load can be had for while names cannot share one."""
         self._groups: dict[Hashable, Group] = {}
         self._loads: dict[str, Load] = {}
         self._actions: list[Action] = []
@@ -632,49 +674,233 @@ class Loads:
     def set_names(
         self, names: Mapping[str, Resolved], rejected: Mapping[str, Sequence[str]], now: float
     ) -> None:
-        """Use these names from now on. Requests already given to a load stay with it.
+        """Use these names from now on. Requests already given to a load stay with it, and all of
+        them keep the settings that their name had when they came.
 
         Raises ValueError, and changes nothing, when the resident loads do not fit together.
         """
-        members: dict[Hashable, list[Resolved]] = {}
-        shares: dict[Hashable, SharedLoad] = {}
-        for name, resolved in names.items():
-            key = resolved.load_key(self._engines[resolved.engine])
-            members.setdefault(key, []).append(resolved)
-            shares.setdefault(key, SharedLoad()).add(name, resolved.size, resolved.profile.resident)
+        whole = self._whole(names)
         for limit in self._limits:
-            here = [share for k, share in shares.items() if members[k][0].engine in limit.engines]
+            here = [
+                share for share in whole.values() if names[share.names[0]].engine in limit.engines
+            ]
             if (problem := residents_that_do_not_fit(here, limit.capacity)) is not None:
                 raise ValueError(problem)
+        self._given = dict(names)
+        self._refused = {name: list(reasons) for name, reasons in rejected.items()}
+        self._set_groups(now, edited=True)
 
+    def _whole(self, names: Mapping[str, Resolved]) -> dict[Hashable, SharedLoad]:
+        """The loads that these names share as long as each request can have its own settings."""
+        shares: dict[Hashable, SharedLoad] = {}
+        for name, resolved in names.items():
+            key = self._whole_key(resolved)
+            shares.setdefault(key, SharedLoad()).add(name, resolved.size, resolved.profile.resident)
+        return shares
+
+    def _shares(self, resolved: Resolved) -> bool:
+        """Whether its engine can give it its request settings now, as far as that is known."""
+        status = self._status.get(resolved.engine)
+        if status is None or not self._engines[resolved.engine].request_options(resolved.profile):
+            return True
+        return not (status.no_profiles or self._is_refused(resolved))
+
+    def _key(self, resolved: Resolved) -> Hashable:
+        return resolved.load_key(self._engines[resolved.engine], shares=self._shares(resolved))
+
+    def _whole_key(self, resolved: Resolved) -> Hashable:
+        return resolved.load_key(self._engines[resolved.engine])
+
+    def _parts(self) -> tuple[dict[Hashable, list[Resolved]], dict[Hashable, SharedLoad]]:
+        """The names by the load they share now, and those loads.
+
+        When not all that could share one do, each part takes as much memory as the whole would, so
+        whatever was found to fit still does. A multi-model engine holds a model once: when the
+        whole is resident, one part is, and the names of the others are left out here.
+        """
+        members: dict[Hashable, list[Resolved]] = {}
+        shares: dict[Hashable, SharedLoad] = {}
+        for whole_key, whole in self._whole(self._given).items():
+            parts: dict[Hashable, list[Resolved]] = {}
+            for name in whole.names:
+                parts.setdefault(self._key(self._given[name]), []).append(self._given[name])
+            if len(parts) == 1:
+                members |= parts
+                shares |= dict.fromkeys(parts, whole)
+                continue
+            if whole.resident:
+                stays = self._part_that_stays(whole_key, parts)
+                parts = {stays: parts[stays]}
+            for key, some in parts.items():
+                members[key] = some
+                shares[key] = whole.part([one.name for one in some], whole.resident)
+        return members, shares
+
+    def _part_that_stays(
+        self, whole: Hashable, parts: Mapping[Hashable, list[Resolved]]
+    ) -> Hashable:
+        """Which part of a resident load is resident now: that of the first name with the mark. Not
+        for settings that the engine refuses, as long as other names can be served: most likely it
+        does not load the model with them either."""
+        served = [key for key, some in parts.items() if not self._is_refused(some[0])]
+        marked = [key for key in served or parts if any(one.profile.resident for one in parts[key])]
+        return next(iter(marked or [whole] * (whole in served) or served))
+
+    def _is_refused(self, resolved: Resolved) -> bool:
+        settings = self._engines[resolved.engine].request_options(resolved.profile)
+        status = self._status.get(resolved.engine)
+        key = profile_key(resolved.alias, settings)
+        return status is not None and status.profiles.get(key, "") is None
+
+    def _set_groups(self, now: float, *, edited: bool) -> None:
+        """Put the names, and the requests that wait, into the groups that share a load now.
+
+        Without `edited` only what the engine can do has changed. Then nothing is loaded that was
+        not wanted before, and what is in memory stays until something needs other settings.
+        """
+        members, shares = self._parts()
         self._names = {}
-        self._rejected = {name: list(reasons) for name, reasons in rejected.items()}
         for key, group in self._groups.items():
             if key not in shares:
                 group.names = []
                 group.commands.clear()
-                if group.share.resident:
-                    group.share.resident = False
+                if edited and group.share.resident:
                     group.wanted_since = None
         for key, share in shares.items():
-            self._set_group(key, share, members[key], now)
+            self._set_group(key, share, members[key], now if edited else None)
+        for group in self._groups.values():
+            if not group.names:
+                self._hand_over(group, edited=edited)
+        self._move_requests()
+
+        self._rejected = {name: list(reasons) for name, reasons in self._refused.items()}
+        for name in self._given.keys() - self._names.keys():
+            if (reason := self._why_kept_out(self._given[name])) is not None:
+                self._rejected[name] = [reason]
         reasons: dict[Hashable, str] = {}
         for limit in self._limits:
-            here = {k: g.share for k, g in self._groups.items() if g.spec.engine in limit.engines}
+            here = {
+                # One that stands in does not come on top of the one that it stands in for.
+                key: group.share if group.names else replace(group.share, resident=False)
+                for key, group in self._groups.items()
+                if group.spec.engine in limit.engines
+            }
             reasons = loads_that_never_fit(here, limit.capacity, limit.note) | reasons
         for key, group in self._groups.items():
             group.never_fits = reasons.get(key)
+            group.kept_out = None if group.names else self._why_kept_out(group.spec)
+
+    def _regroup(self, now: float) -> None:
+        """An engine can give requests their own settings again, or cannot any more. What the user
+        has asked to be loaded stays asked for."""
+        commands = {
+            name: at
+            for group in self._groups.values()
+            if not group.in_memory
+            for name, at in group.commands.items()
+        }
+        self._set_groups(now, edited=False)
+        for name, at in commands.items():
+            group = self._names.get(name)
+            if group is not None and (group.load is None or group.load.phase is not Phase.LOADED):
+                group.commands.setdefault(name, at)
+        for group in self._names.values():
+            if group.share.resident and group.load is not None:
+                group.load.room_for = None  # it may have made way for one with other settings
+
+    def _heir(self, group: Group) -> Group | None:
+        """The group itself while it has names. Otherwise the one, if any, that its names are in
+        since its engine can give requests their own settings again, or cannot any more."""
+        if group.names:
+            return group
+        whole = self._whole_key(group.spec)
+        heirs = [one for one in self._names.values() if self._whole_key(one.spec) == whole]
+        return next((one for one in heirs if one.share.resident), next(iter(heirs), None))
+
+    def _hand_over(self, group: Group, *, edited: bool) -> None:
+        """What was wanted of a group that has no names any more is wanted of its heir. Its load
+        stays resident as long as it stands in for one."""
+        heir = self._heir(group)
+        if heir is not None:
+            if group.wanted_since is not None:
+                heir.wanted_since, group.wanted_since = group.wanted_since, None
+            if heir.failure is None and not edited:
+                heir.failure, heir.failed_at = group.failure, group.failed_at
+                heir.refused = group.refused
+        stays = group.in_memory and heir is not None and heir.share.resident
+        group.share.resident = group.share.resident and stays
+
+    def _why_kept_out(self, resolved: Resolved) -> str | None:
+        """Why there can be no load for this one, whose names or requests would share a resident
+        one if the engine could give each request settings of its own."""
+        whole, own = self._whole_key(resolved), self._key(resolved)
+        for name, group in self._names.items():
+            one = self._given[name]
+            if group.share.resident and self._whole_key(one) == whole and self._key(one) != own:
+                break
+        else:
+            return None
+        why = "each request settings of its own now"
+        if self._is_refused(resolved):
+            settings = self._engines[resolved.engine].request_options(resolved.profile)
+            why = f"single requests this {', '.join(name for name, _ in settings)}"
+        return (
+            f"its load settings differ from those of {'/'.join(group.names)}, which is resident, "
+            f"and this engine cannot hold one model twice; the engine cannot give {why}, and its "
+            "problems say why"
+        )
+
+    def _move_requests(self) -> None:
+        """What a request was given says which load it needs, and that changes only when its engine
+        can give requests their own settings, or cannot any more. Its hold goes on."""
+        for key, group in list(self._groups.items()):
+            for request in list(group.queue):
+                needs = self._key(request.given)
+                if needs == key:
+                    continue
+                group.queue.remove(request)
+                if group.load is not None:
+                    group.load.first.discard(request)
+                if (other := self._groups.get(needs)) is None:
+                    other = self._groups[needs] = self._group_without_names(request)
+                request.group = other
+                other.queue.append(request)
+                other.queue.sort(key=lambda one: one.arrived)
+                times = [at for at in (group.last_request_at, other.last_request_at) if at]
+                other.last_request_at = max(times, default=None)
+
+    def _group_without_names(self, request: Request) -> Group:
+        """For a request whose name stands for something else by now, or that nothing can be loaded
+        for. It needs as much memory as in the group it was in: the files are the same."""
+        given = request.given
+        return Group(
+            self._spec(given),
+            request.group.share.part([request.name], False, given.size),
+            parallel=given.profile.parallel,
+            idle_unload_s=given.profile.idle_unload_s,
+        )
+
+    def _spec(self, resolved: Resolved) -> Resolved:
+        """What the engine is given for its load."""
+        if not self._shares(resolved):
+            return resolved
+        return resolved.for_load(self._engines[resolved.engine])
 
     def _set_group(
-        self, key: Hashable, share: SharedLoad, members: list[Resolved], now: float
+        self, key: Hashable, share: SharedLoad, members: list[Resolved], edited: float | None
     ) -> None:
-        group = self._groups.setdefault(key, Group(members[0], SharedLoad()))
+        """`edited` is the time when an edit is the reason, which can have a load wanted."""
+        spec = self._spec(members[0])
+        group = self._groups.setdefault(key, Group(spec, SharedLoad()))
         was_resident = group.share.resident
-        may_be_ready_now = group.refused and group.spec != members[0]
-        group.spec, group.share, group.names = members[0], share, share.names
+        may_be_ready_now = group.refused and group.spec != spec
+        group.spec, group.share, group.names = spec, share, share.names
         group.commands = {name: at for name, at in group.commands.items() if name in group.names}
         group.parallel = max(member.profile.parallel for member in members)
-        group.idle_unload_s = max(member.profile.idle_unload_s for member in members)
+        idle_unload_s = max(member.profile.idle_unload_s for member in members)
+        if edited is None:  # the longest may be that of a name that needs another load now
+            idle_unload_s = max(idle_unload_s, group.idle_unload_s)
+        group.idle_unload_s = idle_unload_s
         self._names |= dict.fromkeys(group.names, group)
 
         load = group.load
@@ -682,8 +908,8 @@ class Loads:
             if load.phase is Phase.WAITING and self._first_phase is Phase.PREPARING:
                 if load.given.revisions == group.spec.revisions:
                     load.given = with_paths_of(group.spec, load.given)
-                else:  # the files have changed since the catalog made them ready
-                    self._prepare(load, now)
+                elif edited is not None:  # so have the files since the catalog made them ready
+                    self._prepare(load, edited)
             elif load.phase in NOT_IN_MEMORY:
                 if _files(load.given) != _files(group.spec):
                     load.look = "no"  # what the engine says of the old files is worth nothing
@@ -691,9 +917,11 @@ class Loads:
             # An estimate made from other files says nothing about this load.
             if share.stated or _files(load.given) == _files(group.spec):
                 load.size = share.size
+        if edited is None:
+            return
         if share.resident and (not was_resident or may_be_ready_now):
             if load is None or load.phase in NOT_IN_MEMORY:
-                group.wanted_since = now
+                group.wanted_since = edited
         elif was_resident and not share.resident:
             group.wanted_since = None
 
@@ -718,7 +946,16 @@ class Loads:
         group = self._group_of(name)
         self._keep_out(group, reservation_id, now)
         deadline = now + self._hold_s if measurement is None else math.inf
-        request = Request(group, now, deadline, name, request_id, endpoint, measurement=measurement)
+        request = Request(
+            group,
+            now,
+            deadline,
+            name,
+            request_id,
+            endpoint,
+            self._given[name],
+            measurement=measurement,
+        )
         group.queue.append(request)
         if measurement is None:
             group.last_request_at = at
@@ -858,6 +1095,21 @@ class Loads:
             self.failed(load, failure)
             load.group.wanted_since = None
 
+    def profile_answered(self, load: Load, settings: GivenOptions) -> None:
+        """What `KeepProfile` asked for is over, and what came of it is in the engine's status. If
+        it is not, or not any more, it is asked for again."""
+        load.asked_for.discard(profile_key(load.given.alias, settings))
+
+    def in_use(self, engine: str) -> list[Resolved]:
+        """What each name on this engine stands for, and what the requests that are not over were
+        given."""
+        requests = [
+            *(request for group in self._groups.values() for request in group.queue),
+            *(request for load in self._loads.values() for request in load.in_flight),
+        ]
+        given = [*self._given.values(), *(request.given for request in requests)]
+        return [one for one in given if one.engine == engine]
+
     def _look_again(self, engine: str, *, had_trouble: bool = False) -> None:
         """The engine may have looked at its folders: a new model of the catalog's that waits there
         may be known now. After trouble, what it said before is worth nothing for any load."""
@@ -899,7 +1151,7 @@ class Loads:
         load.enter(Phase.WAITING, now)
         del load.took[Phase.LOADING]
         load.needs_empty = True
-        load.group.wanted_since = load.wanted_since
+        (self._heir(load.group) or load.group).wanted_since = load.wanted_since
         self._memory_changed()
         return None
 
@@ -947,10 +1199,11 @@ class Loads:
 
         `at_start` is for what is known when Berth begins to watch it, which is no event.
         """
-        was_away = self._status[engine].away is not None
-        had_trouble = _trouble(self._status[engine]) is not None
+        before = self._status[engine]
+        was_away = before.away is not None
+        had_trouble = _trouble(before) is not None
         if not at_start:
-            self._tell_of_engine(engine, self._status[engine], status)
+            self._tell_of_engine(engine, before, status)
         self._status[engine] = status
         if had_trouble and _trouble(status) is None:
             # It has most likely looked at its folders when it started, or could not say before
@@ -968,7 +1221,9 @@ class Loads:
             wanted = load.resident and load.by_hand is None
             self._unload(load, now, "its engine was away and has it no longer")
             if wanted:
-                load.group.wanted_since = now
+                (self._heir(load.group) or load.group).wanted_since = now
+        if _cannot_share(before) != _cannot_share(status):
+            self._regroup(now)
 
     def _tell_of_engine(self, engine: str, before: EngineStatus, now: EngineStatus) -> None:
         trouble = _trouble(now)
@@ -1131,7 +1386,7 @@ class Loads:
             return "is resident"
         if load.phase is not Phase.LOADED:
             return "is loading"
-        if load.in_flight:
+        if load.in_flight or load.waits_for_profile:
             return "has a request in flight"
         if self._away(load):
             return f"cannot be unloaded: {self._status_of(load).away}"
@@ -1271,7 +1526,7 @@ class Loads:
     def _idle_until(self, load: Load) -> float | None:
         """When it is unloaded because nobody uses it, if no request comes before. None when it is
         not idle, or something else decides how long it stays."""
-        idle = load.phase is Phase.LOADED and not load.in_flight
+        idle = load.phase is Phase.LOADED and not load.in_flight and not load.waits_for_profile
         if not idle or load.resident or load.draining or self._away(load):
             return None
         return load.last_used + load.group.idle_unload_s
@@ -1326,18 +1581,31 @@ class Loads:
         load = group.load
         if load is None or load.phase is not Phase.LOADED or load.draining or self._away(load):
             return
-        while group.queue and (
-            len(load.in_flight) < group.parallel
-            or (load.engine_at_most is not None and load.engine_at_most < group.parallel)
-        ):
-            request = group.queue.pop(0)
+        kept = 0
+        """Places for the requests before this one that wait for their profile."""
+        for request in list(group.queue):
+            if len(load.in_flight) + kept >= group.parallel and (
+                load.engine_at_most is None or load.engine_at_most + kept >= group.parallel
+            ):
+                return
+            profile = None
+            if settings := _own_settings(request, load):
+                key = profile_key(load.given.alias, settings)
+                profile = self._status_of(load).profiles.get(key)
+                if profile is None:
+                    if key not in load.asked_for:
+                        load.asked_for.add(key)
+                        self._actions.append(KeepProfile(load, settings))
+                    kept += 1
+                    continue
+            group.queue.remove(request)
             load.first.discard(request)
             request.load, request.placed = load, now
             load.in_flight.append(request)
             if load.engine_at_most is not None:
                 load.engine_at_most += 1
             load.last_used = now
-            self._actions.append(Forward(request, load))
+            self._actions.append(Forward(request, load, profile))
 
     def _make_room(self, part: str | None, now: float) -> None:
         """Start the loads that fit, longest wait first, and make room for the others.
@@ -1381,9 +1649,15 @@ class Loads:
         others = [
             load
             for load in sorted(here, key=lambda load: load.last_used)
-            if load.phase is Phase.LOADED and not load.resident and load.by_hand is None
+            if load.phase is Phase.LOADED
+            and (not load.resident or load.stands_in)
+            and load.by_hand is None
         ]
-        idle = [load for load in others if not load.in_flight and load.room_for is None]
+        idle = [
+            load
+            for load in others
+            if not (load.in_flight or load.waits_for_profile) and load.room_for is None
+        ]
         busy = [load for load in others if load.room_for or (load.in_flight and not load.first)]
 
         drained: dict[Load, Load] = {}
@@ -1432,6 +1706,7 @@ class Loads:
             if load.needs_empty and any(
                 self._excludes(other, load)
                 and other.resident
+                and not self._stands_in_for(other, load)
                 and other.by_hand is None
                 and other.phase is not Phase.UNLOADING
                 for other in loads
@@ -1443,7 +1718,8 @@ class Loads:
                 other
                 for other in loads
                 if other.given.engine not in shut
-                and not (other.resident or other in going or other in drained)
+                and not (other.resident and not self._stands_in_for(other, load))
+                and not (other in going or other in drained)
                 and other.phase is not Phase.UNLOADING
             ):
                 why = "; ".join(_trouble(self._status[one]) or "" for one in sorted(shut))
@@ -1458,6 +1734,8 @@ class Loads:
                 and other.phase is not Phase.UNLOADING
                 and other not in drained
             ]
+            if any(one.stands_in and not self._stands_in_for(one, load) for one in replaced):
+                continue
             in_use = [other for other in replaced if other not in idle]
             if any(other not in busy for other in in_use) or (in_use and not group.overdue):
                 if load.needs_empty and group.overdue:
@@ -1468,7 +1746,9 @@ class Loads:
                 continue  # what is unloaded for this one depends on what the earlier one takes
             evicted: list[Load] = []
             if replaced or not fits:
-                others_idle = [victim for victim in idle if victim not in replaced]
+                others_idle = [
+                    victim for victim in idle if victim not in replaced and not victim.resident
+                ]
                 more = need.without(replaced)
                 evicted = _least_recent(others_idle, more.met)
                 if not in_use and (evicted or more.met()):
@@ -1482,7 +1762,11 @@ class Loads:
                     evicted, for_host = [], []
                     # The idle ones are evicted once this is done, if it still takes them.
                     chosen = _to_drain(
-                        [one for one in busy if one not in drained and one not in replaced],
+                        [
+                            one
+                            for one in busy
+                            if one not in drained and one not in replaced and not one.resident
+                        ],
                         more.without(others_idle).met,
                     )
                     if chosen or more.met(others_idle):
@@ -1540,6 +1824,9 @@ class Loads:
             if load in drained and load.room_for is None:
                 self._actions.append(Drain(load))
             load.room_for = drained.get(load)
+
+    def _stands_in_for(self, one: Load, load: Load) -> bool:
+        return one.stands_in and self._heir(one.group) is load.group
 
     def _shut(self, part: str | None) -> set[str]:
         """The engines that share the budget and give the others no room now, whatever is unloaded
@@ -1647,6 +1934,7 @@ class Loads:
                 for one in sorted(self._loads.values(), key=lambda one: one.last_used)
                 if one.phase is Phase.LOADED
                 and not (one.resident or one.in_flight or one.draining or self._away(one))
+                and not one.waits_for_profile
                 and one not in gone
             ]
             chosen = _least_recent(
@@ -1703,6 +1991,11 @@ class Loads:
             return "the model is about to be unloaded or loaded again"
         match load.phase:
             case Phase.LOADED:
+                if load.asked_for and len(load.in_flight) < group.parallel:
+                    return (
+                        "the engine has not taken the settings for this request, or for one before "
+                        "it, yet"
+                    )
                 return "the model is loaded, and the requests before this one took too long"
             case Phase.LOADING:
                 return "the model is still loading"
@@ -1754,8 +2047,9 @@ class Loads:
         self._happened(load, f"{_called(load)} is unloaded: {event or why}")
         load.group.load = None
         comes_back = load.in_reservation and load.by_hand == "unload" and load.resident
-        if load.group.names and (load.by_hand == "reload" or comes_back):
-            load.group.wanted_since = now
+        heir = self._heir(load.group)
+        if heir is not None and (load.by_hand == "reload" or comes_back):
+            heir.wanted_since = now
         self._actions.append(Stop(load))
 
     def _free(self, request: Request, now: float) -> None:
@@ -1848,6 +2142,17 @@ def _being_prepared(preparation: Preparation) -> str:
 
 def _trouble(status: EngineStatus) -> str | None:
     return status.away or status.blocked
+
+
+def _cannot_share(status: EngineStatus) -> tuple[bool, frozenset[Hashable]]:
+    """What decides which names need loads of their own."""
+    return status.no_profiles, frozenset(k for k, name in status.profiles.items() if name is None)
+
+
+def _own_settings(request: Request, load: Load) -> GivenOptions:
+    """Those of the request's options that the model was not loaded with."""
+    there = {name for name, _ in load.given.profile.options}
+    return tuple(one for one in request.given.profile.options if one[0] not in there)
 
 
 def _request_state(request: Request, now: float) -> RequestState:

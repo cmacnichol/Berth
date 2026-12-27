@@ -24,6 +24,7 @@ from berth.profile import (
     ContextLimits,
     EffectiveProfile,
     EngineSetting,
+    GivenOptions,
     Option,
     Strict,
     Task,
@@ -250,6 +251,11 @@ class _EngineBase(Strict):
         """Why a profile may not give the engine this one of its own options, or None."""
         raise NotImplementedError
 
+    def request_options(self, profile: EffectiveProfile) -> GivenOptions:
+        """The options of this profile that the engine can be given for single requests to a loaded
+        model, so that names which differ only in them share its load."""
+        return ()
+
     @model_validator(mode="after")
     def _settings_exist(self) -> Self:
         unknown = [name for name in self.settings if name not in self.known_settings]
@@ -373,6 +379,12 @@ class OmlxEngine(_EngineBase):
 
     def option_problem(self, name: str, value: Option) -> str | None:
         return omlx_options.option_problem(name, value)
+
+    def request_options(self, profile: EffectiveProfile) -> GivenOptions:
+        """None with a draft: some of them make oMLX load the model again without it."""
+        if profile.task != "chat" or profile.drafting:
+            return ()
+        return tuple(one for one in profile.options if omlx_options.for_a_request(*one))
 
     @property
     def context(self) -> ContextLimits | None:
@@ -540,6 +552,7 @@ def _file_conflicts(config: HostConfig) -> list[tuple[str, str]]:
         config.data_dir / "instances.json",
         config.data_dir / "catalog-doubts.json",
         config.data_dir / "omlx-settings.json",
+        config.data_dir / "omlx-profiles.json",
     ]
     taken += [
         engine.admin_key_file

@@ -11,13 +11,14 @@ from conftest import Files
 from scheduling import GB, MODELS, an_omlx, at_paths, host, model, named
 
 from berth.host_config import HostConfig
-from berth.instance import EngineStatus
+from berth.instance import EngineStatus, profile_key
 from berth.loads import (
     NOT_IN_MEMORY,
     CannotLoadNow,
     Drop,
     Forward,
     HoldExpired,
+    KeepProfile,
     Load,
     LoadFailed,
     Loads,
@@ -37,6 +38,7 @@ from berth.loads import (
     UnknownName,
 )
 from berth.memory import HostMemory
+from berth.profile import GivenOptions, exactly
 from berth.resolve import Resolved
 
 NOON = datetime(2026, 12, 22, 12, tzinfo=UTC)
@@ -80,6 +82,15 @@ class Host:
         self.measuring = 0
         self.measured = 0
         self.short: list[str] = []
+        self.status = EngineStatus()
+        """Of the multi-model engine, as the test has said last."""
+        self.answers_profiles = True
+        self.profiles: list[tuple[Load, GivenOptions]] = []
+        """What it was asked to keep. The name it gives is the place in this list."""
+        self.refuses: set[str] = set()
+        """Options that it can keep no profile with."""
+        self.names: dict[Request, str | None] = {}
+        """The profile that each request was forwarded under."""
         self.rename(*models, rejected=rejected)
 
     def rename(self, *models: Resolved, rejected: dict[str, list[str]] | None = None) -> None:
@@ -88,6 +99,7 @@ class Host:
 
     def decide(self) -> None:
         looks: list[Load] = []
+        asked = len(self.profiles)
         for action in self.loads.decide(self.now, self.time_of_day()):
             match action:
                 case Look(load, new_files):
@@ -106,9 +118,20 @@ class Host:
                 case Stop(load):
                     self.log.append(f"stop {load.given.alias}")
                     self.stopping.append(load)
-                case Forward(request, load):
+                case KeepProfile(load, settings):
+                    self.profiles.append((load, settings))
+                case Forward(request, load, profile):
                     assert request.load is load
                     self.placed.append(request)
+                    self.names[request] = profile
+                    gets = dict(load.given.profile.options)
+                    if profile is not None:
+                        settings = self.profiles[int(profile)][1]
+                        key = profile_key(load.given.alias, settings)
+                        assert self.status.profiles[key] == profile
+                        gets |= settings
+                    wants = request.given.profile.options
+                    assert exactly(tuple(sorted(gets.items()))) == exactly(wants)
                     if self.hands_over and request.measurement is None:
                         self.loads.handed_over(request)
                 case Refuse(request, error):
@@ -124,7 +147,9 @@ class Host:
         assert state.failed_at.keys() == state.failed.keys()
         for one in state.loads:
             assert len(one.running_requests) == one.in_flight
-            idle = one.reported is Phase.LOADED and not (one.in_flight or one.draining)
+            waits = one.queued and self.loads.find(one.id).asked_for  # type: ignore[union-attr]
+            busy = one.in_flight or waits or one.draining
+            idle = one.reported is Phase.LOADED and not busy
             assert (one.unloads_in_s is not None) == (idle and not one.resident)
         self.looks += looks
         for load in looks if self.answers_looks else []:
@@ -132,8 +157,24 @@ class Host:
             failure = "it is not there" if alias in self.not_there else None
             self.loads.looked(load, load.given, needs_empty=alias in self.unknown, failure=failure)
             self.decide()
+        for number in range(asked, len(self.profiles)) if self.answers_profiles else ():
+            self.keep(number)
         if self.measuring and self.answers_measure:
             self.measure()
+
+    def keep(self, number: int) -> None:
+        """The engine has the profile that it was asked for, or says that it can have none."""
+        load, settings = self.profiles[number]
+        name = None if self.refuses & {option for option, _ in settings} else str(number)
+        key = profile_key(load.given.alias, settings)
+        self.engine_is(replace(self.status, profiles={**self.status.profiles, key: name}))
+        self.loads.profile_answered(load, settings)
+        self.decide()
+
+    def engine_is(self, status: EngineStatus, *lost: Load) -> None:
+        self.status = status
+        self.loads.engine_is("omlx", status, lost, self.now)
+        self.decide()
 
     def measure(self) -> None:
         """Answers `Measure`: loaded models have all they take, and those that load nothing yet."""
@@ -602,8 +643,7 @@ def attached(*models: Resolved, pool_gb: float = 8) -> Host:
 
 def engine_is(berth: Host, status: EngineStatus, *lost: str) -> None:
     gone = [berth.loads.find(berth.load(alias).id) for alias in lost]
-    berth.loads.engine_is("omlx", status, [load for load in gone if load], berth.now)
-    berth.decide()
+    berth.engine_is(status, *(load for load in gone if load))
 
 
 AWAY = EngineStatus(away="engine omlx does not answer")

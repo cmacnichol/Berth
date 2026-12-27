@@ -3,8 +3,9 @@ it has in memory. Its process belongs to the service manager and is never starte
 
 The interface is in `berth.instance`; what the engine does, and in which version that was read, is
 in docs/design.md, "What oMLX does". Of its settings only a model's own are changed, just before
-that model is loaded: those for its draft, and the options of the profile. Its error texts are
-neither shown nor logged: they can hold paths.
+that model is loaded: those for its draft, and the options of the profile that the load needs.
+Request settings are in profiles of oMLX's that Berth makes and removes (`berth.omlx_profiles`). Its
+error texts are neither shown nor logged: they can hold paths.
 """
 
 import asyncio
@@ -27,10 +28,12 @@ from berth.instance import (
     EngineInstance,
     EngineMemory,
     EngineStatus,
+    InUse,
     LoadsWait,
     Measured,
     NeedsEmptyEngine,
     OtherModel,
+    profile_key,
 )
 from berth.keys import BadKey, key_in_file, one_key
 from berth.logs import where
@@ -51,9 +54,10 @@ from berth.omlx_options import (
     shown,
     used_at_load,
 )
+from berth.omlx_profiles import NoProfile, OwnProfiles, Profiles, name_for
 from berth.omlx_settings import SettingsBefore
 from berth.problems import ConfigError, Problem, place
-from berth.profile import Task
+from berth.profile import GivenOptions, Task
 from berth.resolve import Resolved
 from berth.units import gb_to_bytes
 from berth.versions import version_in
@@ -65,6 +69,8 @@ LOOK_EVERY_S = 2.0
 LOOK_AWAY_EVERY_S = 1.0
 SETTINGS_EVERY_S = 60.0
 """Also how often it is asked for the list of its models while no load needs that."""
+FALLBACK_EVERY_S = 10.0
+"""The same for its global settings alone, while a name has request settings."""
 LIST_AGAIN_S = 10.0
 """How soon it is asked again for a list that has failed. It logs each failure."""
 ANSWER_S = 10.0
@@ -74,6 +80,10 @@ LIST_S = 30.0
 STOP_S = 10.0
 """How long an unload may take before it counts as failed. The runner then tries again."""
 RETRY_S = 0.5
+PROFILE_TRIES = 3
+"""How often it may fail to answer about a profile while it answers all else."""
+
+_TURNS = "Until then names that differ in request settings take turns, each time with a load"
 
 _TASKS: dict[str, Task] = {
     "llm": "chat",
@@ -109,6 +119,23 @@ class _InMemory:
 
 
 @dataclass(frozen=True)
+class _Refused:
+    """Request settings that oMLX can have no profile for, and the model they are for."""
+
+    reason: NoProfile
+    model: str
+    settings: Mapping[str, Any]
+
+    @property
+    def problem(self) -> str:
+        return (
+            f"there is no profile with {shown(self.settings)} for {self.model} in oMLX: "
+            f"{self.reason}. Names with these options take turns with the model's other names, and "
+            "are not served while one of those is resident"
+        )
+
+
+@dataclass(frozen=True)
 class _Inside:
     """What came of one question about what it has in memory."""
 
@@ -131,9 +158,27 @@ class Omlx:
         session: aiohttp.ClientSession,
         file: str,
         before: SettingsBefore,
+        own: OwnProfiles,
     ) -> None:
         self.name = name
         self.before = before
+        self._own = own
+        self._profiles = Profiles(name, own, self._call, self._applied_to)
+        self._profiling = asyncio.Lock()
+        """Held while profiles are made, compared or removed."""
+        self._no_profiles = False
+        self._refused: dict[Hashable, _Refused] = {}
+        """By `profile_key`."""
+        self._applied: dict[str, str] = {}
+        """By oMLX's name for the model, from the last list that worked: the profile of Berth's that
+        is applied to the model itself."""
+        self._fallback_read = 0.0
+        self._unread = 1
+        """How often in a row oMLX has not shown its settings. One failure after a good answer says
+        little, so it is asked again before that counts. After it was away, nothing is known."""
+        self._removed_at: float | None = None
+        """When a profile last stayed that should have gone."""
+        self._in_use: InUse = lambda _: ()
         self.url = engine.endpoint
         self.start_timeout_s = engine.start_timeout_s
         self._one_at_a_time = asyncio.Lock()
@@ -211,8 +256,8 @@ class Omlx:
 
     # Watching.
 
-    def watch(self, changed: EngineChanged, waiting: LoadsWait) -> EngineStatus:
-        self._changed, self._waiting = changed, waiting
+    def watch(self, changed: EngineChanged, waiting: LoadsWait, in_use: InUse) -> EngineStatus:
+        self._changed, self._waiting, self._in_use = changed, waiting, in_use
         self._watching = [
             asyncio.create_task(self._watch()),
             asyncio.create_task(self._watch_list()),
@@ -305,9 +350,15 @@ class Omlx:
             if self._settings_read is None or asked >= self._settings_read + SETTINGS_EVERY_S:
                 self._settings_problems = await self._check_settings()
                 self._model_problems = await self._check_models()
-                self._settings_read = asked
+                await self._try_profiles_again()
+                self._settings_read = self._fallback_read = asked
+            elif self._has_to_check_fallback(asked):
+                self._settings_problems = await self._check_settings()
+                self._fallback_read = asked
+            await self._check_profiles()
         except _Away as away:
             self._settings_read = self._version_read = None
+            self._unread = 1
             self.memory, self._sizes = EngineMemory(), {}
             if isinstance(away, _NotRunning):
                 self.may_have_others = False
@@ -356,6 +407,10 @@ class Omlx:
             if status == 200:
                 log.info("engine %s: unloaded %s, which Berth had not loaded", self.name, one.id)
                 unloaded = True
+        try:
+            await self._remove_profiles()
+        except _Away:
+            return False  # as above
         return unloaded
 
     def _blocked(self) -> str | None:
@@ -376,6 +431,10 @@ class Omlx:
         return bool(self._models) or self._stranger or self._rescanned_in_vain
 
     def _report(self, status: EngineStatus, lost: Sequence[EngineInstance] = ()) -> None:
+        if status.away is not None:
+            for model in self._models.values():
+                model.profiles.clear()  # it may be another oMLX that comes back
+        status = self._with_profiles(status)
         before, self._status = self._status, status
         if status == before and not lost:
             return
@@ -388,16 +447,25 @@ class Omlx:
         elif status.blocked is None and status.away is None and before.blocked is not None:
             log.info("engine %s can load models again", self.name)
         for problem in status.problems:
-            if problem not in self._logged:
-                self._logged.add(problem)
-                log.warning("engine %s: %s", self.name, problem)
+            self._warn_once(problem)
         self._changed(self.name, status, lost)
+
+    def _warn_once(self, text: str) -> None:
+        if text not in self._logged:
+            self._logged.add(text)
+            log.warning("engine %s: %s", self.name, text)
 
     def _problems(self, here: Sequence[_InMemory], guard_from: int | None) -> tuple[str, ...]:
         """What the operator should change in oMLX. No numbers that move: each is logged once."""
         found = [self._key_problem] if self._key_problem is not None else []
         found += self._settings_problems
         found += self._model_problems
+        found += [
+            f"a profile that Berth keeps was applied to {model} in oMLX, so its settings act on "
+            "all names of the model; on the page of the model there, set back each setting that "
+            f"{profile} has"
+            for model, profile in self._applied.items()
+        ]
         found += [
             f"{model.id} is pinned in oMLX, which loads it without Berth; unpin it there and use "
             "resident in Berth"
@@ -420,11 +488,30 @@ class Omlx:
         return tuple(found)
 
     async def _check_settings(self) -> list[str]:
-        """The answer also holds keys of oMLX's: only these two values are looked at."""
+        """The answer also holds keys of oMLX's: only these three values are looked at.
+
+        With its model fallback on, oMLX answers a request for a profile that has gone with another
+        model or other settings, and says nothing. So Berth uses none unless it is surely off."""
         status, settings = await self._call("GET", "/admin/api/global-settings")
+        wants_profiles = self._wants_profiles()
         if status != 200 or not isinstance(settings, dict):
-            return ["oMLX does not show its settings, so Berth cannot check them"]
+            self._unread += 1
+            if self._unread == 1:
+                return self._settings_problems  # until the next look, which asks again
+            self._use_profiles(False)
+            unread = "oMLX does not show its settings, so Berth cannot check them"
+            return [f"{unread}. {_TURNS}" if wants_profiles else unread]
+        self._unread = 0
         found = []
+        fallback = _value(settings, "model", "model_fallback")
+        self._use_profiles(fallback is False)
+        if fallback is not False and wants_profiles:
+            found.append(
+                "oMLX's model fallback is on, so another model can answer a request for one that "
+                f"oMLX does not find; turn it off. {_TURNS}"
+                if fallback
+                else f"oMLX does not say whether its model fallback is off. {_TURNS}"
+            )
         if _value(settings, "idle_timeout", "idle_timeout_seconds") is not None:
             found.append(
                 "oMLX's own idle timeout is on, so it unloads models Berth has loaded; turn it off"
@@ -457,6 +544,171 @@ class Omlx:
     def check_settings_soon(self) -> None:
         """With the next look, instead of up to SETTINGS_EVERY_S later."""
         self._settings_read = None
+
+    # Profiles, for names that share a load and differ in request settings.
+
+    def _use_profiles(self, use: bool) -> None:
+        """Reported at once: no request may go under a profile's name after this."""
+        changed, self._no_profiles = self._no_profiles == use, not use
+        if changed and self._status.away is None:
+            self._report(self._status)
+
+    async def keep_profile(self, load: Resolved, options: GivenOptions) -> None:
+        """See `berth.instance.Launcher`."""
+        key, settings = profile_key(load.alias, options), settings_of(options)
+        silent = 0
+        while (model := self._ready(load.alias)) is not None:
+            async with self._profiling:
+                if self._no_profiles or key in self._status.profiles:
+                    return
+                refused = None
+                try:
+                    name = await self._profiles.make(model.model, settings)
+                    model.profiles[key] = (name, settings)
+                except NoProfile as reason:
+                    refused = reason
+                except _Away as away:  # the next look says so, if it still is
+                    silent += isinstance(away, _NoAnswer)
+                    if silent == PROFILE_TRIES:
+                        refused = NoProfile("it does not answer when it is asked for one")
+                if refused is not None:
+                    self._refused[key] = _Refused(refused, model.model, settings)
+                if refused is not None or key in model.profiles:
+                    self._report(self._status)
+                    return
+            await asyncio.sleep(RETRY_S)
+
+    def _ready(self, alias: str) -> "OmlxModel | None":
+        for model in self._models.values():
+            if model.alias == alias and model.ready_at is not None and not model.stopping:
+                return model
+        return None
+
+    def _with_profiles(self, status: EngineStatus) -> EngineStatus:
+        """With what is known of them in this moment."""
+        profiles: dict[Hashable, str | None] = {
+            key: f"{model.model}:{name}"
+            for model in self._models.values()
+            for key, (name, _) in model.profiles.items()
+        }
+        problems = [one.problem for one in self._refused.values()]
+        problems += [
+            f"a profile that Berth keeps for {model.model} was changed or deleted in oMLX, and "
+            "Berth makes it again when a request needs it; change the engine options in Berth "
+            "instead"
+            for model in self._models.values()
+            if model.profiles_were_changed
+        ]
+        return replace(
+            status,
+            no_profiles=self._no_profiles,
+            profiles=profiles | dict.fromkeys(self._refused),
+            problems=tuple(dict.fromkeys((*status.problems, *problems))),
+        )
+
+    def _wants_profiles(self) -> bool:
+        return any(self._engine.request_options(one.profile) for one in self._in_use(self.name))
+
+    def _has_to_check_fallback(self, now: float) -> bool:
+        due = now >= self._fallback_read + FALLBACK_EVERY_S
+        return self._unread == 1 or (due and self._wants_profiles())
+
+    async def _check_profiles(self) -> None:
+        """Whether those that requests are using are still what Berth has made. One that is not
+        gets no more requests from this moment, and is made again for the next that needs it."""
+        if self._profiling.locked():
+            return
+        async with self._profiling:
+            for model in [one for one in self._models.values() if one.profiles]:
+                try:
+                    there = await self._profiles.of(model.model)
+                except (NoProfile, _NoAnswer):
+                    model.profiles.clear()
+                    self._report(self._status)
+                    continue
+                changed = [
+                    key
+                    for key, (name, settings) in model.profiles.items()
+                    if name not in there or not there[name].gives(settings)
+                ]
+                if changed:
+                    for key in changed:
+                        del model.profiles[key]
+                    model.profiles_were_changed = True
+                    self._report(self._status)
+
+    async def _try_profiles_again(self) -> None:
+        """What was in the way may be gone. Nobody waits for this: until it works, the names take
+        turns."""
+        if self._profiling.locked():
+            return
+        async with self._profiling:
+            for key, one in list(self._refused.items()):
+                if not self._needs(one.model, name_for(one.settings)):
+                    del self._refused[key]
+                elif not one.reason.lasting:
+                    try:
+                        await self._profiles.make(one.model, one.settings)
+                        self._refused.pop(key, None)
+                    except NoProfile as reason:
+                        self._refused[key] = replace(one, reason=reason)
+                    except _NoAnswer:
+                        pass  # about this alone, and all else can go on
+
+    async def _remove_profiles(self) -> None:
+        """Those of Berth's own that no name and no request needs any more. This finds them at every
+        look, so none stays because Berth or oMLX was not running when it was last needed."""
+        waits = self._removed_at is not None and _now() < self._removed_at + SETTINGS_EVERY_S
+        if waits or self._profiling.locked():
+            return
+        async with self._profiling:
+            for model, names in dict(self._own.of(self.name)).items():
+                for name in names:
+                    # Each time anew: a name can have come to need it while the last one went.
+                    if model not in self._paths or self._needs(model, name):
+                        continue
+                    self._stop_using(model, name)
+                    try:
+                        await self._profiles.remove(model, name)
+                    except NoProfile as reason:
+                        self._warn_once(f"the profile {name} of {model} stays: {reason}")
+                        self._removed_at = _now()
+                    except _NoAnswer:
+                        self._removed_at = _now()
+                        return
+
+    async def _applied_to(self, model: str) -> str | None:
+        """Asked anew, because of what is changed or deleted next."""
+        await self._list()
+        if model not in self._paths:
+            raise NoProfile("oMLX does not list the model now")
+        return self._applied.get(model)
+
+    def _needs(self, model: str, name: str) -> bool:
+        """Whether a name, or a request that is not over, can use this profile.
+
+        The model in memory answers for its alias also when that has other files by now. The catalog
+        may not have said yet where the files of a name are: then it counts for every model.
+        """
+        loaded, path = self._models.get(model), self._paths.get(model)
+        for one in self._in_use(self.name):
+            options = self._engine.request_options(one.profile)
+            if not options or name_for(settings_of(options)) != name:
+                continue
+            if loaded is not None and one.alias == loaded.alias:
+                return True
+            files = [_plain(file) for file in (one.model, one.real_model) if file is not None]
+            if not files or path is None or _plain(path) in files:
+                return True
+        return False
+
+    def _stop_using(self, name: str, profile: str) -> None:
+        model = self._models.get(name)
+        if model is not None:
+            unused = [key for key, (one, _) in model.profiles.items() if one == profile]
+            for key in unused:
+                del model.profiles[key]
+        self._report(self._status)  # also when the model has just left
 
     # What it has that is not Berth's.
 
@@ -629,6 +881,7 @@ class Omlx:
             raise self._unclear() from None
         if self._paths_forgotten == forgotten:
             self._paths = {one.id: one.path for one in models}
+        self._applied = {one.id: one.applied for one in models if one.applied is not None}
         return models
 
     def _forget(self) -> None:
@@ -637,6 +890,7 @@ class Omlx:
         self._paths = {}
         self._paths_forgotten += 1
         self._failed.clear()
+        self._refused.clear()
 
     def _list_is(self, *, fails: bool) -> None:
         self._list_read = _now()
@@ -850,6 +1104,12 @@ class OmlxModel:
         self.draft_settings: DraftSettings = dict(OFF)
         """What this load needs, once it is known which kind of draft it has."""
         self.option_settings = settings_of(load.profile.options)
+        self.alias = load.alias
+        self.profiles: dict[Hashable, tuple[str, Mapping[str, Any]]] = {}
+        """By `profile_key`: the name and the settings of each that Berth has seen to be right since
+        it loaded the model. Requests go under these."""
+        self.profiles_were_changed = False
+        """By somebody else, since then."""
         self._engine = engine
         self._load = load
         self._name: str | None = None
@@ -964,6 +1224,13 @@ class OmlxModel:
         if not draft and not options:
             await engine.before.keep(engine.name, known.path, change.after)
             return True
+        if known.applied is not None:
+            # oMLX would write them into the profile too, or forget that it is applied.
+            raise EngineError(
+                "a profile that Berth keeps is applied to the model itself in oMLX, so Berth does "
+                f"not change {shown({**options, **draft})} there; set back each setting that "
+                f"{known.applied} has, on the page of the model there"
+            )
         if known.loading:
             return False
         if known.loaded:
