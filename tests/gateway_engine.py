@@ -21,6 +21,7 @@ STATUS = "status"
 COMMENT = "an empty comment line, as from --sse-ping-interval"
 WORD = "word"
 HALF = "half of an answer that is not streamed"
+SPACE = "a space before an answer that is not streamed, as from oMLX"
 END = "end"
 CUT = "cut"
 
@@ -54,6 +55,10 @@ SCRIPTS: dict[str, list[tuple[float, str]]] = {
     "cut-before": [(1, CUT)],
     "cut-after-status": [(0, STATUS), (1, CUT)],
     "cut-middle": [(0, STATUS), (0, WORD), (0.5, HALF), (1, CUT)],
+    # Until Berth's user stops the request. The next one for the same name gets an answer.
+    "stop-before": [(150, STATUS), (150, WORD), (150, END)],
+    "stop-after-status": [(0, STATUS), (0.5, SPACE), (150, WORD), (150, END)],
+    "stop-middle": [(0, STATUS), (0, WORD), (0.5, HALF), (150, WORD), (150, END)],
 }
 # Berth's own errors: status, code and `Retry-After`.
 ERRORS: dict[str, tuple[int, str | None, int | None]] = {
@@ -97,6 +102,8 @@ def _piece(what: str, name: str, stream: bool) -> bytes:
         }.get(what, b"")
     if what == HALF:
         return chunk(_whole(name)[:40])
+    if what == SPACE:
+        return chunk(b" ")
     return chunk(_whole(name)) + LAST_CHUNK if what == END else b""
 
 
@@ -113,6 +120,7 @@ class Engine:
         self._context = context
         self._ready_at = time.monotonic() + (LOADS.get(script_of(alias)) or 0)
         self._running = 0
+        self._to_stop: set[str] = set()
 
     async def answer(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         with suppress(ConnectionError, asyncio.IncompleteReadError):
@@ -149,6 +157,10 @@ class Engine:
         left = asyncio.create_task(reader.read(1))
         try:
             script = script_of(name)
+            if name in self._to_stop:
+                script = "answers"
+            elif script.startswith("stop-"):
+                self._to_stop.add(name)
             if script in ERRORS:
                 status, code, retry_after = ERRORS[script]
                 error = {"message": "Made up.", "type": "server_error", "param": None, "code": code}

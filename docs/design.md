@@ -603,7 +603,7 @@ Not run: rerank, a load that the memory guard stops, and a model that needs the 
 
 ## What the LLM gateway does with Berth's answers
 
-Seen on 2026-12-25 with `tests/gateway_trial.py` (issue 13): a throwaway gateway of the version in use, with its own limits, on Windows with Docker. Behind it were a real Berth with a fake engine, and that engine alone. The cases of up to 60 s ran twice with the same result, except one connection that failed the first time. What its source says is in the [research](research/2026-12-18-llm-gateway-manifest.md).
+Seen on 2026-12-25 with `tests/gateway_trial.py` (issue 13): a throwaway gateway of the version in use, with its own limits, on Windows with Docker. Behind it were a real Berth with a fake engine, and that engine alone. The cases of up to 60 s ran twice with the same result, except one connection that failed the first time. What its source says is in the [research](research/2026-12-18-llm-gateway-manifest.md). **Run again on 2026-12-27**, with version 6.31.1 as before: the results were the same. The second table and the list after it are from that day (issues 13 and 147).
 
 | Question | Seen |
 |---|---|
@@ -614,7 +614,7 @@ Seen on 2026-12-25 with `tests/gateway_trial.py` (issue 13): a throwaway gateway
 | Berth's `400` and `404` | Passed on with `code` and the message |
 | A route of the gateway with a fallback | Any error from Berth, a time limit, or an answer that breaks off before the client has any of it: the fallback is asked at once. When that fails too, the client gets the status of the first. Once a part of the answer is sent, there is no fallback |
 | An answer that breaks off | In a stream that has begun, an event with the error `stream_interrupted`. Otherwise `503`, or `502` for a stream that ends right after its `200` |
-| A client that leaves | The gateway closes its request to Berth at once, streamed or not, also while Berth holds it |
+| A client that leaves | The gateway closes its request to Berth at once, streamed or not, also while Berth holds it. Once, on a busy computer, a client left before the gateway had passed its request on, and that request then ran to its end with nobody waiting. In 284 later tries it did not happen again |
 | The three limits raised, in a run of its own | 210 s came through in every case. **After 300 s in which nothing came, the gateway gave up all the same**, with `503`, or `stream_interrupted` in a stream that had begun. None of the three settings changes that |
 
 What follows for Berth:
@@ -624,13 +624,27 @@ What follows for Berth:
 - **A long prompt on `llama-server` needs `--sse-ping-interval` below 15**, such as 10: it sends `200` before it processes the prompt, and its default of 30 s is too late ([configuration.md](configuration.md), "The `llama-server` template"). oMLX sends something every 10 s and `mlx-serve` every 5 s.
 - **`Retry-After` helps only clients that call Berth directly.** For the others a fallback on the gateway's route is the way.
 
-**When a request is stopped by hand** (issue 126), this follows from the table, and has not been tried with the gateway:
+**When a request is stopped by hand, or the host is reserved** (issues 126 and 147), with a real Berth that did both through its management API:
 
-- On a route without a fallback the client gets the `400` with `request_stopped`, or what the table says about an answer that breaks off.
-- **On a route with a fallback, the fallback is asked at once** when the client has nothing of the answer yet. So the stop frees this host, but the client may still get an answer, from elsewhere and perhaps for money. Berth cannot prevent that: any error does it. To end the request for good, end it at the client.
-- By its source, not seen: after an error the gateway may first send one repaired request to the same model ("Autofix"). Berth would take that as a new request. It was off in the trial.
+| What Berth does | Route without a fallback, or the model named directly | Route with a fallback elsewhere |
+|---|---|---|
+| `400` with `request_stopped`: nothing was sent yet, or the answer is not streamed | The client gets the same status, `code` and message at once | **The fallback is asked at once.** The client gets a whole answer and does not learn of the stop |
+| The connection cut after only the status, or the first spaces of an oMLX | `502` for a stream, `503` for one that is not, with a text of the gateway's own | The fallback is asked at once |
+| The connection cut after some output of a stream | An event with the error `stream_interrupted` | The same event. No fallback |
+| `503` with `host_reserved` | `503` at once, with a text of the gateway's own. **Neither `code` nor `Retry-After` arrives**, so the client cannot tell a reserved host from any other `503` | The fallback is asked at once |
 
-By its source, not seen: after a `401` from Berth the gateway leaves out that key and model for 5 minutes. So give it a new inference key before the old one is taken out of Berth's file.
+- **Neither has an effect on later requests.** The same model, asked for again right after the stop, or after the end of the reservation, was answered by Berth each time.
+- **So a stop frees this host, but on a route with a fallback the client still gets an answer**, from elsewhere and perhaps for money. Berth cannot prevent that: any error does it. To end the request for good, end it at the client.
+
+**What else matters behind the gateway.** The trial repeats what is about a `401`, the kept text and `/v1/responses`. The rest was tried by hand, once or twice:
+
+- **A `401` from Berth lasts.** The client gets it with its `code`. From then on the gateway refuses that model with that key by itself, without asking Berth, and still did 2 s after Berth had accepted the key. After 310 s it asked again; by its source the time is 5 minutes. Other models with the same key were not affected, and another key given to the gateway worked at once. So Berth has to know a new inference key before the gateway uses it, and the old one stays in Berth's file until then.
+- **Its limit of 10 requests at once** (`MANIFEST_CONCURRENCY_MAX`) counts all its keys together, and also the requests that Berth holds. The next one gets `429` from the gateway, also for another model, and Berth never sees it.
+- **"Autofix" sends prompts out.** When it is on for a key of the gateway, a `400` from Berth makes it send the whole request to a service of its maker, and ask Berth again with what comes back. That was seen with a stand-in for that service. A request that had been stopped by hand was answered after all, by the same model. `503` does not start it; by its source `404` and `422` do. (The research had read that it calls no outside service.) A new key on a gateway that somebody runs themselves has it off. It has to stay off for private requests.
+- **It keeps the text of requests and answers** for each key that was made without turning that off, by its source as encrypted files. A search for a text finds nothing, so look at the setting of the key. With it off it kept none.
+- **Its answer to a name that it does not know is a `200`** whose text is an error of its own, with `manifest` as the model. So was its answer to a made-up key. So look at the model's name in an answer before taking it for Berth's.
+- **Every key of the gateway can use Berth** once it is a provider there, by the model's name, also a key with a route elsewhere. And a provider that is added later is on for every key. It can be turned off for each key, except where the key's route uses it.
+- **`/v1/responses` comes to Berth as `/v1/chat/completions`.** The client gets the answer in the form it asked for.
 
 ## Transport
 
