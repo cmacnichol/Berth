@@ -1,4 +1,5 @@
 """Send a client's request to an engine and pass the answer back, with the client's model name.
+What the answer says about itself, such as its token counts, is noted on the way.
 
 aiohttp is both the server and the client. Why, and what was measured: docs/design.md,
 "Transport". Request and response bodies are never stored or logged here.
@@ -17,6 +18,7 @@ import aiohttp
 from aiohttp import web
 from multidict import CIMultiDict, CIMultiDictProxy
 
+from berth.answer_facts import NO_OUTPUT, AnswerFacts, is_output
 from berth.answer_model import Answer, StreamedAnswer, Untouched, WholeAnswer
 from berth.logs import CODE, from_client, request_id
 
@@ -60,18 +62,6 @@ RESERVATION_HEADER = "X-Berth-Reservation"
 """Where a request names the reservation of the host that it belongs to. It holds a secret."""
 
 
-# Events that are no output, whenever they come. An engine sends them while it still reads the
-# prompt. `llama-server`: its progress, when the request asks for that, and the first two of
-# `/v1/responses`. oMLX: those too, chunks with empty text, at once and every 10 s, and a chat chunk
-# with a role and nothing else. Text in an answer cannot look like these, because JSON escapes its
-# quotes.
-_NO_OUTPUT = re.compile(
-    rb'"prompt_progress"\s*:|"type"\s*:\s*"response\.(?:created|in_progress)"'
-    rb'|"delta"\s*:\s*\{\s*"role"\s*:\s*"assistant"\s*,\s*"content"\s*:\s*""\s*\}'
-    rb'\s*,\s*"finish_reason"\s*:\s*null'
-    rb'|"delta"\s*:\s*\{\s*"role"\s*:\s*"assistant"\s*\}'
-    rb'|"text"\s*:\s*""\s*,\s*"logprobs"\s*:\s*null\s*,\s*"finish_reason"\s*:\s*null'
-)
 _LONGEST_STATUS_EVENT = 4096
 _line_end = re.compile(rb"[\r\n]")
 
@@ -140,6 +130,7 @@ async def forward(
     engine_headers: Mapping[str, str] = MappingProxyType({}),
     content_type: str = "application/json",
     left: Callable[[Awaitable[None]], None] | None = None,
+    facts: AnswerFacts | None = None,
 ) -> web.StreamResponse:
     """Forward `request` with `body` to the same path on the engine.
 
@@ -159,7 +150,11 @@ async def forward(
     `left` is for an engine that would go on without the client and not say so. When the client
     leaves before the engine has answered, its request there stays open, and `left` is given what
     ends once the engine is done with it.
+
+    `facts` learns what the answer says about itself, and how far it came.
     """
+    if facts is None:
+        facts = AnswerFacts(request.path)
     headers = _passed_on(request.headers, _NOT_TO_ENGINE)
     headers["Content-Type"] = content_type
     headers["Accept-Encoding"] = "identity"
@@ -173,6 +168,7 @@ async def forward(
     try:
         answer = await (asked if left is None else _kept_open(asked, left))
     except (aiohttp.ClientError, TimeoutError) as error:
+        facts.broken = True
         # The type only: the message of some errors quotes what the engine sent.
         log.warning(
             "request %s, for %s%s: engine did not answer: %s",
@@ -184,6 +180,7 @@ async def forward(
         return error_response(502, "The engine did not answer.", "engine_error")
 
     async with answer:
+        facts.broken = answer.status >= 400
         response = web.StreamResponse(
             status=answer.status,
             reason=answer.reason,
@@ -191,7 +188,7 @@ async def forward(
         )
         response.headers[ALIAS_HEADER] = _header_value(alias)
         streamed = answer.content_type == "text/event-stream"
-        passing = _reader(answer, streamed, name)
+        passing = _reader(answer, streamed, name, facts)
 
         async def begin() -> None:
             """Send the status. How long the answer will be is known here only if it stays as it
@@ -211,11 +208,13 @@ async def forward(
                 if ready := passing.feed(data):
                     await begin()
                     await response.write(ready)
+                    facts.whole_sent = facts.finished
         except (
             aiohttp.ClientPayloadError,
             aiohttp.ServerDisconnectedError,
             aiohttp.ClientOSError,
         ) as error:
+            facts.broken = True
             # The status has mostly gone out, so the only way to report a cut-off answer is to cut
             # the connection. Ending normally would make it look complete.
             log.warning(
@@ -240,6 +239,7 @@ async def forward(
             response.content_length = len(rest)
             await response.prepare(request)
         await response.write_eof(rest)
+        facts.whole_sent = True
         return response
 
 
@@ -260,22 +260,19 @@ async def _until_answered(answer: asyncio.Future[aiohttp.ClientResponse]) -> Non
         (await answer).close()
 
 
-def _reader(answer: aiohttp.ClientResponse, streamed: bool, name: str) -> Answer:
+def _reader(
+    answer: aiohttp.ClientResponse, streamed: bool, name: str, facts: AnswerFacts
+) -> Answer:
     encodings = ",".join(answer.headers.getall("Content-Encoding", []))
     if encodings.strip().lower() not in ("", "identity"):
         return Untouched()  # Compressed, although Berth asked for it not to be.
-    return StreamedAnswer(name) if streamed else WholeAnswer(name)
+    return StreamedAnswer(name, facts) if streamed else WholeAnswer(name, facts)
 
 
 def _header_value(alias: str) -> str:
     """Visible ASCII as it is, and the rest, `%` too, percent-encoded as UTF-8. The aliases Berth
     accepts today need no encoding."""
     return quote(alias, safe=string.punctuation.replace("%", ""), errors="replace")
-
-
-def is_output(line: bytes) -> bool:
-    """Whether this whole line of an event stream brings output."""
-    return line.startswith(b"data:") and not _NO_OUTPUT.search(line)
 
 
 class _Output:
@@ -296,7 +293,7 @@ class _Output:
             self._unfinished = b":"  # as a comment, which is no output either
             return found
         # The first events of `/v1/responses` can be long: they may repeat the client's tools.
-        status = _NO_OUTPUT.search(self._unfinished)
+        status = NO_OUTPUT.search(self._unfinished)
         self._unfinished = b"data:" + (status[0] if status is not None else b"")
         return found or status is None
 

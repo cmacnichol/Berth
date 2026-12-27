@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # `main` requires macOS and Linux. Windows is for development and tests: take it out here
+        # if its job proves too slow.
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install
+        run: uv sync --locked
+      - name: Lint
+        run: |
+          uv run ruff check
+          uv run ruff format --check
+      # The fake engines only: no model, no real engine and no secret. -rs names what was skipped.
+      # Ten failures tell enough, and each can take a minute.
+      - name: Test
+        run: uv run pytest -q -rs --durations=15 --maxfail=10
+      # As in docs/configuration.md, "Build" and "Install a build". Nothing is published.
+      - name: The package installs alone
+        run: |
+          uv build
+          uv export --quiet --locked --no-dev --no-emit-project --output-file dist/requirements.txt
+          uv venv "$RUNNER_TEMP/alone"
+          uv pip install --python "$RUNNER_TEMP/alone" --require-hashes -r dist/requirements.txt
+          uv pip install --python "$RUNNER_TEMP/alone" --no-deps dist/berth-*.whl
+          said=$("$RUNNER_TEMP"/alone/*/berth* --version)
+          test "$said" = "berth $(uv version --short)"

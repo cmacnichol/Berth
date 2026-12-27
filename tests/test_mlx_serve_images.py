@@ -629,6 +629,11 @@ async def test_an_edit_that_berth_refuses_after_the_wait_is_not_counted(
                 data = await state_for_catalog(berth)
                 assert [load["alias"] for load in data["loaded"]] == ["one--b1"]
                 assert [one["count"] for one in data["requests"]["counts"]] == count
+            # It is no use of the model, but a request that Berth refused.
+            [row] = await berth.usage("alias,engine,task")
+            assert (row["alias"], row["engine"], row["task"]) == ("one--b1", "pictures", "images")
+            assert (row["answered"], row["refused"], row["placed"]) == (1, 1, 2)
+            assert (row["tokens_unknown"], row["time_to_first_token_requests"]) == (0, 0)
 
 
 @run_async

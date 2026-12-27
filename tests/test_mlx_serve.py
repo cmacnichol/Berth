@@ -649,6 +649,10 @@ async def test_streaming_queueing_and_unloading(files: Files, engines: FakeOmlx)
             events += (await answer.content.read()).split(b"\n\n")
             assert events[-2] == b"data: [DONE]"
         await waiting
+        # The stream says how many tokens it took, and the other answer does not.
+        [row] = await berth.usage("engine")
+        assert (row["engine"], row["answered"], row["tokens_unknown"]) == ("quick", 2, 1)
+        assert (row["input_tokens"], row["cached_tokens"], row["output_tokens"]) == (10, 4, 3)
 
         unload = f"/api/v1/loads/{load.id}/unload"
         assert (await berth.call("POST", unload, headers=OPERATOR)).status == 202

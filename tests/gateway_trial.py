@@ -1,13 +1,15 @@
 """What the LLM gateway (Manifest) does with Berth's answers: how long it waits, what a client gets
-for each error, and what Berth sees when somebody gives up. For issue 13.
+for each error, and what Berth sees when somebody gives up. Also what happens when Berth's user
+stops a request or reserves the host, and what the gateway keeps of a prompt. For issues 13 and 147.
 
     uv run python tests/gateway_trial.py --image manifestdotbuild/manifest:<version>
 
 starts a throwaway gateway in Docker (`gateway_docker.py`), in front of a real Berth with a fake
 engine, and of that engine alone in place of Berth (`gateway_engine.py`). It asks for all cases at
-once, each with a model name of its own, and writes a table. Without `--image` the clients ask
-Berth and the engine directly, to have something to compare with. Everything is on this computer,
-and nothing is downloaded.
+once, each with a model name of its own, and writes a table. Only those for a reserved host wait
+until the others have reached Berth. Without `--image` the clients ask Berth and the engine
+directly, to have something to compare with. Everything is on this computer, and nothing is
+downloaded.
 
 Needs Docker Desktop: on Linux a container does not reach what listens on 127.0.0.1.
 """
@@ -44,6 +46,13 @@ RAISED = {
 }
 ENGINE, BERTH = "engine", "berth"
 """Whom the gateway asks. Its clients put this before the name of the model."""
+BY_DEFAULT = "by-default"
+NEW_KEY = "berth-new-key"
+"""Berth again, with a key that is not in its file at first."""
+PROMPT = f"Hello {secrets.token_hex(8)}"
+"""With something in it that can be searched for."""
+STOP_AFTER_S = 2
+"""How long a request runs before Berth's user stops it."""
 
 # --- The cases ---
 
@@ -59,13 +68,34 @@ class Case:
     a fallback that does this, or with "no fallback"."""
     leave_s: float | None = None
     """When the client gives up."""
+    again_s: float | None = None
+    """The client asks for the same once more, this long after its first answer. With `reserved` and
+    `new-key` Berth would take the request by then."""
+    endpoint: str = "chat/completions"
+    by_default: bool = False
+    """With a key of the gateway that was made without settings, before Berth was added there."""
 
     @property
     def name(self) -> str:
         parts = [self.behind, "stream" if self.stream else "plain"]
         parts += [self.route.replace(" ", "-")] if self.route else []
         parts += ["leaves"] if self.leave_s is not None else []
+        parts += [self.endpoint] if self.endpoint != "chat/completions" else []
+        parts += ["by-default"] if self.by_default else []
         return f"{self.script}--{'-'.join(parts)}"
+
+    @property
+    def provider(self) -> str:
+        return NEW_KEY if self.script == "new-key" else self.behind
+
+    @property
+    def is_stopped(self) -> bool:
+        return self.script.startswith("stop-")
+
+    @property
+    def fallback_behind(self) -> str:
+        """Elsewhere, when it is Berth that takes no request."""
+        return ENGINE if self.is_stopped or self.script == "reserved" else self.behind
 
     @property
     def fallback(self) -> str | None:
@@ -77,6 +107,10 @@ class Case:
     def lasts_s(self) -> float:
         if self.leave_s is not None:
             return self.leave_s
+        if self.is_stopped:
+            return STOP_AFTER_S
+        if self.again_s:
+            return self.again_s
         steps = SCRIPTS.get(self.script)
         return steps[-1][0] if steps else HOLD_S
 
@@ -87,12 +121,17 @@ class Case:
             how += ", route without fallback"
         elif self.route:
             how += f", route with fallback `{self.route}`"
-        return how + (f", client leaves after {self.leave_s:g} s" if self.leave_s else "")
+        how += f", client leaves after {self.leave_s:g} s" if self.leave_s else ""
+        how += f", `/v1/{self.endpoint}`" if self.endpoint != "chat/completions" else ""
+        return how + (", key without settings" if self.by_default else "")
 
 
 BERTHS_OWN = ("unknown", "embeddings", "too-large")
 """Names that Berth answers without an engine: it does not know the first, the second is not for
 chat, and the third can never fit."""
+REFUSED_AT_FIRST = ("reserved", "new-key")
+"""The same, until the host is free again, and until Berth knows the key."""
+STOPPED = ("stop-before", "stop-after-status", "stop-middle")
 
 
 def both(*scripts: str, **more: Any) -> list[Case]:
@@ -146,6 +185,23 @@ CASES = {
         *both("status-150s", behind=BERTH, leave_s=8),
         Case("words-210s", behind=BERTH, leave_s=8),
     ],
+    f"Berth's user stops the request after {STOP_AFTER_S} s, and the client asks again at once": [
+        *both(*STOPPED, behind=BERTH, again_s=0),
+        *both(*STOPPED, behind=BERTH, route="no fallback", again_s=0),
+        *both(*STOPPED, behind=BERTH, route="answers", again_s=0),
+    ],
+    "The host is reserved, and the client asks again as soon as it is free": [
+        *both("reserved", behind=BERTH, again_s=0),
+        *both("reserved", behind=BERTH, route="no fallback", again_s=0),
+        *both("reserved", behind=BERTH, route="answers", again_s=0),
+    ],
+    "Berth does not know the gateway's key, and the client asks again when it does": [
+        Case("new-key", stream=False, behind=BERTH, again_s=2),
+    ],
+    "Another endpoint, and a key of the gateway as it makes them by itself": [
+        *both("answers", behind=BERTH, endpoint="responses"),
+        *both("answers", "embeddings", behind=BERTH, by_default=True),
+    ],
 }
 RAISED_CASES = {
     "With all three limits raised": [
@@ -153,6 +209,7 @@ RAISED_CASES = {
         *(Case(script, stream=False) for script in ("silent-210s", "silent-330s")),
         *(Case(script) for script in ("silent-30s", "gap-210s", "gap-330s")),
         *both("status-330s", behind=BERTH),
+        Case("new-key", stream=False, behind=BERTH, again_s=310),
     ],
 }
 
@@ -160,14 +217,25 @@ RAISED_CASES = {
 # --- What stands behind the gateway ---
 
 
-def write_berths_files(root: Path, port: int, key: str, cases: list[Case], notes: Path) -> Path:
+class Keys:
+    """Berth's keys in this trial."""
+
+    def __init__(self) -> None:
+        self.inference, self.new, self.admin = (secrets.token_hex(16) for _ in range(3))
+
+    def of(self, provider: str) -> str:
+        return self.new if provider == NEW_KEY else self.inference
+
+
+def write_berths_files(root: Path, port: int, keys: Keys, cases: list[Case], notes: Path) -> Path:
     """A host config and one model for each case. Gives the path of the host config."""
     (root / "data").mkdir()
     (root / "models").mkdir()
-    for name, value in (("inference", key), ("admin", secrets.token_hex(16))):
+    for name, value in (("inference", keys.inference), ("admin", keys.admin)):
         (root / f"{name}.key").write_text(value + "\n", encoding="utf-8")
     models, defaults = {}, {}
-    names = [name for case in cases for name in (case.name, case.fallback) if name]
+    names = [case.name for case in cases]
+    names += [case.fallback for case in cases if case.fallback and case.fallback_behind == BERTH]
     for name in names:
         script = script_of(name)
         if script == "unknown":
@@ -248,6 +316,48 @@ async def listening(started: subprocess.Popen[bytes], port: int, log: Path) -> N
             await asyncio.sleep(0.1)
 
 
+class BerthsUser:
+    """Does through Berth's management API what a person does on its pages."""
+
+    def __init__(self, port: int, keys: Keys, key_file: Path) -> None:
+        self._api = f"http://127.0.0.1:{port}/api/v1/"
+        self._headers = {"Authorization": f"Bearer {keys.admin}"}
+        self._new_key, self._key_file = keys.new, key_file
+
+    async def _call(
+        self, session: aiohttp.ClientSession, method: str, path: str, body: object = None
+    ) -> Any:
+        url = self._api + path
+        async with session.request(method, url, json=body, headers=self._headers) as answer:
+            answer.raise_for_status()
+            return await answer.json()
+
+    async def stop(self, session: aiohttp.ClientSession, names: set[str]) -> dict[str, float]:
+        """Stops the first request for each name. Gives the times."""
+        stopped: dict[str, float] = {}
+        async with asyncio.timeout(60):
+            while len(stopped) < len(names):
+                state = await self._call(session, "GET", "state")
+                for request in (one for load in state["loads"] for one in load["running_requests"]):
+                    name = request["name"]
+                    due = name in names and request["age_s"] >= STOP_AFTER_S
+                    if due and name not in stopped:
+                        stopped[name] = time.time()
+                        await self._call(session, "POST", f"requests/{request['id']}/stop")
+                await asyncio.sleep(0.1)
+        return stopped
+
+    @contextlib.asynccontextmanager
+    async def reservation(self, session: aiohttp.ClientSession) -> AsyncIterator[None]:
+        await self._call(session, "POST", "reservation", {"for": "the trial", "seconds": 60})
+        yield
+        await self._call(session, "DELETE", "reservation")
+
+    async def accept_the_new_key(self) -> None:
+        with self._key_file.open("a", encoding="utf-8") as file:
+            file.write(self._new_key + "\n")
+
+
 # --- The clients ---
 
 
@@ -273,21 +383,22 @@ class Got:
     comments: int = 0
     over_s: float = 0
     how: str = ""
+    stopped_s: float | None = None
+    """When Berth's user stopped the request."""
+    again: "Got | None" = None
 
 
 async def ask(session: aiohttp.ClientSession, case: Case, target: Target) -> Got:
     got, start, data, cut = Got(time.time()), time.monotonic(), b"", False
-    body = {
-        "model": target.model,
-        "stream": case.stream,
-        "messages": [{"role": "user", "content": "Hello"}],
-    }
+    messages = [{"role": "user", "content": PROMPT}]
+    said = "input" if case.endpoint == "responses" else "messages"
+    body = {"model": target.model, "stream": case.stream, said: messages}
     headers = {"Authorization": f"Bearer {target.key}"}
     fallback = None
     try:
         async with (
             asyncio.timeout(case.leave_s),
-            session.post(target.url + "/v1/chat/completions", json=body, headers=headers) as answer,
+            session.post(f"{target.url}/v1/{case.endpoint}", json=body, headers=headers) as answer,
         ):
             got.status, got.status_s = answer.status, time.monotonic() - start
             got.retry_after = answer.headers.get("Retry-After")
@@ -323,7 +434,8 @@ def describe(status: int | None, data: bytes, stream: bool) -> str:
     for event in events:
         if event != b"[DONE]" and (error := _error(json.loads(event))):
             return f"an error as event {events.index(event) + 1}: {error}"
-    end = "the whole answer" if b"[DONE]" in events else f"no end after event {len(events)}"
+    ended = b"[DONE]" in events or any(b'"type":"response.completed"' in one for one in events)
+    end = "the whole answer" if ended else f"no end after event {len(events)}"
     return _text(end, data) if events else "a stream without events"
 
 
@@ -388,15 +500,16 @@ def behind(notes: dict[str, list[list[dict[str, Any]]]], name: str, began: float
     return "; ".join(seen) or "not asked"
 
 
-def berths_lines(log: Path) -> dict[str, str]:
+def berths_lines(log: Path) -> dict[str, list[str]]:
     """What Berth logged about the end of each request, by model."""
     what = "ended before its whole answer was sent|failed|answered"
-    ends = rf"({what}): POST \S+ for (\S+) from client [^\s,]+, (.*)"
-    lines = {}
+    ends = rf"({what}): POST (\S+) for (\S+) from client [^\s,]+, (.*)"
+    lines: dict[str, list[str]] = {}
     for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
         if found := re.search(rf"request \w+ {ends}", line):
-            what, name, more = found.groups()
-            lines[name] = f"{what}, {more}"[:150]
+            what, path, name, more = found.groups()
+            path = "" if path == "/v1/chat/completions" else f" {path}"
+            lines.setdefault(name, []).append(f"{what}{path}, {more}"[:150])
     return lines
 
 
@@ -423,8 +536,14 @@ def table(
             if case.fallback:
                 seen += f"; fallback: {behind(asked, case.fallback, got.began)}"
             if case.behind == BERTH:
-                seen += f". Berth: {logged.get(case.name, 'nothing')}"
+                seen += f". Berth: {'; '.join(logged.get(case.name, ['nothing']))}"
             how = got.how + (f", comment lines: {got.comments}" if got.comments else "")
+            if got.stopped_s is not None:
+                how += f"; stopped at {got.stopped_s:.2f}, over at {got.over_s:.2f}"
+            if again := got.again:
+                at = again.began - got.began
+                how += f"; asked again at {at:.1f}: {again.status}, {again.how}, over at "
+                how += f"{at + again.over_s:.1f}"
             cells = [
                 f"`{case.script}`",
                 case.asked,
@@ -457,40 +576,90 @@ def table(
 # --- Running it ---
 
 
-async def ask_all(targets: dict[Case, Target]) -> dict[Case, Got]:
+async def ask_all(targets: dict[Case, Target], user: BerthsUser) -> dict[Case, Got]:
     async with aiohttp.ClientSession(
         connector=aiohttp.TCPConnector(limit=0, force_close=True),
         timeout=aiohttp.ClientTimeout(total=None),
     ) as session:
-        answers = [ask(session, case, target) for case, target in targets.items()]
-        return dict(zip(targets, await asyncio.gather(*answers), strict=True))
+
+        async def ask_as_said(case: Case) -> Got:
+            got = await ask(session, case, targets[case])
+            if case.script == "new-key":
+                await user.accept_the_new_key()
+            if case.again_s is not None and case.script != "reserved":
+                await asyncio.sleep(case.again_s)
+                got.again = await ask(session, case, targets[case])
+            return got
+
+        async def ask_while_reserved(cases: list[Case]) -> list[Got]:
+            # The last of the others comes to Berth as a fallback, when its hold limit is over.
+            if others:
+                await asyncio.wait(others.values(), timeout=HOLD_S + 5)
+            async with user.reservation(session):
+                gots = await asyncio.gather(*(ask(session, case, targets[case]) for case in cases))
+            repeated = await asyncio.gather(*(ask(session, case, targets[case]) for case in cases))
+            for got, again in zip(gots, repeated, strict=True):
+                got.again = again
+            return gots
+
+        reserved = [case for case in targets if case.script == "reserved"]
+        others = {
+            case: asyncio.create_task(ask_as_said(case)) for case in targets if case not in reserved
+        }
+        stops = asyncio.create_task(
+            user.stop(session, {case.name for case in targets if case.is_stopped})
+        )
+        results = {}
+        if reserved:
+            results |= zip(reserved, await ask_while_reserved(reserved), strict=True)
+        results |= {case: await answer for case, answer in others.items()}
+        for name, at in (await stops).items():
+            got = next(got for case, got in results.items() if case.name == name)
+            got.stopped_s = at - got.began
+        return results
 
 
 async def through_the_gateway(
-    gateway: gateway_docker.Gateway, cases: list[Case], ports: dict[str, int], key: str
+    gateway: gateway_docker.Gateway, cases: list[Case], ports: dict[str, int], keys: Keys
 ) -> dict[Case, Target]:
+    by_default = await gateway.add_key(BY_DEFAULT, by_default=True)
     client = await gateway.add_key("names")
-    for behind_it, port in ports.items():
-        models = [
-            name
-            for case in cases
-            if case.behind == behind_it
-            for name in (case.name, case.fallback)
-            if name
-        ]
-        if models:
-            await gateway.add_provider("names", behind_it, port, key, models)
+    models: dict[str, list[str]] = {}
+    for case in cases:
+        models.setdefault(case.provider, []).append(case.name)
+        if case.fallback:
+            models.setdefault(case.fallback_behind, []).append(case.fallback)
+    for provider, names in models.items():
+        port = ports[ENGINE if provider == ENGINE else BERTH]
+        await gateway.add_provider("names", provider, port, keys.of(provider), names)
     targets = {}
     for number, case in enumerate(cases):
-        model = f"{case.behind}/{case.name}"
+        model = f"{case.provider}/{case.name}"
         if case.route is None:
-            targets[case] = Target(gateway.url, client, model)
+            key = by_default if case.by_default else client
+            targets[case] = Target(gateway.url, key, model)
             continue
         own = f"route-{number}"
         targets[case] = Target(gateway.url, await gateway.add_key(own), "auto")
-        fallback = f"{case.behind}/{case.fallback}" if case.fallback else None
+        fallback = f"{case.fallback_behind}/{case.fallback}" if case.fallback else None
         await gateway.set_route(own, model, fallback)
     return targets
+
+
+async def what_is_kept(gateway: gateway_docker.Gateway, options: argparse.Namespace) -> str:
+    """Of the prompt, after all was asked."""
+    recorded = await gateway.recorded()
+    total, kept = recorded.pop(BY_DEFAULT, (0, 0))
+    others = [sum(numbers) for numbers in zip(*recorded.values(), strict=True)] or [0, 0]
+    places = {"the gateway's database": await gateway.everything_in_its_database()}
+    places["the gateway's log"] = await gateway.log()
+    places["Berth's log"] = (options.out / f"{BERTH}.log").read_text("utf-8", errors="replace")
+    found = [place for place, text in places.items() if PROMPT in text]
+    return (
+        f"The gateway has kept the text of {kept} of {total} requests of its key without settings, "
+        f"and of {others[1]} of {others[0]} of the keys with recording off.\n"
+        f"The prompt can be read in: {', '.join(found) or 'none'} of {', '.join(places)}.\n"
+    )
 
 
 @contextlib.asynccontextmanager
@@ -498,18 +667,22 @@ async def asked_where(
     options: argparse.Namespace,
     cases: list[Case],
     ports: dict[str, int],
-    key: str,
+    keys: Keys,
     clock: GatewaysClock,
+    kept: list[str],
 ) -> AsyncIterator[dict[Case, Target]]:
     if options.image is None:
         yield {
-            case: Target(f"http://127.0.0.1:{ports[case.behind]}", key, case.name) for case in cases
+            case: Target(
+                f"http://127.0.0.1:{ports[case.behind]}", keys.of(case.provider), case.name
+            )
+            for case in cases
         }
         return
     settings = RAISED if options.raised else {}
     log = options.out / "gateway.log"
     async with gateway_docker.running(options.image, settings, log) as gateway:
-        targets = await through_the_gateway(gateway, cases, ports, key)
+        targets = await through_the_gateway(gateway, cases, ports, keys)
         await clock.sample(gateway)
         watching = asyncio.create_task(clock.watch(gateway))
         try:
@@ -517,6 +690,7 @@ async def asked_where(
         finally:
             watching.cancel()
         await clock.sample(gateway)
+        kept.append(await what_is_kept(gateway, options))
 
 
 async def trial(options: argparse.Namespace, groups: dict[str, list[Case]], root: Path) -> str:
@@ -524,13 +698,15 @@ async def trial(options: argparse.Namespace, groups: dict[str, list[Case]], root
         case
         for group in groups.values()
         for case in group
-        if (options.image or case.route is None) and (not options.short or case.lasts_s <= 60)
+        if (options.image or (case.route is None and not case.by_default))
+        and (not options.short or case.lasts_s <= 60)
     ]
     ports = {BERTH: options.port, ENGINE: options.port + 1}
-    key, notes, clock = secrets.token_hex(16), root / "notes", GatewaysClock()
+    keys, notes, clock, kept = Keys(), root / "notes", GatewaysClock(), []
     notes.mkdir()
     through_berth = [case for case in cases if case.behind == BERTH]
-    config = write_berths_files(root, ports[BERTH], key, through_berth, notes)
+    config = write_berths_files(root, ports[BERTH], keys, through_berth, notes)
+    user = BerthsUser(ports[BERTH], keys, root / "inference.key")
     engine = Path(__file__).with_name("gateway_engine.py")
     logs = {name: options.out / f"{name}.log" for name in ports}
     with (
@@ -539,12 +715,12 @@ async def trial(options: argparse.Namespace, groups: dict[str, list[Case]], root
     ):
         await listening(alone, ports[ENGINE], logs[ENGINE])
         await listening(berth, ports[BERTH], logs[BERTH])
-        async with asked_where(options, cases, ports, key, clock) as targets:
+        async with asked_where(options, cases, ports, keys, clock, kept) as targets:
             longest = max(case.lasts_s for case in cases)
             print(f"Asking for {len(cases)} cases at once. The longest takes {longest:g} s.")
-            results = await ask_all(targets)
+            results = await ask_all(targets, user)
             await asyncio.sleep(3)  # for who sees late that the client is gone
-        return table(groups, results, notes, logs[BERTH], clock)
+        return "\n".join([table(groups, results, notes, logs[BERTH], clock), *kept])
 
 
 def main() -> None:

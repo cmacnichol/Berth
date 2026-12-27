@@ -105,7 +105,7 @@ flowchart TD
 | Platform | Built for macOS on Apple silicon, where the inference host is. It must also run on Linux and Windows against `llama-server` or a fake engine, for development and tests | The engines that matter are on the Mac; the work is not |
 | User interface | A small web UI over the management API. See "Workloads, the management API and the UI" | A standalone Berth needs a way to edit workloads other than a file |
 | Language | Python 3.12, `uv`, `ruff`, `pytest` | Same toolchain as the catalog; one host with a few streams does not need more |
-| Bodies | Berth never stores or logs request and response bodies. An engine does when the operator gives it an option for that, such as `cache-disk`, and oMLX does without one ([configuration.md](configuration.md), "What engines keep of requests") | Prompts are private, and the operator may still decide otherwise for a model. The owner decided on 2026-12-26 to ask the oMLX project for a setting, and that Berth only documents it until then: that stops the files where they are written, also for clients that call oMLX directly. Not chosen: **a warning in state**, which nobody could clear while oMLX has no setting; **refusing a request without `store: false`**, because clients that cannot send it would stop working; **putting it into the request**, because a client that continues an answer would get a `404`. The last two also read or change more of a request than `model` |
+| Bodies | Berth never stores or logs request and response bodies. An engine does when the operator gives it an option for that, such as `cache-disk`, and oMLX does without one ([configuration.md](configuration.md), "What engines keep of requests") | Prompts are private, and the operator may still decide otherwise for a model. The owner decided on 2026-12-26 to ask the oMLX project for a setting, and that Berth only documents it until then: that stops the files where they are written, also for clients that call oMLX directly. Not chosen: **a warning in state**, which nobody could clear while oMLX has no setting; **refusing a request without `store: false`**, because clients that cannot send it would stop working; **putting it into the request**, because a client that continues an answer would get a `404`. The last two also read or change more of a request than `model`. What Berth reads of an answer is in "Usage totals" |
 | HTTP library | `aiohttp`, as server and client | See "Transport" |
 
 ### The fixed part of a load's size
@@ -603,7 +603,7 @@ Not run: rerank, a load that the memory guard stops, and a model that needs the 
 
 ## What the LLM gateway does with Berth's answers
 
-Seen on 2026-12-25 with `tests/gateway_trial.py` (issue 13): a throwaway gateway of the version in use, with its own limits, on Windows with Docker. Behind it were a real Berth with a fake engine, and that engine alone. The cases of up to 60 s ran twice with the same result, except one connection that failed the first time. What its source says is in the [research](research/2026-12-18-llm-gateway-manifest.md).
+Seen on 2026-12-25 with `tests/gateway_trial.py` (issue 13): a throwaway gateway of the version in use, with its own limits, on Windows with Docker. Behind it were a real Berth with a fake engine, and that engine alone. The cases of up to 60 s ran twice with the same result, except one connection that failed the first time. What its source says is in the [research](research/2026-12-18-llm-gateway-manifest.md). **Run again on 2026-12-27**, with version 6.31.1 as before: the results were the same. The second table and the list after it are from that day (issues 13 and 147).
 
 | Question | Seen |
 |---|---|
@@ -614,7 +614,7 @@ Seen on 2026-12-25 with `tests/gateway_trial.py` (issue 13): a throwaway gateway
 | Berth's `400` and `404` | Passed on with `code` and the message |
 | A route of the gateway with a fallback | Any error from Berth, a time limit, or an answer that breaks off before the client has any of it: the fallback is asked at once. When that fails too, the client gets the status of the first. Once a part of the answer is sent, there is no fallback |
 | An answer that breaks off | In a stream that has begun, an event with the error `stream_interrupted`. Otherwise `503`, or `502` for a stream that ends right after its `200` |
-| A client that leaves | The gateway closes its request to Berth at once, streamed or not, also while Berth holds it |
+| A client that leaves | The gateway closes its request to Berth at once, streamed or not, also while Berth holds it. Once, on a busy computer, a client left before the gateway had passed its request on, and that request then ran to its end with nobody waiting. In 284 later tries it did not happen again |
 | The three limits raised, in a run of its own | 210 s came through in every case. **After 300 s in which nothing came, the gateway gave up all the same**, with `503`, or `stream_interrupted` in a stream that had begun. None of the three settings changes that |
 
 What follows for Berth:
@@ -624,13 +624,27 @@ What follows for Berth:
 - **A long prompt on `llama-server` needs `--sse-ping-interval` below 15**, such as 10: it sends `200` before it processes the prompt, and its default of 30 s is too late ([configuration.md](configuration.md), "The `llama-server` template"). oMLX sends something every 10 s and `mlx-serve` every 5 s.
 - **`Retry-After` helps only clients that call Berth directly.** For the others a fallback on the gateway's route is the way.
 
-**When a request is stopped by hand** (issue 126), this follows from the table, and has not been tried with the gateway:
+**When a request is stopped by hand, or the host is reserved** (issues 126 and 147), with a real Berth that did both through its management API:
 
-- On a route without a fallback the client gets the `400` with `request_stopped`, or what the table says about an answer that breaks off.
-- **On a route with a fallback, the fallback is asked at once** when the client has nothing of the answer yet. So the stop frees this host, but the client may still get an answer, from elsewhere and perhaps for money. Berth cannot prevent that: any error does it. To end the request for good, end it at the client.
-- By its source, not seen: after an error the gateway may first send one repaired request to the same model ("Autofix"). Berth would take that as a new request. It was off in the trial.
+| What Berth does | Route without a fallback, or the model named directly | Route with a fallback elsewhere |
+|---|---|---|
+| `400` with `request_stopped`: nothing was sent yet, or the answer is not streamed | The client gets the same status, `code` and message at once | **The fallback is asked at once.** The client gets a whole answer and does not learn of the stop |
+| The connection cut after only the status, or the first spaces of an oMLX | `502` for a stream, `503` for one that is not, with a text of the gateway's own | The fallback is asked at once |
+| The connection cut after some output of a stream | An event with the error `stream_interrupted` | The same event. No fallback |
+| `503` with `host_reserved` | `503` at once, with a text of the gateway's own. **Neither `code` nor `Retry-After` arrives**, so the client cannot tell a reserved host from any other `503` | The fallback is asked at once |
 
-By its source, not seen: after a `401` from Berth the gateway leaves out that key and model for 5 minutes. So give it a new inference key before the old one is taken out of Berth's file.
+- **Neither has an effect on later requests.** The same model, asked for again right after the stop, or after the end of the reservation, was answered by Berth each time.
+- **So a stop frees this host, but on a route with a fallback the client still gets an answer**, from elsewhere and perhaps for money. Berth cannot prevent that: any error does it. To end the request for good, end it at the client.
+
+**What else matters behind the gateway.** The trial repeats what is about a `401`, the kept text and `/v1/responses`. The rest was tried by hand, once or twice:
+
+- **A `401` from Berth lasts.** The client gets it with its `code`. From then on the gateway refuses that model with that key by itself, without asking Berth, and still did 2 s after Berth had accepted the key. After 310 s it asked again; by its source the time is 5 minutes. Other models with the same key were not affected, and another key given to the gateway worked at once. So Berth has to know a new inference key before the gateway uses it, and the old one stays in Berth's file until then.
+- **Its limit of 10 requests at once** (`MANIFEST_CONCURRENCY_MAX`) counts all its keys together, and also the requests that Berth holds. The next one gets `429` from the gateway, also for another model, and Berth never sees it.
+- **"Autofix" sends prompts out.** When it is on for a key of the gateway, a `400` from Berth makes it send the whole request to a service of its maker, and ask Berth again with what comes back. That was seen with a stand-in for that service. A request that had been stopped by hand was answered after all, by the same model. `503` does not start it; by its source `404` and `422` do. (The research had read that it calls no outside service.) A new key on a gateway that somebody runs themselves has it off. It has to stay off for private requests.
+- **It keeps the text of requests and answers** for each key that was made without turning that off, by its source as encrypted files. A search for a text finds nothing, so look at the setting of the key. With it off it kept none.
+- **Its answer to a name that it does not know is a `200`** whose text is an error of its own, with `manifest` as the model. So was its answer to a made-up key. So look at the model's name in an answer before taking it for Berth's.
+- **Every key of the gateway can use Berth** once it is a provider there, by the model's name, also a key with a route elsewhere. And a provider that is added later is on for every key. It can be turned off for each key, except where the key's route uses it.
+- **`/v1/responses` comes to Berth as `/v1/chat/completions`.** The client gets the answer in the form it asked for.
 
 ## Transport
 
@@ -734,6 +748,35 @@ Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and e
 | Failures the scheduler decides | It hands them out as actions, which `load_runner.py` logs | `loads.py` stays pure |
 
 For about 0.1 s after an engine instance has died, until Berth notices, a request can still be forwarded to it and gets `502`.
+
+### Usage totals
+
+Built on 2026-12-27 (issue 87): hourly totals of requests and tokens, by client, model and engine. What counts as what, every field and the endpoint are in [http-api.md](http-api.md), "Usage totals". `src/berth/answer_facts.py` holds what an answer says about itself, `src/berth/usage.py` the totals, and `src/berth/usage_file.py` the file.
+
+**Who counts what**: whoever does the work measures it. Berth has requests, failures, tokens and times, the catalog has space, copies and transfers. Its count of requests for each model stays as small as it is, and learns no workload and no client.
+
+**What Berth reads of an answer**: the scan that finds `model` also finds `usage`, `timings`, `error` and `type` at the top of an answer or event, and `usage` and `error` directly inside its `response`. Of these it keeps the token counts, whether there was an error, and whether a stream has said its last word. Text that only looks like one of them is inside a JSON string, so it is never taken for one. Nothing waits for this, and what the client gets is as before.
+
+**What it costs**: 0.4 µs more for each token of an ordinary chat stream, and 2 to 4 µs when an engine sends `usage` or `timings` with every event. Putting in the model's name took 14 µs in the same run (measured on Windows on 2026-12-27, the best of 300 rounds).
+
+| Question | Choice | Why |
+|---|---|---|
+| Hours or requests | One row for each hour and combination of client, name, model, engine and task | A row for each request would answer any question later, but also shows when somebody used what (owner, 2026-12-23) |
+| Where they are kept | `usage.sqlite3` in `data_dir`, with Python's own `sqlite3` | For workloads SQLite was not chosen, because a person should be able to read and edit that file. Nobody edits totals. There are many rows, each is raised again and again, and a question adds up a part of them. **Not chosen**: Prometheus alone, which is not made for exact totals ([research](research/2026-12-24-metrics-standards.md)) |
+| When they are written | Every 10 s, before an answer of the API, and when Berth stops. A thread of its own does it, one use after the other | A request adds a few numbers in memory, and never waits for the disk or fails because of it. A crash loses the last seconds |
+| An open file | It is opened for each use and closed after it, with SQLite's ordinary journal | It costs milliseconds, and a file that was put back or moved away is noticed. **Not chosen**: the write-ahead log. It keeps a part of the totals in a second file, which a copy would miss |
+| The file cannot be written | The totals stay in memory and are tried again, up to 10,000 rows | A full disk must not stop inference |
+| The file is damaged | It gets another name, and Berth begins a new one. So does a file that is a database of something else | Berth cannot repair it, and somebody else perhaps can |
+| The last write | When the last request has ended, while the engines are stopped. It has 3 s, then Berth ends without it | A disk that hangs must not hold up a stop, or the service manager kills Berth |
+| Where a request is counted | At one place, when its handler ends: `FrontDoor._count` | So each counts once. The counters of issue 88 belong there too |
+| Client gone, or Berth stopping | Berth cuts off the last answers itself, notes which, and waits until they have ended | aiohttp cancels a handler in the same way for both, and does not wait for it, so the last requests would be counted wrongly or not at all |
+| A request stopped by hand | `failed` | An engine had it, its client was still there, and no whole answer came back. `refused` is for requests that no engine got |
+| A client that leaves after the last event of a stream | `answered` | It has the whole answer. Some client libraries close the connection at `[DONE]`, a moment before the engine has ended its answer |
+| An error first, and then the client leaves | `failed` | The error came first, and is probably why |
+| A measurement | Not counted | It is Berth's own request, and comes to no endpoint for inference |
+| A request refused because the host is reserved | `refused` | Berth gave the error, and no engine got it |
+| Counts that are not complete | Not known, when the input or the output is missing | Half of them would make the sums wrong without a sign of it. Only a missing count of cached tokens is taken as none |
+| What the measurement reads ("Why Berth measures how fast a model answers") | It keeps a reader of its own | It needs the text of each event, builds objects from every line, and treats a count of 0 as not known. For all answers of all clients that costs too much, and 0 is a count here |
 
 ## How loads are scheduled
 
@@ -1119,7 +1162,7 @@ Built on 2026-12-22 (issue 5): `src/berth/launcher.py` and `src/berth/processes.
 - **A new central service for several hosts.** Another service to run and back up, for what one Berth's UI can do through the others' APIs.
 - **A separate listener for the management API and UI**, on loopback or with TLS of its own. Chosen against on 2026-12-22: the service is internal and sits behind the internal reverse proxy.
 - **Have the catalog mark models for personal use only.** Berth serves only on its own host and would do nothing with the mark. Keeping such models off cloud routes is the LLM gateway's job.
-- **SQLite for workloads.** Safe concurrent writes, which one process does not need, against a file a person can read.
+- **SQLite for workloads.** Safe concurrent writes, which one process does not need, against a file a person can read. The usage totals are another matter: "Usage totals".
 - **Go.** A single binary and simpler process handling, against a second toolchain.
 
 ## Workloads, the management API and the UI

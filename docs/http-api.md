@@ -85,6 +85,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | `POST reservation` | Reserves the host for one program: [below](#reserving-the-host) |
 | `POST reservation/<id>` | Renews that reservation |
 | `DELETE reservation/<id>`, `DELETE reservation` | Ends it: the first for the program that has it, the second, whichever there is, for the user |
+| `GET usage` | How many requests and tokens there were, by hour, day or month: [below](#usage-totals) |
 | `GET entries` | Every model, model default and workload, and the `version` an edit needs. Looks at the model files again first, so a file that has come back counts from then on |
 | `PUT models/<alias>`, `PUT model-defaults/<alias>`, `PUT workloads/<name>` | Creates or replaces one entry. The body is the entry as in [`workloads.json`](configuration.md#models-and-workloads-file) |
 | `DELETE` on the same paths | Deletes one entry |
@@ -306,6 +307,70 @@ For a program that needs the host to itself for a while, such as one that times 
 | `409` | `host_reserved` | For a new one: there is one already. `reservation` beside `error` says whose, with the fields it has in state |
 
 An end answers `200` with the reservation as it was.
+
+### Usage totals
+
+`GET /api/v1/usage` adds up the requests to the endpoints for inference. Berth keeps the totals for each hour in UTC, also over a restart ([configuration.md](configuration.md), `usage_keep_days`).
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `from`, `to` | The 7 days until now. With `to` alone, the 7 days before it | Times with a zone, such as `2026-12-23T00:00:00Z` or `2026-12-23T20:19:09.254Z`. In a URL the `+` of a zone is `%2B`. `from` is included and `to` is not. Both are widened to whole hours |
+| `step` | `day` | `hour`, `day` or `month`, in UTC |
+| `by` | Nothing | Which of `client`, `requested_model`, `alias`, `revision`, `engine` and `task` to keep apart, with commas. The rest is added up |
+
+```json
+{
+  "state": "ok",
+  "since": "2026-12-20T09:00:00Z",
+  "from": "2026-12-23T00:00:00Z", "to": "2026-12-24T00:00:00Z", "step": "day",
+  "rows": [
+    {
+      "start": "2026-12-23T00:00:00Z", "client": "story-app", "requested_model": "writing-quality",
+      "answered": 40, "failed": 1, "refused": 0, "left": 2, "placed": 43,
+      "input_tokens": 81230, "cached_tokens": 60110, "output_tokens": 15890, "tokens_unknown": 3,
+      "wait_s": 12.4, "time_to_first_token_s": 31.0, "time_to_first_token_requests": 41, "total_s": 512.7
+    }
+  ]
+}
+```
+
+| Field | Value |
+|---|---|
+| `state` | `ok`; `not_written` when the file cannot be written now, so that the newest totals are only in memory, and when it cannot be read either, the rows have only those; or `off` with `usage_keep_days: 0`, where `rows` is empty and `since` is `null` |
+| `since` | The oldest hour that is kept, or `null` when there is none |
+| `from`, `to`, `step` | What the rows are for |
+| `rows` | One for each step and combination that had a request, in order of `start`. What is not written yet is included. In the first and the last step only the hours between `from` and `to` count |
+
+A row has `start`, the columns named in `by`, and the numbers. A column that is not known is `null`:
+
+| Column | Value |
+|---|---|
+| `client` | The name beside its key ([configuration.md](configuration.md), "Key files"), or `unnamed` |
+| `requested_model` | What the client asked for: a workload or an alias |
+| `alias`, `revision`, `engine` | Of the load that got the request. Without one, what the name stood for when the request ended, and `null` for a name that stood for nothing. `revision` is also `null` with the local model source |
+| `task` | That of the endpoint, also when the model is for another one |
+| `answered`, `failed`, `refused`, `left` | Requests by how they ended: the next table |
+| `placed` | Requests that got a place in a load |
+| `input_tokens`, `cached_tokens`, `output_tokens` | Tokens, as the engines count them. The cached ones are part of the input. An answer that a client left or that failed counts with what it had said by then |
+| `tokens_unknown` | Requests with a place whose answer gave no counts, however they ended. Images have no tokens and are not in it |
+| `wait_s` | Sum over the `placed` requests, from the arrival to the place, loading included. So the average wait is `wait_s / placed` |
+| `time_to_first_token_s`, `time_to_first_token_requests` | Sum over the streamed answers that had output, from the place to the first of it, and how many these are. What counts as output is the same as for `last_output_s` |
+| `total_s` | Sum over the `answered` requests, from the arrival to the end. So the average time is `total_s / answered` |
+
+**Each request counts once, in the hour in which it ended:**
+
+| Counts as | When |
+|---|---|
+| `answered` | The whole answer went to the client, with a status below 400 and no error in it |
+| `failed` | An engine got the request, or should have, and no whole, good answer came back: it did not answer, gave an error, also as `400` or inside an answer with the status `200`, or stopped in the middle. Also when the request was [stopped by hand](#stopping-a-running-request), when Berth cut the answer off because it stopped, and when Berth itself failed |
+| `refused` | Berth gave the error, and no engine got the request: the hold limit, a load that failed, a name that cannot be served, the wrong task, a form that Berth cannot use for this model, a host that is reserved, or Berth stopping |
+| `left` | The client went away first, while it waited or during the answer |
+
+Not counted: `GET /v1/models`, a request without a valid key, one whose body or model name Berth cannot read, one that names adapter files, one with a name that Berth does not know, and Berth's own [measurements](#measuring-how-fast-a-name-answers).
+
+**Tokens are what the engine says in its answer**, and the last counts in it are the ones that hold. A stream often has them only when the client asks with `stream_options.include_usage`: chat and completions from oMLX, and completions from `mlx-serve`. Without that such requests count under `tokens_unknown`, and Berth does not add it to a request. A compressed answer is not known either.
+
+**A parameter that Berth cannot use gets `400`**, and the message names it. So does a question with more than 10,000 rows as its answer.
 
 ### Entries
 

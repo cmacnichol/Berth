@@ -2,16 +2,20 @@
 admin key the management API, which is in `berth.management`. `berth.serve` listens and stops.
 
 Every error has the shape OpenAI clients expect. Request bodies are never logged, and of a request
-only its `model` field is read. One for images is also refused when it names adapter files.
+only its `model` field is read. One for images is also refused when it names adapter files. Each
+request to an inference endpoint is counted once, when it ends: `_count`.
 """
 
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
 
 import aiohttp
 from aiohttp import web
 
+from berth.answer_facts import AnswerFacts, Timings
 from berth.answers import INVALID, SERVER, STOPPED, error, refusal, sentence, stopped
 from berth.catalog import Catalog
 from berth.entries import Entries
@@ -22,9 +26,11 @@ from berth.forward import (
     forward,
     new_app,
 )
+from berth.host_config import Engine
 from berth.image_form import ModelPart, find_model_part
-from berth.keys import Access, KeyRing
-from berth.load_runner import LoadRunner, RequestStopped
+from berth.inventory import MODEL
+from berth.keys import UNNAMED, Access, KeyRing
+from berth.load_runner import LoadRunner, Place, RequestStopped
 from berth.loads import Phase, RequestRefused, UnknownName
 from berth.logs import CODE, REQUEST, RequestNote, from_client, short, where
 from berth.management import ROOT, Management, cross_site
@@ -32,16 +38,18 @@ from berth.model_field import BadRequestBody, ModelField, find_model
 from berth.profile import Task
 from berth.sessions import Sessions
 from berth.speed import SpeedMeter
+from berth.usage import Ended, Outcome, Usage
 from berth.web_ui import pages
 
 log = logging.getLogger(__name__)
 
 Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
+CHAT_PATH = "/v1/chat/completions"
 EDITS_PATH = "/v1/images/edits"
 """The only one that takes a form and not JSON."""
 INFERENCE_PATHS: dict[str, Task] = {
-    "/v1/chat/completions": "chat",
+    CHAT_PATH: "chat",
     "/v1/completions": "chat",
     "/v1/responses": "chat",
     "/v1/embeddings": "embeddings",
@@ -54,6 +62,28 @@ MODELS_PATH = "/v1/models"
 _READING = ("GET", "HEAD")
 
 
+@dataclass
+class _Call:
+    """A request for a model that Berth knows, as far as it has come: what is counted of it."""
+
+    task: Task
+    """That of the endpoint."""
+    facts: AnswerFacts
+    place: Place | None = None
+    placed_at: float = 0
+    """In seconds from its arrival, as the next one."""
+    first_output_at: float | None = None
+    outcome: Outcome | None = None
+
+    def came_to_an_end(self) -> None:
+        """An engine got it, and neither the client nor Berth's own stopping ended it."""
+        went_well = self.facts.whole_sent and not self.facts.is_bad
+        self.outcome = "answered" if went_well else "failed"
+
+
+_CALL = web.RequestKey("berth_call", _Call)
+
+
 class FrontDoor:
     def __init__(
         self,
@@ -62,7 +92,9 @@ class FrontDoor:
         keys: KeyRing,
         session: aiohttp.ClientSession,
         catalog: Catalog | None = None,
+        usage: Usage | None = None,
     ) -> None:
+        """Without `usage` no totals are kept."""
         self._entries = entries
         self._loads = loads
         self._keys = keys
@@ -70,12 +102,16 @@ class FrontDoor:
         config = entries.checked.config
         self._sessions = Sessions(config, keys) if config.ui else None
         self._speeds = SpeedMeter(entries, loads, session)
+        self._usage = usage or Usage()
         self._management = Management(
-            entries, loads, self._speeds, self._sessions, catalog
+            entries, loads, self._speeds, self._sessions, catalog, self._usage
         ).routes()
         self._operator = {handler for _, _, handler in self._management}
         self._pages = {path: page.show for path, page in pages().items()} if config.ui else {}
-        self._active = 0
+        self._handlers: set[asyncio.Task[Any]] = set()
+        """One for each request that is not answered yet."""
+        self._cut_off: set[asyncio.Task[Any]] = set()
+        """Those that Berth has cancelled because it stops."""
         self._idle = asyncio.Event()
         self._idle.set()
 
@@ -101,15 +137,30 @@ class FrontDoor:
         await asyncio.wait(waiting, timeout=limit_s, return_when=asyncio.FIRST_COMPLETED)
         for task in waiting:
             task.cancel()
-        if self._active:
-            log.warning("stopping with %d requests unanswered", self._active)
+        if self._handlers:
+            log.warning("stopping with %d requests unanswered", len(self._handlers))
+
+    async def cut_off(self, limit_s: float) -> None:
+        """Cut off the answers that are left: they get `limit_s` to be sent out, and then as long
+        to end. aiohttp would do that too, but in the same way as when a client leaves, and without
+        waiting for the end. Then they could not be counted."""
+        if self._handlers:
+            await asyncio.wait(self._handlers, timeout=limit_s)
+        for handler in self._handlers:
+            if not handler.cancelling():  # else its client has left, or it was stopped by hand
+                self._cut_off.add(handler)
+                handler.cancel()
+        if self._handlers:
+            await asyncio.wait(self._handlers, timeout=limit_s)
 
     # What holds for every request.
 
     @web.middleware
     async def _answer(self, request: web.Request, handler: Handler) -> web.StreamResponse:
         request[REQUEST] = note = RequestNote()
-        self._active += 1
+        handler_task = asyncio.current_task()
+        assert handler_task is not None
+        self._handlers.add(handler_task)
         self._idle.clear()
         try:
             response = await self._respond(request, handler)
@@ -127,8 +178,9 @@ class FrontDoor:
             )
             raise
         finally:
-            self._active -= 1
-            if not self._active:
+            self._handlers.discard(handler_task)
+            self._cut_off.discard(handler_task)
+            if not self._handlers:
                 self._idle.set()
 
     async def _respond(self, request: web.Request, handler: Handler) -> web.StreamResponse:
@@ -226,9 +278,59 @@ class FrontDoor:
 
     def _inference(self, task: Task) -> Handler:
         async def handle(request: web.Request) -> web.StreamResponse:
-            return await self._infer(request, task)
+            try:
+                return await self._infer(request, task)
+            except (asyncio.CancelledError, ConnectionError):
+                call = request.get(_CALL)
+                if call is not None and call.outcome is None:
+                    call.outcome = self._cut_short(call)
+                raise
+            finally:
+                self._count(request)
 
         return handle
+
+    def _cut_short(self, call: _Call) -> Outcome:
+        """What became of a request whose handler was cancelled, or that could not be written to
+        its client any more: the client left, Berth stops, or `forward` cut the answer off."""
+        if call.facts.whole_sent or call.facts.is_bad:  # which came first
+            call.came_to_an_end()
+            assert call.outcome is not None
+            return call.outcome
+        if asyncio.current_task() in self._cut_off:
+            return "failed" if call.place is not None else "refused"
+        return "left"
+
+    def _count(self, request: web.Request) -> None:
+        """The one place where a request is counted. One without a key, or for a name that Berth
+        does not know, has no `_Call`: the name is the client's own text."""
+        note, call = request[REQUEST], request.get(_CALL)
+        if call is None or note.name is None:
+            return
+        place, facts = call.place, call.facts
+        alias = revision = engine = ""
+        if place is not None:
+            alias, revision, engine = place.alias, place.revision, place.engine
+        elif (now := self._entries.checked.names.get(note.name)) is not None:
+            alias, revision, engine = now.alias, now.revisions.get(MODEL, ""), now.engine
+        first = call.first_output_at
+        if facts.error and not facts.had_output:
+            first = None  # what came first was the error
+        self._usage.count(
+            Ended(
+                client=note.client or UNNAMED,
+                requested_model=note.name,
+                alias=alias,
+                revision=revision,
+                engine=engine,
+                task=call.task,
+                outcome=call.outcome or "failed",  # without one Berth itself has failed
+                total_s=note.seconds,
+                wait_s=call.placed_at if place is not None else None,
+                time_to_first_token_s=first - call.placed_at if first is not None else None,
+                tokens=facts.tokens,
+            )
+        )
 
     async def _infer(self, request: web.Request, task: Task) -> web.StreamResponse:
         note = request[REQUEST]
@@ -246,9 +348,12 @@ class FrontDoor:
             return error(400, sentence(str(problem)), INVALID)
         checked = self._entries.checked
         resolved = checked.names.get(model.name)
+        call = _Call(task, AnswerFacts(request.path))
         if resolved is not None or model.name in checked.rejected:
             note.name = model.name
+            request[_CALL] = call
         if resolved is not None and resolved.profile.task != task:
+            call.outcome = "refused"
             return error(
                 400,
                 f"{model.name} is for {resolved.profile.task}, and this endpoint is for {task}.",
@@ -262,6 +367,9 @@ class FrontDoor:
             async with self._loads.place(
                 model.name, note.id, asked, reservation_id=reservation_id
             ) as place:
+                engine = checked.config.engines[place.engine]
+                call.place, call.placed_at = place, note.seconds
+                call.facts = facts = AnswerFacts(request.path, _timings(engine, request.path))
                 log.debug(
                     "request %s has a place after %.1f s: load %s of %s on %s",
                     note.id,
@@ -278,14 +386,16 @@ class FrontDoor:
                     place.free_at_once = True
                     if task != "images":  # what comes before a picture is only progress
                         place.output_came()
+                        if call.first_output_at is None:
+                            call.first_output_at = note.seconds
 
                 def left(answered: Awaitable[None]) -> None:
                     place.goes_on = answered
 
-                unseen = checked.config.engines[place.engine].finishes_unseen(task)
+                unseen = engine.finishes_unseen(task)
                 for_engine = model.replace(body, place.model)  # which can still refuse the request
                 place.handed_over()
-                return await forward(
+                response = await forward(
                     request,
                     for_engine,
                     place.url,
@@ -296,17 +406,23 @@ class FrontDoor:
                     place.headers,
                     content_type,
                     left if unseen else None,
+                    facts,
                 )
+                call.came_to_an_end()
+                return response
         except RequestRefused as problem:
+            call.outcome = "refused"
             if not isinstance(problem, UnknownName):  # which quotes the name
                 note.reason = str(problem)
             return refusal(problem)
         except RequestStopped:
             note.reason = "stopped by hand"
+            call.came_to_an_end()
             if request.writer.output_size > 0:  # then cutting the connection is all that is left
                 raise ConnectionResetError("stopped in the middle of an answer") from None
             return stopped()
         except BadRequestBody as problem:  # The name the engine knows does not go into the form.
+            call.outcome = "refused"
             note.reason = str(problem)
             return error(400, sentence(str(problem)), INVALID)
 
@@ -347,6 +463,13 @@ class FrontDoor:
             for name in dict.fromkeys([*workloads, *checked.models, *names])
         ]
         return web.json_response({"object": "list", "data": models})
+
+
+def _timings(engine: Engine, path: str) -> Timings | None:
+    """How to read the `timings` in a stream. `mlx-serve` has them in chat only, and oMLX none."""
+    if engine.type == "llama-server":
+        return "llama-server"
+    return "mlx-serve" if engine.type == "mlx-serve" and path == CHAT_PATH else None
 
 
 def _because(reason: str | None) -> str:

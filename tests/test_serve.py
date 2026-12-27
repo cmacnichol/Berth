@@ -24,6 +24,7 @@ from berth.cli import main
 from berth.forward import new_engine_session
 from berth.problems import ConfigError
 from berth.serve import Stop, run
+from berth.usage_file import LABELS
 
 CHAT = "/v1/chat/completions"
 USER = {"Authorization": "Bearer inference-key"}
@@ -78,6 +79,12 @@ class Berth:
         """The catalog calls."""
         headers = {"Authorization": f"Bearer {TOKEN}"}
         return await self.call(method, path, body, headers, self.hooks_port)
+
+    async def usage(self) -> list[dict[str, Any]]:
+        path = f"/api/v1/usage?step=month&by={','.join(LABELS)}"
+        status, answer = await self.call("GET", path, headers=OPERATOR)
+        assert (status, answer["state"]) == (200, "ok")
+        return answer["rows"]
 
     async def loads(self) -> list[dict[str, Any]]:
         return (await self.call("GET", "/api/v1/state", headers=OPERATOR))[1]["loads"]
@@ -193,6 +200,46 @@ async def test_stopping_refuses_requests_that_wait_and_finishes_running_ones(ber
         assert (await answer.content.read()).endswith(b"data: [DONE]\n\n")
         await task
         assert berth.engine.engines() == []
+    assert await outcomes_after_a_restart(berth) == {"placed": 1, "answered": 1, "refused": 1}
+
+
+@run_async
+async def test_usage_totals_go_on_after_a_restart(berth: Berth) -> None:
+    said = {"stream": True, "stream_options": {"include_usage": True}, "max_tokens": 5}
+    body = {"model": "coding", "messages": [{"role": "user", "content": "one two three"}], **said}
+    path = berth.files.root / "data" / "usage.sqlite3"
+    for count in (1, 2, 3):
+        berth.stop = Stop()
+        async with berth.running():
+            url = f"http://127.0.0.1:{berth.port}{CHAT}"
+            async with berth.session.post(url, json=body, headers=USER) as answer:
+                assert (await answer.content.read()).endswith(b"data: [DONE]\n\n")
+            [row] = await berth.usage()
+            assert row["requested_model"] == "coding"
+            assert (row["client"], row["alias"], row["engine"]) == ("unnamed", "coder", "llama")
+            assert (row["answered"], row["placed"], row["tokens_unknown"]) == (count, count, 0)
+            assert (row["input_tokens"], row["output_tokens"]) == (3 * count, 5 * count)
+    assert path.exists()
+
+
+@run_async
+async def test_berth_starts_and_answers_with_a_damaged_file_of_totals(berth: Berth) -> None:
+    path = berth.files.root / "data" / "usage.sqlite3"
+    path.write_bytes(b"no database " * 100)
+    async with berth.running():
+        assert (await berth.chat())[0] == 200
+        assert [row["answered"] for row in await berth.usage()] == [1]
+    assert len(list(path.parent.glob("usage.sqlite3.damaged-*"))) == 1
+
+
+@run_async
+async def test_a_second_berth_does_not_touch_the_totals_of_the_first(berth: Berth) -> None:
+    """It could be a newer one, that would bring the file up to date."""
+    checked = berth.files.check()
+    async with berth.engine.launcher():
+        with pytest.raises(ConfigError, match="another Berth is running"):
+            await run(checked, "berth.yml", berth.stop)
+    assert not (berth.files.root / "data" / "usage.sqlite3").exists()
 
 
 @run_async
@@ -248,6 +295,28 @@ async def test_an_answer_that_takes_too_long_is_cut_off(
         await task
         assert time.monotonic() - before < 5
     assert "1 requests unanswered" in caplog.text
+    # Its client was still there, so it is Berth that failed it.
+    assert await outcomes_after_a_restart(berth) == {"placed": 1, "failed": 1}
+
+
+async def outcomes_after_a_restart(berth: Berth) -> dict[str, int]:
+    berth.stop = Stop()
+    async with berth.running():
+        [row] = await berth.usage()
+    names = ("placed", "answered", "failed", "refused", "left")
+    return {name: row[name] for name in names if row[name]}
+
+
+@run_async
+async def test_a_client_that_leaves_while_berth_stops_has_left(
+    berth: Berth, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with berth.running() as task:
+        async with berth.stream():
+            berth.stop.ask()
+            await asyncio.sleep(0.1)
+        await task
+    assert await outcomes_after_a_restart(berth) == {"placed": 1, "left": 1}
 
 
 @run_async

@@ -81,7 +81,7 @@ Source for this section: https://manifest.build/llm-gateway/docs/llm-gateway, pl
 
 ## 5. Hooks, webhooks, wake on demand
 
-None found. `routing/proxy/provider-hooks.ts` is an internal lookup table for provider endpoints and headers, not a user extension point. There is no pre-forward webhook, plugin system or wake feature. Autofix repairs and resends failed requests but calls no external service. Notifications cover spend limits only.
+None found. `routing/proxy/provider-hooks.ts` is an internal lookup table for provider endpoints and headers, not a user extension point. There is no pre-forward webhook, plugin system or wake feature. Autofix repairs and resends failed requests but calls no external service (**wrong for 6.31.1**, seen on 2026-12-27: it sends the request to a service of the maker, see [design.md](../design.md), "What the LLM gateway does with Berth's answers"). Notifications cover spend limits only.
 
 ## 6. Auth and multi-tenant
 
@@ -111,7 +111,7 @@ None found. `routing/proxy/provider-hooks.ts` is an internal lookup table for pr
 - An undocumented, fast-changing admin API.
 - Management credentials with a 90-day ceiling.
 - A default cap of 10 concurrent requests.
-- Mandatory request-body recording storage.
+- Mandatory request-body recording storage. (**Wrong for 6.31.1**, seen on 2026-12-27: recording can be turned off for each key.)
 
 **LiteLLM proxy**
 It has documented runtime model management: `POST /model/new`, `PATCH /model/{model_id}/update` and `POST /model/delete`, which require `store_model_in_db` and therefore a database (https://docs.litellm.ai/docs/proxy/model_management). The public `model_name` is separate from the upstream model and `api_base`, so workload names map natively. From general knowledge, not fetched today: it also covers embeddings, rerank, audio and images, per-key model allowlists, and pre-call hooks. For routing only local servers under an external manager, it fits more closely than Manifest; Manifest's edge is the dashboard, cost tracking and subscription providers.

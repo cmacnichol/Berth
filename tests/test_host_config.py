@@ -41,7 +41,7 @@ def set_at(tree: dict, where: str, value: object) -> None:
 def test_defaults(files: Files) -> None:
     config = read_host_config(files.write())
     assert (config.hold_s, config.drain_after_s, config.ui) == (120, 30, True)
-    assert config.log_level == "info"
+    assert (config.log_level, config.usage_keep_days) == ("info", 400)
     assert (config.public_url, config.trusted_proxies, config.hooks_listen) == (None, [], None)
     assert config.engines["llama"].start_timeout_s == 300
     assert config.engines["llama"].kind == "one-model"
@@ -59,6 +59,7 @@ def test_all_client_facing_settings(files: Files) -> None:
         "drain_after_s": 0,
         "ui": False,
         "log_level": "debug",
+        "usage_keep_days": 0,
     }
     config = read_host_config(files.write())
     assert (config.listen.host, config.listen.port) == ("::", 8080)
@@ -68,7 +69,7 @@ def test_all_client_facing_settings(files: Files) -> None:
         "192.0.2.128/25",
     ]
     assert (config.hold_s, config.drain_after_s, config.ui) == (90.5, 0, False)
-    assert config.log_level == "debug"
+    assert (config.log_level, config.usage_keep_days) == ("debug", 0)
 
 
 @pytest.mark.parametrize(
@@ -79,6 +80,9 @@ def test_all_client_facing_settings(files: Files) -> None:
         ("listen", "127.0.0.1:70000", "listen: must be an IP address and a port"),
         ("listen", 8080, "listen: must be text"),
         ("log_level", "verbose", "log_level: input should be 'info' or 'debug'"),
+        ("usage_keep_days", -1, "usage_keep_days: input should be greater than or equal to 0"),
+        ("usage_keep_days", 36_501, "usage_keep_days: input should be less than or equal to 36500"),
+        ("usage_keep_days", 1.5, "usage_keep_days: input should be a valid integer"),
         ("hooks_listen", "192.0.2.20:8767", "hooks_listen: must be a loopback address"),
         ("hooks_listen", "127.0.0.1:8080", "hooks_listen: uses a port that listen also uses"),
         ("public_url", "berth.example.lan", "public_url: must be an http or https URL"),

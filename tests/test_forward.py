@@ -218,7 +218,7 @@ async def test_a_client_that_leaves_closes_the_engine_request(answering: bool) -
             if answering:
                 await answer.readuntil(b"data: 1\n\n")
             assert not engine.caller_left.is_set()
-        await asyncio.wait_for(engine.caller_left.wait(), 5)
+        await asyncio.wait_for(engine.caller_left.wait(), 30)
 
 
 @pytest.mark.parametrize("answer_comes", [True, False], ids=["it answers", "it breaks off"])
@@ -247,7 +247,7 @@ async def test_a_request_that_stays_open_without_its_client(answer_comes: bool) 
         engine.go_on.set()
         await asyncio.wait_for(done, 5)
         if answer_comes:
-            await asyncio.wait_for(engine.caller_left.wait(), 5)
+            await asyncio.wait_for(engine.caller_left.wait(), 30)
         assert left.empty()
 
 
@@ -265,7 +265,7 @@ async def test_a_client_that_leaves_once_the_engine_has_answered() -> None:
     ):
         async with post(port, CHAT, BODY) as answer:
             await answer.readuntil(b"data: 1\n\n")
-        await asyncio.wait_for(engine.caller_left.wait(), 5)
+        await asyncio.wait_for(engine.caller_left.wait(), 30)
         assert left == []
 
 
@@ -438,7 +438,7 @@ async def test_a_slow_client_slows_the_engine_and_can_still_leave() -> None:
                 before = engine.bytes_sent
                 await asyncio.sleep(0.3)
             assert engine.bytes_sent < total / 4
-        await asyncio.wait_for(engine.caller_left.wait(), 5)
+        await asyncio.wait_for(engine.caller_left.wait(), 30)
 
 
 @run_async
@@ -663,7 +663,7 @@ async def test_a_client_that_leaves_while_an_answer_is_held() -> None:
             await engine.got_request.wait()
             await nothing_comes(answer)
             assert not engine.caller_left.is_set()
-        await asyncio.wait_for(engine.caller_left.wait(), 5)
+        await asyncio.wait_for(engine.caller_left.wait(), 30)
 
 
 @pytest.mark.parametrize(

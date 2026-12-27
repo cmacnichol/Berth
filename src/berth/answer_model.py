@@ -4,11 +4,16 @@ A top-level `model` and a `model` directly inside a top-level `response` are rep
 scanned as JSON, so text that only looks like such a field is never touched, and nothing is parsed
 into objects or written again. What is not a JSON object is passed on as it came. No I/O here: an
 answer goes in piece by piece, and what may go to the client comes out.
+
+The same scan finds the fields that say how many tokens it took and whether it is an error. They go
+to `berth.answer_facts` as they are, and nothing waits for them.
 """
 
 import json
 import re
-from typing import Protocol
+from typing import NamedTuple, Protocol
+
+from berth.answer_facts import ERROR, MODEL, TIMINGS, TYPE, USAGE, AnswerFacts, is_output
 
 _SPACES = b" \t\r\n"
 _S = rb"[ \t\r\n]*+"
@@ -24,9 +29,22 @@ _scalar = re.compile(rb"%b|%b|true|false|null|NaN|-?Infinity" % (_STRING, _NUMBE
 _numbers = re.compile(rb"(?:%b%b,%b)*+" % (_NUMBER, _S, _S))
 _fields = re.compile(rb"(?:%b%b:%b(?:%b)%b,%b)*+" % (_STRING, _S, _S, _scalar.pattern, _S, _S))
 _line_end = re.compile(rb"[\r\n]")
+_DONE = b"[DONE]"
 
 _OBJECT, _LIST, _COMMA = b"{[,"
 _OBJECT_END = _OBJECT + 2  # In ASCII each closing bracket is two after its opening one.
+
+_IN_ANSWER = frozenset((MODEL, USAGE, TIMINGS, ERROR, TYPE))
+_IN_RESPONSE = frozenset((MODEL, USAGE, ERROR))
+
+
+class Field(NamedTuple):
+    """One that is replaced or read. `start` and `end` are where its value is."""
+
+    name: bytes
+    """As it stands in JSON, in quotes."""
+    start: int
+    end: int
 
 
 class Answer(Protocol):
@@ -65,8 +83,9 @@ class WholeAnswer:
     sends those early to keep the connection alive. The bytes are held once, and never as objects.
     """
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, facts: AnswerFacts) -> None:
         self._name = json.dumps(name).encode()
+        self._facts = facts
         self._held = bytearray()
         self.unchanged = False
 
@@ -84,8 +103,13 @@ class WholeAnswer:
         return data[: len(data) - len(body)]
 
     def end(self) -> bytearray:
-        for start, end in reversed(find_models(self._held, 0, len(self._held))):
-            self._held[start:end] = self._name
+        fields = find_fields(self._held, 0, len(self._held))
+        for name, start, end in fields:
+            if name != MODEL:
+                self._facts.add(name, self._held[start:end], streamed=False)
+        for name, start, end in reversed(fields):
+            if name == MODEL:
+                self._held[start:end] = self._name
         return self._held
 
     def held(self) -> bytearray:
@@ -101,8 +125,9 @@ class StreamedAnswer:
 
     unchanged = False
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, facts: AnswerFacts) -> None:
         self._name = json.dumps(name).encode()
+        self._facts = facts
         self._event = bytearray()
         """The lines held of the unfinished event. The first is a `data` line."""
         self._data: list[tuple[int, int]] = []
@@ -182,14 +207,24 @@ class StreamedAnswer:
         event, lines = self._event, self._data
         self._event, self._data = bytearray(), []
         if len(lines) == 1:
-            found = find_models(event, *lines[0])
+            data, (start, end) = event, lines[0]
         else:
-            joined = b"\n".join(event[start:end] for start, end in lines)
-            found = [
-                (_in_event(lines, start), _in_event(lines, end - 1) + 1)
-                for start, end in find_models(joined, 0, len(joined))
-            ]
-        for start, end in reversed(found):
+            data = b"\n".join(event[start:end] for start, end in lines)
+            start, end = 0, len(data)
+        fields = find_fields(data, start, end)
+        if not fields and data[start:end].strip() == _DONE:
+            self._facts.last_event()
+        models = []
+        for name, start, end in fields:
+            if name == MODEL:
+                models.append((start, end))
+            else:
+                self._facts.add(name, data[start:end], streamed=True)
+        if not (self._facts.had_output or self._facts.error):
+            self._facts.had_output = any(map(is_output, _line_end.split(event)))
+        for start, end in reversed(models):
+            if data is not event:
+                start, end = _in_event(lines, start), _in_event(lines, end - 1) + 1
             event[start:end] = self._name
         return event
 
@@ -207,8 +242,9 @@ def _in_event(lines: list[tuple[int, int]], at: int) -> int:
     raise IndexError
 
 
-def find_models(data: bytes | bytearray, start: int, end: int) -> list[tuple[int, int]]:
-    """Where the values to replace are, in order, or nothing when this is not one JSON object.
+def find_fields(data: bytes | bytearray, start: int, end: int) -> list[Field]:
+    """The fields directly in the answer that matter here, and in its `response`, in order, or
+    nothing when this is not one JSON object.
 
     Text that is not UTF-8 is passed over: a model can produce it, and the name is no less wrong.
     """
@@ -218,15 +254,16 @@ def find_models(data: bytes | bytearray, start: int, end: int) -> list[tuple[int
         return []
 
 
-def _find(data: bytes | bytearray, start: int, end: int) -> list[tuple[int, int]]:
-    found: list[tuple[int, int]] = []
+def _find(data: bytes | bytearray, start: int, end: int) -> list[Field]:
+    found: list[Field] = []
     open_: list[int] = []
     """The closing bracket of everything that is open. Not recursion: depth has no limit."""
     key = b""
     """The last key directly in the answer, and in its `response`."""
     in_response = False
     value = level = -1
-    """Where the value to replace begins, and how many brackets are open around it."""
+    """Where the value that matters begins, and how many brackets are open around it. No other one
+    can begin in it: only `response` is looked into, and it is not one of them."""
 
     def skip_space(at: int) -> int:
         return _match(_space, data, at, end).end()
@@ -242,7 +279,7 @@ def _find(data: bytes | bytearray, start: int, end: int) -> list[tuple[int, int]
             key = match[1]
             if b"\\" in key:
                 key = json.dumps(json.loads(key.decode("latin-1"))).encode()
-            if key == b'"model"':
+            if key in (_IN_ANSWER if depth == 1 else _IN_RESPONSE):
                 value, level = match.end(), depth
         return match.end()
 
@@ -263,7 +300,7 @@ def _find(data: bytes | bytearray, start: int, end: int) -> list[tuple[int, int]
         else:
             at = _match(_scalar, data, at, end).end()
             if value >= 0 and len(open_) == level:
-                found.append((value, at))
+                found.append(Field(key, value, at))
                 value = -1
         # What follows it: the end of what it is in, or the next value there.
         while open_:
@@ -272,7 +309,7 @@ def _find(data: bytes | bytearray, start: int, end: int) -> list[tuple[int, int]
                 open_.pop()
                 at += 1
                 if value >= 0 and len(open_) == level:
-                    found.append((value, at))
+                    found.append(Field(key, value, at))
                     value = -1
                 continue
             if data[at] != _COMMA:

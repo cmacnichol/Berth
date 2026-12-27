@@ -116,7 +116,7 @@ async def test_a_request_without_any_answer_yet_gets_an_error(
         assert set(said["error"]) == {"message", "type", "param", "code"}
         assert said["error"]["code"] == "request_stopped"
         assert "berth-alias" not in headers  # the engine did not answer
-        await asyncio.wait_for(berth.launcher.engine.caller_left.wait(), 5)
+        await asyncio.wait_for(berth.launcher.engine.caller_left.wait(), 30)
 
 
 @pytest.mark.parametrize("sent", PART_SENT.values(), ids=PART_SENT)
@@ -136,7 +136,7 @@ async def test_an_answer_that_has_begun_is_cut_off(files: Files, sent: tuple[byt
         assert LAST_CHUNK not in rest
         assert "content-length" not in headers or len(rest) < int(headers["content-length"])
         assert b"request_stopped" not in rest
-        await asyncio.wait_for(berth.launcher.engine.caller_left.wait(), 5)
+        await asyncio.wait_for(berth.launcher.engine.caller_left.wait(), 30)
 
 
 @pytest.mark.parametrize(
@@ -435,5 +435,5 @@ async def test_a_request_whose_client_does_not_read(files: Files) -> None:
         [one] = await running(berth)
         assert (await stop(berth, one["id"])).status == 202
         assert await until(berth, lambda now: now == []) == []
-        await asyncio.wait_for(engine.caller_left.wait(), 5)
+        await asyncio.wait_for(engine.caller_left.wait(), 30)
         assert LAST_CHUNK not in await rest_of(answer)

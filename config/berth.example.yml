@@ -9,7 +9,8 @@ trusted_proxies: [192.0.2.30]    # whose forwarded headers Berth believes
 hooks_listen: 127.0.0.1:8767     # where the catalog reads state and asks for a release; catalog source only
 
 keys:                            # one key per line, read again when a file changes
-  # In inference_file the name of the client may follow its key, for the log: <key> client=story-app
+  # In inference_file the name of the client may follow its key, for the log and the totals:
+  #   <key> client=story-app
   # Berth does not start with a mistake in a line. While it runs, it ignores that line and logs it.
   # A Berth from before 2026-12-27 does not start with names: take them out before going back to one.
   inference_file: /usr/local/etc/berth/inference.keys
@@ -23,6 +24,7 @@ memory:
   keep_free_gb: 8                # hold a load back that would leave the host less free memory than this
 
 data_dir: /usr/local/var/berth   # holds workloads.json: models, defaults, workloads. Back this up
+usage_keep_days: 400             # hourly totals of requests and tokens, in usage.sqlite3 there. 0: none
 
 ui: true                         # the web UI on the client address; needs the admin key
 

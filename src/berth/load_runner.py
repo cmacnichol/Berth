@@ -36,6 +36,7 @@ from berth.instance import (
     NeedsEmptyEngine,
     Others,
 )
+from berth.inventory import MODEL
 from berth.loads import (
     Action,
     Drain,
@@ -107,6 +108,8 @@ class Place:
     """What the engine needs besides the client's headers: its own key. Never to be logged."""
     alias: str
     """Of the files the load was given, whatever the workload points to by now."""
+    revision: str
+    """Of those files. Empty with the local model source, which has none."""
     engine: str
     handed_over: Callable[[], None]
     """Call this once, right before the request goes to the engine: it is counted then."""
@@ -577,6 +580,7 @@ class LoadRunner:
                         profile or engine.model,
                         engine.headers,
                         load.given.alias,
+                        load.given.revisions.get(MODEL, ""),
                         load.given.engine,
                         partial(self._loads.handed_over, request),
                         lambda: self._loads.output_came(request, self._now()),

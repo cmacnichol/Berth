@@ -1,3 +1,3 @@
 """Berth: a front door for local inference engines."""
 
-__version__ = "0.0.1"
+__version__ = "1.0.0rc1"

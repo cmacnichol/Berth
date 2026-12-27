@@ -61,8 +61,9 @@ def free_port() -> int:
 class Gateway:
     """One that runs, and its management API. The admin exists for this trial only."""
 
-    def __init__(self, port: int, database: str, session: aiohttp.ClientSession) -> None:
+    def __init__(self, name: str, port: int, database: str, session: aiohttp.ClientSession) -> None:
         self.url = f"http://127.0.0.1:{port}"
+        self._name = name
         self._database = database
         self._session = session
 
@@ -102,11 +103,12 @@ class Gateway:
         await self._call("POST", "/api/v1/setup/admin", admin | {"name": "Trial"})
         await self._call("POST", "/api/auth/sign-in/email", admin)
 
-    async def add_key(self, name: str) -> str:
-        """A key for clients. The gateway calls it an agent or harness."""
+    async def add_key(self, name: str, *, by_default: bool = False) -> str:
+        """A key for clients. The gateway calls it an agent or harness. `by_default`: with the
+        settings that the gateway gives a key by itself."""
         # Autofix would send failed requests to a service of the gateway's maker.
-        body = {"name": name, "autofix_enabled": False, "record_messages": False}
-        return (await self._call("POST", "/api/v1/agents", body))["apiKey"]
+        settings = {} if by_default else {"autofix_enabled": False, "record_messages": False}
+        return (await self._call("POST", "/api/v1/agents", {"name": name} | settings))["apiKey"]
 
     async def add_provider(
         self, key_name: str, name: str, port: int, key: str, models: list[str]
@@ -121,6 +123,22 @@ class Gateway:
             "models": [{"model_name": model} for model in models],
         }
         await self._call("POST", f"/api/v1/routing/{key_name}/custom-providers", body)
+
+    async def recorded(self) -> dict[str, tuple[int, int]]:
+        """For each key: how many requests were passed on, and of how many the gateway has kept the
+        text and the answer. Those are encrypted files, so that a search for a text finds none."""
+        ask = "SELECT agent_name, count(*), count(recording_key) FROM agent_messages GROUP BY 1"
+        psql = ("psql", "--username", "manifest", "--tuples-only", "--csv", "--command", ask)
+        rows = await asyncio.to_thread(docker, "exec", self._database, *psql)
+        cells = [row.split(",") for row in rows.splitlines()]
+        return {name: (int(all_of_them), int(kept)) for name, all_of_them, kept in cells}
+
+    async def log(self) -> str:
+        return await asyncio.to_thread(docker, "logs", self._name)
+
+    async def everything_in_its_database(self) -> str:
+        dump = ("pg_dump", "--username", "manifest", "manifest")
+        return await asyncio.to_thread(docker, "exec", self._database, *dump)
 
     async def set_route(self, key_name: str, model: str, fallback: str | None) -> None:
         """What the key gets when it asks for `auto`."""
@@ -191,7 +209,7 @@ async def running(image: str, settings: Mapping[str, str], log: Path) -> AsyncIt
         )
         jar = aiohttp.CookieJar(unsafe=True)  # which takes cookies from an address too
         async with aiohttp.ClientSession(cookie_jar=jar) as session:
-            gateway = Gateway(port, database, session)
+            gateway = Gateway(run, port, database, session)
             try:
                 try:
                     await gateway.ready()

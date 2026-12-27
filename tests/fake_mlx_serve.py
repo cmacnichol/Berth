@@ -9,11 +9,12 @@ import signal
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import fake_chat
 from mlx_serve_form import read_form
+from quick_server import QuickServer
 
 HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
 READY_AT = time.monotonic() + 0.4
@@ -73,7 +74,9 @@ def own_mtp() -> bool:
     return HOW == "has-mtp" and "--no-mtp" not in OPTIONS
 
 
-def chunk(delta: dict[str, str], model: str, reason: str | None = None) -> bytes:
+def chunk(
+    delta: dict[str, str], model: str, reason: str | None = None, **more: dict[str, float]
+) -> bytes:
     """Written without spaces, as the real one does."""
     data = {
         "id": "chatcmpl-1",
@@ -81,6 +84,7 @@ def chunk(delta: dict[str, str], model: str, reason: str | None = None) -> bytes
         "created": 1,
         "model": model,
         "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
+        **more,
     }
     return b"data: " + json.dumps(data, separators=(",", ":")).encode() + b"\n\n"
 
@@ -256,7 +260,8 @@ class Handler(BaseHTTPRequestHandler):
         for number in range(3):
             self.wfile.write(chunk({"content": str(number)}, model))
             time.sleep(0.1)
-        self.wfile.write(chunk({}, model, "stop") + b"data: [DONE]\n\n")
+        timings = {"prompt_n": 10, "cached_n": 4, "prompt_ms": 1.5, "predicted_n": 3}
+        self.wfile.write(chunk({}, model, "stop", timings=timings) + b"data: [DONE]\n\n")
 
     def embed(self) -> None:
         """A word is a token here. An input that is too long is refused before any work."""
@@ -341,4 +346,4 @@ if HOW == "fails":
 if HOW == "stubborn":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 threading.Thread(target=REQUESTS.count, daemon=True).start()
-ThreadingHTTPServer((OPTIONS["--host"], int(OPTIONS["--port"])), Handler).serve_forever()
+QuickServer((OPTIONS["--host"], int(OPTIONS["--port"])), Handler).serve_forever()

@@ -408,6 +408,7 @@ class HostConfig(Strict):
     drain_after_s: Annotated[float, Field(ge=0)] = 30
     memory: Memory
     data_dir: AbsolutePath
+    usage_keep_days: Annotated[int, Field(ge=0, le=36_500)] = 400
     ui: bool = True
     log_level: LogLevel = "info"
     models: Models
@@ -553,6 +554,7 @@ def _file_conflicts(config: HostConfig) -> list[tuple[str, str]]:
         config.data_dir / "catalog-doubts.json",
         config.data_dir / "omlx-settings.json",
         config.data_dir / "omlx-profiles.json",
+        config.data_dir / "usage.sqlite3",
     ]
     taken += [
         engine.admin_key_file
