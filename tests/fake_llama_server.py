@@ -9,9 +9,10 @@ import signal
 import subprocess
 import sys
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 import fake_chat
+from quick_server import QuickServer
 
 HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
 READY_AT = time.monotonic() + 0.4
@@ -142,4 +143,4 @@ if HOW == "parent":
     subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *ARGUMENTS])
 DRAFTING = drafting()
 port = int(ARGUMENTS[ARGUMENTS.index("--port") + 1])
-ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+QuickServer(("127.0.0.1", port), Handler).serve_forever()

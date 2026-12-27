@@ -9,11 +9,12 @@ import signal
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import fake_chat
 from mlx_serve_form import read_form
+from quick_server import QuickServer
 
 HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
 READY_AT = time.monotonic() + 0.4
@@ -345,4 +346,4 @@ if HOW == "fails":
 if HOW == "stubborn":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 threading.Thread(target=REQUESTS.count, daemon=True).start()
-ThreadingHTTPServer((OPTIONS["--host"], int(OPTIONS["--port"])), Handler).serve_forever()
+QuickServer((OPTIONS["--host"], int(OPTIONS["--port"])), Handler).serve_forever()
