@@ -4,6 +4,7 @@ is such a client. The fake engines answer everybody else shorter, and without a 
 """
 
 import json
+import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -42,6 +43,13 @@ def answer(request: dict[str, Any], speeds: str = SPEEDS) -> Iterator[tuple[floa
         "prompt_tokens_details": {"cached_tokens": 0},
     }
     yield due, _data({"id": "chatcmpl-1", "choices": [], "usage": usage}) + b"data: [DONE]\n\n"
+
+
+def wait_until(moment: float) -> None:
+    """By `time.perf_counter`. In short steps, because a system may end a long sleep later than a
+    short one: on GitHub's macOS the first token came up to 0.13 s late, but not the last one."""
+    while (left := moment - time.perf_counter()) > 0:
+        time.sleep(min(left, 0.005))
 
 
 def _event(delta: dict[str, str], reason: str | None = None) -> bytes:
