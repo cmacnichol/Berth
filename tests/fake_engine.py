@@ -60,8 +60,9 @@ class FakeEngine:
         self.got_request.set()
         watcher = asyncio.create_task(self._watch(reader))
         try:
-            with suppress(ConnectionError):
-                await self.script(self, writer)
+            await self.script(self, writer)
+        except ConnectionError:
+            self.caller_left.set()  # the script can notice it before the watcher, and ends that
         finally:
             watcher.cancel()
             writer.close()

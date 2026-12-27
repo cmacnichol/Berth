@@ -46,6 +46,8 @@ only-include = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# A test that needs a minute fails by itself. After this it hangs, and pytest prints where.
+faulthandler_timeout = 100
 
 [tool.ruff]
 line-length = 100

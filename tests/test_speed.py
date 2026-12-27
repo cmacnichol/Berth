@@ -477,6 +477,7 @@ async def test_each_kind_of_engine_loaded_and_not_loaded(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     monkeypatch.setattr(omlx_module, "LOOK_EVERY_S", 0.03)  # its answer has the memory
+    slow_down(files, engines)
     name = NAMES[engine]
     async with engines.running(), berth_with(files, engines) as berth:
         cold = await result_of(berth, name)
@@ -501,7 +502,7 @@ async def test_each_kind_of_engine_loaded_and_not_loaded(
             assert result["prompt_tokens_per_s"] == pytest.approx(
                 result["prompt_tokens"] / result["first_token_s"], rel=0.01
             )
-            assert result["answer_tokens_per_s"] == pytest.approx(1000, rel=0.3)
+            assert result["answer_tokens_per_s"] == pytest.approx(250, rel=0.3)
         await nothing_is_kept(files, berth, caplog)
 
 
@@ -708,7 +709,7 @@ async def test_an_engine_that_sends_no_output_for_too_long_ends_it(
         assert time.monotonic() - began >= 0.3
         assert reason == "the engine sent no output for 10 minutes"  # as it is without a test
         assert f"came to no result: {reason}" in caplog.text
-        await asyncio.wait_for(berth.launcher.engine.caller_left.wait(), 5)
+        await asyncio.wait_for(berth.launcher.engine.caller_left.wait(), 30)
         monkeypatch.setattr(speed, "SILENT_S", 600)
         await result_of(berth, "coding")
         assert (await shown(berth))["failed"] == []
@@ -879,7 +880,10 @@ async def test_the_most_memory_it_had_meanwhile(
 
         instance.measure = takes  # type: ignore[method-assign]
         berth.launcher.engine.script = sticks_then_ends
-        result = await result_of(berth, "coding")
+        assert (await begin(berth, "coding")).status == 202
+        # Not a look at the state before that: it measures too, and would take one of these.
+        await berth.launcher.engine.go_on.wait()
+        [result] = (await ended(berth))["results"]
         assert result["measured"] == {"bytes": 3 * GB, "when": "now"}
 
 

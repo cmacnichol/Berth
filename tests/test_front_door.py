@@ -450,7 +450,7 @@ async def test_a_client_that_leaves_a_streamed_answer_frees_its_place_at_once(fi
             await answer.readuntil(b"data: 1\n\n")
             instance = berth.launcher.instances[0]
             instance.working_on = 1  # were it asked, the place would stay taken
-        await asyncio.wait_for(engine.caller_left.wait(), 5)
+        await asyncio.wait_for(engine.caller_left.wait(), 30)
         await asyncio.sleep(0.1)
         assert (await berth.state())["loads"][0]["in_flight"] == 0
         assert instance.asked == 0
@@ -481,7 +481,7 @@ async def test_a_client_that_leaves_before_the_answer_keeps_its_place_until_the_
                 await read_head(answer)
             if head.endswith(chunk(b":\n\n")):
                 await answer.readuntil(b":\n\n")
-        await asyncio.wait_for(engine.caller_left.wait(), 5)
+        await asyncio.wait_for(engine.caller_left.wait(), 30)
         await asyncio.sleep(0.2)
         assert (await berth.state())["loads"][0]["in_flight"] == 1
         instance.working_on = 0

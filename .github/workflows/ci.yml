@@ -41,7 +41,7 @@ jobs:
           uv run ruff format --check
       # The fake engines only: no model, no real engine and no secret. -rs names what was skipped.
       - name: Test
-        run: uv run pytest -q -rs
+        run: uv run pytest -q -rs --durations=15
       # As in docs/configuration.md, "Build" and "Install a build". Nothing is published.
       - name: The package installs alone
         run: |

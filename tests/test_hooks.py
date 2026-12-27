@@ -680,6 +680,9 @@ async def test_a_restart_has_new_ids_and_the_same_workloads(
         assert await release(berth, "coder") == RELEASED
         await berth.chat()
         ids += [one["id"] for one in (await state(berth))["loaded"]]
+        async with asyncio.timeout(30):  # the load has ended the release's doubt, but on disk later
+            while json.loads((files.root / "data" / doubts_module.FILE_NAME).read_bytes()) != {}:
+                await asyncio.sleep(0.01)
         catalog.service_is_down = True
         async with door(files, FakeEngine(echo)) as later:
             now = await state(later)
