@@ -238,7 +238,8 @@ class Load:
     """That was asked while the host was reserved. A resident model that is unloaded then is loaded
     again when the reservation is over."""
     room_for: "Load | None" = None
-    """Berth drains it, because this load waits for its room."""
+    """Berth drains it, because this load waits for its room. Never set for a resident load, unless
+    that stands in for this one."""
     unloaded_for: str = ""
     """Why it is being unloaded, for the log."""
 
@@ -804,9 +805,6 @@ class Loads:
             group = self._names.get(name)
             if group is not None and (group.load is None or group.load.phase is not Phase.LOADED):
                 group.commands.setdefault(name, at)
-        for group in self._names.values():
-            if group.share.resident and group.load is not None:
-                group.load.room_for = None  # it may have made way for one with other settings
 
     def _heir(self, group: Group) -> Group | None:
         """The group itself while it has names. Otherwise the one, if any, that its names are in
@@ -917,6 +915,9 @@ class Loads:
             # An estimate made from other files says nothing about this load.
             if share.stated or _files(load.given) == _files(group.spec):
                 load.size = share.size
+            if share.resident:
+                # It may have been drained until now. `_make_room` does not look at it any more.
+                load.room_for = None
         if edited is None:
             return
         if share.resident and (not was_resident or may_be_ready_now):
