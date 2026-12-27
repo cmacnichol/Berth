@@ -253,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(chunk({"role": "assistant", "content": ""}, model))
         if fake_chat.wants_usage(request):
             for due, piece in fake_chat.answer(request, SPEEDS):
-                time.sleep(max(0, began + due - time.perf_counter()))
+                fake_chat.wait_until(began + due)
                 self.wfile.write(piece)
             return
         time.sleep(request.get("wait", 0))

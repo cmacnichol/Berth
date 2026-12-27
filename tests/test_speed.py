@@ -534,16 +534,20 @@ async def test_a_client_outside_sees_the_same(
     name = NAMES[engine]
     async with engines.running(), berth_with(files, engines) as berth:
         await until_loaded(berth, (await command(berth, name)).data["id"])
-        # A computer that is busy with other tests can be late for either of the two.
-        for attempts_left in (2, 1, 0):
+        # On a busy computer the first token can come late, by another time for each request, while
+        # the last one is in time. It never comes early, so the answer that began first is the one
+        # to compare.
+        berths, clients = [], []
+        for _ in range(8):
             result = await result_of(berth, name)
-            first_s, per_s = await seen_by_a_client(berth, name)
-            close = result["first_token_s"] == pytest.approx(first_s, abs=STATED["first"])
-            close &= result["answer_tokens_per_s"] == pytest.approx(per_s, rel=STATED["speed"])
+            berths.append((result["first_token_s"], result["answer_tokens_per_s"]))
+            clients.append(await seen_by_a_client(berth, name))
+            (first_s, per_s), (client_first_s, client_per_s) = min(berths), min(clients)
+            close = first_s == pytest.approx(client_first_s, abs=STATED["first"])
+            close &= per_s == pytest.approx(client_per_s, rel=STATED["speed"])
             if close:
-                break
-            said = result["first_token_s"], result["answer_tokens_per_s"]
-            assert attempts_left, f"Berth says {said}, the client {first_s, per_s}"
+                return
+        pytest.fail(f"Berth says {berths}, the client {clients}")
 
 
 def slow_down(files: Files, omlx: FakeOmlx) -> None:

@@ -156,6 +156,6 @@ const meaning = () => [
   h(
     "p",
     { class: "hint" },
-    "The prompt is the same text each time, about 1,000 tokens, after a number that is new each time, so that no cache shortens it. The answer has 256 tokens at most and is thrown away. For the same request a client on this host sees these values to within 5 %, or 50 ms for the first token when that is more, and one elsewhere adds its network. The next measurement can still differ: models choose their words by chance, and Berth does not see what other programs do meanwhile. The results are forgotten when Berth ends.",
+    "The prompt is the same text each time, about 1,000 tokens, after a number that is new each time, so that no cache shortens it. The answer has 256 tokens at most and is thrown away. For the same request a client on this host sees the same speed of the answer to within 5 %, and its first token to within 50 ms, or 5 % when that is more. The speed of the prompt is worked out from that time, so it can differ more when the prompt is read in less than a second. A client elsewhere adds its network. The next measurement can still differ: models choose their words by chance, and Berth does not see what other programs do meanwhile. The results are forgotten when Berth ends.",
   ),
 ];

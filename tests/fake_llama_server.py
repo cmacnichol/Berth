@@ -103,7 +103,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if fake_chat.wants_usage(request):
             for due, piece in fake_chat.answer(request, SPEEDS):
-                time.sleep(max(0, began + due - time.perf_counter()))
+                fake_chat.wait_until(began + due)
                 self.wfile.write(piece)
             return
         for number in range(5):

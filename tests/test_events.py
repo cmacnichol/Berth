@@ -11,7 +11,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from conftest import Files
+from conftest import Files, has_number
 from fake_catalog import TOKEN, FakeCatalog
 from fake_engine import FakeEngine
 from fake_omlx import FakeOmlx
@@ -442,8 +442,9 @@ async def test_nothing_that_omlx_says_gets_in(
         events = (await berth.state())["events"]
     assert "chat could not be loaded: the engine could not load it" in texts_of(events)
     shown = json.dumps(events)
-    for private in (omlx.key, str(omlx.port), "127.0.0.1", json.dumps(str(files.root))[1:-1]):
+    for private in (omlx.key, "127.0.0.1", json.dumps(str(files.root))[1:-1]):
         assert private not in shown
+    assert not has_number(shown, omlx.port)
     assert files.root.name not in shown
 
 

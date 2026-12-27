@@ -246,7 +246,7 @@ Built on 2026-12-25 (issue 130), so that an operator notices when an engine is n
 
 | Question | Choice | Why |
 |---|---|---|
-| Where the version comes from | From the running engine: `build_info` in `GET /props` of `llama-server`, `server_version` in `GET /props` of `mlx-serve`, `version` in `GET /api/status` of oMLX. All three were read, not seen. Not chosen: running the engine's command with `--version` | Berth does not run an engine's command a second time, and a wrapper in the command could give another version |
+| Where the version comes from | From the running engine: `build_info` in `GET /props` of `llama-server`, `server_version` in `GET /props` of `mlx-serve`, `version` in `GET /api/status` of oMLX. Seen with all three on 2026-12-27: `b13368-7b923e60a`, 26.12.6 and 0.8.9. Not chosen: running the engine's command with `--version` | Berth does not run an engine's command a second time, and a wrapper in the command could give another version |
 | When a one-model engine is asked | Once for each start, when the load is ready, in a task of its own | No request waits for the answer. A failed question is not repeated before the next load |
 | When oMLX is asked | Once a minute, and when it answers again after it was away, apart from the looks | An update restarts it. A restart that Berth does not notice is seen within the minute |
 | What is kept | A text of up to 64 characters that can be printed. Nothing else of the answer, and none of it is logged | An engine's answer is not to be trusted, and a `/props` also has paths |
@@ -857,7 +857,7 @@ Built on 2026-12-25 (issue 131), in `src/berth/speed.py`. Which engine, draft or
 - **The first answer after a load can be slower** than the next ones, when an engine reads the model file only as it needs it.
 - **The memory of a model in oMLX** is from when it was loaded ("Measured memory"), and is not known for an answer that ends within 2 s after that.
 
-**How exact they are**: the page says that a client on the same host sees the same speed to within 5 %, and the same time to the first token to within 50 ms or 5 %, whichever is more. That was tried on Windows on 2026-12-25 with fake engines of all three types that keep to a set speed, each request once measured and once sent by a client: the speeds differed by up to 3 %, and the time to the first token by up to 35 ms. `tests/test_speed.py` repeats it. With real engines it has not been tried.
+**How exact they are**: the page says that a client on the same host sees the same speed of the answer to within 5 %, and the same time to the first token to within 50 ms or 5 %, whichever is more. The speed of the prompt is worked out from that time, so the page promises nothing closer for it. That was tried on Windows on 2026-12-25 with fake engines of all three types that keep to a set speed, each request once measured and once sent by a client: the speeds differed by up to 3 %, and the time to the first token by up to 35 ms. `tests/test_speed.py` repeats it. **With real engines**, on macOS on 2026-12-27 with a small model on each of the three, measured in turns with a client, five times each and with the same pause before both: the speed of the answer differed by up to 0.9 %, the time to the first token by up to 8 ms, and the speed of the prompt by up to 9 %, because that time was about 70 ms. After a pause of a second the first token came 16 to 22 ms later than right after another request, for a client too.
 
 ### Reserving the host
 

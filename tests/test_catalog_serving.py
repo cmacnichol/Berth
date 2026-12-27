@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 from aiohttp import web
-from conftest import Files
+from conftest import Files, has_number
 from fake_catalog import TOKEN, FakeCatalog
 from fake_engine import FakeEngine
 from serving import run_async
@@ -690,5 +690,6 @@ async def test_no_answer_and_no_log_holds_the_token_a_path_or_the_catalogs_addre
         for path in ("host", "state", "entries", "export"):
             answers.append(await berth.call("GET", f"/api/v1/{path}", headers=OPERATOR))
     shown = json.dumps([answer.data for answer in answers]) + caplog.text
-    for private in (TOKEN, "hook.token", str(catalog.port), json.dumps(str(files.root))[1:-1]):
+    for private in (TOKEN, "hook.token", json.dumps(str(files.root))[1:-1]):
         assert private not in shown
+    assert not has_number(shown, catalog.port)
