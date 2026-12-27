@@ -1101,21 +1101,22 @@ What Berth makes of it:
 
 **Decided by the owner on 2026-12-23, and built (issues 70, 71 and 72). It has run with a fake engine only.** Still to do are a trial by hand (issue 69) and a check with a real engine (issue 73); both are in [mlx-serve-images-check.md](mlx-serve-images-check.md).
 
-`mlx-serve` is the first engine for the task `images`: making pictures, from text or by changing a picture the client sends. The facts were read in the source and documentation of 26.12.6 on 2026-12-23:
+`mlx-serve` is the first engine for the task `images`: making pictures, from text or by changing a picture the client sends. The facts were read in the source and documentation of 26.12.6 on 2026-12-23, and those about the size, variations, previews and refusals for memory on 2026-12-27:
 
 | Question | Answer |
 |---|---|
 | Endpoints | `POST /v1/images/generations` takes JSON. `POST /v1/images/edits` takes a multipart form only, and is turned into the same JSON inside the engine |
 | Editing | A generations request with `mode: "edit"`, the picture in `image` and more in `ref_images`, both as base64. The model has to be able to: FLUX.2 klein and Qwen-Image-2.1 are, when their files have what it takes |
+| Variation | A generations request with `image` and `mode: "variation"`, or no `mode` at all: a new picture that starts from the one given. `strength` is above 0 and up to 1, 0.6 when left out. `ref_images` is refused here |
 | Answer | One PNG, as `{"created":0,"data":[{"b64_json":...}]}`, with no `model`. No handling of `n`, `response_format` or `output_format` was found for generations. The edit form refuses `n` above 1, `response_format: url`, an `output_format` other than `png`, `mask` and `stream` |
-| Streaming | With `stream: true`, events of the types `progress`, `complete` and `error`. They are not OpenAI's |
+| Streaming | With `stream: true`, events of the types `progress`, `complete` and `error`. They are not OpenAI's. With `preview: true` as well, the `progress` of each step has a small JPEG in `preview`, for FLUX.2, Qwen-Image and most other models |
 | Adapters | `lora_path` and `lora_paths` name files on the engine's disk. They are taken from clients on the same machine only, and every request that comes through Berth looks like one. The engine finds the two names by searching the text of the body, so also inside nested values |
-| Size of a picture | Which field of the request sets it was not noted. The trial shows it |
+| Size of a picture | `size`, as `<width>x<height>`. A size that the model cannot make is changed and not refused: each side to 256 to 1536 in steps of 32 for FLUX.2 klein, and to 256 to 2048 in steps of 16 for Qwen-Image-2.1, whose edits go down to 32 in steps of 32. The answer does not say so. A size it cannot read counts as none: 1024x1024, or for an edit the shape of its first picture (FLUX.2) or its last (Qwen-Image) |
 | Order | One image at a time. More wait in the engine, and its count of running requests has neither |
 | A client that leaves | Noticed before the job starts, between steps and after the last one. The job then ends without an answer, streamed or not |
 | Which models | It goes by `model_type` in `config.json`, by `model_index.json`, or for FLUX.2 by the names in `transformer/`. The FLUX.2 klein 4B 4-bit packs have no `config.json` anywhere |
 | Start | With `--model <folder>`, as for chat. Without the warm-up |
-| Memory | For Qwen-Image-2.1, its tests give a peak above the weights of 4.4 GiB at 1024×1024 and 11.85 GiB at 2048×2048. An edit takes more with each picture. A request it has no room for is refused |
+| Memory | For Qwen-Image-2.1, its tests give a peak above the weights of 4.4 GiB at 1024×1024 and 11.85 GiB at 2048×2048. An edit takes more with each picture. For Qwen-Image it compares what a request needs with the free memory of the GPU, and refuses one that is too large with `400`. For FLUX.2 klein it does not look at the request: only the largest size limits it |
 | `--w8a8` | On by itself with an M5-class GPU and 64 GB of memory. Faster and slightly lossy. A 4-bit model then takes more memory than its files |
 
 What Berth makes of it:
@@ -1129,7 +1130,7 @@ What Berth makes of it:
 | One image at a time | Berth forwards one request per load, and the rest queue in Berth | In the engine's own queue Berth could not see them |
 | Requests and answers | Passed on as they are, `model` aside. The differences from OpenAI are documented. Not chosen: translating the events and fields, or refusing them | Berth stays out of what the engine can do, which changes with its versions |
 | Adapters | A request that has `lora_path` or `lora_paths` anywhere gets `400` from Berth. **This is the one exception to reading only `model`** | Any client with an inference key could otherwise learn which files exist on the host, and have them loaded. The model would also not answer as the one that is registered. A longer name that ends in a quote and one of the two, such as `x\"lora_path`, is refused as well: a search of the text finds it |
-| Memory | The estimate of today, with an `overhead_gb` of its own for the largest image the operator wants. Not chosen: an estimate per request | It needs no new rules. An image that is too large anyway is refused by the engine, whose error the client gets |
+| Memory | The estimate of today, with an `overhead_gb` of its own for the largest image the operator wants. Not chosen: an estimate per request | It needs no new rules. The engine limits the size of every picture. One that still has no room is refused for Qwen-Image, and the client gets that error. For FLUX.2 klein nothing refuses it, so `overhead_gb` has to cover its largest size |
 | `--w8a8` | The operator's choice, in the template. The example has `--no-w8a8` until both are measured | The estimate starts from the size of the files |
 | Hold limit | The same as for every model. Looked at again after the trial | How long an image takes there is not known |
 | A dropped request | Its place is free at once, and Berth does not ask the engine | The engine's count leaves images out, and it stops by itself. At worst the next request waits in the engine for a moment, or an unload ends work that nobody waits for |

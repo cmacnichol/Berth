@@ -37,7 +37,7 @@ On an inference host that is in use, each of these needs the owner's yes before 
 - **The `mlx-serve` program**: which version, and where it is put. Give it a folder of its own, not the place of an installed one.
 - **The two models**, and the download if they are not there: FLUX.2 klein 4B and Qwen-Image-2.1 Turbo, both 4-bit and in MLX form.
 - **Unloading models of the installed engines**, if there is too little free memory without that.
-- **Steps 2.16 and 5.15 by themselves**: they ask for a picture that is meant to be too large for the memory. The engine should refuse it before it starts *(read)*. If it does not, the host can run out of memory. In the trial the helper kills the test engine when the host has less than `KEEP_FREE` GB free; behind Berth nothing does, so 5.15 is only for when 2.16 was refused.
+- **Steps 2.16 and 5.15 by themselves**: they ask for pictures that are meant to be too large, for the model or for the memory. The engine should make the first smaller and refuse the second before it starts *(read)*. If it does neither, the host can run out of memory. In the trial the helper kills the test engine when the host has less than `KEEP_FREE` GB free; behind Berth nothing does, so 5.15 is only for when `full` was refused in 2.16.
 
 Nothing on this page changes a service, the firewall, an installed engine or the LLM gateway. Everything listens on `127.0.0.1`, and writes to `local/mlx-serve-images` and `local/mlx-serve-check`.
 
@@ -45,7 +45,7 @@ Nothing on this page changes a service, the firewall, an installed engine or the
 
 ### 1. Set up
 
-The commands are for zsh on macOS, in the repository's folder. `local/` is ignored by Git. `FLUX` and `QWEN` are the models' own folders. `BIG` is the largest size that both are made for: take it from their descriptions. `KEEP_FREE` is the free memory in GB below which the helper kills the test engine.
+The commands are for zsh on macOS, in the repository's folder. `local/` is ignored by Git. `FLUX` and `QWEN` are the models' own folders. `BIG` is the largest size to ask for. The engine makes no picture larger than 2048x2048 with Qwen and 1536x1536 with FLUX.2 *(read)*, so with FLUX.2 a `BIG` of 2048x2048 gives 1536x1536. `KEEP_FREE` is the free memory in GB below which the helper kills the test engine.
 
 ```zsh
 export MLX_SERVE=/path/to/mlx-serve KEEP_FREE=10
@@ -273,7 +273,7 @@ PY
 
 Settings of `image` are fields of the request, such as `steps=4`, and three more: `edit=<file>`, `leave=<seconds>` for a client that leaves, and in part 2 `to=<workload>`. Where a step has `leave=5` or `sleep`, the picture has to take longer than that: change the number if it does not.
 
-**The field `size` with a value such as `1024x1024` is OpenAI's.** That `mlx-serve` reads it is not in any note of this project: step 2.1 shows it.
+**`size`, such as `1024x1024`, sets the size of the picture** *(read)*. The engine changes one that the model cannot make, without an error, so go by the real size that `image` prints.
 
 Look whether the port is free, and note the versions in a copy of "Results", at the end of this page:
 
@@ -301,9 +301,9 @@ Expected: nothing from the first line. That `mlx-serve` knows `--version` is not
 | 2.11 Stop when idle | `images stop` | About 2 s, as for chat models *(seen with a chat model)* | Seconds |
 | 2.12 Stop during a picture | `images start "$QWEN" --no-w8a8; image x "$BIG" & sleep 8; images stop; wait` | Not known. Berth kills an engine 10 s after it asked it to stop | Seconds, and what became of the request |
 | 2.13 Answer | `images start "$FLUX" --no-w8a8; image x 1024x1024` | `{'created': 0, 'data': [{'b64_json': …}]}`, no `model` and no `usage` *(read)* | The names in it |
-| 2.14 Events | `image x 1024x1024 stream=true` | Events with `type` `progress`, then one `complete` with the picture *(read)* | The types, their number and the names in them |
+| 2.14 Events | `image x 1024x1024 stream=true; image x 1024x1024 stream=true preview=true` | Events with `type` `progress`, then one `complete` with the picture. The second time some `progress` events also have a small JPEG in `preview` *(read)* | The types, their number and the names in them |
 | 2.15 `n` and `response_format` | `image x 1024x1024 n=2; image x 1024x1024 response_format=url` | Both ignored: one picture, as `b64_json` *(read)* | What came |
-| 2.16 Too large, **needs its own yes** | `image huge 16384x16384; image after 1024x1024; image huge 16384x16384 stream=true` | An error at once, with little more memory than before, and the engine goes on answering *(read)*. Streamed, perhaps an event of the type `error` *(read)*. If a size is refused for another reason, such as a fixed limit, take the largest that is allowed | Status and words of the error, and the memory |
+| 2.16 Too large, **needs its own yes** | For the model: `image huge 16384x16384`. For the memory, with `GPU` as the size of Qwen's files in GiB plus 8: `images stop; images start "$QWEN" --no-w8a8 --gpu-ceiling-gib $GPU; image full 2048x2048; image after 1024x1024; image full 2048x2048 stream=true`. Then back to the engine for the next steps: `images stop; images start "$FLUX" --no-w8a8` | First a picture of 1536x1536 and no error *(read)*. Then `400` at once for each `full`, also streamed, with little more memory than before, and a picture for `after` *(read)*. The option has the engine plan as on a smaller Mac. That it counts for a picture too was not found in the source: if `full` is made, it does not. If the engine does not start, take a larger `GPU` | The real size of `huge`. Status and words of the error, the memory, and `GPU` |
 | 2.17 Adapter | `image x 1024x1024 lora_path=/no/such/file.safetensors; image x 1024x1024 'lora_paths=["/no/such/file.safetensors"]'` | An error that has to do with the file *(read)* | Status and words, both |
 | 2.18 Adapter inside another value | `image x 1024x1024 'extra={"deep":{"lora_path":"/no/such/file.safetensors"}}'; image x 1024x1024 'extra=[{"lora_paths":["/no/such/file.safetensors"]}]'` | The same error, because the engine searches the text *(read)*. A picture means that it does not look there, and Berth refuses more than it has to | Which |
 | 2.19 The words in a prompt | `image x 1024x1024 'prompt=A sign that says "lora_path": "/no/such/file.safetensors"'; image x 1024x1024 'prompt=A sign that says "lora_path'` | Two pictures. Berth lets both through, because it looks at names and not at what a prompt says. **An error about a file means that a client can name files through a prompt: write an issue before part 2** | Which |
@@ -323,7 +323,7 @@ After an engine was killed or has ended by itself, `images start` starts it agai
 | **Client leaves** (2.8, 2.9) | What 5.13 and 5.14 expect |
 | **Running requests** (2.10) | If the count has images in it after all, Berth could ask for it: write an issue |
 | **Stop** (2.11, 2.12) | How long 5.7 takes. A stop during a picture happens only when Berth itself is stopped: it kills an engine that needs more than 10 s for it, which loses nothing |
-| **Answers** (2.13 to 2.16) | What 5.1, 5.3 and 5.6 expect. 5.15 is done only if 2.16 was refused |
+| **Answers** (2.13 to 2.16) | What 5.1, 5.3 and 5.6 expect. 5.15 is done only if `full` was refused in 2.16 |
 | **Adapters** (2.17 to 2.19) | Whether 5.16 and 5.17 refuse the right requests |
 
 ## Part 2: with Berth
@@ -369,7 +369,7 @@ Do 5.1 to 5.9 with `flux`, then all but 5.8 again with `qwen` and `qwen-files` i
 | 5.12 A limit of their own | With the times of 2.3 to 2.6 and 5.10: how many clients will ask at once, and how long does the last of them wait for its turn? | If that is over 120 s, images need a longer hold limit than chat. Berth has one limit for all: then write an issue. A larger `hold_s` for the whole host is the way until then | The number, and what follows. The owner decides |
 | 5.13 Client leaves | Stop Berth, `config 60` with your budget, start it. `image one 1024x1024 to=qwen; image gone "$BIG" to=qwen leave=5; follow 3` | 0 in flight at once: Berth trusts the engine to stop by itself. The log has `ended before its whole answer was sent`. **Trial: Client leaves** | As seen |
 | 5.14 The next request | `image gone "$BIG" to=qwen leave=5; image next 1024x1024 stream=true to=qwen` | A picture, with no new load. The first `progress` comes about as late as in 2.8. **Trial: Client leaves** | Seconds until the first `progress` |
-| 5.15 Too large, **needs its own yes** | Only if 2.16 was refused: `image huge 16384x16384 to=qwen; image next 1024x1024 to=qwen` | The error of 2.16 with its status, and `Berth-Alias` `qwen-files`. The engine lives, and makes the next picture. **Trial: Answers** | Status and words |
+| 5.15 Too large, **needs its own yes** | Only if `full` was refused in 2.16, with its `GPU`: `check workload small qwen-files engine=mlx-serve-images task=images "options={\"gpu-ceiling-gib\":$GPU}"; image full 2048x2048 to=small; image next 1024x1024 to=small` | The error of 2.16 with its status, and `Berth-Alias` `qwen-files`. The engine lives, and makes the next picture. **Trial: Answers** | Status and words |
 | 5.16 Adapter file | `check unload all; image x 1024x1024 to=qwen lora_path=/no/such/file.safetensors; image x 1024x1024 to=qwen 'extra={"deep":{"lora_paths":["/no/such/file.safetensors"]}}'; form x qwen "$P/out/b1.png" -F lora_path=/no/such/file.safetensors; check loads` | `400`, `The request names adapter files, which Berth does not pass on to an engine.`, three times. `Berth-Alias` is `None` in the first two, and nothing is loaded: the engine was never asked. **Trial: Adapters** | As seen |
 | 5.17 The words in a prompt | `image x 1024x1024 to=qwen 'prompt=A sign that says "lora_path": "/no/such/file.safetensors"'` | A picture. **Trial: Adapters** | As seen |
 

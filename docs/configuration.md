@@ -475,7 +475,7 @@ Give it `--prefix-cache-mem` and an `overhead_gb` that covers it. By default thi
 - It has no `context_length`, and `context_length`, `parallel` and `drafting` are not among its `settings`.
 - A workload has to name the engine and set `task: images`, itself or through its model's default. The default task is `chat`, which this engine refuses.
 - It makes one picture at a time. Further requests for the same load wait in Berth.
-- `overhead_gb` has to cover the largest picture you want: a picture takes memory on top of the model, more for a larger one and for each picture an edit starts from. The engine refuses one it has no room for.
+- `overhead_gb` has to cover the largest picture you want: a picture takes memory on top of the model, more for a larger one and for each picture an edit starts from. Clients choose the size, up to the largest that the model can make ([http-api.md](http-api.md), "Images"). The engine refuses a picture it has no room for with Qwen-Image, and not with FLUX.2 klein.
 - `--no-w8a8` keeps the weights in memory as they are in the files. Without it, `mlx-serve` can turn on a faster way by itself on recent Macs, with which a 4-bit model takes more memory than its files.
 
 
