@@ -77,16 +77,15 @@ Follow [Go back](docs/configuration.md#go-back). What an earlier build does with
 Berth has run on macOS with `llama-server` 1.2.0 (build 13368), `mlx-serve` 26.12.6 and oMLX 0.8.9, also beside each other and with ModelHarbor, and on Windows and Linux with `llama-server`. **What follows is in this release, but has only been checked with the stand-ins of the tests.** The details are in [docs/plan.md](docs/plan.md), "Unverified".
 
 - **Images on `mlx-serve`, all of it.** This is the largest part. Nobody has made or changed a picture through Berth yet. Not known are the memory it takes (the `overhead_gb` in the example is a guess), how long a picture takes, and which fields of a request the engine follows. The checks come after 1.0 ([issue 69](https://github.com/cmacnichol/Berth/issues/69), [issue 73](https://github.com/cmacnichol/Berth/issues/73)).
-- **Stopping a request, measuring how fast a name answers, the recent events, and reserving the host** ([issue 147](https://github.com/cmacnichol/Berth/issues/147)).
-- **On the State page**: the running requests with their last output, the time until an idle model is unloaded, and the versions of the engines.
-- **The warning about the GPU limit.** Berth has read the right limit on a Mac, but nobody has seen the warning there.
-- **Client names and usage totals.**
+- **The recent events over a longer time**, and what oMLX leaves in them while it is only busy ([issue 147](https://github.com/cmacnichol/Berth/issues/147)).
+- **The State page beside real engines**: the running requests with their last output, and the time until an idle model is unloaded. The values it shows were right.
+- **The warning about the GPU limit on the State page.** Berth has read the right limit on a Mac, and `berth check` has warned there. Whether the limit counts for all programs together or for each by itself is not known.
+- **Client names.**
 - **Some drafts**: MTP, DFlash and Eagle3 drafts on `llama-server`, and on `mlx-serve` DFlash drafts and any draft for a mixture-of-experts model.
 - **Rerank on oMLX.** With `llama-server`, rerank and inputs over 2048 tokens have run on Windows, and not on macOS or Linux.
-- **Four corrections of 2026-12-25** for defects that the real engines had shown: the limit on open files under launchd, a context for embeddings that `mlx-serve` cuts, and two about failures on oMLX. They have not run with those engines since.
 - **A request during an update of its model**, with a real ModelHarbor. Berth holds it when ModelHarbor is from 2026-12-26 or later. When two workloads use the model with other load settings, Berth can unload the older revision for the second one. That has no effect until ModelHarbor supports it ([its issue 368](https://github.com/cmacnichol/ModelHarbor/issues/368)).
 
-Not tried either: on macOS a start at boot, the steps that install the package, and the web UI in Safari itself. On any system, signing in through a real reverse proxy with HTTPS.
+Not tried either: on macOS a start at boot, the steps that install the package as a service, and the web UI in Safari itself. On any system, signing in through a real reverse proxy with HTTPS.
 
 ### Known limits
 
