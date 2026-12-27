@@ -96,6 +96,10 @@ async def test_a_copy_and_a_refusal(files: Files, catalog: FakeCatalog) -> None:
     async with catalog.running(), asking(files, catalog) as berth:
         copying = await berth.catalog.prepare(berth.load, "1")
         assert copying == Copying(400_000, 1_000_000, 5)
+        for says in (True, False):
+            coder.waits_for_unload = says
+            copying = await berth.catalog.prepare(berth.load, "1")
+            assert copying == Copying(400_000, 1_000_000, 5, waits_for_unload=says)
         coder.refusal = "it waits for the user's approval."
         with pytest.raises(Refused) as stop:
             await berth.catalog.prepare(berth.load, "1")
@@ -167,6 +171,7 @@ async def test_a_reason_keeps_the_aliases_that_berth_knows(
 
 
 READY = {"state": "ready", "files": {"model": "/x.gguf"}, "revisions": {"model": "r"}}
+COPYING = {"state": "preparing", "done_bytes": 1, "total_bytes": 2, "retry_after_s": 5}
 
 
 @pytest.mark.parametrize(
@@ -180,6 +185,7 @@ READY = {"state": "ready", "files": {"model": "/x.gguf"}, "revisions": {"model":
         (200, b"<html>", "prepare: is not valid JSON"),
         (202, {"state": "preparing", "done_bytes": 1, "total_bytes": 2}, "retry_after_s: is req"),
         (202, READY, "cannot be used"),
+        (202, COPYING | {"waits_for_unload": "no"}, "waits_for_unload: "),
         (409, {"error": "another request is running"}, "prepare: state: is required"),
         (409, {"state": "refused"}, "reason: is required"),
         (400, {"error": "x"}, "status 400: it does not take Berth's question"),

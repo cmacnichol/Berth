@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from scheduling import (
@@ -27,7 +28,7 @@ from berth.catalog import Copying, NoAnswer, Ready, Refused
 from berth.doubts import Doubts
 from berth.instance import EngineError, EngineStatus
 from berth.load_runner import LoadRunner
-from berth.loads import HoldExpired, LoadFailed, Preparation, Rejected, Request
+from berth.loads import HoldExpired, LoadFailed, LoadState, Preparation, Rejected, Request
 from berth.resolve import DraftFile, Resolved
 
 
@@ -144,6 +145,133 @@ def test_a_moved_alias_keeps_its_load_and_the_next_one_gets_the_new_files() -> N
     load = berth.load("a")
     assert load.revisions == {"model": "a@r2"}
     assert not load.outdated and load.size == 8 * GB
+
+
+def wide(revision: str = "r1", **more: Any) -> Resolved:
+    """Another workload for the model `a`, which needs a load of its own."""
+    return listed("wide", 3, alias="a", revision=revision, context_length=8192, **more)
+
+
+def one(berth: Host, workload: str) -> LoadState:
+    [load] = [load for load in berth.state().loads if workload in load.names]
+    return load
+
+
+def by_workload(berth: Host) -> dict[str, str]:
+    return {name: load.phase.value for load in berth.state().loads for name in load.names}
+
+
+def waits_for_unload(berth: Host, alias: str = "a", says: bool = True) -> None:
+    """What the catalog says of an update whose files are in memory."""
+    waits = Preparation(0, 3 * GB, retry_after_s=5, waits_for_unload=says)
+    berth.loads.preparing(berth.preparing[alias], waits)
+    berth.decide()
+
+
+def test_an_idle_load_of_an_older_revision_goes_for_one_that_waits_for_the_update() -> None:
+    berth = berth_with(listed("a", 3), wide())
+    berth.serve_prepared("a")
+    berth.rename(listed("a", 3, revision="r2"), wide("r2"))
+    waiting = berth.ask("wide")
+    assert by_workload(berth) == {"a": "loaded", "wide": "preparing"}
+    waits_for_unload(berth)
+    assert berth.log == ["prepare a", "start a", "prepare a", "stop a"]
+    assert berth.state().events[0].text == (
+        "a is unloaded: the catalog can replace its files only once it is gone, and wide needs the "
+        "new ones"
+    )
+    berth.settle()
+    berth.is_prepared("a")
+    berth.settle()
+    assert waiting in berth.placed
+    assert one(berth, "wide").revisions == {"model": "a@r2"}
+    berth.serve_prepared("a")  # beside it, from the new files too
+    assert one(berth, "a").revisions == {"model": "a@r2"}
+    assert by_workload(berth) == {"a": "loaded", "wide": "loaded"}
+
+
+def test_no_load_goes_for_a_copy_that_does_not_wait_for_it() -> None:
+    berth = berth_with(listed("a", 3), wide())
+    berth.serve_prepared("a")
+    berth.rename(listed("a", 3, revision="r2"), wide("r2"))
+    berth.ask("wide")
+    waits_for_unload(berth, says=False)
+    berth.wait(100)
+    assert by_workload(berth) == {"a": "loaded", "wide": "preparing"}
+    berth.loads.preparing(berth.preparing["a"], Preparation(problem="the catalog is away"))
+    berth.decide()
+    assert "stop a" not in berth.log
+
+
+def test_a_busy_load_of_an_older_revision_goes_once_it_is_idle_and_is_not_drained() -> None:
+    berth = berth_with(listed("a", 3), wide())
+    running = berth.serve_prepared("a", finish=False)
+    berth.rename(listed("a", 3, revision="r2"), wide("r2"))
+    first = berth.ask("wide")
+    waits_for_unload(berth)
+    queued = berth.ask("a")
+    berth.wait(100)
+    assert one(berth, "a").draining is None
+    berth.finish(running)
+    assert queued in berth.placed  # it is served first, by the older one
+    assert "stop a" not in berth.log
+    berth.wait(20)
+    error = berth.refused[first]
+    assert isinstance(error, HoldExpired)
+    assert str(error) == (
+        "the catalog can replace the model's files only once its older revision is unloaded"
+    )
+    berth.finish(queued)
+    assert "stop a" not in berth.log  # nobody waits for the newer one any more
+    berth.ask("wide")
+    waits_for_unload(berth)
+    assert berth.log[-1] == "stop a"
+
+
+def test_a_resident_load_of_an_older_revision_stays() -> None:
+    berth = berth_with(listed("a", 3, resident=True), wide())
+    berth.is_prepared("a")
+    berth.settle()
+    berth.rename(listed("a", 3, revision="r2", resident=True), wide("r2"))
+    berth.ask("wide")
+    waits_for_unload(berth)
+    berth.wait(100)
+    assert by_workload(berth) == {"a": "loaded", "wide": "preparing"}
+
+
+def test_a_load_goes_only_for_another_revision_of_its_own_files() -> None:
+    berth = berth_with(listed("a", 2), listed("b", 2), wide())
+    berth.serve_prepared("a")
+    berth.serve_prepared("b")
+    berth.ask("wide")
+    waits_for_unload(berth)  # and Berth has not heard of the newer one yet
+    assert by_workload(berth) == {"a": "loaded", "b": "loaded", "wide": "preparing"}
+    berth.rename(listed("a", 2, revision="r2"), listed("b", 2), wide("r2"))
+    assert by_workload(berth) == {"a": "unloading", "b": "loaded", "wide": "preparing"}
+
+
+def test_a_load_goes_for_a_newer_revision_of_its_draft() -> None:
+    berth = berth_with(listed("a", 2, draft="d"), listed("b", 2, draft="d"))
+    berth.serve_prepared("a")
+    berth.rename(listed("a", 2, draft="d"), listed("b", 2, revision="r2", draft="d"))
+    berth.ask("b")
+    waits_for_unload(berth, "b")
+    assert berth.log[-1] == "stop a"
+
+
+def test_a_model_whose_engine_is_away_is_not_unloaded_for_an_update() -> None:
+    small, large = on_omlx("a", 3), replace(wide(), engine="omlx")
+    berth = pool_with(small, large)
+    berth.serve_prepared("a")
+    newer = {"revisions": {"model": "a@r2"}}
+    berth.rename(replace(small, **newer), replace(large, **newer))
+    berth.loads.engine_is("omlx", EngineStatus(away="it does not answer"), (), berth.now)
+    berth.ask("wide")
+    waits_for_unload(berth)
+    assert "stop a" not in berth.log
+    berth.loads.engine_is("omlx", EngineStatus(), (), berth.now)
+    berth.decide()
+    assert berth.log[-1] == "stop a"
 
 
 def test_the_same_revision_is_not_outdated_wherever_its_files_are() -> None:
@@ -610,6 +738,22 @@ async def test_a_copy_is_asked_about_when_the_catalog_says_and_with_one_id() -> 
         # At least a second and at most a minute after each answer, which takes a second itself.
         assert source.times == [0, 6, 8, 69]
         assert {asked[2] for asked in source.asked} == {load.id}
+
+
+@on_fake_clock
+async def test_two_workloads_for_one_model_do_not_hold_up_its_update() -> None:
+    launcher = FakeLauncher()
+    source = FakeSource(ready(listed("a", 3)))
+    async with running(launcher, source, listed("a", 3), wide()) as runner:
+        await ask(runner, "a")
+        runner.set_names(named(listed("a", 3, revision="r2"), wide("r2")), {})
+        source.answers = [Copying(0, 4, 5, waits_for_unload=True), ready(wide("r2"))]
+        began = now()
+        await ask(runner, "wide")
+        # Two questions of a second, 5 s between them, then the start and the answer.
+        assert now() - began < 20
+        [load] = runner.state().loads
+        assert (load.names, load.revisions) == (["wide"], {"model": "a@r2"})
 
 
 @on_fake_clock

@@ -278,6 +278,15 @@ def test_a_key_file_without_a_key(berth: Berth, capsys: pytest.CaptureFixture[st
     assert "keys.admin_file: the file holds no key" in capsys.readouterr().err
 
 
+@pytest.mark.usefixtures("restored_logging")
+def test_a_wrong_line_in_a_key_file(berth: Berth, capsys: pytest.CaptureFixture[str]) -> None:
+    (berth.files.root / "inference.keys").write_text("a-key client=app\nSECRET SECRET\n")
+    assert main(["serve", "--config", str(berth.files.write())]) == 1
+    said = capsys.readouterr()
+    assert "error: berth.yml: keys.inference_file: line 2 holds more than a key" in said.err
+    assert "SECRET" not in said.out + said.err
+
+
 @run_async
 async def test_a_first_start_with_the_catalog_and_one_without_it(
     files: Files, berth: Berth

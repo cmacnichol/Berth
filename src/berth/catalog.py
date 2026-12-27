@@ -75,6 +75,9 @@ class Copying:
     done_bytes: int
     total_bytes: int
     retry_after_s: float
+    waits_for_unload: bool = False
+    """It can replace the files only once another revision of them is out of memory, and waits for
+    nothing else."""
 
 
 @dataclass(frozen=True)
@@ -106,6 +109,7 @@ class _CopyingForm(Answer):
     done_bytes: Bytes
     total_bytes: Bytes
     retry_after_s: Annotated[float, Field(ge=0)]
+    waits_for_unload: bool = False
 
 
 class _RefusedForm(Answer):
@@ -305,7 +309,12 @@ def _read_prepare(status: int, data: bytes, aliases: Container[str]) -> Ready | 
                 return Ready(ready.files, ready.revisions)
             case 202:
                 copying = read_answer(data, _CopyingForm, "prepare")
-                return Copying(copying.done_bytes, copying.total_bytes, copying.retry_after_s)
+                return Copying(
+                    copying.done_bytes,
+                    copying.total_bytes,
+                    copying.retry_after_s,
+                    copying.waits_for_unload,
+                )
             case 409:
                 refusal = read_answer(data, _RefusedForm, "prepare")
                 raise Refused(_shown(refusal.reason, aliases))

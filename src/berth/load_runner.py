@@ -627,7 +627,10 @@ class LoadRunner:
                         copying = True
                         retry_s = min(max(answer.retry_after_s, 1), LONGEST_RETRY_S)
                         now = Preparation(
-                            answer.done_bytes, answer.total_bytes, retry_after_s=retry_s
+                            answer.done_bytes,
+                            answer.total_bytes,
+                            retry_after_s=retry_s,
+                            waits_for_unload=answer.waits_for_unload,
                         )
                     else:
                         given = await self._with_files(load, answer)
@@ -651,6 +654,7 @@ class LoadRunner:
                     self._loads.prepared(load, given, self._now(), new_files=copying)
                     return self._step()
                 self._loads.preparing(load, now)
+                self._step()  # the catalog may wait for a model that can be unloaded for it
             await asyncio.sleep(retry_s)
 
     @contextmanager

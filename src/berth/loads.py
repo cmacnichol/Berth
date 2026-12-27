@@ -148,6 +148,8 @@ class Preparation:
     problem: str | None = None
     """Why there is no answer yet."""
     retry_after_s: float | None = None
+    waits_for_unload: bool = False
+    """The catalog can replace the files only once another revision of them is out of memory."""
 
 
 @dataclass(eq=False)
@@ -1422,7 +1424,13 @@ class Loads:
                 elif load.room_for is not None:
                     event = self._why_it_makes_way(load, load.room_for)
                     self._unload(load, now, "its room is needed", event=event)
-                elif idle_until is not None and now >= idle_until and not load.group.queue:
+                elif idle_until is None or load.group.queue:
+                    continue
+                elif (other := self._waits_for_its_files(load)) is not None:
+                    why = "the catalog can replace its files only once it is gone"
+                    event = f"{why}, and {_called(other)} needs the new ones"
+                    self._unload(load, now, f"{why}, for {other.given.alias}", event=event)
+                elif now >= idle_until:
                     self._unload(load, now, f"idle for {load.group.idle_unload_s:g} s")
         for key, group in list(self._groups.items()):
             self._renew(group, now)
@@ -1531,6 +1539,22 @@ class Loads:
         if not idle or load.resident or load.draining or self._away(load):
             return None
         return load.last_used + load.group.idle_unload_s
+
+    def _waits_for_its_files(self, load: Load) -> Load | None:
+        """The load that gets its files only once this one, with another revision of one of them, is
+        gone. Without this, two names for one model with other load settings could keep each other
+        out: the catalog replaces no file that is in memory.
+
+        Only when the catalog says that it waits for that. A copy can take an hour, and a model
+        that answers does not go for one."""
+        for other in self._loads.values():
+            if (
+                other.phase is Phase.PREPARING
+                and other.preparation.waits_for_unload
+                and _have_other_revisions(load.given, other.given)
+            ):
+                return other
+        return None
 
     def _expire_holds(self, group: Group, now: float) -> None:
         for request in [request for request in group.queue if now >= request.deadline]:
@@ -2132,9 +2156,20 @@ def _files(resolved: Resolved) -> tuple[Hashable, ...]:
     return (resolved.real_model, resolved.projector, resolved.draft, resolved.real_draft)
 
 
+def _have_other_revisions(one: Resolved, other: Resolved) -> bool:
+    """Whether both use an artifact, as whatever, and not the same revision of it."""
+    return any(
+        alias == other_alias and one.revisions.get(role) != other.revisions.get(other_role)
+        for role, alias in one.aliases.items()
+        for other_role, other_alias in other.aliases.items()
+    )
+
+
 def _being_prepared(preparation: Preparation) -> str:
     if preparation.problem is not None:
         return preparation.problem
+    if preparation.waits_for_unload:
+        return "the catalog can replace the model's files only once its older revision is unloaded"
     if preparation.total_bytes is None or preparation.done_bytes is None:
         return "the catalog has not said yet where the model's files are"
     done, total = show_gb(preparation.done_bytes), show_gb(preparation.total_bytes)
