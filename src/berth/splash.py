@@ -20,6 +20,14 @@ MODEL_NAME = "berth/model"
 Berth's need not be, and answers `404` to any other name in a request."""
 
 MAX_PARALLEL = 64
+
+PROMPT_CACHE_GB = 32 * 1024**3 / 1e9
+"""32 GiB, the default size of the prompt cache on disk, and the most Splash's own `auto` takes."""
+
+PERSISTENT_STOP_TIMEOUT_S = 30
+"""How long an instance with a persistent cache may take to stop. By Splash's documentation it lets
+running requests finish for 5 s and gives its engine 15 s to write the cache and end; its own app
+waits 30 s."""
 MAX_CONTEXT = 1_048_576
 
 # As the word after the program, each makes it do something else than what Berth asks.
@@ -29,7 +37,7 @@ _SET = "Berth sets it"
 _FILES = "Berth decides which files the engine loads"
 _DRAFTS = "Berth decides about drafts, and counts their memory"
 _NAMES = "Berth sets the name the engine answers to"
-_REQUEST_TEXT = "it would keep data made from prompts on disk"
+_PROMPT_CACHE = "use the settings prompt_cache, prompt_cache_gb and prompt_cache_daily_writes_gb"
 _OTHERS = "it would let other programs or computers reach the engine without Berth"
 _ADAPTERS = "the model would not answer as the one that is registered"
 
@@ -192,9 +200,9 @@ PROFILE = SupportProfile(
         "thinking-end-text": "it names a file or takes free text",
         "allow-idle-sleep": "the computer could sleep while a request runs",
         "idle-release": "Berth decides when a model is unloaded",
-        "max-cache*": _REQUEST_TEXT,
-        "persistent-cache": _REQUEST_TEXT,
-        "cache-dir": _REQUEST_TEXT,
+        "max-cache*": _PROMPT_CACHE,
+        "persistent-cache": _PROMPT_CACHE,
+        "cache-dir": "Berth keeps the prompt cache in its data_dir",
         "allowed-host": _OTHERS,
         "allowed-origin": _OTHERS,
         "lora": _ADAPTERS,
@@ -251,8 +259,12 @@ def build_command(
     max_memory: int,
     profile: EffectiveProfile,
     engine_options: Mapping[str, Option] | None = None,
+    cache_dir: Path | None = None,
+    cache_bytes: int = 0,
+    cache_daily_writes: int | None = None,
 ) -> list[str]:
-    """The arguments that start one engine instance. `max_memory` is in bytes."""
+    """The arguments that start one engine instance. `max_memory` and the sizes of the prompt cache
+    are in bytes. `cache_dir` is where a persistent cache is kept."""
     if profile.task != "chat":
         raise ValueError(f"Berth uses Splash for chat only, not for {profile.task}")
     if draft is None:
@@ -273,6 +285,14 @@ def build_command(
     # What it reads from the SSD to stay within this is its own choice: some of its models are
     # made to run so.
     command += ["--max-memory", str(max_memory)]
-    # The SSD cache is on by default, and it frees the weights after 10 minutes by itself.
-    command += ["--max-cache-disk", "0", "--idle-release", "off"]
+    mode = profile.prompt_cache or "off"
+    command += ["--max-cache-disk", "0" if mode == "off" else str(cache_bytes)]
+    if mode != "off" and cache_daily_writes is not None:
+        command += ["--max-cache-disk-writes", str(cache_daily_writes)]
+    if mode == "persistent":
+        if cache_dir is None:
+            raise ValueError("a persistent prompt cache needs a folder")
+        command += ["--persistent-cache", "--cache-dir", str(cache_dir)]
+    # Otherwise it frees the weights after 10 minutes by itself.
+    command += ["--idle-release", "off"]
     return [*command, *added_options(list(options.items()))]

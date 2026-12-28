@@ -10,13 +10,16 @@ import logging
 import os
 import secrets
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 import aiohttp
 
 from berth.host_config import SplashEngine
-from berth.instance import EngineError
+from berth.instance import EngineError, PromptCacheState
+from berth.plain_text import plain
+from berth.profile import PromptCache
 from berth.resolve import Resolved
 from berth.splash import build_command
 from berth.units import gb_to_bytes
@@ -24,11 +27,16 @@ from berth.units import gb_to_bytes
 log = logging.getLogger(__name__)
 
 HOME_NAME = "splash-home"
+CACHE_NAME = "splash-prompt-cache"
+"""The folder in `data_dir` of a persistent prompt cache, for all Splash engines. Splash makes it:
+only when it does, it also leaves it out of Time Machine."""
 KEY_VARIABLE = "SPLASH_API_KEY"
 PARENT_VARIABLE = "SPLASH_APP_PID"
 """Splash stops itself when the process with this ID ends."""
 
 _ANSWER_TIMEOUT_S = 10
+_STATE_TIMEOUT_S = 1
+"""For what state shows, which should not wait long for a busy engine."""
 
 # What a program needs to run. No `SPLASH_` or `HF_` variable of Berth's is among them: they hold
 # settings, keys, tokens and where it writes.
@@ -44,6 +52,7 @@ class SplashPrograms:
         self.home = data_dir / HOME_NAME
         """The engine's `HOME`. Below it, it keeps its locks, links to the model files and what it
         derives from them."""
+        self.cache = data_dir / CACHE_NAME
 
     def new(self, engine: SplashEngine, load: Resolved) -> "SplashProgram":
         return SplashProgram(self, engine, load)
@@ -72,6 +81,11 @@ class SplashProgram:
             # What is reserved for the load, less what the processes take beside the cap.
             max_memory=max(1, load.size.size - gb_to_bytes(self._engine.overhead_gb)),
             profile=load.profile,
+            cache_dir=self._programs.cache,
+            cache_bytes=gb_to_bytes(self._engine.prompt_cache_gb),
+            cache_daily_writes=None
+            if self._engine.prompt_cache_daily_writes_gb is None
+            else gb_to_bytes(self._engine.prompt_cache_daily_writes_gb),
         )
 
     def environment(self) -> dict[str, str]:
@@ -81,6 +95,10 @@ class SplashProgram:
         except OSError as error:
             log.error("the home folder of Splash cannot be made: %s", error.strerror)
             raise EngineError("the data folder cannot be written") from None
+        # Splash makes it for this account only, and accepts one that others can read. It is not
+        # made here: see CACHE_NAME. One that cannot be changed, Splash judges itself.
+        with suppress(OSError):
+            self._programs.cache.chmod(0o700)
         kept = {
             name: value
             for name, value in os.environ.items()
@@ -145,7 +163,27 @@ class SplashProgram:
             )
         if status.get("streamed_experts") is not None:
             log.info("Splash reads parts of a model from the SSD, to stay within its memory")
+        self._look_at_cache(status)
         return True
+
+    def _look_at_cache(self, status: Mapping[str, Any]) -> None:
+        """Splash starts all the same when it cannot keep the cache that it was asked for."""
+        mode = self._load.profile.prompt_cache
+        if mode is None or mode == "off":
+            return
+        found = _cache_state(mode, status)
+        if found.off_reason is not None:
+            log.warning("Splash keeps no prompt cache on disk: %s", found.off_reason)
+        elif mode == "persistent" and found.persistent is False:
+            log.warning(
+                "Splash does not keep this prompt cache after it stops: another instance may hold "
+                "its folder, or the folder cannot be used"
+            )
+
+    async def prompt_cache(self, url: str) -> PromptCacheState | None:
+        mode = self._load.profile.prompt_cache or "off"
+        status = {} if mode == "off" else await self._status(url, _STATE_TIMEOUT_S)
+        return _cache_state(mode, status)
 
     def try_draft_again(self) -> bool:
         return False
@@ -158,14 +196,33 @@ class SplashProgram:
         """None: no answer of it with a version was found in its source."""
         return None
 
-    async def _status(self, url: str) -> dict[str, Any]:
+    async def _status(self, url: str, timeout_s: float = _ANSWER_TIMEOUT_S) -> dict[str, Any]:
         """What the engine says about itself, empty when it does not. Never to be logged."""
         try:
             async with (
-                asyncio.timeout(_ANSWER_TIMEOUT_S),
+                asyncio.timeout(timeout_s),
                 self._programs.session.get(url + "/status", headers=self.headers) as answer,
             ):
                 said = json.loads(await answer.read()) if answer.status == 200 else None
         except (aiohttp.ClientError, TimeoutError, ValueError):
             return {}
         return said if isinstance(said, dict) else {}
+
+
+def _cache_state(mode: PromptCache, status: Mapping[str, Any]) -> PromptCacheState:
+    disk = status.get("disk")
+    disk = disk if isinstance(disk, dict) else {}
+
+    def size(name: str) -> int | None:
+        value = disk.get(name)
+        return value if type(value) is int and value >= 0 else None
+
+    kept, reason = disk.get("persistent"), disk.get("off_reason")
+    return PromptCacheState(
+        setting=mode,
+        used_bytes=size("used_bytes"),
+        limit_bytes=size("limit_bytes"),
+        persistent=kept if isinstance(kept, bool) else None,
+        # Its reasons can name folders.
+        off_reason=plain(reason) if isinstance(reason, str) and reason else None,
+    )

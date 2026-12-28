@@ -156,6 +156,9 @@ class MlxServeProgram:
         given = (await self._ask(url + "/props")).get("default_generation_settings")
         return _length(given.get("n_ctx")) if isinstance(given, dict) else None
 
+    async def prompt_cache(self, url: str) -> None:
+        return None
+
     async def version(self, url: str) -> str | None:
         return version_in(await self._ask(url + "/props"), "server_version")
 

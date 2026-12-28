@@ -41,7 +41,8 @@ log = logging.getLogger(__name__)
 
 FINISH_S = 30
 """How long running answers may take to end when Berth stops. Engine instances then get up to 10 s
-more, so the service manager has to allow over 40 s."""
+more, or 30 s for one with a persistent prompt cache, so the service manager has to allow over 40 s,
+or 60 s."""
 CUT_OFF_S = 1
 """For the answers that are left then: to be sent out, and once more after they are cancelled."""
 

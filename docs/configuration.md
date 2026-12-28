@@ -23,7 +23,7 @@ There are two kinds of problem:
 
 ### Stopping
 
-Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connections, refuses requests that wait with `503`, and gives running answers 30 s to end. Then it stops the engine instances it started and unloads its models from oMLX, which may take 10 s more, so **a service manager has to allow more than 40 s** before it kills Berth. launchd does not by itself: see [As a service on macOS](#as-a-service-on-macos). Asked a second time, Berth cuts the running answers off. Ending the process in another way, on Windows also by closing its console, can leave engine instances running; the next start stops them.
+Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connections, refuses requests that wait with `503`, and gives running answers 30 s to end. Then it stops the engine instances it started and unloads its models from oMLX, which may take 10 s more, and 30 s for a `splash` instance with a persistent prompt cache, so **a service manager has to allow more than 40 s, or 60 s with such an engine,** before it kills Berth. launchd does not by itself: see [As a service on macOS](#as-a-service-on-macos). Asked a second time, Berth cuts the running answers off. Ending the process in another way, on Windows also by closing its console, can leave engine instances running; the next start stops them.
 
 ### As a service on macOS
 
@@ -31,7 +31,7 @@ Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connec
 
 | Key | Value | Otherwise |
 |---|---|---|
-| `ExitTimeOut` | Above 40, here 60 | launchd kills Berth too early. Without it a LaunchAgent on macOS 27 was given 5 s: the running answer was cut off, and `llama-server` ran on until the next start of Berth |
+| `ExitTimeOut` | Above 40, or 60 with a `splash` engine; here 90 | launchd kills Berth too early. Without it a LaunchAgent on macOS 27 was given 5 s: the running answer was cut off, and `llama-server` ran on until the next start of Berth |
 | `KeepAlive` | `SuccessfulExit` false | Berth is not started again after a crash. launchd does not end `llama-server` then; the new Berth does |
 | `UserName` | An account of its own, see [Files and accounts](#files-and-accounts) | Berth, and the engines it starts, run as root |
 
@@ -54,7 +54,7 @@ A changed file is read only when the service is removed and installed again. oML
 | Setting | Value | Otherwise |
 |---|---|---|
 | `KillMode` | `mixed`: only Berth is asked to stop, and what is left once it has ended is killed | With the default, `control-group`, systemd stops the engines at the same moment as Berth, and running answers are cut off. With `process`, engines run on after a crash of Berth and keep their memory until it has started again |
-| `TimeoutStopSec` | Above 40, here 60 | The host's default counts. It is 90 unless somebody has changed it |
+| `TimeoutStopSec` | Above 40, or 60 with a `splash` engine; here 90 | The host's default counts. It is 90 unless somebody has changed it |
 | `Restart` | `on-failure` | Berth is not started again after a crash. A Berth that cannot start is tried again every `RestartSec` |
 | `OOMPolicy` | `continue` | When the kernel kills one engine because memory is short, systemd stops Berth and the other engines too, and starts Berth again |
 | `LimitCORE` | `1`, not `0`: no memory dump after a crash | Berth's memory, with keys and requests in it, can be written to disk. On Ubuntu 24.04 `apport` left it in `/var/crash`, also with `0`: the kernel hands the dump to such a program whatever the limit, except with `1` |
@@ -81,7 +81,7 @@ Tried on Ubuntu 24.04 with systemd 255, with a fake engine and with a real `llam
 
 - **Run `berth.exe serve --config <path>` in a console**, under an account of its own ([Files and accounts](#files-and-accounts)).
 - **Ask Berth to stop with Ctrl-C or Ctrl-Break, once.** Ending the process or closing its console leaves the engine instances running until the next start of Berth. A program can turn Ctrl-C off for those it starts. Berth then does not notice it, and only Ctrl-Break is left.
-- **Wait more than 40 s**, such as 60, before it ends Berth. By their documentation WinSW waits 15 s and NSSM 1.5 s unless they are told otherwise.
+- **Wait more than 40 s**, such as 90, before it ends Berth. By their documentation WinSW waits 15 s and NSSM 1.5 s unless they are told otherwise.
 - **Start Berth again** when it ends with another exit code than `0`.
 
 Tried on Windows 11 without a service, with the installed `berth.exe` and a fake engine: Ctrl-C and Ctrl-Break sent to its console during an answer each let the answer end and stopped everything, with exit code `0`. With Ctrl-C turned off it went on running. After it was killed, the engine ran on, and the next start stopped it.
@@ -241,10 +241,10 @@ Berth stores no request and no answer. Each engine has rules of its own, and Ber
 | | `llama-server` | `mlx-serve` | oMLX |
 |---|---|---|---|
 | Requests to `/v1/responses`, with their answers | Nothing | The last 256, in memory until the model is unloaded | **The last 1,000, as text in files.** They outlast an unload and a restart |
-| What any request leaves on disk | Nothing, unless an option asks for it ("Engine options") | The same | **The prompt cache, on by default**: what the model has computed from prompts and answers |
+| What any request leaves on disk | Nothing | Nothing | **The prompt cache, on by default**: what the model has computed from prompts and answers |
 | Its log | Berth keeps none of its output | The same, and no log file, because Berth turns it off | The part it cannot use of a request it refuses with `422`. At its log level `trace` also the text of requests and answers. With its setting "Save logs to disk" off there is no log file |
 
-**Splash** writes no `/v1/responses` file and, started as Berth starts it, no prompt cache on disk. A trial of 1.9.2 found no text of a prompt or answer in its output or files. **Read in its source, not tried**: for video and PDF input it writes temporary files below `TMPDIR`, and it deletes them. The project owner accepted this on 2026-12-28.
+**Splash** writes no `/v1/responses` file. **Its prompt cache is on by default and, with `prompt_cache: persistent`, keeps prompts and replies unencrypted on disk**: see "The prompt cache of Splash", also for how to turn it off. A trial of 1.9.2 with the cache off found no text of a prompt or answer in its output or files. **Read in its source, not tried**: for video and PDF input it writes temporary files below `TMPDIR`, and it deletes them. The project owner accepted this on 2026-12-28.
 
 The files of oMLX and its log line for a `422` were seen with a real one. The rest was read in the source: `llama-server` of commit 1d113fe07, `mlx-serve` of 9b6e8e1 and oMLX 0.8.9.
 
@@ -280,7 +280,7 @@ The files of oMLX and its log line for a `422` were seen with a real one. The re
 | `drain_after_s` | `30` | How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
 | `memory.budget_gb` | Required | What loaded models may use together on all engines, pools included. Above 0. On a Mac see "The GPU limit of macOS" |
 | `memory.keep_free_gb` | None | How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
-| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` ("The Splash support profile"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"); do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
+| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` and, with a persistent prompt cache, `splash-prompt-cache`, which holds prompts and replies ("The prompt cache of Splash"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"); do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
 | `usage_keep_days` | `400` | How many days the [usage totals](http-api.md#usage-totals) are kept, in `usage.sqlite3` in `data_dir`. `0` turns them off: Berth then neither reads nor writes the file, and does not delete it. At most 36,500 |
 | `log_level` | `info` | `info` or `debug`, see [The log](#the-log). It takes a restart |
@@ -352,6 +352,9 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 | `tasks` | `mlx-serve` | `[chat, embeddings]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`. Images need an engine of their own: see "An `mlx-serve` engine for images". `mlx-serve` has no rerank |
 | `program` | `llama-server`, `mlx-serve`, `basalt`, `splash` | Required | The program, such as `/usr/local/bin/llama-server`, without options or a command. A path with a space needs quotes of its own: `program: '"/opt/my engines/llama-server"'` |
 | `options` | `llama-server`, `mlx-serve`, `basalt`, `splash` | None. `basalt` has to give `prompt-cache-mb` | Options of the engine for every load of it, from its support profile, below |
+| `prompt_cache` | `splash` | `persistent` | What is kept of prompts on disk: `persistent`, `session` or `off`. **`persistent` keeps prompts and replies unencrypted.** See "The prompt cache of Splash" |
+| `prompt_cache_gb` | `splash` | `34.359738368`, which is 32 GiB | The most one engine instance keeps there, in GB. 0.001 or more |
+| `prompt_cache_daily_writes_gb` | `splash` | No limit | The most one engine instance writes there a day, in GB. 0.001 or more |
 | `ports` | One-model | Required | Range for its engine instances, such as `9100-9119` |
 | `context_length.default`, `context_length.max` | `llama-server`, `mlx-serve` | Required | Tokens for one request. Not on an engine for images. `basalt` has no such setting |
 | `start_timeout_s` | All | `300` | How long a load may take. Above 0. May be longer than `hold_s` |
@@ -570,8 +573,9 @@ splash:
   formats: [gguf, mlx]
   overhead_factor: 1.2
   overhead_gb: 2
-  settings: [task, context_length, parallel, drafting, idle_unload_s, resident, memory_gb, options]
+  settings: [task, context_length, parallel, drafting, idle_unload_s, resident, memory_gb, prompt_cache, options]
   context_length: { default: 16384, max: 131072 }
+  prompt_cache: persistent   # the default; keeps prompts and replies unencrypted on disk
 ```
 
 - `settings` must list `drafting`, and every name on this engine needs `drafting: true` with a draft. Berth always names the draft and counts its size.
@@ -605,9 +609,34 @@ splash:
 
 The names, values and defaults were read from `splash serve --help` of 1.9.2. Each was given to 1.9.2 with a Qwen4 model. Which of them a model family ignores was not tried.
 
-Berth gives these itself, so none of them is a setting: `serve`, `--host 127.0.0.1`, `--port`, `--model berth/model` (the name Berth sends Splash), `--model-dir`, `--draft-model`, `--mmproj`, `--offline`, `--no-webui`, `--allowed-origin '*'` (Berth passes a client's `Origin` on, and Splash would refuse the request; only a request with the key gets an answer), `--max-context`, `--max-concurrent-requests`, `--max-memory`, `--max-cache-disk 0` and `--idle-release off`.
+Berth gives these itself, so none of them is a setting: `serve`, `--host 127.0.0.1`, `--port`, `--model berth/model` (the name Berth sends Splash), `--model-dir`, `--draft-model`, `--mmproj`, `--offline`, `--no-webui`, `--allowed-origin '*'` (Berth passes a client's `Origin` on, and Splash would refuse the request; only a request with the key gets an answer), `--max-context`, `--max-concurrent-requests`, `--max-memory`, `--idle-release off` and those of the prompt cache, below.
 
 Each engine instance gets a random key in `SPLASH_API_KEY`. It also gets `SPLASH_APP_PID`, so that it stops when Berth ends in any way, and **a `HOME` of its own**: `splash-home` in `data_dir`. Of Berth's environment it gets what `mlx-serve` gets, so no `SPLASH_…` or `HF_…` variable has an effect.
+
+#### The prompt cache of Splash
+
+Splash keeps what it has computed from prompts, so that the next turn of a conversation does not read its whole prompt again. **By default Berth has it keep this on disk, also after the model is unloaded** (owner's decision). What follows was read in the documentation and source of Splash 1.9.2, not tried.
+
+> **With `prompt_cache: persistent`, the default, prompts and replies are stored on the host's disk unencrypted.** Whoever can read the folder can turn what is in it back into text: the service account and the administrators of the host.
+
+**To turn it off**, give the engine `prompt_cache: off` in the host config, restart Berth, and delete the folder `splash-prompt-cache` in `data_dir`. Berth does not delete it, and Splash removes old caches from it only while it keeps a persistent one. Berth warns in its log at each start while the folder has something and no engine is `persistent`.
+
+| `prompt_cache` | What Berth gives Splash | What it keeps |
+|---|---|---|
+| `persistent` | `--max-cache-disk`, `--persistent-cache`, `--cache-dir` | Computed data, the token ids of prompts and replies, and recent replies, in `splash-prompt-cache` in `data_dir`. Kept when the model is unloaded or Berth restarts |
+| `session` | `--max-cache-disk` | Computed data without token ids, in deleted files below `TMPDIR` that no listing shows. Gone when the model is unloaded |
+| `off` | `--max-cache-disk 0` | Nothing |
+
+- **A workload or model default may only lower it**, with the setting `prompt_cache`, when the engine's `settings` list it: a higher one makes the name unavailable. It is a load setting, so names that differ in it do not share a load. As with every setting, a workload's comes before its model default's, also when the default's is lower.
+- **Size**: `prompt_cache_gb`, 32 GiB by default, **for each running instance**, so several together can take more. Splash keeps less on a volume that is nearly full. `prompt_cache_daily_writes_gb` limits what is written in a day, to spare the drive. With a cache on, part of the memory of the load is used to write it, which can shorten the longest context that fits.
+- **The folder** is made by Splash for its own account only (folders 0700, files 0600), and left out of Time Machine when Splash makes it. So do not make it yourself. Other backup tools read it unless you exclude it. Old caches, also of models that are gone, are removed by a later start after 14 days without use.
+- **One instance for one model's folder.** A second instance of the same model, for example under other load settings, waits 20 s and then keeps a cache only while it is loaded.
+- **All clients share it**, as they share the cache in memory: a request reuses what another client's same beginning left, and `cached_tokens` in its answer shows it. A request with a `cache_salt` of its own shares only with requests that have the same. Berth adds none.
+- **A change of model, draft, context layout or Splash's cache format starts empty.**
+- **Stopping**: a `persistent` instance gets 30 s to write its cache before it is killed ("Stopping").
+- **State** shows for each load what Splash says: how much is used of what it may take, and why it keeps none when it turned the cache off, which Berth also logs.
+- There is no action to clear the cache. To clear it, stop Berth and delete the folder.
+- The raw options of the cache (`max-cache-disk`, `persistent-cache`, `cache-dir` and the others) are refused. oMLX's own Splash integration has an SSD cache setting of its own, which these settings do not reach.
 
 
 #### The Basalt support profile
@@ -694,6 +723,7 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 | `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
 | `resident` | `false` | Loaded at start and kept |
 | `memory_gb` | Estimated | The size of the whole load, draft included. Not below the size of its files, except on Splash, where it has to be above `overhead_gb`. Required when the catalog does not know that size |
+| `prompt_cache` | The engine's | `persistent`, `session` or `off`, never more than the engine's. `splash` only. See "The prompt cache of Splash" |
 | `options` | None | Options of the engine's own. See "Engine options" |
 
 ### Engine options

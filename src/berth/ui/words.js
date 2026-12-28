@@ -87,6 +87,10 @@ export const SETTINGS = {
     label: "Memory size",
     hint: "GB for the whole load. Left empty, Berth estimates it from the files.",
   },
+  prompt_cache: {
+    label: "Prompt cache on disk",
+    hint: "persistent keeps prompts and replies on this computer's disk, unencrypted, also after the model is unloaded. session keeps what is computed from them, without the text, while the model is loaded. off keeps nothing. It can only be lower than the engine's.",
+  },
   options: {
     label: "Engine options",
     hint: "Options of the engine's own, one on each line, as name = value. A name alone turns one on, and = false turns one off, also one from the model default.",

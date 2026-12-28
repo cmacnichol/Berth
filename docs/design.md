@@ -105,7 +105,7 @@ flowchart TD
 | Platform | Built for macOS on Apple silicon, where the inference host is. It must also run on Linux and Windows against `llama-server` or a fake engine, for development and tests | The engines that matter are on the Mac; the work is not |
 | User interface | A small web UI over the management API. See "Workloads, the management API and the UI" | A standalone Berth needs a way to edit workloads other than a file |
 | Language | Python 3.12, `uv`, `ruff`, `pytest` | Same toolchain as the catalog; one host with a few streams does not need more |
-| Bodies | Berth never stores or logs request and response bodies. An engine does when the operator gives it an option for that, such as `cache-disk`, and oMLX does without one ([configuration.md](configuration.md), "What engines keep of requests") | Prompts are private, and the operator may still decide otherwise for a model. The owner decided on 2026-12-26 to ask the oMLX project for a setting, and that Berth only documents it until then: that stops the files where they are written, also for clients that call oMLX directly. Not chosen: **a warning in state**, which nobody could clear while oMLX has no setting; **refusing a request without `store: false`**, because clients that cannot send it would stop working; **putting it into the request**, because a client that continues an answer would get a `404`. The last two also read or change more of a request than `model`. What Berth reads of an answer is in "Usage totals" |
+| Bodies | Berth never stores or logs request and response bodies. Engines have rules of their own: oMLX keeps some without being asked, and Splash's persistent prompt cache, on by default, keeps prompts and replies ([configuration.md](configuration.md), "What engines keep of requests") | Prompts are private, and the operator may still decide otherwise for a model. The owner decided on 2026-12-26 to ask the oMLX project for a setting, and that Berth only documents it until then: that stops the files where they are written, also for clients that call oMLX directly. Not chosen: **a warning in state**, which nobody could clear while oMLX has no setting; **refusing a request without `store: false`**, because clients that cannot send it would stop working; **putting it into the request**, because a client that continues an answer would get a `404`. The last two also read or change more of a request than `model`. What Berth reads of an answer is in "Usage totals" |
 | HTTP library | `aiohttp`, as server and client | See "Transport" |
 
 ### The fixed part of a load's size
@@ -1012,7 +1012,11 @@ Built on 2026-12-27 (issue 111): `src/berth/splash.py` has the support profile a
 | Key | A random one for each instance, in the environment | Without one every route is open (seen) |
 | A crash of Berth | `SPLASH_APP_PID` is Berth's process, beside Berth's own cleanup | It then stops by itself (seen) |
 | `Origin` | `--allowed-origin '*'` | It refuses a request with an `Origin` it does not know (read), and Berth passes the client's on. A request still needs the key |
-| Stopping | As for every engine: `SIGTERM`, and a kill after 10 s | With requests running it took 5.6 s at most (seen). By its source it may wait longer for an engine that hangs, which the kill of the process group ends |
+| Prompt cache | The engine's `prompt_cache`, `persistent` by default, with 32 GiB; a profile may only lower it. It is a load setting | The project owner's decision (2026-12-28, issue 170): without it every unload, eviction or restart reads each long prompt again. The host is trusted, so prompt data on its disk is accepted. This replaces "off at first" of issue 111. **Not chosen**: off by default; a setting of a profile alone, so that each model had to be set |
+| The cache's folder | `splash-prompt-cache` in `data_dir`, one for all Splash engines. Splash makes it, Berth only narrows its rights | Splash leaves a folder out of Time Machine only when it makes it (read). One folder is easy to find and delete. Its namespaces keep models apart (read) |
+| A cache left behind | A warning at each start. Berth deletes nothing | **Not chosen**: deleting it when no engine is `persistent`, which a mistake in the host config would do at once, and a "Clear cache" action, which has to know that no instance uses the folder |
+| Cache salt per client | Not built | Berth changes only the model's name in a request. Clients share cached beginnings on disk as they do in memory |
+| Stopping | `SIGTERM`, and a kill after 10 s, or 30 s with a persistent cache | With requests running it took 5.6 s at most with the cache off (seen). By its source it finishes requests for 5 s, then gives its engine 15 s, of which up to 8 go to writing the cache; its engine takes the signal from its server alone, so the signal to the whole group does not cut this short (read) |
 
 **Not done**: a loaded model whose engine Splash is starting again stays loaded in Berth, and requests get its `503` `engine_recovering` until the new one is ready, which took under 2 s (seen). Its release is not read from a running one, so State shows no version for it.
 
@@ -1273,7 +1277,7 @@ Only Qwen4-35B-A3B was run. A Splash engine in Berth has to say all this where a
 
 From `splash serve --help`; the values were **read** there, not tried unless named above. A size is bytes or with `K`, `M`, `G`; a time is seconds or with `s`, `m`, `h`.
 
-**Set by Berth, and not to be set by an operator:** `--model`, `--model-dir`, `--draft-model`, `--mmproj`, `--offline`, `--host`, `--port`, `--api-key` (the key goes in the environment), `--served-model-name`, `--announce-served-name`, `--max-memory`, `--idle-release off`, `--max-cache-disk 0`, `--no-webui`.
+**Set by Berth, and not to be set by an operator:** `--model`, `--model-dir`, `--draft-model`, `--mmproj`, `--offline`, `--host`, `--port`, `--api-key` (the key goes in the environment), `--served-model-name`, `--announce-served-name`, `--max-memory`, `--idle-release off`, `--max-cache-disk`, `--max-cache-disk-writes`, `--persistent-cache`, `--cache-dir` (from the settings `prompt_cache…`, "Splash behind Berth"), `--no-webui`.
 
 **An operator may want these:**
 
@@ -1307,7 +1311,7 @@ From `splash serve --help`; the values were **read** there, not tried unless nam
 | `--max-request-size` | a size | 128 MiB |
 | `--max-image-pixels` | 65536 to 4194304 | 4194304 |
 
-**Left out to begin with:** `--revision` and `--draft-revision` (not with local files), `--lora`, `--loop-adapter`, `--chat-template-file` and `--thinking-end-text` (files or free text), `--allowed-host`, `--allowed-origin`, `--persistent-cache`, `--cache-dir`, `--cache-history-spacing`, `--max-cache-disk-writes`, `--recalibrate-ane`, `--allow-idle-sleep`.
+**Left out to begin with:** `--revision` and `--draft-revision` (not with local files), `--lora`, `--loop-adapter`, `--chat-template-file` and `--thinking-end-text` (files or free text), `--allowed-host`, `--allowed-origin`, `--cache-history-spacing`, `--recalibrate-ane`, `--allow-idle-sleep`.
 
 ### Not tried
 
@@ -1352,7 +1356,7 @@ What Berth makes of it, decided by the owner on 2026-12-24 and with the support 
 
 ## The support profiles with real engines
 
-Run on 2026-12-28 behind Berth on the inference host (macOS 27.2.1, an M5 Max with 128 GB), with a Berth of its own on loopback, built from `main` at 67da8e5: `llama-server` 1.2.0 (build 13368, `7b923e60a`), `mlx-serve` 26.12.6, oMLX 0.8.9, Splash 1.9.2 and Basalt 0.25.0. **For each engine: every option of its support profile was given to it** (all together and, where an option has choices, each choice), and an unknown option, a refused one and a wrong value were refused. The models were small ones, but Qwen4-35B-A3B for Splash.
+Run on 2026-12-28 behind Berth on the inference host (macOS 27.2.1, an M5 Max with 128 GB), with a Berth of its own on loopback, built from `main` at 67da8e5: `llama-server` 1.2.0 (build 13368, `7b923e60a`), `mlx-serve` 26.12.6, oMLX 0.8.9, Splash 1.9.2 and Basalt 0.25.0. **For each engine: every option of its support profile was given to it** (all together and, where an option has choices, each choice), and an unknown option, a refused one and a wrong value were refused. The models were small ones, but Qwen4-35B-A3B for Splash. **The build was from before Splash's prompt cache (issue 170): Splash kept none on disk**, so the run says nothing about that cache.
 
 | Engine | Options | What did not load, or had no effect |
 |---|---|---|
@@ -1381,7 +1385,7 @@ Qwen4-35B-A3B, GGUF and MLX, `parallel` 2.
 | Unload | When idle, by hand, and after a running answer |
 | Its engine or its server is killed | The running request gets `runtime_unavailable`, and requests are answered again after under 2 s. A killed server is loaded again by the next request |
 | Berth is killed | Splash ended by itself within 1 s |
-| Privacy | No key in an argument, loopback only, no word of a prompt or answer in a file or log, nothing changed in the account's home |
+| Privacy | No key in an argument, loopback only, nothing changed in the account's home, and with no prompt cache no word of a prompt or answer in a file or log |
 
 ### Basalt 0.25.0 behind Berth
 

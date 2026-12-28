@@ -16,8 +16,8 @@ ExecStart=/usr/local/berth/current/bin/berth serve --config /usr/local/etc/berth
 # Only Berth is asked to stop, and it stops the engines once their answers are done. When Berth is
 # gone, also after a crash, systemd kills what is left of them.
 KillMode=mixed
-# Berth needs more than 40 s to stop. After this many, systemd kills it and the engines.
-TimeoutStopSec=60
+# Berth needs more than 60 s to stop. After this many, systemd kills it and the engines.
+TimeoutStopSec=90
 
 # Start it again after a crash, but not after it was asked to stop.
 Restart=on-failure

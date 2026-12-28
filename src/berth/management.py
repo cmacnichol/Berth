@@ -30,7 +30,7 @@ from berth.entries import (
     Stale,
 )
 from berth.events import Event
-from berth.instance import Measured
+from berth.instance import Measured, PromptCacheState
 from berth.inventory import CatalogModel
 from berth.load_runner import LoadRunner, Measurements
 from berth.loads import (
@@ -189,6 +189,11 @@ class Management:
                 if engine.support is not None
                 else None,
                 **(
+                    {"prompt_cache": engine.default_prompt_cache}
+                    if engine.default_prompt_cache is not None
+                    else {}
+                ),
+                **(
                     {"support_notes": engine.support.notes}
                     if engine.support is not None and engine.support.notes
                     else {}
@@ -233,6 +238,7 @@ class Management:
     # State, loads and measurements.
 
     async def _show_state(self, request: web.Request) -> web.Response:
+        caches = await self._loads.prompt_caches()
         measured = await self._loads.measure()  # first, so that all the rest is of one moment
         checked = self._entries.checked
         memory = checked.config.memory
@@ -284,7 +290,10 @@ class Management:
                     ),
                 },
                 "workloads": workloads,
-                "loads": [_load(load, measured.loads.get(load.id)) for load in state.loads],
+                "loads": [
+                    _load(load, measured.loads.get(load.id), caches.get(load.id))
+                    for load in state.loads
+                ],
                 "rejected": state.rejected,
                 "failed": state.failed,
                 "failed_at": {name: _time(at) for name, at in state.failed_at.items()},
@@ -370,8 +379,9 @@ class Management:
             return _refused(request, problem)
         load = self._find(load_id)
         assert load is not None
+        cache = await self._loads.prompt_cache(load_id)  # `load` is taken already
         return web.json_response(
-            _load(load, measured.loads.get(load_id)), status=202 if is_new else 200
+            _load(load, measured.loads.get(load_id), cache), status=202 if is_new else 200
         )
 
     async def _name_in(self, request: web.Request, command: str) -> str:
@@ -396,8 +406,9 @@ class Management:
                 return error(409, sentence(str(problem)), code="not_possible")
             after = self._find(load_id)
             if after is None:  # a load that was taken back, and that nothing else needs
-                return web.json_response(_load(before, None))
-            return web.json_response(_load(after, measured.loads.get(load_id)), status=202)
+                return web.json_response(_load(before, None, None))
+            cache = await self._loads.prompt_cache(load_id)
+            return web.json_response(_load(after, measured.loads.get(load_id), cache), status=202)
 
         return handle
 
@@ -724,6 +735,7 @@ def _served(resolved: Resolved | None) -> dict[str, Any] | None:
         "gpu_layers": profile.gpu_layers,
         "idle_unload_s": profile.idle_unload_s,
         "resident": profile.resident,
+        "prompt_cache": profile.prompt_cache,
         "options": dict(profile.options),
         "size_bytes": resolved.size.size,
         "size_stated": resolved.size.stated,
@@ -747,7 +759,9 @@ def _measured_in(room: RoomState, state: State, measured: Measurements) -> int |
     return total
 
 
-def _load(load: LoadState, measured: Measured | None) -> dict[str, Any]:
+def _load(
+    load: LoadState, measured: Measured | None, cache: PromptCacheState | None
+) -> dict[str, Any]:
     at, left = load.last_request_at, load.unloads_in_s
     return {
         "id": load.id,
@@ -777,6 +791,7 @@ def _load(load: LoadState, measured: Measured | None) -> dict[str, Any]:
         "size_bytes": load.size,
         "size_stated": load.size_stated,
         "measured": _measured(measured),
+        "prompt_cache": asdict(cache) if cache is not None else None,
         "context_length": load.context_length,
         "context_cut_to": load.context_cut_to,
         "in_flight": load.in_flight,

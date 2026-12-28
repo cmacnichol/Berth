@@ -102,6 +102,9 @@ class LlamaServerProgram:
         lengths = [one for one in given if isinstance(one, int)]
         return min(lengths) if lengths and len(lengths) == len(given) else None
 
+    async def prompt_cache(self, url: str) -> None:
+        return None
+
     async def version(self, url: str) -> str | None:
         return version_in(await self._ask(url + "/props"), "build_info")
 

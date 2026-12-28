@@ -96,8 +96,11 @@ engines:
   #   formats: [gguf, mlx]
   #   overhead_factor: 1.2
   #   overhead_gb: 2               # what its processes take beside --max-memory
-  #   settings: [task, context_length, parallel, drafting, idle_unload_s, resident, memory_gb, options]
+  #   settings: [task, context_length, parallel, drafting, idle_unload_s, resident, memory_gb, prompt_cache, options]
   #   context_length: { default: 16384, max: 131072 }   # for one request, whatever parallel is
+  #   prompt_cache: persistent     # keeps prompts and replies UNENCRYPTED in data_dir; session or off keep less
+  #   prompt_cache_gb: 34.36       # 32 GiB, the default, for each running instance
+  #   prompt_cache_daily_writes_gb: 200   # optional; no limit when left out
   #   start_timeout_s: 300
 
   # The same for a second mlx-serve engine, which makes images. A workload has to name it and set

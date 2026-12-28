@@ -231,6 +231,9 @@ class FakeInstance:
             raise EngineError("the engine does not answer")
         return self.working_on
 
+    async def prompt_cache(self) -> None:
+        return None
+
     async def measure(self) -> Measured | None:
         if isinstance(self.measured, Exception):
             raise self.measured
