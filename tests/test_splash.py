@@ -25,6 +25,7 @@ from test_mlx_serve import chat, cleaned, get, launcher, loaded, running  # noqa
 from test_omlx import berth_with
 
 from berth import load_runner as load_runner_module
+from berth import splash_program
 from berth.host_config import SplashEngine, read_host_config
 from berth.instance import EngineError
 from berth.problems import ConfigError
@@ -564,6 +565,44 @@ async def test_chat_is_held_until_it_is_ready_and_streamed(
         assert (await berth.call("POST", unload, headers=OPERATOR)).status == 202
         await berth.until_loads_are()
         assert running(files) == []
+
+
+def test_it_may_reserve_less_than_the_files_take(files: Files) -> None:
+    add_engine(files)
+    profile = files.store["model_defaults"]["small"]["profile"]
+    profile["memory_gb"] = 0.000001
+    size = files.check().names["chat"].size
+    assert (size.size, size.stated) == (gb_to_bytes(0.000001), True)
+
+
+def test_it_has_to_reserve_more_than_its_server_takes(files: Files) -> None:
+    add_engine(files, overhead_gb=2)
+    files.store["model_defaults"]["small"]["profile"]["memory_gb"] = 1
+    assert "memory_gb 1 is not above overhead_gb 2" in reasons(files.check())
+
+
+@pytest.mark.parametrize(("of_workload", "of_model"), [(2, 3), (3, 2)])
+@run_async
+async def test_it_may_take_what_is_reserved_for_the_names_that_share_it(
+    files: Files,
+    engines: FakeOmlx,
+    monkeypatch: pytest.MonkeyPatch,
+    of_workload: int,
+    of_model: int,
+) -> None:
+    sizes(files, memory_gb=of_model)
+    files.store["workloads"]["chat"].setdefault("profile", {})["memory_gb"] = of_workload
+    given: list[int] = []
+    build = splash_program.build_command
+
+    def built(*arguments: Any, **named: Any) -> list[str]:
+        given.append(named["max_memory"])
+        return build(*arguments, **named)
+
+    monkeypatch.setattr(splash_program, "build_command", built)
+    async with engines.running(), berth_with(files, engines) as berth:
+        await chat(berth, "chat")
+    assert given == [gb_to_bytes(3)]
 
 
 @run_async

@@ -572,6 +572,7 @@ class _Resolver:
                 engine.overhead_gb,
                 profile.memory_gb,
                 engine.cache_bytes(profile),
+                in_part=engine.reads_from_disk,
             )
             return size, missing
         except ValueError as error:
@@ -706,6 +707,7 @@ def _of_the_catalog(
             engine.overhead_gb,
             profile.memory_gb,
             engine.cache_bytes(profile),
+            in_part=engine.reads_from_disk,
         )
     except ValueError as error:
         raise _CannotServe(str(error)) from None

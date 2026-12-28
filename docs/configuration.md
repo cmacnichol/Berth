@@ -579,7 +579,7 @@ splash:
 - A `gguf` model reads pictures when it has a projector. An `mlx` model has its own part for them.
 - `parallel` is 1 to 64, and `context_length.max` at most 1048576. A context above what the model's family takes fails the start.
 - A context above a model's own window, such as 262144 tokens for Qwen3, makes Splash extend the window (YaRN), which changes answers.
-- **Splash may read parts of a model from the SSD**, which is how some of its models are meant to run. Berth gives it the memory it reserves for the load, less `overhead_gb`, as its `--max-memory`, and Splash chooses what stays in memory. Berth reserves the size of the files unless a `memory_gb` says otherwise: give a smaller one to run a model in less memory than its files, at the cost of slower answers. The load fails when Splash does not start for lack of memory, or gives a shorter context than asked: state a larger `memory_gb` or ask for a shorter context.
+- **Splash may read parts of a model from the SSD**, which is how some of its models are meant to run. Berth gives it the memory it reserves for the load, less `overhead_gb`, as its `--max-memory`, and Splash chooses what stays in memory. Berth reserves the size of the files unless a `memory_gb` says otherwise: give a smaller one to run a model in less memory than its files, at the cost of slower answers. The load fails when Splash does not start for lack of memory, or gives a shorter context than asked: state a larger `memory_gb` or ask for a shorter context. A `memory_gb` changed while the model is loaded counts in the budget at once, but Splash keeps the limit it started with until it is loaded again: unload the model after lowering it.
 - **`overhead_gb` is 2 by default**, for what the server takes beside `--max-memory` (0.4 to 0.65 GB seen). By Splash's documentation, pictures and video also take host memory outside `--max-memory`: up to twice 256 MiB, and about twice 1.7 GB with Muse Glimmer. Give more for those.
 
 `options` of the engine and of an engine profile take the same names, as on `mlx-serve`:
@@ -693,7 +693,7 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |
 | `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
 | `resident` | `false` | Loaded at start and kept |
-| `memory_gb` | Estimated | The size of the whole load, draft included. Not below the size of its files. Required when the catalog does not know that size |
+| `memory_gb` | Estimated | The size of the whole load, draft included. Not below the size of its files, except on Splash, where it has to be above `overhead_gb`. Required when the catalog does not know that size |
 | `options` | None | Options of the engine's own. See "Engine options" |
 
 ### Engine options

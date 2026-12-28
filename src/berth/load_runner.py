@@ -18,7 +18,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from typing import Any, Self
@@ -732,7 +732,10 @@ class LoadRunner:
         """Start the instance, then wait for it to end."""
         instance, began = None, self._now()
         try:
-            instance = self._launcher.new_instance(load.given)
+            # An engine that is given a limit gets what is reserved for the load, which names that
+            # share it can state differently from the one whose settings it was given.
+            reserved = replace(load.given.size, size=load.size)
+            instance = self._launcher.new_instance(replace(load.given, size=reserved))
             self._instances[load.id] = instance
             await instance.start()
         except Exception as error:

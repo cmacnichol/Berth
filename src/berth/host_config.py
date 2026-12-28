@@ -280,6 +280,9 @@ class _EngineBase(Strict):
     """Whether the engine is given the parallel requests when it loads a model. Otherwise only Berth
     applies the limit, and names that differ in it share one load."""
     headers_not_passed_on: ClassVar[frozenset[str]] = frozenset()
+    reads_from_disk: ClassVar[bool] = False
+    """It can read parts of a model from the disk while it runs, so a load may reserve less than
+    the size of its files."""
     """Headers of a client's request, in lower case, that this engine does not get, beside those
     that no engine gets."""
     paths_not_served: ClassVar[frozenset[str]] = frozenset()
@@ -516,6 +519,7 @@ class SplashEngine(OneModelEngine):
     tasks: ClassVar[tuple[Task, ...]] = ("chat",)
     parallel_is_load_setting: ClassVar[bool] = True
     model_name: ClassVar[str | None] = splash.MODEL_NAME
+    reads_from_disk: ClassVar[bool] = True
 
     @model_validator(mode="after")
     def _context_exists(self) -> Self:

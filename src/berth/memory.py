@@ -20,17 +20,29 @@ def load_size(
     overhead_gb: float,
     memory_gb: float | None,
     cache_bytes: int = 0,
+    *,
+    in_part: bool = False,
 ) -> Size:
     """`file_bytes` are those of all files of the load, so `overhead_gb` counts once, as do
     `cache_bytes`, what the engine's command lets a cache of its own take. `memory_gb` is the whole
     load, that cache included.
 
-    Raises ValueError when `memory_gb` is below the size of the files."""
+    `in_part` is for an engine that can read parts of a model from the disk while it runs: its
+    `memory_gb` may be below the size of the files, and has to be above `overhead_gb`, the part
+    that the engine is not given for the model.
+
+    Raises ValueError when `memory_gb` is below what it has to be."""
     if memory_gb is None:
         estimate = math.ceil(file_bytes * overhead_factor) + gb_to_bytes(overhead_gb)
         return Size(estimate + cache_bytes, stated=False)
     stated = gb_to_bytes(memory_gb)
-    if stated < file_bytes:
+    if in_part:
+        if stated <= gb_to_bytes(overhead_gb):
+            raise ValueError(
+                f"memory_gb {memory_gb:g} is not above overhead_gb {overhead_gb:g}, which the "
+                "engine takes beside the model"
+            )
+    elif stated < file_bytes:
         raise ValueError(
             f"memory_gb {memory_gb:g} is below the size of the files, {show_gb(file_bytes)}"
         )
