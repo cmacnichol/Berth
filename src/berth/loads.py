@@ -701,7 +701,12 @@ class Loads:
             if (problem := residents_that_do_not_fit(here, limit.capacity)) is not None:
                 raise ValueError(problem)
         if config is not None:
+            before = self._drain_after_s
             self._use_settings(config)
+            after = self._drain_after_s
+            if before is not None and (after is None or after > before):
+                for group in self._groups.values():
+                    group.overdue = False  # `decide` finds those that have waited that long too
         self._given = dict(names)
         self._refused = {name: list(reasons) for name, reasons in rejected.items()}
         self._set_groups(now, edited=True)

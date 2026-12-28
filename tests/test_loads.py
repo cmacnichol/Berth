@@ -2756,6 +2756,24 @@ def test_a_changed_drain_counts_for_those_that_wait() -> None:
     assert berth.load("a").draining
 
 
+@pytest.mark.parametrize("drain_after_s", [60, 100])  # later, and never
+def test_a_longer_drain_ends_one_that_began(drain_after_s: float) -> None:
+    models = [model("a", 6, parallel=2), model("b", 6)]
+    berth = Host(*models, config=host(hold_s=100, drain_after_s=10))
+    berth.ask("a")
+    berth.settle()
+    berth.ask("b")
+    berth.wait(20)
+    assert berth.load("a").draining
+    held = berth.ask("a")
+    assert held not in berth.placed
+    change(berth, *models, hold_s=100, drain_after_s=drain_after_s)
+    assert not berth.load("a").draining
+    assert held in berth.placed
+    berth.wait(45)  # b has waited 65 s
+    assert bool(berth.load("a").draining) == (drain_after_s == 60)
+
+
 def test_settings_the_residents_do_not_fit_change_nothing() -> None:
     models = [model("r", 6, resident=True)]
     berth = Host(*models)
