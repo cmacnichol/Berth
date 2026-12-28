@@ -27,7 +27,7 @@ Every answer from an engine, an error too, has the header `Berth-Alias` with the
 
 `/v1/models` is the OpenAI list with every workload and alias. Each entry has two fields more.
 
-`max_model_len` is the context length of that name: the tokens for one request, prompt and answer together, whatever the number of requests in parallel. For embeddings on `mlx-serve` it is for one input ([configuration.md](configuration.md), "The `mlx-serve` template"). It is what the name's engine profile asks for, with the defaults filled in. While the model is loaded and its engine gives less, it is that lower number. It is `null` when `ready` is `false`, for images, and for a model on oMLX, whose context length Berth does not set.
+`max_model_len` is the context length of that name: the tokens for one request, prompt and answer together, whatever the number of requests in parallel. For embeddings on `mlx-serve` it is for one input ([configuration.md](configuration.md), "The `mlx-serve` support profile"). It is what the name's engine profile asks for, with the defaults filled in. While the model is loaded and its engine gives less, it is that lower number. It is `null` when `ready` is `false`, for images, and for a model on oMLX, whose context length Berth does not set.
 
 `berth` is an object:
 
@@ -77,7 +77,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 
 | Endpoint | What it does |
 |---|---|
-| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
+| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for, context length limits and `support_options`: for an engine type with a support profile, each option that can be set, with its `name`, `kind` (`flag`, `whole number`, `number`, `choice` or `size`), `choices`, `minimum`, `maximum`, `when_left_out` and `help`, and `null` for any other. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
 | `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons, and when it failed (`failed_at`). The last `events`, and `measurements`, `reservation`, `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads` | Loads a model without a request: [below](#loading-a-model-without-a-request) |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |

@@ -165,6 +165,12 @@ const field = (id, label, control, hint) =>
     hint && h("p", { class: "hint", id: `${id}-hint` }, hint),
   );
 
+// An option of a support profile, with what may be written for it.
+function spelled(option) {
+  if (option.kind === "flag") return option.name;
+  return `${option.name} = ${option.choices.length ? option.choices.join(" or ") : `a ${option.kind}`}`;
+}
+
 // Engine options as text, one on each line. Text that would be read as something else is quoted.
 function optionLines(options) {
   const written = (value) => {
@@ -330,8 +336,10 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
       return "This model has no draft.";
     }
     const also = setting === "options" && fallback?.profile?.options;
+    const offers = setting === "options" && engine?.support_options;
     return (
       SETTINGS[setting].hint +
+      (offers ? ` ${name} takes these: ${offers.map(spelled).join("; ")}.` : "") +
       (most ? ` Up to ${most}.` : "") +
       (also ? ` Added to those of the model default: ${plain(setting, also)}.` : "")
     );

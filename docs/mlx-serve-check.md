@@ -68,7 +68,7 @@ export M=/path/to/mlx-models G=/path/to/gguf-models
 CHAT="$M/chat-model" EMBED="$M/embedding-model" GGUF="$G/chat-model.gguf"
 TARGET="$M/model-with-a-draft" DRAFT="$M/its-draft" WRONG="$M/draft-for-another-model"
 GEMMA="$M/gemma" ASSISTANT="$M/its-assistant" EXPERTS="$M/mixture-of-experts" EXPERTS_DRAFT="$M/draft-for-experts"
-W8A8=--no-w8a8 IMAGE_GB=8
+W8A8=no-w8a8 IMAGE_GB=8
 ```
 
 The last line is for the [image check](mlx-serve-images-check.md) only.
@@ -105,9 +105,8 @@ engines:
     context_length: { default: 32768, max: 131072 }
   mlx-serve:
     type: mlx-serve
-    command: >-
-      "$MLX_SERVE" --host 127.0.0.1 --port {port} --model {model} --ctx-size {context_length}
-      --log-file off --log-level warn --prefix-cache-mem 2GB
+    program: "$MLX_SERVE"
+    options: { log-level: warn, prefix-cache-mem: 2GB }
     ports: 19120-19129
     formats: [mlx]
     overhead_factor: 1.2
@@ -117,9 +116,8 @@ engines:
   mlx-serve-images:
     type: mlx-serve
     tasks: [images]
-    command: >-
-      "$MLX_SERVE" --host 127.0.0.1 --port {port} --model {model}
-      $W8A8 --log-file off --log-level warn
+    program: "$MLX_SERVE"
+    options: { $W8A8: true, log-level: warn }
     ports: 19140-19149
     formats: [mlx]
     overhead_factor: 1.2
@@ -436,7 +434,7 @@ date +%F; sw_vers -productVersion; sysctl -n machdep.cpu.brand_string hw.memsize
 | 2.12 Context above the model's own | `ask wide; check loads; check about` | An answer. `context_cut_to` is the model's own length, and so is `n_ctx` of that instance *(seen)*. The log warns once: `gets a context of … tokens per request, not the 2000000 of its profile` | The length, and the measured memory beside that of `chat` |
 | 2.13 Prompt above the context | `ask tiny; long tiny 500` | An answer, then `400` with the engine's reason *(seen)*. The log has `the engine answered so; what it said is not logged` | The engine's words |
 | 2.14 A load that fails | `ask broken; ask broken; check loads; instances` | `502` with `code` `load_failed` and a reason without a path, both times. `broken failed` in `check loads`, and no process for it. What `mlx-serve` does with such a folder is not known: if it starts, or never gets ready within 300 s, write that down | The reason, and the last output of the engine in the log |
-| 2.15 Engine options | `check workload odd mlx-chat 'options={"no-such-option":1}'; ask odd`, then `check workload odd mlx-chat 'options={"prefix-cache-mem":"1GB"}'; ask odd; instances` | `502`, `the engine ended with exit code 1` *(read)*. Then an answer, from an instance with `--prefix-cache-mem` twice, of which the last counts *(read)* | As seen |
+| 2.15 Engine options | `check workload odd mlx-chat 'options={"no-such-option":1}'`, then `check workload odd mlx-chat 'options={"prefix-cache-mem":"1GB"}'; ask odd; instances` | The edit is refused: not an option that Berth offers. Then an answer, from an instance with `--prefix-cache-mem` twice, of which the last counts *(read)* | As seen |
 | 2.16 Crash of Berth | `ask chat; pkill -9 -f "berth serve --config local/mlx-serve-check/berth.yml"; instances`. Start Berth again in its terminal, then `instances; ask chat` | The engine outlives Berth. After the start the log has `stopping … engine instances an earlier Berth left`, and `instances` shows nothing until `ask` loads the model anew | How many were left, and that none is after the start |
 | 2.17 Stop | `ask chat true 1500`, and Ctrl-C in Berth's terminal while it streams. Then `instances` | The answer ends with `[DONE]`, Berth logs `stopped`, and no process is left | As seen |
 
@@ -470,7 +468,7 @@ check workload plain mlx-target; check workload fast mlx-target drafting=true dr
 check workload bad mlx-target drafting=true draft=wrong
 ```
 
-`drafting` stands for a draft model only. MTP and PLD of the engine are on in both `plain` and `fast`, as in real use ([configuration.md](configuration.md), "The `mlx-serve` template").
+`drafting` stands for a draft model only. MTP and PLD of the engine are on in both `plain` and `fast`, as in real use ([configuration.md](configuration.md), "The `mlx-serve` support profile").
 
 | Step | Type | Expected | Write down |
 |---|---|---|---|

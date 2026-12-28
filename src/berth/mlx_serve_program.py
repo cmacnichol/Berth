@@ -57,7 +57,8 @@ class MlxServeProgram:
     def arguments(self, port: int) -> list[str]:
         load = self._load
         return build_command(
-            self._engine.command,
+            self._engine.program,
+            engine_options=self._engine.options,
             port=port,
             model=load.model,
             draft=load.draft.path if load.draft else None,

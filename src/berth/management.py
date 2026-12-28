@@ -185,6 +185,9 @@ class Management:
                 "context_length": {"default": engine.context.default, "max": engine.context.max}
                 if engine.context is not None
                 else None,
+                "support_options": [asdict(one) for one in engine.support.options]
+                if engine.support is not None
+                else None,
             }
             for name, engine in config.engines.items()
         ]

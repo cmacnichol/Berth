@@ -274,7 +274,7 @@ def test_the_engine_for_images_in_the_example_is_valid_too(tmp_path: Path) -> No
     engine = commented_engine("mlx-serve-images", tmp_path)
     assert engine.tasks == ("images",)
     assert engine.settings == ["task", "idle_unload_s", "resident", "memory_gb", "options"]
-    assert "--no-w8a8" in engine.command
+    assert engine.options == {"no-w8a8": True, "log-level": "warn"}
 
 
 def test_the_mlx_serve_engine_in_the_example_is_valid_too(tmp_path: Path) -> None:

@@ -76,10 +76,10 @@ engines:
   # model default has to name it, or default_engine.mlx, or the user suggests its type in the catalog.
   # mlx-serve:
   #   type: mlx-serve              # one-model: Berth starts one instance per loaded model
-  #   command: >-
-  #     /usr/local/bin/mlx-serve --host 127.0.0.1 --port {port}
-  #     --model {model} --ctx-size {context_length}
-  #     --log-file off --log-level warn --prefix-cache-mem 2GB
+  #   program: /usr/local/bin/mlx-serve   # the program alone: Berth gives address, port and model
+  #   options:                   # only those Berth offers for mlx-serve: docs/configuration.md
+  #     log-level: warn
+  #     prefix-cache-mem: 2GB
   #   ports: 9120-9139
   #   formats: [mlx]
   #   overhead_factor: 1.1         # with the next line, enough for three chat models of 1 to 16 GB with
@@ -93,9 +93,10 @@ engines:
   # mlx-serve-images:
   #   type: mlx-serve
   #   tasks: [images]              # chat and embeddings when left out
-  #   command: >-                  # an engine for images has no context length
-  #     /usr/local/bin/mlx-serve --host 127.0.0.1 --port {port} --model {model}
-  #     --no-w8a8 --log-file off --log-level warn
+  #   program: /usr/local/bin/mlx-serve   # an engine for images has no context_length
+  #   options:
+  #     no-w8a8: true
+  #     log-level: warn
   #   ports: 9140-9149
   #   formats: [mlx]
   #   overhead_factor: 1.2         # a guess, not measured

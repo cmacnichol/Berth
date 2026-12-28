@@ -260,8 +260,8 @@ def write_berths_files(root: Path, port: int, from_catalog: bool = False) -> Pat
             "mlx-serve-images": {
                 "type": "mlx-serve",
                 "tasks": ["images"],
-                "command": f"{engine} mlx_serve --host 127.0.0.1 --port {{port}} "
-                "--model {model} --no-w8a8 --log-file off --log-level warn",
+                "program": f"{engine} mlx_serve",
+                "options": {"no-w8a8": True, "log-level": "warn"},
                 "ports": f"{port + 30}-{port + 39}",
                 "formats": ["mlx"],
                 "overhead_factor": 1.2,

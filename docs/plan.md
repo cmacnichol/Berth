@@ -26,20 +26,21 @@ Steps 3 and 4 do not depend on each other. oMLX comes first because one memory b
 It is **1.0**, the version that real clients move to (owner, 2026-12-27, in place of the `v0.1.0` of 2026-12-25). `v1.0.0rc1` is tagged first and runs in the pilot. `v1.0.0` follows when the pilot has passed. Nothing is tagged yet. [CHANGELOG.md](../CHANGELOG.md) says what is in it, [issue 9](https://github.com/cmacnichol/Berth/issues/9) tracks it, and its tickets are in the [milestone 1.0](https://github.com/cmacnichol/Berth/milestone/1). The steps, each with the owner's go-ahead:
 
 1. The checks on macOS. Done on 2026-12-25: the catalog source (issue 28), and `mlx-serve` with several engines at once (issue 61). Done on 2026-12-27: most of the features that had only run with fake engines (issue 147). Left: a day of recent events and what the GPU limit does (issue 147), a start at boot, and signing in once with Safari through the internal reverse proxy (issue 28).
-2. The release candidate (issue 146). The version, the changelog and these documents are ready for it since 2026-12-27. The owner decided the rest there on the same day: tests on GitHub, rules for `main`, public reports of security problems, and the package attached to the GitHub release. The tests have passed on `main`, which is protected since, and the installed package ran on macOS. Left: the same for the commit that is tagged, and the tag, which is the owner's.
-3. The upgrade of the Berth on the inference host to the candidate.
-4. The pilot (issue 13), with one chat model through the LLM gateway, on a route without a cloud fallback. Its steps and the way back are in [gateway-pilot.md](gateway-pilot.md). A document archive with local OCR follows once it has been upgraded (issue 114). The release does not wait for it.
+2. What the owner added to the candidate on 2026-12-27, none of it built yet: sign-in with OpenID Connect (issue 153), the version and a link to GitHub on the main page (issue 154), a new logo (issue 155), the model default and new workload buttons moved from the Models list to the model's page (issue 156), the settings of the host config in the web UI (issue 145), settings to hide models from the model list (issue 161), the words Allowed and Denied for the catalog's engine marks (issue 162), Splash, first a trial by hand (issue 113) and then the engine (issue 111), and then Basalt (issue 89) with its check on a Mac (issue 104). Splash and Basalt were to come after the release until then.
+3. The release candidate (issue 146). The version, the changelog and these documents are ready for it since 2026-12-27. The owner decided the rest there on the same day: tests on GitHub, rules for `main`, public reports of security problems, and the package attached to the GitHub release. The tests have passed on `main`, which is protected since, and the installed package ran on macOS. Left: the same for the commit that is tagged, and the tag, which is the owner's.
+4. The upgrade of the Berth on the inference host to the candidate.
+5. The pilot (issue 13), with one chat model through the LLM gateway, on a route without a cloud fallback. Its steps and the way back are in [gateway-pilot.md](gateway-pilot.md). A document archive with local OCR follows once it has been upgraded (issue 114). The release does not wait for it.
 
 After it, in this order:
 
 1. Metrics (issue 88). Client names and usage totals (issues 86 and 87) are in 1.0, because what is not counted from the first client on cannot be counted later.
 2. Reserving what a load was measured to take (issue 112).
-3. Splash: first a trial by hand (issue 113), then the engine (issue 111).
-4. Basalt (issues 89 and 104).
-5. Step 5, the sync to the LLM gateway (issue 12).
-6. The checks of image models (issues 69 and 73).
+3. Step 5, the sync to the LLM gateway (issue 12).
+4. The checks of image models (issues 69 and 73).
 
-Without a place in that order yet: the settings in the web UI (issue 145) and Anthropic's Messages API (issue 134).
+Without a place in that order yet: Anthropic's Messages API (issue 134).
+
+A second candidate, `v1.0.0rc2`, is to have finding the engines on the host automatically (issue 157, owner, 2026-12-27). It has a milestone of its own.
 
 ## Unverified
 
@@ -86,6 +87,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2026-12-27 | `mlx-serve` has a support profile (issues 145 and 159): the options that can be set are a list in Berth's code, for the engine and for a model, and the command template is gone. **Existing host configs with `mlx-serve` need a change**: `program` and `options` in place of `command`, also on the inference host at its next upgrade. Built before Basalt and Splash, which are to be written to it (owner, 2026-12-27). Only tests with the fake engine: not tried with a real `mlx-serve`. [configuration.md](configuration.md), "The `mlx-serve` support profile" |
 | 2026-12-27 | Corrected what the documents say about images on `mlx-serve`, from the source of 26.12.6: `size` sets the size and is limited without an error, a stream can have previews, and an `image` without a `mode` makes a variation. Steps 2.16 and 5.15 of [mlx-serve-images-check.md](mlx-serve-images-check.md) asked for a size that the engine would have made smaller and not refused; they now provoke the refusal another way. Only documents were changed, and nothing was run |
 | 2026-12-27 | The features that had only run with fake engines ran on macOS with `llama-server` 1.2.0 (build 13368), `mlx-serve` 26.12.6 and oMLX 0.8.9 ([issue 147](https://github.com/cmacnichol/Berth/issues/147#issuecomment-8115786782)): stopping a request, measuring, reserving the host, usage totals, the times and versions in state, and the four corrections of 2026-12-25. Nothing in Berth had to be corrected but one sentence on the State page, which promised too much for the speed of the prompt. The built package ran alone there too, and the whole test suite passed. Not run yet: a day of recent events, and what the GPU limit does. GitHub's tests have passed on `main` on all three systems, and `main` is protected since |
 | 2026-12-27 | The first release is prepared (issue 146), and nothing is tagged. The version is `1.0.0rc1`. [CHANGELOG.md](../CHANGELOG.md) is new: what 1.0 does, which host configs need a change, what to do before going back, and what has not been checked with a real engine. "Update" in [configuration.md](configuration.md) points to it, no longer to this table. What an earlier build refuses was seen on Windows, by running six of them with the settings of today. The package was built from a clean copy and installed alone on Windows, with a fake engine: `berth check`, `berth serve`, answers, and the web UI with its State page. GitHub runs the tests on macOS, Linux and Windows for each pull request (`.github/workflows/ci.yml`). These pages now say that Berth 47ece57 is on the inference host, by the provisioning repo's record, and what has run on macOS |

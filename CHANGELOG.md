@@ -13,7 +13,7 @@ Berth is for one host that runs local models. Clients ask for a model by name on
 - **One OpenAI-compatible address** for chat, completions, responses, embeddings, rerank and images ([docs/http-api.md](docs/http-api.md)). A request for a model that is not loaded waits up to 120 s, or as long as you set, and then gets a `503` with the reason.
 - **Three engines side by side.** Berth starts and stops `llama-server` for GGUF models and `mlx-serve` for MLX models, one process for each loaded model. It attaches to an oMLX that your service manager keeps running, and loads and unloads models inside it.
 - **Workloads**: stable names for clients. Point one at another model, engine or profile, and no client has to change. A model can also be asked for by its alias.
-- **Engine profiles**: context length, requests in parallel, idle unload time and more, for a workload or as a model's default. `options` gives an engine nearly any option of its own, except a list that Berth blocks.
+- **Engine profiles**: context length, requests in parallel, idle unload time and more, for a workload or as a model's default. `options` gives `llama-server` and oMLX nearly any option of their own, except a list that Berth blocks, and `mlx-serve` those that Berth offers for it.
 - **Names that need the same load share it.** On oMLX that includes names that differ only in request settings, such as `temperature`.
 - **Draft models** on all three engines. When the engine does not use the draft, the load fails with the reason and is not served without it.
 
@@ -49,10 +49,11 @@ Berth is for one host that runs local models. Clients ask for a model by name on
 
 ### Coming from an earlier build
 
-Every build before this one says version `0.0.1`, so go by the date of its commit. A host config that a build from 2026-12-26 accepts needs no change.
+Every build before this one says version `0.0.1`, so go by the date of its commit. A host config without `mlx-serve` that a build from 2026-12-26 accepts needs no change.
 
 | Your build is from | It concerns | What to do |
 |---|---|---|
+| 2026-12-27 or earlier | Each `mlx-serve` engine | **Required: Berth does not start without it.** Replace `command` by `program`, the path alone, and `options` with what else the command set ([The `mlx-serve` support profile](docs/configuration.md#the-mlx-serve-support-profile)). Models and workloads with an option that is not in the list are unavailable: `berth check` names them |
 | 2026-12-23 or earlier | Each `llama-server` engine | **Required: Berth does not start without it.** Give `command` the option `--cache-ram` with a number of MiB. Berth adds it to the size of each chat load, so check that your models still fit the budget ([The prompt cache of `llama-server`](docs/configuration.md#the-prompt-cache-of-llama-server)) |
 | 2026-12-23 or earlier | With the catalog: models for which nothing in Berth names an engine | Berth now follows the engine type that was set to Works in the catalog, before `default_engine`. A model that the catalog lists only for engine types Berth cannot run is unavailable. To decide it yourself, name the engine in the workload or the model default |
 | 2026-12-24 or earlier | The same models | Berth no longer takes an engine or a draft of a type that was set to Does not work in the catalog. Name it in Berth if you want it all the same |

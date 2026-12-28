@@ -133,7 +133,7 @@ function versions(berth, engines) {
     h(
       "p",
       { class: "hint" },
-      "An engine that Berth starts itself says its version when it loads a model. Berth refuses some options of each engine, and which ones was read from the version in the last column: a newer engine can have more.",
+      "An engine that Berth starts itself says its version when it loads a model. Which options of an engine Berth offers or refuses was read from the version in the last column: a newer engine can have more.",
     ),
   );
 }

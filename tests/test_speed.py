@@ -554,7 +554,11 @@ def slow_down(files: Files, omlx: FakeOmlx) -> None:
     omlx.speeds = fake_chat.SLOW
     for engine in ("llama", "quick"):
         given = files.host["engines"][engine]
-        given["command"] = given["command"].replace(" well ", " slow ")
+        if engine == "quick":
+            assert given["program"].endswith(" well")
+            given["program"] = given["program"].removesuffix(" well") + " slow"
+        else:
+            given["command"] = given["command"].replace(" well ", " slow ")
 
 
 async def seen_by_a_client(berth: Door, name: str) -> tuple[float, float]:

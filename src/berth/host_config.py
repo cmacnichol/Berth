@@ -13,7 +13,14 @@ from typing import Annotated, Any, ClassVar, Literal, Self
 from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BeforeValidator, Field, StringConstraints, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BeforeValidator,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 from berth import llama_server, mlx_serve, omlx_options
 from berth.command_template import split_command
@@ -26,9 +33,11 @@ from berth.profile import (
     EngineSetting,
     GivenOptions,
     Option,
+    Options,
     Strict,
     Task,
 )
+from berth.support import SupportProfile
 from berth.units import gb_to_bytes
 from berth.versions import MadeFrom
 
@@ -157,6 +166,17 @@ def _command(check: Callable[[Sequence[str]], None]) -> BeforeValidator:
     return BeforeValidator(read)
 
 
+def _mlx_serve_program(value: Any) -> tuple[str, ...]:
+    return mlx_serve.read_program(_text(value))
+
+
+def _mlx_serve_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
+    for name, value in (options or {}).items():
+        if problem := mlx_serve.PROFILE.problem(name, value):
+            raise ValueError(f"{name} {problem}")
+    return options
+
+
 def _mlx_serve_tasks(value: Any) -> tuple[Task, ...]:
     text = (["chat", "embeddings"], ["embeddings", "chat"], ["chat"], ["embeddings"])
     if value not in (*text, ["images"]):
@@ -228,6 +248,9 @@ class _EngineBase(Strict):
     # setting.
 
     kind: ClassVar[str]
+    support: ClassVar[SupportProfile | None] = None
+    """The options that can be set for this engine type. None for one that has no support profile
+    yet: it takes any option but those on its blocked list."""
     blocked_options_from: ClassVar[MadeFrom]
     known_settings: ClassVar[tuple[EngineSetting, ...]]
     parallel_is_load_setting: ClassVar[bool] = False
@@ -267,13 +290,18 @@ class _EngineBase(Strict):
 class OneModelEngine(_EngineBase):
     """What every one-model engine has: Berth starts one engine instance per load."""
 
-    command: tuple[str, ...]
-    """The program and its arguments. Each engine type has placeholders and rules of its own."""
     ports: Annotated[PortRange, BeforeValidator(_port_range)]
     context_length: ContextLength
     start_timeout_s: Seconds = 300
 
     kind: ClassVar[str] = "one-model"
+    program_setting: ClassVar[str] = "command"
+    """The setting that names the program."""
+
+    @property
+    def program_path(self) -> str:
+        """The program Berth starts."""
+        raise NotImplementedError
 
     @property
     def listen_host(self) -> str:
@@ -288,11 +316,17 @@ class OneModelEngine(_EngineBase):
 class LlamaServerEngine(OneModelEngine):
     type: Literal["llama-server"]
     command: Annotated[tuple[str, ...], _command(llama_server.check_command)]
+    """The program and its arguments, with placeholders. `llama-server` has no support profile
+    yet."""
 
     blocked_options_from: ClassVar = llama_server.BLOCKED_FROM
     known_settings: ClassVar = ALL_SETTINGS
     tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
     parallel_is_load_setting: ClassVar[bool] = True
+
+    @property
+    def program_path(self) -> str:
+        return self.command[0]
 
     @property
     def listen_host(self) -> str:
@@ -310,13 +344,34 @@ class MlxServeEngine(OneModelEngine):
 
     type: Literal["mlx-serve"]
     formats: Annotated[list[Literal["mlx"]], Field(min_length=1)]
-    command: Annotated[tuple[str, ...], _command(mlx_serve.check_command)]
+    program: Annotated[tuple[str, ...], BeforeValidator(_mlx_serve_program)]
+    options: Annotated[Options, AfterValidator(_mlx_serve_options)] = None
+    """Options of `mlx-serve` for every load of this engine, from its support profile. An engine
+    profile's come over them."""
     context_length: ContextLength | None = None
     """One for images has none, and any other needs it."""
     tasks: Annotated[tuple[Task, ...], BeforeValidator(_mlx_serve_tasks)] = ("chat", "embeddings")
 
-    blocked_options_from: ClassVar = mlx_serve.BLOCKED_FROM
+    support: ClassVar = mlx_serve.PROFILE
+    blocked_options_from: ClassVar = mlx_serve.PROFILE.made_from
     known_settings: ClassVar = tuple(name for name in ALL_SETTINGS if name != "gpu_layers")
+    program_setting: ClassVar[str] = "program"
+    false_is_a_value: ClassVar[bool] = True
+    """So that a profile can leave out an option that the engine has in the host config."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_template(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "command" in data:
+            raise ValueError(
+                "command is no setting of mlx-serve any more: give program, the path of the "
+                "program, and in options what else the command set. See docs/configuration.md"
+            )
+        return data
+
+    @property
+    def program_path(self) -> str:
+        return self.program[0]
 
     @property
     def context(self) -> ContextLimits | None:
@@ -324,13 +379,13 @@ class MlxServeEngine(OneModelEngine):
 
     @property
     def listen_host(self) -> str:
-        return mlx_serve.listen_host(self.command)
+        return mlx_serve.LISTEN_HOST
 
     def finishes_unseen(self, task: Task) -> bool:
         return task == "embeddings"
 
     def option_problem(self, name: str, value: Option) -> str | None:
-        return mlx_serve.option_problem(name, value)
+        return mlx_serve.PROFILE.problem(name, value)
 
 
 class OmlxEngine(_EngineBase):
@@ -524,10 +579,6 @@ def _task_conflicts(engine: MlxServeEngine) -> list[tuple[str, str]]:
     found = []
     # One for chat and embeddings is as one for chat.
     task = "chat" if "chat" in engine.tasks else engine.tasks[0]
-    try:
-        mlx_serve.check_task(engine.command, task)
-    except ValueError as problem:
-        found.append(("command", str(problem)))
     if task != "chat" and "task" not in engine.settings:
         found.append(("settings", f"must contain task: without it nothing can ask for {task}"))
     if task != "images" and engine.context_length is None:

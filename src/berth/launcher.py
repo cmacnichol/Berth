@@ -436,7 +436,7 @@ class OneModelInstance:
         load = self._load
         draft = load.draft.path if load.draft else None
         files = (load.model, load.real_model, load.projector, draft, load.real_draft)
-        folders = [path.parent for path in (*files, Path(self._engine.command[0])) if path]
+        folders = [path.parent for path in (*files, Path(self._engine.program_path)) if path]
         for path in (*folders, self._launcher.data_dir):
             if path.is_absolute():
                 folder = str(path)

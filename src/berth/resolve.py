@@ -353,9 +353,12 @@ def _host_problems(config: HostConfig, file: str) -> list[Problem]:
                 Problem(place(file, "models", "folders", index), "there is no folder at this path")
             )
     for name, engine in config.engines.items():
-        if isinstance(engine, OneModelEngine) and shutil.which(engine.command[0]) is None:
+        if isinstance(engine, OneModelEngine) and shutil.which(engine.program_path) is None:
             problems.append(
-                Problem(place(file, "engines", name, "command"), "its program was not found")
+                Problem(
+                    place(file, "engines", name, engine.program_setting),
+                    "its program was not found",
+                )
             )
     return problems
 

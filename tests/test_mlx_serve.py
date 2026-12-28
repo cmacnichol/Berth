@@ -1,5 +1,5 @@
-"""`mlx-serve`: its command template, and a fake one behind the launcher and the whole of Berth.
-Nothing here has met a real one."""
+"""`mlx-serve`: its support profile and command line, and a fake one behind the launcher and
+the whole of Berth. Nothing here has met a real one."""
 
 import asyncio
 import json
@@ -7,6 +7,7 @@ import os
 import sys
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -28,20 +29,16 @@ from test_omlx import berth_with
 from berth import launcher as launcher_module
 from berth import load_runner as load_runner_module
 from berth import mlx_serve_program
-from berth.command_template import split_command
 from berth.forward import new_engine_session
 from berth.host_config import read_host_config
 from berth.instance import EngineError
 from berth.launcher import OneModelLauncher
-from berth.mlx_serve import build_command, check_command, listen_host, option_problem
+from berth.mlx_serve import PROFILE, build_command, read_program
 from berth.mlx_serve_program import HOME_NAME
 from berth.problems import ConfigError
 from berth.profile import EffectiveProfile
 
 FAKE = Path(__file__).parent / "fake_mlx_serve.py"
-OPTIONS = (
-    "--host 127.0.0.1 --port {port} --model {model} --ctx-size {context_length} --log-file off"
-)
 SETTINGS = ["task", "context_length", "parallel", "idle_unload_s", "resident", "memory_gb"]
 
 
@@ -50,7 +47,7 @@ def add_engine(files: Files, how: str = "well", ports: int = 3, **changes: Any) 
     first = free_ports(ports)
     engine = {
         "type": "mlx-serve",
-        "command": f'"{sys.executable}" "{FAKE}" {how} {OPTIONS}',
+        "program": f'"{sys.executable}" "{FAKE}" {how}',
         "ports": f"{first}-{first + ports - 1}",
         "formats": ["mlx"],
         "overhead_factor": 1.2,
@@ -64,7 +61,7 @@ def add_engine(files: Files, how: str = "well", ports: int = 3, **changes: Any) 
     return engine
 
 
-# --- The command template ---
+# --- The command line ---
 
 
 def profile(**changes: object) -> EffectiveProfile:
@@ -83,26 +80,84 @@ def profile(**changes: object) -> EffectiveProfile:
 
 
 def test_the_command_line() -> None:
-    command = split_command(f"mlx-serve {OPTIONS} --prefix-cache-mem 2GB")
-    check_command(command)
     model = Path("a folder") / "small --lora x"
-    assert build_command(command, port=9300, model=model, draft=None, profile=profile()) == [
+    built = build_command(
+        ["mlx-serve"],
+        port=9300,
+        model=model,
+        draft=None,
+        profile=profile(),
+        engine_options={"prefix-cache-mem": "2GB"},
+    )
+    assert built == [
         *("mlx-serve", "--host", "127.0.0.1", "--port", "9300", "--model", str(model)),
         *("--ctx-size", "8192"),  # of one request, whatever `parallel` is
-        *("--log-file", "off", "--prefix-cache-mem", "2GB"),
-        *("--no-drafter", "--no-plugins", "--metrics"),
+        *("--log-file", "off", "--no-drafter", "--no-plugins", "--metrics"),
+        *("--prefix-cache-mem", "2GB"),
     ]
 
 
-def test_options_follow_everything_else() -> None:
-    command = split_command(f"mlx-serve {OPTIONS}")
-    model = Path("m")
-    plain = build_command(command, port=9300, model=model, draft=None, profile=profile())
-    options = (("kv-quant", 8), ("no-mtp", True))
-    given = build_command(
-        command, port=9300, model=model, draft=None, profile=profile(options=options)
+def test_the_options_of_a_profile_come_over_those_of_the_engine() -> None:
+    engine = {"log-level": "warn", "no-mtp": True, "kv-quant": 4}
+    options = (("kv-quant", 8), ("no-mtp", False), ("no-pld", True))
+    built = build_command(
+        ["mlx-serve"],
+        port=9300,
+        model=Path("m"),
+        draft=None,
+        profile=profile(options=options),
+        engine_options=engine,
     )
-    assert given == [*plain, "--kv-quant", "8", "--no-mtp"]
+    assert built[built.index("--metrics") + 1 :] == [
+        *("--log-level", "warn", "--kv-quant", "8", "--no-pld")
+    ]
+
+
+# --- The support profile ---
+
+
+def test_each_option_says_what_a_form_needs() -> None:
+    names = [option.name for option in PROFILE.options]
+    assert len(names) == len(set(names))
+    for option in PROFILE.options:
+        assert option.help and option.when_left_out, option.name
+        assert bool(option.choices) == (option.kind == "choice"), option.name
+        assert option.name not in PROFILE.refused, option.name
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        *(("log-level", "warn"), ("prefix-cache-mem", "2GB"), ("prefix-cache-mem", "512MB")),
+        *(("prefix-cache-mem", 4), ("prefix-cache-entries", 0), ("kv-quant", 8)),
+        *(("kv-quant", "off"), ("prefill-chunk", 1024), ("no-mtp", True), ("no-mtp", False)),
+        *(("max-tokens", 4096), ("temp", 0), ("temp", 0.7), ("reasoning-budget", -1)),
+        *(("no-w8a8", True), ("w8a8", True), ("temp", False)),
+    ],
+)
+def test_values_that_are_taken(name: str, value: Any) -> None:
+    assert PROFILE.problem(name, value) is None
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "expected"),
+    [
+        ("log-level", "debug", "must be one of error, warn, info"),
+        ("log-level", True, "must be one of"),
+        ("prefix-cache-mem", "2 TB", "must be a size"),
+        ("prefix-cache-mem", True, "must be a size"),
+        ("prefix-cache-entries", -1, "must be a whole number, 0 or more"),
+        ("prefill-chunk", 1.5, "must be a whole number, 1 or more"),
+        ("kv-quant", 6, "must be one of off, 4, 8"),
+        ("no-mtp", "yes", "must be true or false"),
+        ("max-tokens", True, "must be a whole number"),
+        ("temp", 3, "must be a number from 0 to 2"),
+        ("temp", "warm", "must be a number"),
+    ],
+)
+def test_values_that_are_refused(name: str, value: Any, expected: str) -> None:
+    problem = PROFILE.problem(name, value)
+    assert problem is not None and problem.startswith(expected)
 
 
 @pytest.mark.parametrize(
@@ -113,23 +168,18 @@ def test_options_follow_everything_else() -> None:
         *("api-key", "api-key-env", "api-key-file", "api-key-strict", "ablation-key-file"),
         *("cache-transfer", "cache-transfer-key-file", "lan-share", "lan-discover", "lan-name"),
         *("dist", "dist-model", "dist-coordinator", "drafter", "no-drafter", "idle-evict-secs"),
+        *("prefix-cache-disk", "recall", "recall-dir", "lora", "lora-module", "glp", "glp-alpha"),
     ],
 )
-def test_options_a_profile_may_not_give(name: str) -> None:
-    problem = option_problem(name, "a-given-value")
+def test_options_that_are_refused_with_a_reason(name: str) -> None:
+    problem = PROFILE.problem(name, "a-given-value")
     assert problem is not None and problem.startswith("is not allowed: ")
     assert "a-given-value" not in problem
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        *("prefix-cache-mem", "prefix-cache-disk", "recall", "kv-quant", "no-mtp", "pld", "lora"),
-        *("prefill-chunk", "max-concurrent", "no-w8a8", "an-option-of-a-later-version"),
-    ],
-)
-def test_any_other_option_is_the_engines_affair(name: str) -> None:
-    assert option_problem(name, True) is None
+@pytest.mark.parametrize("name", ["max-concurrent", "pld", "an-option-of-a-later-version"])
+def test_an_option_that_is_not_in_it_cannot_be_given(name: str) -> None:
+    assert PROFILE.problem(name, True) == "is not an option that Berth offers for mlx-serve"
 
 
 def test_nothing_is_started_for_rerank() -> None:
@@ -139,74 +189,20 @@ def test_nothing_is_started_for_rerank() -> None:
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "expected"),
+    ("text", "expected"),
     [
-        ("--host 127.0.0.1", "", "must contain --host with a loopback IPv4 address"),
-        ("--host 127.0.0.1", "--host 0.0.0.0", "must contain --host with a loopback"),
-        ("--host 127.0.0.1", "--host 192.0.2.20", "must contain --host with a loopback"),
-        ("--host 127.0.0.1", "--host ::1", "must contain --host with a loopback IPv4"),
-        ("--host 127.0.0.1", "--host 127.0.0.1 --host 0.0.0.0", "must contain --host with"),
-        ("--host 127.0.0.1", "--host=127.0.0.1", "must give each option as --name value"),
-        ("--ctx-size", "--ctx_size", "must give each option as --name value"),
-        ("--log-file off", "", "must contain --log-file off"),
-        ("--log-file off", "--log-file /tmp/x.log", "must contain --log-file off"),
-        ("--log-file off", "--log-file off --log-file /tmp/x.log", "must contain --log-file off"),
-        ("{context_length}", "{total_context}", "takes the context length of one request"),
-        ("{context_length}", "{context_length} --max-concurrent {parallel}", "Berth itself limits"),
-        ("{model}", "{alias}", "has an unknown placeholder; the known ones are {port}, {model}"),
-        ("mlx-serve", "mlx-serve serve", "not a command of mlx-serve"),
-        ("mlx-serve", "mlx-serve run x", "not a command of mlx-serve"),
+        ("", "is empty"),
+        ("mlx-serve --api-key hunter2", "must be the program alone"),
+        ("mlx-serve -v", "must be the program alone"),
+        ("mlx-serve {model}", "must be the program alone"),
+        ("mlx-serve serve", "without a command of mlx-serve"),
     ],
 )
-def test_what_the_template_must_have(old: str, new: str, expected: str) -> None:
-    text = f"mlx-serve {OPTIONS}"
-    assert old in text
+def test_what_is_no_program(text: str, expected: str) -> None:
     with pytest.raises(ValueError) as refused:
-        check_command(split_command(text.replace(old, new)))
+        read_program(text)
     assert expected in str(refused.value)
-
-
-@pytest.mark.parametrize(
-    "extra",
-    [
-        *("--api-key hunter2", "--api-key-env NAME", "--api-key-file /k", "--api-key-strict"),
-        *("--ablation-profiles /p", "--ablation-key-file /k", "--cache-transfer-key-file /k"),
-        *("--prefix-cache-disk 10GB", "--recall", "--recall-shared", "--recall-read-only"),
-        *("--recall-dir /r", "--recall-gib 4", "--cache-transfer", "--log-level debug"),
-        *("--lan-share all", "--lan-discover", "--lan-name x"),
-        *("--dist tensor", "--dist-model /m", "--dist-coordinator 192.0.2.1:9"),
-        *("--dist-device en3", "--dist-split 4", "--dist-size 2", "--dist-join-timeout 5"),
-        *("--lora /l", "--lora-module a=/l", "--glp /v", "--glp-alpha 0.5"),
-        *("--drafter /d", "--no-drafter", "--model-dir /m"),
-        *("--idle-evict-secs 60", "--strict-model-ids"),
-    ],
-)
-def test_options_the_template_may_not_contain(extra: str) -> None:
-    name = extra.split()[0]
-    for text in (extra, extra.replace(" ", "=", 1)):
-        with pytest.raises(ValueError) as refused:
-            check_command(split_command(f"mlx-serve {OPTIONS} {text}"))
-        assert "hunter2" not in str(refused.value)
-        if text == extra:
-            assert name in str(refused.value)
-
-
-@pytest.mark.parametrize(
-    "extra",
-    [
-        *("--prefix-cache-disk 0", "--prefix-cache-disk off", "--log-level info"),
-        *("--log-file none", "--metrics", "--no-mtp", "--no-plugins", "--draft-block-size 4"),
-    ],
-)
-def test_options_the_template_may_contain(extra: str) -> None:
-    check_command(split_command(f"mlx-serve {OPTIONS} {extra}"))
-
-
-def test_the_address_an_engine_instance_listens_on() -> None:
-    assert listen_host(split_command(f"mlx-serve {OPTIONS}")) == "127.0.0.1"
-    named = OPTIONS.replace("127.0.0.1", "localhost")
-    check_command(split_command(f"mlx-serve {named}"))
-    assert listen_host(split_command(f"mlx-serve {named}")) == "localhost"
+    assert "hunter2" not in str(refused.value)
 
 
 # --- The configuration ---
@@ -240,7 +236,14 @@ def test_options_of_a_profile(files: Files) -> None:
     profile["options"] = {"cache-ram": 4096, "lan-share": "all"}
     said = reasons(files.check())
     assert "options.lan-share (workload chat): is not allowed: it would let other programs" in said
-    assert "cache-ram" not in said
+    assert "options.cache-ram (workload chat): is not an option that Berth offers" in said
+
+
+def test_options_of_the_engine(files: Files) -> None:
+    add_engine(files, options={"log-level": "warn", "no-pld": True})
+    checked = files.check()
+    assert not checked.problems
+    assert checked.config.engines["quick"].options == {"log-level": "warn", "no-pld": True}
 
 
 def test_parallel_is_no_load_setting(files: Files) -> None:
@@ -257,12 +260,11 @@ def test_parallel_is_no_load_setting(files: Files) -> None:
     [
         ({"settings": ["gpu_layers"]}, "this engine type has no gpu_layers"),
         ({"formats": ["mlx", "gguf"]}, "engines.quick.formats[1]: input should be 'mlx'"),
-        ({"command": f"mlx-serve {OPTIONS} --api-key hunter2"}, "quick.command: must not contain"),
+        ({"command": "mlx-serve --api-key hunter2"}, "command is no setting of mlx-serve any more"),
+        ({"program": "mlx-serve --api-key hunter2"}, "quick.program: must be the program alone"),
+        ({"options": {"api-key": "hunter2"}}, "quick.options: api-key is not allowed"),
+        ({"options": {"log-level": "debug"}}, "quick.options: log-level must be one of"),
         ({"context_length": None}, "engines.quick.context_length: is required"),
-        (
-            {"command": f"mlx-serve {OPTIONS}".replace("--ctx-size {context_length}", "")},
-            "engines.quick.command: must contain {context_length}",
-        ),
     ],
 )
 def test_an_engine_that_is_refused(files: Files, changes: dict[str, Any], expected: str) -> None:
@@ -427,22 +429,6 @@ async def test_it_is_not_used_before_it_says_it_is_ready(files: Files, cleaned: 
     add_engine(files, "never-ready", start_timeout_s=2)
     async with launcher(files) as opened:
         with pytest.raises(EngineError, match="not ready within 2 s"):
-            await opened.new_instance(files.check().names["small"]).start()
-
-
-@pytest.mark.parametrize("where", ["the template", "a profile"])
-@run_async
-async def test_an_option_it_does_not_know_is_a_failed_start(
-    files: Files, cleaned: None, where: str
-) -> None:
-    engine = add_engine(files, settings=[*SETTINGS, "options"])
-    if where == "the template":
-        engine["command"] += " --no-such-option"
-    else:
-        default = files.store["model_defaults"]["small"]
-        default["profile"] = {"options": {"no-such-option": True}}
-    async with launcher(files) as opened:
-        with pytest.raises(EngineError, match="exit code 1"):
             await opened.new_instance(files.check().names["small"]).start()
 
 
@@ -754,6 +740,9 @@ async def test_the_management_api_knows_what_it_can_do(files: Files, engines: Fa
             "settings": SETTINGS,
             "tasks": ["chat", "embeddings"],
             "context_length": {"default": 4096, "max": 32768},
+            "support_options": [
+                asdict(one) | {"choices": list(one.choices)} for one in PROFILE.options
+            ],
         }
         assert HOME_NAME not in json.dumps(host)
 
