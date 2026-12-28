@@ -66,7 +66,7 @@ flowchart TD
 | Topic | Decision | Why |
 |---|---|---|
 | Ownership | Berth owns every engine it fronts: nothing else sends it requests or loads and unloads its models. llama-swap is not used behind it | One owner per process and one place that decides what is in memory. See "Engines that manage themselves" below |
-| Engines in the first release | `llama-server` (one process per model), built in step 1, and oMLX (load and unload through its API), built in step 3. `mlx-serve` (one process per model) was added on 2026-12-23. Splash (issue 111) and Basalt (issue 89) come after the first release. LM Studio will not be one (owner, 2026-12-25) | These two cover both engine kinds. The engines here cover GGUF and MLX, so LM Studio would add none that Berth cannot serve |
+| Engines in the first release | `llama-server` (one process per model), built in step 1, and oMLX (load and unload through its API), built in step 3. `mlx-serve` (one process per model) was added on 2026-12-23. Splash (issue 111) comes in the release candidate `v1.0.0rc1` (owner, 2026-12-27). Basalt (issue 89) comes after the first release. LM Studio will not be one (owner, 2026-12-25) | These two cover both engine kinds. The engines here cover GGUF and MLX, so LM Studio would add none that Berth cannot serve |
 | Which engine | Berth decides: the workload's engine, else the model's default in Berth, else an engine of a type the user suggested in the catalog, else the host config's default for the format. The rules are in "Which engine" below. A name whose engine is missing or cannot serve the format is rejected with the reason | Berth knows the engines, their settings and the memory. The catalog's knowledge of what an artifact works with is a hint in the inventory |
 | Engine type | An engine in the host config gives its `type`, by the names in the [hook contract](hook-contract.md), and the kind follows from it: `llama-server` and `mlx-serve` are one-model, `omlx` multi-model | The type decides the settings and the command options, and matches the catalog's `engines` hints. A separate `kind` could contradict it |
 | Inherited settings | A setting a model default gives is refused, not dropped or lowered, when the workload's engine does not allow it or has a lower maximum | A model would otherwise run with other settings than the ones shown |
@@ -1138,6 +1138,142 @@ What Berth makes of it:
 | OpenAI's edit endpoint | The form is passed on. Berth replaces the part `model` and refuses the parts that name adapters. Not chosen: turning it into JSON | The engine does that already |
 | Which forms | Only those that can be read in one way: nothing before the first part or after the last, the boundary nowhere else, and in each part one `Content-Disposition` with the name first and in quotes. Not chosen: a general form parser | The engine takes the boundary at any place and the first `name=` it finds. Where the two read a form differently, a part that Berth has not seen could name a file. The official `openai` client's forms pass (tried with 3.76.1) |
 | Web UI | It sets up workloads for images and makes none | It uses the management API only |
+
+## What Splash does
+
+Tried by hand on 2026-12-27, without Berth (issue 113): Splash 1.9.2 from its Homebrew tap on macOS 27.2.1, an M5 Max with 128 GB, on loopback, with a `HOME` of its own and `--max-cache-disk 0`. The model was Qwen4-35B-A3B, as a GGUF (`UD-Q4_K_M`, `unsloth`) and as MLX 4-bit (`mlx-community`), each with `incoai/Qwen4-35B-A3B-DFlash2`. **Seen** unless marked **read** (in its documentation or source).
+
+### Which models and drafts it runs
+
+**Splash is not a general engine.** It runs only the model families it has code for, and every model decodes with a DFlash2 draft. In 1.9.2:
+
+| Family | Draft that its installer takes | Context limit, tokens | Pictures |
+|---|---|---|---|
+| Qwen3.8-27B | `incoai/Qwen3.8-27B-DFlash2` | 1,010,000 (262,144 native) | yes |
+| Qwen3.6-35B-A3B | `incoai/Qwen3.6-35B-A3B-DFlash2` | 1,010,000 (262,144 native) | yes |
+| Qwen3.5-122B-A10B, and its fine-tune Ornith-1.5-122B | `incoai/Ornith-1.5-122B-DFlash2` | 1,010,000 (262,144 native) | yes |
+| Qwen3.8-Flash-Next | `incoai/Qwen3.8-Flash-Next-DFlash2` | 1,010,000 (262,144 native) | yes |
+| Qwen4-35B-A3B | `incoai/Qwen4-35B-A3B-DFlash2`; an older `RadixArk/Qwen4-35B-A3B-Dflash2` stands in | 1,048,576 | yes |
+| Flint | `incoai/Flint-DFlash2` | 262,144 | no |
+| Inkling-2-Mini | `incoai/Inkling-2-Mini-DFlash2` | 1,010,000 | yes |
+| Muse-Glimmer-1.5-30B | `meta-models/Muse-Glimmer-1.5-30B-assistant` | 1,048,576 | yes, and video |
+
+The families and limits are what `splash families` prints in 1.9.2; the drafts and the pictures are **read**.
+
+- **One draft per family**, trained for it. It is not made per file or quantisation: the GGUF and the MLX build took the same one. A fine-tune of a family is that family (**read**).
+- **A draft is refused when it is not a DFlash2 checkpoint of the family**, in under a second: a Gemma 4 assistant draft ("draft is not a DFlash2 model"), and a third party's 8-bit MLX copy of the Qwen4 draft ("only Muse Glimmer's fractional_q4 draft loads quantized weights"). So a smaller copy of a draft is no draft.
+- **Drafting cannot be turned off.** There is no option for it (**read**).
+- **A model of another kind is refused**, before any weight is read, with the list of families: Gemma 4, gpt-oss, a Qwen3 embedding model and an OCR model, MLX and GGUF. Chat only; it has no embeddings, rerank or image generation.
+- **Weight formats** (**read**): GGUF quantisations, MLX, and some others (AWQ, GPTQ, AutoRound, FP8, MXFP, NVFP4, 16-bit). Only the two above were run.
+
+Only Qwen4-35B-A3B was run. A Splash engine in Berth has to say all this where an operator chooses it: in its support profile, in the reason a model is unavailable and in [configuration.md](configuration.md).
+
+### Starting
+
+`splash serve --model <owner>/<name> --model-dir <GGUF file or MLX folder> --draft-model <folder> --offline --host 127.0.0.1 --port <port>` starts both builds.
+
+| Question | Seen |
+|---|---|
+| Until `GET /ready` is `200` | First start with a new `HOME`: 17 to 27 s. Later starts: 3 to 3.5 s. Until then the port is closed |
+| Processes | A server (Python) and one engine under it |
+| `--model` | Has to have the form `owner/name`. `--served-model-name` adds any other name. Answers name the `--model` one; an unknown name gets `404`, and a request without a name is served |
+| `--model-dir` | Any part of a split GGUF does |
+| No `--draft-model` | With `--offline` and nothing in the Hugging Face cache of its `HOME`: ends with code 1, naming the download. With the family's draft in that cache: takes it by itself |
+| A draft folder that is missing, empty or wrong | Ends with code 1 or 2 and one line that says why |
+| A model it cannot run, a missing path | Ends with code 1 and `no supported model has this architecture`, or what is wrong with the path |
+| A taken port, a bad option or value | Ends with code 1 (port) or 2 |
+
+**The messages hold full paths** of the model and the draft, so Berth has to make its own reason from them.
+
+### Context and memory
+
+| Start, GGUF | Context in force | What else happens |
+|---|---|---|
+| No `--max-memory` | 1,048,576 | Plans with 113.7 GiB of 128 |
+| `--max-memory 48G`, with no `--max-context` or `100K`, `1M`, `1048576` | as asked | A prompt over it gets `400` `context_length_exceeded` |
+| `28G` | 434,161 | Starts, with less context |
+| `24G`, `20G`, `12G`, `8G` | 65,521 | **Starts.** Experts of the model stream from the SSD: 80 %, 62 %, 26 %, 8 % of them stay in memory |
+| `28G --max-context 1048576` | 1,048,576 | Starts, and streams experts to make room |
+| `12G` or `8G` with `--max-context` of 1M | none | Ends with code 1: `--max-context … exceeds the … tokens the model and --max-memory allow` |
+| `4G` | none | Ends with code 1, with the bytes it needs |
+| `--max-context 2M` | none | Refused as a value: at most 1048576 |
+
+- **A tight `--max-memory` does not stop the start.** The answers get slower and the context shorter instead. The signs are `maximum_context_tokens`, `memory_plan.budget.context_bounds.bound` = `memory`, and `streamed_experts` not `null` in `/status`, and `context_length` in `/v1/models`. MLX behaved alike, with 647,153 tokens at `28G`. This changes what issue 111 takes for "more than the memory holds".
+- **The context is per request.** `--max-concurrent-requests` is the most at once, not a promise: with a tight cap further requests wait for memory.
+- The files were 33.5 GiB (GGUF) and 30.7 GiB (MLX), of which an 11 GB table stays on the SSD in both.
+
+| Footprint, server and engine, `--max-memory 48G` | GGUF | MLX |
+|---|---|---|
+| Ready | 24 GB | 21 GB |
+| After one prompt of 120,000 tokens | 25 GB | 23 GB |
+| After four at once | 30 GB | 28 GB |
+| After one of 600,000 | 36 GB | 34 GB |
+
+- The footprint grows with what was asked and stays, up to the cap. The server is 0.4 to 0.65 GB of it, outside `--max-memory`, and the engine stayed within 1 GB of the bytes `/status` reports as allocated. An `overhead_gb` of 2 covers both.
+- The vision projector of the GGUF is `--mmproj`, and with it a picture was answered; without it the GGUF serves text only. MLX has its own and needs none.
+
+### Requests, stopping and restart
+
+- **Running requests:** `/status` `active_requests` lists each with `phase` (`prefill`, `decode`, `waiting_resources`), also while a prompt is read. `admission.waiting` counts those that wait.
+- **Queue:** `--queue-size` is the requests taken at once, running or waiting. One more gets `503` `frontend_overloaded`.
+- **A client that leaves:** its request was gone within 0.25 s, streamed or not, while the prompt was read or during the answer.
+- **`SIGTERM`:** ends in 0.1 s when idle. With requests running it gives them 5 s (`--shutdown-timeout`, at most 15), then ends them with `503` `server_shutdown`: 5.6 s at most seen. New requests get `503` at once, `/ready` says `503`. A second `SIGTERM` ends it in 0.7 s. Exit code 0.
+- **`SIGKILL` of the server:** its engine was gone within 0.12 s. Nothing was left.
+- **`SIGKILL` of the engine:** the server stays, `/ready` says `503` and **`/health` still says `200` `ok`**, and a new engine is ready after under 2 s. The running request gets `503` `runtime_unavailable`. `/status` counts it in `transport.restarts`.
+- **Six failures in a row:** it waits 5, 10, 20 and 40 s between the later restarts, then ends with code 69.
+- **`SPLASH_APP_PID=<pid>`** in the environment: Splash stops itself, as on `SIGTERM`, when that process ends: 0.1 s idle, 5.2 s during an answer. Berth can give its own, so a killed Berth leaves no Splash.
+- **`--idle-release`** (tried with 5 s): the weights go, `/ready` stays `200`, and the next request takes 2.8 s more.
+
+### Output, files and key
+
+- **Output** has times, request numbers and token counts, a short hash of a request's tools, and the `Origin` of a refused browser request. No text of a prompt or answer was in it, also after errors and after a killed engine, and none was in `/status`, `/metrics` or a file under its `HOME` or `TMPDIR`. Error answers do repeat words of the request.
+- **Files:** `~/Library/Application Support/Splash`, found through `HOME`, holds locks, a key file (`thinking.key`), what it read of the model and links to the model's files: 20 MB at most here. The model files were only linked. Outside `HOME` it used macOS's Metal shader cache of the account. The home folder of the account and its Splash folder and Hub cache were unchanged.
+- **SSD cache:** on by default, up to 32 GiB, in files under `TMPDIR` that are deleted while open, so no listing shows them. Two prompts of about 24,000 tokens wrote nothing. `--max-cache-disk 0` turns it off; `--persistent-cache` is then refused.
+- **Key:** `SPLASH_API_KEY`. Without the key, or with a wrong one, every route but `/health`, `/ready`, `/` and the chat page's files answered `401`. Without `SPLASH_API_KEY` all are open, also `/v1/memory/release`. The key was in no argument. `--no-webui` turns the chat page off (**read**).
+
+### Options of 1.9.2
+
+From `splash serve --help`; the values were **read** there, not tried unless named above. A size is bytes or with `K`, `M`, `G`; a time is seconds or with `s`, `m`, `h`.
+
+**Set by Berth, and not to be set by an operator:** `--model`, `--model-dir`, `--draft-model`, `--mmproj`, `--offline`, `--host`, `--port`, `--api-key` (the key goes in the environment), `--served-model-name`, `--announce-served-name`, `--max-memory`, `--idle-release off`, `--max-cache-disk 0`, `--no-webui`.
+
+**An operator may want these:**
+
+| Option | Values | Default |
+|---|---|---|
+| `--max-context` (`context_length`) | `auto`, or tokens up to the family's limit | `auto` |
+| `--max-concurrent-requests` (`parallel`) | 1 to 64 | 4 |
+| `--queue-size` | at least the parallel requests | twice them, at least 32 |
+| `--language-only` | a flag: no pictures, less memory | off |
+| `--kv-format` | `int8`, `bf16`, `nvfp4` (Qwen4 only), `q4_gs32_zpf16` (Muse Glimmer only) | `int8` |
+| `--state-format` | `fp32`, `bf16` | `fp32` |
+| `--cached-states` | `int8`, `exact` | `int8` |
+| `--weights` | `original`, `auto` | `original` |
+| `--activations` | `auto`, `bf16` | `auto` (`bf16` for Inkling-2) |
+| `--expert-memory` | `auto`, `off`, a size | `auto` |
+| `--expert-file-cache` | `off`, `on` | `off` |
+| `--ple-memory` | `auto`, `off`, a size | `auto` |
+| `--ple-file-cache` | `on`, `off`, `auto` | `auto` |
+| `--sparse-kv-memory` | `auto`, a size | `auto` |
+| `--verify-rows` | `auto`, `all` | `auto` |
+| `--decode-share` | a number from 0 | 0.5 |
+| `--decode-gap` | 1 to 30000 ms | 500 |
+| `--gpu-share` | 50 to 100 | 100 |
+| `--disable-ane` | a flag | off |
+| `--reasoning-effort`, `--default-reasoning-effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | the request's, the model's (`high` for Qwen4) |
+| `--thinking-token-budget` | tokens | none |
+| `--strict-thinking` | `auto`, `on`, `off` | `off` |
+| `--sampling-default` | `name=value`, repeatable | the family's |
+| `--request-timeout` | a time | none |
+| `--shutdown-timeout` | 0 or `off`, up to 15 s | 5 s |
+| `--max-request-size` | a size | 128 MiB |
+| `--max-image-pixels` | 65536 to 4194304 | 4194304 |
+
+**Left out to begin with:** `--revision` and `--draft-revision` (not with local files), `--lora`, `--loop-adapter`, `--chat-template-file` and `--thinking-end-text` (files or free text), `--allowed-host`, `--allowed-origin`, `--persistent-cache`, `--cache-dir`, `--cache-history-spacing`, `--max-cache-disk-writes`, `--recalibrate-ane`, `--allow-idle-sleep`.
+
+### Not tried
+
+The seven other families, pictures in a request, LoRA, two Splash processes at once, Splash beside Berth's other engines, a start by launchd with nobody signed in, and 1.9.1 against 1.9.2.
 
 ## Engine instances
 
