@@ -76,10 +76,12 @@ class Berth:
         self.files.use_catalog(catalog)
         self.files.host["hooks_listen"] = f"127.0.0.1:{self.hooks_port}"
 
-    async def hook(self, method: str, path: str, body: Any = None) -> tuple[int, Any]:
+    async def hook(
+        self, method: str, path: str, body: Any = None, port: int | None = None
+    ) -> tuple[int, Any]:
         """The catalog calls."""
         headers = {"Authorization": f"Bearer {TOKEN}"}
-        return await self.call(method, path, body, headers, self.hooks_port)
+        return await self.call(method, path, body, headers, port or self.hooks_port)
 
     async def usage(self) -> list[dict[str, Any]]:
         path = f"/api/v1/usage?step=month&by={','.join(LABELS)}"
@@ -285,7 +287,7 @@ async def test_the_first_start_takes_the_settings_over(
     berth.files.host["hold_s"] = 77
     async with berth.running():
         assert json.loads(kept.read_text())["hold_s"] == 77
-    assert "settings.json now has the memory, request and log settings of berth.yml" in caplog.text
+    assert "settings.json now has the settings of berth.yml" in caplog.text
     first = kept.read_bytes()
     berth.files.host["hold_s"] = 88
     berth.stop = Stop()
@@ -466,14 +468,105 @@ async def test_the_catalog_sees_and_releases_a_real_process(files: Files, berth:
 
 
 @run_async
-async def test_the_address_for_the_catalog_is_taken_first(files: Files, berth: Berth) -> None:
-    berth.use_catalog(FakeCatalog(files.models))
-    with socket.create_server(("127.0.0.1", berth.hooks_port)):
-        async with berth.running() as task:
-            pass
-        with pytest.raises(ConfigError, match="berth.yml: hooks_listen: Berth cannot listen there"):
-            task.result()
-    assert not berth.engine.file.exists()  # nothing was started
+async def test_an_address_for_the_catalog_that_is_in_use(
+    files: Files, berth: Berth, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Berth serves without it, says so, and listens there as soon as it can."""
+    monkeypatch.setattr("berth.hooks.AGAIN_S", 0.05)
+
+    async def problems() -> str:
+        status, entries = await berth.call("GET", "/api/v1/entries", headers=OPERATOR)
+        assert status == 200
+        return " ".join(entries["problems"])
+
+    catalog = FakeCatalog(files.models)
+    catalog.put("coder", "coder.gguf")
+    async with catalog.running():
+        berth.use_catalog(catalog)
+        with socket.create_server(("127.0.0.1", berth.hooks_port)) as other:
+            async with berth.running():
+                assert "hooks_listen: Berth cannot listen there" in await problems()
+                other.close()
+                async with asyncio.timeout(10):
+                    while "hooks_listen" in await problems():
+                        await asyncio.sleep(0.02)
+                assert (await berth.hook("GET", "/v1/state"))[0] == 200
+
+
+@run_async
+async def test_a_change_of_the_catalog_settings_counts_at_once(files: Files, berth: Berth) -> None:
+    """The other catalog is asked, and calls at the other address."""
+    first, second = FakeCatalog(files.models), FakeCatalog(files.models)
+    first.put("coder", "coder.gguf")
+    second.put("coder", "coder.gguf")
+    second.put("late", "draft.gguf")
+    async with first.running(), second.running():
+        berth.use_catalog(first)
+        async with berth.running():
+            now = (await berth.call("GET", "/api/v1/settings", headers=OPERATOR))[1]
+            old_port, berth.hooks_port = berth.hooks_port, free_ports(1)
+
+            async def save(**catalog: Any) -> tuple[int, Any]:
+                new = {**now["settings"], "hooks_listen": f"127.0.0.1:{berth.hooks_port}"}
+                new["catalog"] = new["catalog"] | catalog
+                path = f"/api/v1/settings?version={now['version']}"
+                return await berth.call("PUT", path, new, OPERATOR)
+
+            with socket.create_server(("127.0.0.1", berth.hooks_port)):
+                status, refused = await save()
+                assert (status, refused["error"]["code"]) == (422, "cannot_be_served")
+            assert (await berth.hook("GET", "/v1/state", port=old_port))[0] == 200
+
+            assert (await save(url=f"http://127.0.0.1:{second.port}"))[0] == 200
+            async with asyncio.timeout(10):
+                while "late" not in str(await berth.call("GET", "/v1/models")):
+                    await asyncio.sleep(0.02)
+            assert (await berth.hook("GET", "/v1/state"))[0] == 200
+            with pytest.raises(aiohttp.ClientConnectionError):
+                await berth.hook("GET", "/v1/state", port=old_port)
+
+
+@run_async
+async def test_a_new_source_counts_after_a_restart(files: Files, berth: Berth) -> None:
+    catalog = FakeCatalog(files.models)
+    catalog.put("coder", "coder.gguf")
+    async with catalog.running():
+        models = files.store["models"]
+        files.use_catalog(catalog)
+        token_only = {"token_file": files.host["catalog"]["token_file"]}
+        url = files.host["catalog"]["url"]
+        files.host["models"] = {
+            "folders": [str(files.models)],
+            "default_engine": files.host["models"]["default_engine"],
+        }
+        del files.host["hooks_listen"]
+        files.host["catalog"] = token_only
+        files.store["models"] = models
+        async with berth.running():
+            assert (await berth.chat())[0] == 200
+            now = (await berth.call("GET", "/api/v1/settings", headers=OPERATOR))[1]
+            new = now["settings"] | {
+                "models": {"source": "catalog", "default_engine": {"gguf": "llama"}},
+                "catalog": {"url": url},
+                "hooks_listen": f"127.0.0.1:{berth.hooks_port}",
+            }
+            path = f"/api/v1/settings?version={now['version']}"
+            status, saved = await berth.call("PUT", path, new, OPERATOR)
+            assert (status, saved["after_restart"]) == (200, ["models.source"])
+            assert saved["settings"]["models"]["source"] == "catalog"
+            assert (await berth.call("GET", "/api/v1/host", headers=OPERATOR))[1][
+                "model_source"
+            ] == "local"
+            assert (await berth.chat())[0] == 200  # still by its folder
+            assert not catalog.asked
+        berth.stop = Stop()
+        async with berth.running():
+            async with asyncio.timeout(10):
+                while (await berth.chat())[0] != 200:
+                    await asyncio.sleep(0.02)
+            assert (await berth.hook("GET", "/v1/state"))[0] == 200
+            shown = (await berth.call("GET", "/api/v1/settings", headers=OPERATOR))[1]
+            assert shown["after_restart"] == []
 
 
 @run_async

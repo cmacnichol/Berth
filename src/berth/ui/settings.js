@@ -3,6 +3,8 @@
 import { edit, field, problem, stalePanel } from "./entries.js";
 import { h, list, show } from "./dom.js";
 
+const engineOf = (format) => `models.default_engine.${format}`;
+
 const FIELDS = [
   ["Memory", [
     ["memory.budget_gb", "Memory budget", "GB that the loaded models may use together, on all engines. When it is lowered, idle models are unloaded until the rest fits. A resident model and one with a running request stay.", { required: true }],
@@ -20,15 +22,29 @@ const LISTED = [
   ["model_list.hide_unservable", "Names that cannot be served", "Workloads and models that Berth cannot serve, such as one whose files are missing. A model that is only unloaded can be served."],
 ];
 
-const flat = ({ memory, model_list: listed, ...rest }) => ({
+const SOURCES = { local: "Local: models that are registered here", catalog: "Catalog: the models it lists" };
+
+const CATALOG = [
+  ["catalog.url", "Address of the catalog", "The loopback URL, with the port, where the catalog's agent answers on this host. Berth sends the catalog's token there. The file with the token is set in the host config.", {}],
+  ["hooks_listen", "Address for the catalog's calls", "A loopback address and port, such as 127.0.0.1:8767, where the catalog reads what Berth uses and asks for a release. Change it in the catalog's agent too.", {}],
+  ["catalog.inventory_poll_s", "Time between inventories", "Seconds until Berth asks the catalog again which models there are.", { type: "number", step: "any", min: 0, required: true }],
+];
+
+const flat = ({ memory, model_list: listed, models, catalog, ...rest }) => ({
   ...rest,
+  "models.source": models.source,
+  "models.folders": models.folders.join("\n"),
+  ...Object.fromEntries(Object.entries(models.default_engine).map(([format, engine]) => [engineOf(format), engine])),
+  "catalog.url": catalog.url,
+  "catalog.inventory_poll_s": catalog.inventory_poll_s,
   "memory.budget_gb": memory?.budget_gb,
   "memory.keep_free_gb": memory?.keep_free_gb,
   "model_list.hide_without_workload": listed.hide_without_workload,
   "model_list.hide_unservable": listed.hide_unservable,
 });
 
-function given(form) {
+function given(form, formats) {
+  const text = (name) => form.elements[name].value.trim();
   const hidden = (name) => form.elements[name].value === "true";
   const number = (name) => (form.elements[name].value.trim() === "" ? null : Number(form.elements[name].value));
   return {
@@ -40,6 +56,15 @@ function given(form) {
       hide_without_workload: hidden("model_list.hide_without_workload"),
       hide_unservable: hidden("model_list.hide_unservable"),
     },
+    models: {
+      source: form.elements["models.source"].value,
+      folders: text("models.folders").split("\n").map((one) => one.trim()).filter(Boolean),
+      default_engine: Object.fromEntries(
+        formats.map((format) => [format, form.elements[engineOf(format)].value]).filter(([, engine]) => engine),
+      ),
+    },
+    catalog: { url: text("catalog.url") || null, inventory_poll_s: number("catalog.inventory_poll_s") },
+    hooks_listen: text("hooks_listen") || null,
   };
 }
 
@@ -47,6 +72,8 @@ export function settingsPage(context) {
   let opened = context.store.settings;
   const values = flat(opened.settings);
   const trouble = h("div");
+  const { engines, model_source: running } = context.store.host;
+  const formats = [...new Set(engines.flatMap((engine) => engine.formats))].sort();
 
   const control = (name, more) =>
     h("input", { id: name, name, type: "number", step: "any", min: 0, value: values[name], "aria-describedby": `${name}-hint`, ...more });
@@ -57,12 +84,28 @@ export function settingsPage(context) {
       Object.entries(options).map(([value, label]) => h("option", { value }, label)),
     );
 
+  const engineChoice = (format) => {
+    const able = engines.filter((engine) => engine.formats.includes(format)).map(({ name }) => name);
+    const name = engineOf(format);
+    values[name] ??= "";
+    return field(
+      name,
+      `Default engine for ${format}`,
+      choice(name, { "": "None", ...Object.fromEntries(able.map((one) => [one, one])) }),
+      `For models in the ${format} format when the workload, the default of the model and the catalog name no engine.`,
+    );
+  };
+  const line = (name, more) => control(name, { type: "text", step: null, min: null, autocomplete: "off", spellcheck: "false", ...more });
+
   const send = async (event) => {
     event?.preventDefault();
     show(trouble);
     try {
-      const saved = await edit("PUT", "settings", { version: opened.version, body: given(form), yes: "Save anyway" });
-      if (saved) context.settingsSaved(saved, "Saved the settings. They count from now on.");
+      const saved = await edit("PUT", "settings", { version: opened.version, body: given(form, formats), yes: "Save anyway" });
+      if (saved) {
+        const later = saved.after_restart.length > 0;
+        context.settingsSaved(saved, `Saved the settings. They count from now on${later ? ", but for the source of the models" : ""}.`);
+      }
     } catch (error) {
       const stale = error.code === "stale_version";
       const now = stale ? error.data.settings : null;
@@ -92,6 +135,18 @@ export function settingsPage(context) {
         h("h2", null, title),
         fields.map(([name, label, hint, more]) => field(name, label, control(name, more), hint)),
       ]),
+      h("h2", null, "Models"),
+      field("models.source", "Source of the models", choice("models.source", SOURCES), "A change counts after Berth is restarted."),
+      field(
+        "models.folders",
+        "Model folders",
+        h("textarea", { id: "models.folders", name: "models.folders", rows: 3, spellcheck: "false", autocapitalize: "off", autocomplete: "off", "aria-describedby": "models.folders-hint" }, values["models.folders"]),
+        "One full path in each line. Berth looks for the files of registered models in these folders only. The catalog source does not use them.",
+      ),
+      formats.map(engineChoice),
+      h("h2", null, "Catalog"),
+      h("p", { class: "hint" }, "Needed with the catalog as the source, and not used with the local one."),
+      CATALOG.map(([name, label, hint, more]) => field(name, label, line(name, more), hint)),
       h("h2", null, "Model list"),
       h("p", { class: "hint" }, "What clients see when they ask for the list of models. A hidden name still answers, and the pages here show every model."),
       LISTED.map(([name, label, hint]) =>
@@ -107,7 +162,9 @@ export function settingsPage(context) {
     h("h1", { tabindex: "-1" }, "Settings"),
     opened.problems.length > 0 &&
       h("div", { class: "notice bad" }, h("p", null, "These settings cannot be used. Save this page to replace them:"), list(opened.problems)),
-    h("p", null, "A change counts at once, without a restart. All other settings are in the host config."),
+    opened.after_restart.length > 0 &&
+      h("div", { class: "notice attention" }, h("p", null, `The source of the models changes when Berth is restarted. Until then Berth uses the ${running} source.`)),
+    h("p", null, "A change counts at once, unless its setting says otherwise. All other settings are in the host config."),
     form,
   ];
 }

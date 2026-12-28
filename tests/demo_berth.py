@@ -277,7 +277,6 @@ def write_berths_files(root: Path, port: int, from_catalog: bool = False) -> Pat
             "url": f"http://127.0.0.1:{port + 2}",
             "token_file": str(root / "hook.key"),
             "inventory_poll_s": 10,
-            "inventory_cache": str(root / "data" / "inventory.json"),
         }
     (root / "data" / "workloads.json").write_text(json.dumps(store), encoding="utf-8")
     config = root / "berth.yml"

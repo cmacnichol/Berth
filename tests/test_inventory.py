@@ -12,7 +12,6 @@ from fake_catalog import Artifact, FakeCatalog
 from berth.cli import main
 from berth.inventory import InventoryProblem, read_cache, read_inventory, write_cache
 from berth.model_files import ModelFolders
-from berth.problems import ConfigError
 from berth.resolve import resolve_file, switching
 
 pytestmark = pytest.mark.usefixtures("no_child")
@@ -170,14 +169,12 @@ def test_berth_starts_without_and_with_a_copy_that_cannot_be_used(
     checked = files.check()
     assert checked.names == {}
     assert set(checked.rejected) == {"coding", "chat"}
-    assert "berth.yml: catalog.inventory_cache: there is no inventory yet" in reasons(checked)
+    assert "inventory.json: there is no inventory yet" in reasons(checked)
     assert "coding: the catalog has not given Berth its models yet" in reasons(checked)
     files.cache.write_text('{"models": [')
     assert "the last inventory cannot be used: inventory: is not valid JSON" in reasons(
         files.check()
     )
-    files.host["catalog"]["inventory_cache"] = str(files.root / "gone" / "inventory.json")
-    assert "inventory_cache: there is no folder for this file" in reasons(files.check())
 
 
 def test_the_check_command_with_the_catalog(
@@ -194,17 +191,6 @@ def test_the_check_command_with_the_catalog(
     assert "coding: coder, llama, chat, context 4096, parallel 1, 0.0015 GB est" in output.out
     files.store["workloads"]["coding"]["alias"] = "odd"
     assert main(["check", "--config", str(files.write())]) == 1
-
-
-@pytest.mark.parametrize(
-    "taken", ["admin.key", "hook.token", "data/workloads.json", "data/catalog-doubts.json"]
-)
-def test_the_copy_may_not_replace_another_file(
-    files: Files, catalog: FakeCatalog, taken: str
-) -> None:
-    files.host["catalog"]["inventory_cache"] = str(files.root / taken)
-    with pytest.raises(ConfigError, match="inventory_cache: must be a file of its own"):
-        files.check()
 
 
 # --- What a name gets ---

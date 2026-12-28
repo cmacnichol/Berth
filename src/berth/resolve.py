@@ -36,6 +36,7 @@ from berth.inventory import (
     InventoryProblem,
     read_cache,
 )
+from berth.inventory import FILE_NAME as INVENTORY
 from berth.memory import (
     SharedLoad,
     Size,
@@ -248,7 +249,10 @@ class Checked:
     residents_left_out: bool = False
     """The resident models did not fit together when Berth started. None of them can be served."""
     has_settings: bool = False
-    """The settings are from settings.json, and not from the host config."""
+    """The settings are from settings.json, and not from the host config. False too when some are
+    still from there."""
+    kept_settings: settings.Settings | None = None
+    """As they are kept. Some of them count in `config` only after a restart."""
     not_used: Sequence[Problem] = ()
     """Settings in the host config that say something else than settings.json, which counts."""
 
@@ -262,6 +266,10 @@ class Checked:
         if self.from_catalog:
             return self.inventory.models if self.inventory is not None else {}
         return self.file.models
+
+    @property
+    def all_settings(self) -> settings.Settings:
+        return self.kept_settings or settings.of(self.config)
 
     def place(self, section: Section, name: str) -> str:
         file = _CATALOG if self.from_catalog and section == "models" else FILE_NAME
@@ -298,9 +306,10 @@ def check(config_path: Path) -> Checked:
         bad: dict[str, str] = {}
     else:
         now = settings.in_place_of(data, stored)
-        config = checked_config(now, config_path.name, own_budget=False)
-        bad = dict(stored.bad)
-        if settings.stops_loads(bad) is None and (wrong := budget_problems(config)):
+        kept = set(settings.NAMES) - set(stored.missing)
+        config = checked_config(now, config_path.name, kept)
+        config, bad = settings.without_the_bad(config, stored)
+        if not settings.budget_is_bad(bad) and (wrong := budget_problems(config)):
             bad["memory.budget_gb"] = "; ".join(wrong)
 
     def resolved(inventory: Inventory | None = None) -> Checked:
@@ -312,10 +321,12 @@ def check(config_path: Path) -> Checked:
             inventory,
             bad_settings=bad,
             leave_residents_out=stored is not None,
+            has_settings=stored is not None and not stored.missing,
         )
         if stored is not None:
-            checked.has_settings = True
-            checked.not_used = settings.no_longer_used(data, stored, config_path.name)
+            checked.not_used = settings.no_longer_used(
+                data, stored, config_path.name, config.data_dir / INVENTORY
+            )
         return checked
 
     errors = _key_file_problems(config, config_path.name)
@@ -325,19 +336,20 @@ def check(config_path: Path) -> Checked:
         raise ConfigError([*errors, *error.problems]) from None
     if errors:
         raise ConfigError(errors)
-    if config.models.source == "local" or config.catalog is None:
+    if config.models.source == "local":
         return resolved()
-    where = place(config_path.name, "catalog", "inventory_cache")
     inventory, problem = None, None
     try:
-        inventory = read_cache(config.catalog.inventory_cache)
+        inventory = read_cache(config.data_dir / INVENTORY)
+        if inventory is None and config.catalog.inventory_cache is not None:
+            inventory = read_cache(config.catalog.inventory_cache)
         if inventory is None:
             problem = "there is no inventory yet; berth serve asks the catalog for it"
     except InventoryProblem as error:
         problem = f"the last inventory cannot be used: {error}; berth serve asks for a new one"
     checked = resolved(inventory)
     if problem is not None:
-        checked.problems.insert(0, Problem(where, problem))
+        checked.problems.insert(0, Problem(INVENTORY, problem))
     return checked
 
 
@@ -366,6 +378,9 @@ def resolve_file(
     *,
     bad_settings: Mapping[str, str] = MappingProxyType({}),
     leave_residents_out: bool = False,
+    has_settings: bool = False,
+    kept_settings: settings.Settings | None = None,
+    stay: bool = True,
 ) -> Checked:
     """Raises ResidentsDoNotFit, or with `leave_residents_out` refuses the names of those that do
     not fit together, so that Berth can start and the others are served.
@@ -374,16 +389,28 @@ def resolve_file(
     model goes on answering; it is still reported.
 
     `keep` does the same for the catalog source: what names that have a load were served with. One
-    that this inventory cannot serve any more stays as it was.
+    that this inventory cannot serve any more stays as it was. With `stay` one that would be on
+    another engine now does too.
     """
     checked = Checked(
-        config, config_name, file, dict(measured), inventory=inventory, bad_settings=bad_settings
+        config,
+        config_name,
+        file,
+        dict(measured),
+        inventory=inventory,
+        bad_settings=bad_settings,
+        has_settings=has_settings,
+        kept_settings=kept_settings or settings.of(config),
     )
     checked.problems += checked.setting_problems()
-    checked.problems += _host_problems(config, config_name)
-    _resolve_names(checked, keep)
-    if (why := settings.stops_loads(bad_settings)) is not None:
-        for name in list(checked.names):
+    checked.problems += _host_problems(
+        config, config_name, settings.FILE_NAME if has_settings else config_name
+    )
+    if (why := settings.stops_loads(config, bad_settings)) is None:
+        _resolve_names(checked, keep, stay)
+    else:
+        # The one reason. Without the model folders, say, each file would seem to be wrong too.
+        for name in {**checked.models, **file.workloads}:
             _refuse(checked, name, f"nothing can be loaded: {why}")
     _apply_memory(checked, keep, leave_residents_out)
     return checked
@@ -398,7 +425,7 @@ def _key_file_problems(config: HostConfig, file: str) -> list[Problem]:
     for name, engine in config.engines.items():
         if isinstance(engine, OmlxEngine) and engine.admin_key_file is not None:
             paths["engines", name, "admin_key_file"] = engine.admin_key_file
-    if config.models.source == "catalog" and config.catalog is not None:
+    if config.models.source == "catalog" and config.catalog.token_file is not None:
         paths["catalog", "token_file"] = config.catalog.token_file
 
     problems = [
@@ -421,18 +448,13 @@ def _key_file_problems(config: HostConfig, file: str) -> list[Problem]:
     return problems
 
 
-def _host_problems(config: HostConfig, file: str) -> list[Problem]:
+def _host_problems(config: HostConfig, file: str, settings_file: str) -> list[Problem]:
     problems = []
-    cache = config.catalog.inventory_cache if config.catalog is not None else None
-    if config.models.source == "catalog" and cache is not None and not cache.parent.is_dir():
-        where = place(file, "catalog", "inventory_cache")
-        problems.append(Problem(where, "there is no folder for this file"))
     folders = config.models.folders if config.models.source == "local" else []
     for index, folder in enumerate(folders):
         if not folder.is_dir():
-            problems.append(
-                Problem(place(file, "models", "folders", index), "there is no folder at this path")
-            )
+            where = place(settings_file, "models", "folders", index)
+            problems.append(Problem(where, "there is no folder at this path"))
     for name, engine in config.engines.items():
         if isinstance(engine, OneModelEngine) and shutil.which(engine.program_path) is None:
             problems.append(
@@ -444,9 +466,9 @@ def _host_problems(config: HostConfig, file: str) -> list[Problem]:
     return problems
 
 
-def _resolve_names(checked: Checked, keep: Mapping[str, Resolved]) -> None:
+def _resolve_names(checked: Checked, keep: Mapping[str, Resolved], stay: bool) -> None:
     file, models = checked.file, checked.models
-    resolver = _Resolver(checked)
+    resolver = _Resolver(checked, stay)
 
     for alias in file.model_defaults:
         if alias not in models:
@@ -512,7 +534,8 @@ class _CannotServe(Exception):
 
 
 class _Resolver:
-    def __init__(self, checked: Checked) -> None:
+    def __init__(self, checked: Checked, stay: bool) -> None:
+        self._stay = stay
         self._config = checked.config
         self._file = checked.file
         self._models = checked.models
@@ -556,6 +579,7 @@ class _Resolver:
         next_engine = None
         if (
             loaded is not None
+            and self._stay
             and engine_from in ("catalog", "host")
             and loaded.engine != engine_name
             and model.format in self._config.engines[loaded.engine].formats
@@ -717,7 +741,7 @@ def _engine_for(
             )
     if host is None:
         raise _CannotServe(
-            f"no engine: the workload and the model name none, and the host config has no "
+            f"no engine: the workload and the model name none, and the settings have no "
             f"default engine for {model.format}"
         )
     return host, "host"
@@ -1048,6 +1072,6 @@ def switching(checked: Checked) -> dict[str, list[str]]:
 
 
 def _refuse(checked: Checked, name: str, reason: str) -> None:
-    del checked.names[name]
+    checked.names.pop(name, None)
     checked.rejected[name] = [reason]
     _report(checked, "workloads" if name in checked.file.workloads else "models", name, reason)

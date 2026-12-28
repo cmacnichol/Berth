@@ -164,6 +164,10 @@ def read_inventory(data: bytes) -> Inventory:
     return Inventory(snapshot.generated_at, {model.alias: model for model in snapshot.models})
 
 
+FILE_NAME = "inventory.json"
+"""In the data folder: the last inventory that Berth used."""
+
+
 def read_cache(path: Path) -> Inventory | None:
     """The last usable inventory, or None when there is none yet. Raises InventoryProblem."""
     try:

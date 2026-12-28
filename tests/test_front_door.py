@@ -656,9 +656,9 @@ async def test_the_model_list_leaves_out_what_is_hidden(
     async with door(files, FakeEngine(echo)) as berth:
         assert len(await berth.models()) == 6
         entries = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
-        version = (await berth.state())["settings_version"]
-        body = json.dumps({"memory": {"budget_gb": 0.01}, "model_list": hide}).encode()
-        path = f"/api/v1/settings?version={version}"
+        now = (await berth.call("GET", "/api/v1/settings", headers=OPERATOR)).data
+        body = json.dumps(now["settings"] | {"model_list": hide}).encode()
+        path = f"/api/v1/settings?version={now['version']}"
         assert (await berth.call("PUT", path, body, OPERATOR)).status == 200
         assert set(await berth.models()) == listed  # none of them is loaded
         # Nothing else changes.

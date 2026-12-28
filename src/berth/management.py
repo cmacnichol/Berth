@@ -543,8 +543,7 @@ class Management:
                 }
                 for name, workload in file.workloads.items()
             },
-            "problems": [str(problem) for problem in checked.host_problems()]
-            + self._entries.trouble,
+            "problems": self._entries.problems,
         }
 
     def _save(self, section: Section, form: type[Entry]) -> Handler:
@@ -592,12 +591,13 @@ class Management:
 
     def _settings(self) -> dict[str, Any]:
         checked = self._entries.checked
-        now = settings.of(checked.config).model_dump(mode="json", exclude={"version"})
+        now = checked.all_settings.model_dump(mode="json", exclude={"version"})
         if settings.has_no_budget(checked.config, checked.bad_settings):
             now["memory"] = None
         return {
             "version": self._entries.settings_version,
             "settings": now,
+            "after_restart": [*settings.waits_for_a_restart(checked.config, checked.all_settings)],
             "problems": [str(one) for one in checked.setting_problems()],
         }
 
@@ -623,7 +623,7 @@ class Management:
             reasons = [str(one) for one in checked.setting_problems()]
             return error_with(409, message, "settings_unusable", reasons=reasons)
         headers = {"Content-Disposition": 'attachment; filename="berth-settings.json"'}
-        return web.json_response(written(settings.of(checked.config)), headers=headers)
+        return web.json_response(checked.all_settings.model_dump(mode="json"), headers=headers)
 
     async def _change(
         self,

@@ -3,7 +3,7 @@ other two hooks, which the catalog calls, are in `berth.hooks`.
 
 What the two hooks take and answer is in docs/hook-contract.md. Anything but the answers listed
 there means that the catalog does not answer. The token goes only to the loopback address in the
-host config, and neither it nor a body is logged or shown.
+settings, and neither it nor a body is logged or shown.
 """
 
 import asyncio
@@ -157,6 +157,12 @@ class Catalog:
         """As of the last question, whichever it was."""
         return CatalogStatus(self._problem is None, self._problem)
 
+    def use(self, config: CatalogConfig) -> None:
+        """Go by these settings from now on, and ask for the inventory with them."""
+        if config != self._config:
+            self._config = config
+            self._soon.set()
+
     # Inventory.
 
     def watch(self, use: Callable[[Inventory], Awaitable[None]]) -> None:
@@ -241,12 +247,15 @@ class Catalog:
         body: Mapping[str, Any] | None = None,
     ) -> tuple[int, bytes]:
         self._keep_token_current()
+        url = self._config.url
+        if url is None:
+            raise NoAnswer("Berth has no address of the catalog that it can use")
         try:
             async with (
                 asyncio.timeout(limit_s),
                 self._session.request(
                     method,
-                    self._config.url + path,
+                    url + path,
                     json=body,
                     headers={"Authorization": f"Bearer {self._token}"},
                     allow_redirects=False,
@@ -259,6 +268,8 @@ class Catalog:
                     data += part
                     if len(data) > longest:
                         raise NoAnswer("the catalog's answer is too long")
+                if url != self._config.url:
+                    raise NoAnswer("the catalog's address was changed meanwhile")
                 return answer.status, bytes(data)
         except TimeoutError:
             raise NoAnswer(f"{NO_ANSWER} in time") from None
@@ -276,17 +287,15 @@ class Catalog:
     def _read_token(self) -> str | None:
         """Gives what is wrong, and then leaves the token as it was: the file may be being
         replaced."""
+        assert self._config.token_file is not None  # which the check of the config requires
         try:
-            token = key_in_file(self._config.token_file)
+            self._token = token_in(self._config.token_file, self._keys)
         except BadKey as problem:
             return str(problem)
-        if self._is_own_key(f"Bearer {token}"):
-            return "this is also one of Berth's own keys; the catalog's token is another"
-        self._token = token
         return None
 
     def _is_own_key(self, authorization: str | None) -> bool:
-        return any([self._keys.allows(each, authorization) for each in ("inference", "admin")])
+        return _is_own_key(self._keys, authorization)
 
     def _note(self, hook: str, problem: str | None) -> None:
         if problem is None:
@@ -296,6 +305,18 @@ class Catalog:
             self._logged[hook] = problem
             log.warning("%s: %s", hook, problem)
         self._problem = problem
+
+
+def token_in(path: Path, keys: KeyRing) -> str:
+    """The catalog's token. Raises BadKey."""
+    token = key_in_file(path)
+    if _is_own_key(keys, f"Bearer {token}"):
+        raise BadKey("this is also one of Berth's own keys; the catalog's token is another")
+    return token
+
+
+def _is_own_key(keys: KeyRing, authorization: str | None) -> bool:
+    return any([keys.allows(each, authorization) for each in ("inference", "admin")])
 
 
 def _read_prepare(status: int, data: bytes, aliases: Container[str]) -> Ready | Copying:

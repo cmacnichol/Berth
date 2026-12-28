@@ -16,8 +16,9 @@ keys:                            # one key per line, read again when a file chan
   inference_file: /usr/local/etc/berth/inference.keys
   admin_file: /usr/local/etc/berth/admin.key   # without names
 
-# Berth takes hold_s, drain_after_s, memory, log_level and model_list over at its first start. After that they are
-# changed on the Settings page of the web UI, and what is here is not used any more.
+# Berth takes hold_s, drain_after_s, memory, log_level, model_list, models, hooks_listen, catalog.url and
+# catalog.inventory_poll_s over at its first start. After that they are changed on the Settings page of the web UI,
+# and what is here is not used any more.
 hold_s: 120                      # how long a request waits before 503 with Retry-After
 drain_after_s: 30                # how long it waits for room before a busy model gets no new requests
 
@@ -48,7 +49,6 @@ catalog:                         # used only with source: catalog
   url: http://127.0.0.1:8770     # the catalog's agent on this host (ModelHarbor: ready_listen in agent.yml)
   token_file: /usr/local/etc/berth/catalog.token   # the one token both directions use; not one of Berth's keys
   inventory_poll_s: 30
-  inventory_cache: /usr/local/var/berth/inventory.json
 
 engines:
   omlx:                          # a name of your choice; workloads refer to it

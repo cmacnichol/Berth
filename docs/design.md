@@ -1445,7 +1445,7 @@ Rules that keep a hosts view cheap to add later:
 3. Workloads, model defaults and registered models can be exported and imported. This is also the backup.
 4. Every edit carries the version it was based on. A stale edit is refused and shown the newer version.
 
-**What the UI does**: shows loads, memory, requests in flight and rejected names with reasons; unloads or reloads a model; registers models (local source); edits workloads and model defaults. **What it does not do**: downloads, chat, logs ("The last events" says why those are none), charts, or anything in the host config but the settings that Berth keeps itself ("Settings that Berth keeps"). Engine commands, addresses and key files are never shown or edited there.
+**What the UI does**: shows loads, memory, requests in flight and rejected names with reasons; unloads or reloads a model; registers models (local source); edits workloads and model defaults. **What it does not do**: downloads, chat, logs ("The last events" says why those are none), charts, or anything in the host config but the settings that Berth keeps itself ("Settings that Berth keeps"). Engine commands, the addresses of engines and key files are never shown or edited there. The catalog's address and the one for its calls are, since 2026-12-28: they are loopback addresses, and the owner wants every setting in the UI (issue 145).
 
 **Security**: the management API and UI need the admin key. The browser session that signing in creates is protected against cross-site requests. The UI can be turned off in the host config.
 
@@ -1512,11 +1512,11 @@ A **hosts view** could let one Berth's UI manage the others. It is not planned u
 
 ## Host config
 
-See [configuration.md](configuration.md) and [config/berth.example.yml](../config/berth.example.yml). The host config is installed with the host, and edited neither in Berth's UI nor through the catalog: it holds the listen address, key files, the model source, the default engine per format, and each engine's type, endpoint or program and options, allowed settings and memory overhead.
+See [configuration.md](configuration.md) and [config/berth.example.yml](../config/berth.example.yml). The host config is installed with the host, and edited neither in Berth's UI nor through the catalog: it holds the listen address, key files and each engine's type, endpoint or program and options, allowed settings and memory overhead.
 
 ## Settings that Berth keeps
 
-Issue 145 moves the settings of the host config into Berth, to be edited in the web UI, in parts. The first was built on 2026-12-28: the memory budget, the free memory to keep, the hold limit, the wait before draining and the log level, and the same day what the model list hides (issue 161). `src/berth/settings.py` has the file, `src/berth/entries.py` the edits. What each does is in [configuration.md](configuration.md), "Settings that Berth keeps". **Still in the host config**: the model source and the catalog, keys, engines and addresses.
+Issue 145 moves the settings of the host config into Berth, to be edited in the web UI, in parts. The first was built on 2026-12-28: the memory budget, the free memory to keep, the hold limit, the wait before draining and the log level, and the same day what the model list hides (issue 161). The second, also that day: the source of the models, the model folders, the default engines, and the catalog's address, poll time and `hooks_listen`. `src/berth/settings.py` has the file, `src/berth/entries.py` the edits. What each does is in [configuration.md](configuration.md), "Settings that Berth keeps". **Still in the host config**: keys, with the file of the catalog's token, engines, and the addresses for clients and browsers.
 
 The owner decided three things on 2026-12-28:
 
@@ -1524,7 +1524,7 @@ The owner decided three things on 2026-12-28:
 |---|---|---|
 | What an existing host config is for | Its settings are taken over once, and then only the stored ones count. Berth says when the host config still has another value | The host config wins over the stored ones, or both can be edited: then one setting has two places |
 | A stored setting that cannot be used at a start | Berth starts and shows it. Only what depends on the setting is unavailable | The last good settings: Berth would run with others than the file says. A repair mode, with nothing but the UI: one wrong number would stop every model |
-| When a change of the model source counts | After a restart. For a later part | At once: every name, load and hook depends on it |
+| When a change of the model source counts | After a restart. The new one is kept and shown beside the one in use | At once: every name, load and hook depends on it |
 
 The rest follows from these, or from how entries work:
 
@@ -1540,4 +1540,11 @@ The rest follows from these, or from how entries work:
 | Resident models that do not fit at a start | All of those are left out, and an edit may leave that so until they fit | Berth does not choose which of them matters less. Before there is a `settings.json`, this still stops the start |
 | What `model_list.hide_without_workload` leaves (owner, 2026-12-28) | Workload names only. Not chosen: also the alias of a model that a workload uses | Clients then pick the stable name, and the workload can move to another model without them |
 | A name that the list hides (owner, 2026-12-28) | Is served as before. Not chosen: `404`, as for an unknown name | Hiding is for a tidy list. Clients that use an alias would stop working when it is turned on |
+| A file that lacks a group | It is taken over from the host config at the next start, as with no file | Each part of issue 145 adds groups, and a default for the model source would lose every name |
+| A mistake in one of the `models` or `catalog` settings | The others of the group still count | They do not depend on each other, unlike the budget and the free memory |
+| What an edit is checked against | The config as it is after a restart, with the catalog's token when the source becomes the catalog | A token that cannot be used stops the start, and then there is no UI to repair it |
+| A new default engine, and a loaded model of the catalog | The name moves to the new engine at its next request | An engine that the catalog changes waits until the model is unloaded. This one the operator has just asked for |
+| `hooks_listen` that is in use | At an edit it is refused, before anything is saved. At a start Berth goes on and tries again every 5 s. Until 2026-12-28 it did not start | No answer is safe for the files, and the models can answer. Trying again replaces the restart by the service manager |
+| A new `catalog.url` while a question is open | Its answer is not used | It is from the old address, and its paths may not be the new catalog's |
+| The last inventory | `inventory.json` in `data_dir`, and no setting. The file at the old path is read while there is none, and copied at the start | An update has to survive a catalog that is away. The old file is left where it is: Berth deletes nothing it was only given the path of |
 | Export and import | A file and buttons of their own, on the Backup page. No command for it: `settings.json` is the same file | Settings belong to one host, and entries may be taken to another |

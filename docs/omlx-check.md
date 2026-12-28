@@ -124,7 +124,7 @@ mkdir -p "$T/hook-data"; openssl rand -hex 24 > "$T/hook.token"
 sed -e "s|^data_dir:.*|data_dir: $T/hook-data|" -e "s|^models:.*|models: { source: catalog, default_engine: { mlx: omlx } }|" "$T/berth.yml" > "$T/hook.yml"
 cat >> "$T/hook.yml" <<YML
 hooks_listen: 127.0.0.1:18767
-catalog: { url: "http://127.0.0.1:18770", token_file: $T/hook.token, inventory_cache: $T/hook-data/inventory.json }
+catalog: { url: "http://127.0.0.1:18770", token_file: $T/hook.token }
 YML
 cat > "$T/hook-data/inventory.json" <<JSON
 { "generated_at": "by hand", "models": [

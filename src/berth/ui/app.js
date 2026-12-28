@@ -17,6 +17,7 @@ const store = nothing(); // `searches`: what the user looks for, by page
 let shown = ""; // what the page was last drawn from
 let entriesAt = 0;
 let entriesFrom; // the time of the catalog's list they were read with
+let hostFrom; // the version of the settings that store.host was read with
 let timer;
 let running = 0;
 
@@ -170,8 +171,11 @@ async function refresh() {
   clearTimeout(timer);
   const mine = ++running;
   try {
-    store.host ??= await call("GET", "host");
     const state = await call("GET", "state");
+    if (!store.host || hostFrom !== state.settings_version) {
+      store.host = await call("GET", "host"); // it has some of the settings
+      hostFrom = state.settings_version;
+    }
     let entries = store.entries;
     const listed = state.catalog?.inventory_at; // the catalog's models are among the entries
     const old = Date.now() - entriesAt > FILES_EVERY_MS || listed !== entriesFrom;

@@ -6,20 +6,23 @@ No answer is a safe answer here: the catalog then changes no file. So anything u
 or said to be unknown, and never left out. Neither the token nor a body is logged.
 """
 
+import asyncio
 import logging
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Self
 
 from aiohttp import web
 from pydantic import StringConstraints
 
+from berth.addresses import take
 from berth.answers import SERVER, UNAVAILABLE, error
 from berth.catalog import Catalog
 from berth.entries import Entries
 from berth.forward import new_runner
+from berth.host_config import Address, HostConfig
 from berth.instance import OtherModel, Others
 from berth.inventory import MODEL, Answer
 from berth.load_runner import LoadRunner, NotKnownYet
@@ -37,6 +40,8 @@ RELEASE = "/v1/release"
 WAIT_S = 3.0
 """The longest that either hook waits before it answers. ModelHarbor's agent gives state 5 s."""
 LONGEST_BODY = 4096
+AGAIN_S = 5.0
+"""How long until Berth tries again to listen at an address that was in use."""
 
 _LOADING = (Phase.WAITING, Phase.LOADING)
 """From when Berth has the paths of the files. While they are prepared it has none."""
@@ -130,6 +135,95 @@ class Hooks:
         return alias in self._entries.checked.models or any(
             alias in load.files.values() for load in self._loads.state().loads
         )
+
+
+class CatalogSide:
+    """Listens for the catalog's calls, and follows a change of the settings for the catalog. Use it
+    with `async with`.
+
+    An address that is in use does not stop Berth: the models go on answering, and the catalog
+    changes no file while it gets no answer.
+    """
+
+    def __init__(self, catalog: Catalog, hooks: Hooks, address: Address | None) -> None:
+        self.problem: str | None = None
+        """Why nothing listens."""
+        self._catalog = catalog
+        self._hooks = hooks
+        self._address = address
+        self._open = AsyncExitStack()
+        """What listens now."""
+        self._listens = False
+        self._next: socket.socket | None = None
+        """Taken for an edit that is not saved yet."""
+        self._trying: asyncio.Task[None] | None = None
+        self._ended = False
+
+    async def __aenter__(self) -> Self:
+        await self._start()
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        self._ended = True
+        self.drop()
+        await self._stop()
+
+    def prepare(self, address: Address | None) -> None:
+        """Before an edit is saved. Raises OSError when nobody can listen there. Then follows
+        `change` or `drop`."""
+        if self._ended or address is None or (self._listens and address == self._address):
+            return
+        self._next = take(address)
+
+    def drop(self) -> None:
+        if self._next is not None:
+            self._next.close()
+            self._next = None
+
+    async def change(self, config: HostConfig) -> None:
+        self._catalog.use(config.catalog)
+        if self._ended or (self._listens and config.hooks_listen == self._address):
+            return self.drop()
+        taken, self._next = self._next, None
+        await self._stop()
+        self._address = config.hooks_listen
+        await self._start(taken)
+
+    async def _start(self, taken: socket.socket | None = None) -> None:
+        if self._address is not None and not await self._listen(taken):
+            self._trying = asyncio.create_task(self._try_again())
+
+    async def _stop(self) -> None:
+        if self._trying is not None:
+            self._trying.cancel()
+            await asyncio.gather(self._trying, return_exceptions=True)
+            self._trying = None
+        self._listens = False
+        self.problem = None
+        await self._open.aclose()
+
+    async def _try_again(self) -> None:
+        while True:
+            await asyncio.sleep(AGAIN_S)
+            if await self._listen():
+                return
+
+    async def _listen(self, taken: socket.socket | None = None) -> bool:
+        assert self._address is not None
+        try:
+            taken = taken or take(self._address)
+            await self._open.enter_async_context(self._hooks.listening(taken))
+        except OSError as error:
+            if taken is not None:
+                taken.close()
+            why = f"Berth cannot listen there for the catalog: {error.strerror}"
+            if self.problem is None:
+                log.error("hooks_listen: %s. It tries again", why)
+            self.problem = f"hooks_listen: {why}"
+            return False
+        self._listens = True
+        self.problem = None
+        return True
 
 
 def state_answer(
