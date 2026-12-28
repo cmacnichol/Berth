@@ -22,8 +22,9 @@ WITH_VALUE = {
     *("--host", "--port", "--model", "--model-dir", "--draft-model", "--mmproj"),
     *("--max-context", "--max-memory", "--max-concurrent-requests", "--max-cache-disk"),
     *("--idle-release", "--allowed-origin", "--expert-memory", "--ple-memory"),
+    *("--cache-dir", "--max-cache-disk-writes"),
 }
-SWITCHES = {"--offline", "--no-webui", "--language-only", "--disable-ane"}
+SWITCHES = {"--offline", "--no-webui", "--language-only", "--disable-ane", "--persistent-cache"}
 
 
 def options() -> dict[str, str]:
@@ -41,7 +42,24 @@ def options() -> dict[str, str]:
         else:
             print(f"unrecognized argument: {name}", file=sys.stderr, flush=True)
             sys.exit(2)
+    # As the real one refuses them.
+    off = found.get("--max-cache-disk") == "0"
+    if off and ("--persistent-cache" in found or "--max-cache-disk-writes" in found):
+        print("needs the SSD cache --max-cache-disk 0 turns off", file=sys.stderr, flush=True)
+        sys.exit(2)
+    if "--cache-dir" in found and "--persistent-cache" not in found:
+        print("--cache-dir needs --persistent-cache", file=sys.stderr, flush=True)
+        sys.exit(2)
     return found
+
+
+def disk() -> dict[str, object]:
+    cap = int(OPTIONS["--max-cache-disk"])
+    if HOW == "cache-off":
+        reason = "its volume at /Users/someone/x has too little free space"
+        return {"used_bytes": 0, "limit_bytes": 0, "persistent": False, "off_reason": reason}
+    persistent = "--persistent-cache" in OPTIONS and HOW != "cache-held"
+    return {"used_bytes": 1000 if cap else 0, "limit_bytes": cap, "persistent": persistent}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -76,6 +94,7 @@ class Handler(BaseHTTPRequestHandler):
                     "active_requests": [] if recovering else active,
                     "http": {"requests": {"active": len(RUNNING), "capacity": 32}},
                     "transport": {"ready": not recovering, "status_stale": recovering},
+                    "disk": disk(),
                 },
             )
         else:
@@ -157,6 +176,11 @@ if HOW == "fails":
 if HOW not in ("streams", "context-cut-for-memory") and int(OPTIONS["--max-context"]) > MODEL_MAX:
     print(f"error: Qwen4 serves at most {MODEL_MAX} tokens of context", file=sys.stderr, flush=True)
     sys.exit(1)
+if "--persistent-cache" in OPTIONS:
+    # As the real one: it makes the folder, for its own account only, with a folder for the model.
+    held = Path(OPTIONS["--cache-dir"])
+    held.mkdir(mode=0o700, exist_ok=True)
+    (held / ("0" * 32)).mkdir(mode=0o700, exist_ok=True)
 if HOW == "with-engine":
     # As the real one, its engine is a process of its own in the same group.
     subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(MODEL)])

@@ -27,7 +27,7 @@ Berth is a front door for the inference engines on one host. A client asks for a
 | Keeps the workloads: which model, engine and settings each client-facing name gets | Installing engines and defining how they are started (the host config) |
 | Decides which loaded model leaves memory | Keeping a multi-model engine's own process running (the service manager) |
 
-Berth never opens, writes, moves or deletes a model file (it lists names and sizes in the folders you give it), and it does not store or log request or response bodies. Engines have rules of their own. Berth offers no option that makes `llama-server`, `mlx-serve`, Basalt or Splash keep prompts on disk, and turns Basalt's session log off. **oMLX does it by default**, and keeps the text of requests to `/v1/responses` with their answers. What each engine keeps, and what you can do about it, is in [docs/configuration.md](docs/configuration.md), "What engines keep of requests".
+Berth never opens, writes, moves or deletes a model file (it lists names and sizes in the folders you give it), and it does not store or log request or response bodies. Engines have rules of their own. **Splash keeps its prompt cache on disk by default, with prompts and replies unencrypted**; `prompt_cache: off` turns that off. Berth offers no option that makes `llama-server`, `mlx-serve` or Basalt keep prompts on disk, and turns Basalt's session log off. **oMLX does it by default**, and keeps the text of requests to `/v1/responses` with their answers. What each engine keeps, and what you can do about it, is in [docs/configuration.md](docs/configuration.md), "What engines keep of requests".
 
 ## How a request flows
 

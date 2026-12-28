@@ -31,14 +31,21 @@ from berth.instance import EngineError
 from berth.problems import ConfigError
 from berth.profile import EffectiveProfile
 from berth.resolve import with_files
-from berth.splash import MODEL_NAME, PROFILE, build_command, failure_note, read_program
-from berth.splash_program import HOME_NAME, KEY_VARIABLE
+from berth.splash import (
+    MODEL_NAME,
+    PERSISTENT_STOP_TIMEOUT_S,
+    PROFILE,
+    build_command,
+    failure_note,
+    read_program,
+)
+from berth.splash_program import CACHE_NAME, HOME_NAME, KEY_VARIABLE
 from berth.units import gb_to_bytes
 
 FAKE = Path(__file__).parent / "fake_splash.py"
 SETTINGS = [
     *("task", "context_length", "parallel", "drafting", "idle_unload_s", "resident"),
-    *("memory_gb", "options"),
+    *("memory_gb", "prompt_cache", "options"),
 ]
 
 
@@ -680,7 +687,260 @@ async def test_the_management_api_knows_what_it_can_do(files: Files, engines: Fa
             "settings": SETTINGS,
             "tasks": ["chat"],
             "context_length": {"default": 4096, "max": 32768},
+            "prompt_cache": "persistent",
             "support_options": json.loads(json.dumps([asdict(one) for one in PROFILE.options])),
             "support_notes": PROFILE.notes,
         }
         assert HOME_NAME not in json.dumps(host)
+
+
+# --- The prompt cache ---
+
+
+def cache_arguments(mode: str | None, **given: Any) -> list[str]:
+    built = build_command(
+        ["splash"],
+        port=1,
+        model=Path("m"),
+        projector=None,
+        draft=Path("d"),
+        max_memory=1,
+        profile=profile(prompt_cache=mode),
+        cache_dir=Path("folder"),
+        cache_bytes=1000,
+        **given,
+    )
+    return built[built.index("--max-cache-disk") :]
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("off", ["--max-cache-disk", "0"]),
+        ("session", ["--max-cache-disk", "1000"]),
+        ("persistent", ["--max-cache-disk", "1000", "--persistent-cache", "--cache-dir", "folder"]),
+    ],
+)
+def test_the_command_line_of_each_prompt_cache(mode: str, expected: list[str]) -> None:
+    assert cache_arguments(mode) == [*expected, "--idle-release", "off"]
+
+
+@pytest.mark.parametrize("mode", ["off", "session", "persistent"])
+def test_a_write_budget_is_given_only_with_a_cache(mode: str) -> None:
+    built = cache_arguments(mode, cache_daily_writes=500)
+    assert ("--max-cache-disk-writes" in built) is (mode != "off")
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"prompt_cache": "always"}, "fast.prompt_cache"),
+        ({"prompt_cache": True}, "fast.prompt_cache"),
+        ({"prompt_cache_gb": 0}, "fast.prompt_cache_gb"),
+        ({"prompt_cache_daily_writes_gb": 0}, "fast.prompt_cache_daily_writes_gb"),
+    ],
+)
+def test_a_prompt_cache_that_is_refused(
+    files: Files, changes: dict[str, Any], expected: str
+) -> None:
+    add_engine(files, **changes)
+    with pytest.raises(ConfigError) as refused:
+        read_host_config(files.write())
+    assert expected in str(refused.value)
+
+
+def test_the_default_is_persistent_with_32_gib(files: Files) -> None:
+    add_engine(files)
+    engine = read_host_config(files.write()).engines["fast"]
+    assert isinstance(engine, SplashEngine)
+    assert engine.prompt_cache == "persistent"
+    assert gb_to_bytes(engine.prompt_cache_gb) == 32 * 1024**3
+    assert engine.prompt_cache_daily_writes_gb is None
+    assert files.check().names["chat"].profile.prompt_cache == "persistent"
+
+
+def test_a_bare_off_of_yaml_is_off(files: Files) -> None:
+    add_engine(files, prompt_cache=False)  # what YAML makes of `off`
+    assert files.check().names["chat"].profile.prompt_cache == "off"
+
+
+@pytest.mark.parametrize(
+    ("engine", "asked", "given"),
+    [
+        ("persistent", "session", "session"),
+        ("persistent", "off", "off"),
+        ("session", "off", "off"),
+        ("session", "session", "session"),
+        ("session", "persistent", None),
+        ("off", "session", None),
+        ("off", "persistent", None),
+    ],
+)
+def test_a_profile_may_only_lower_the_prompt_cache(
+    files: Files, engine: str, asked: str, given: str | None
+) -> None:
+    add_engine(files, prompt_cache=engine)
+    files.store["workloads"]["chat"]["profile"] = {"prompt_cache": asked}
+    checked = files.check()
+    if given is None:
+        assert "a profile may only lower it" in reasons(checked)
+        assert "chat" not in checked.names
+    else:
+        assert checked.names["chat"].profile.prompt_cache == given
+
+
+def test_a_profile_needs_the_engine_to_allow_the_setting(files: Files) -> None:
+    add_engine(files, settings=[one for one in SETTINGS if one != "prompt_cache"])
+    files.store["workloads"]["chat"]["profile"] = {"prompt_cache": "off"}
+    assert "does not allow the setting prompt_cache" in reasons(files.check())
+
+
+def test_names_that_differ_in_the_prompt_cache_need_loads_of_their_own(files: Files) -> None:
+    add_engine(files)
+    chat = files.check().names["chat"]
+    engine = files.check().config.engines["fast"]
+
+    def key(mode: str) -> object:
+        return replace(chat, profile=replace(chat.profile, prompt_cache=mode)).load_key(engine)
+
+    assert key("persistent") == chat.load_key(engine)
+    assert len({key(mode) for mode in ("persistent", "session", "off")}) == 3
+
+
+@pytest.mark.parametrize("mode", ["persistent", "session", "off"])
+@run_async
+async def test_an_instance_is_started_with_its_prompt_cache(
+    files: Files,
+    cleaned: None,  # noqa: F811
+    mode: str,
+) -> None:
+    add_engine(files, prompt_cache=mode, prompt_cache_gb=2, prompt_cache_daily_writes_gb=5)
+    folder = files.root / "data" / CACHE_NAME
+    async with launcher(files) as opened:
+        instance = opened.new_instance(files.check().names["chat"])
+        await instance.start()
+        arguments = (await get(instance.url + "/seen"))["arguments"]
+        cache = await instance.prompt_cache()
+        await instance.stop()
+        assert await instance.prompt_cache() is None
+    assert arguments[arguments.index("--max-cache-disk") + 1] == (
+        "0" if mode == "off" else "2000000000"
+    )
+    assert ("--max-cache-disk-writes" in arguments) is (mode != "off")
+    assert ("--persistent-cache" in arguments) is (mode == "persistent")
+    assert folder.exists() is (mode == "persistent")
+    if mode == "persistent":
+        assert arguments[arguments.index("--cache-dir") + 1] == str(folder)
+    assert cache is not None and cache.setting == mode
+    if mode != "off":
+        assert (cache.used_bytes, cache.limit_bytes) == (1000, 2_000_000_000)
+        assert cache.persistent is (mode == "persistent")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="rights of a folder")
+@run_async
+async def test_a_cache_folder_that_others_can_read_is_closed(
+    files: Files,
+    cleaned: None,  # noqa: F811
+) -> None:
+    add_engine(files)
+    folder = files.root / "data" / CACHE_NAME
+    folder.mkdir(parents=True)
+    folder.chmod(0o755)
+    async with launcher(files) as opened:
+        await opened.new_instance(files.check().names["chat"]).start()
+    assert folder.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize(
+    ("how", "said", "off_reason"),
+    [
+        ("cache-off", "keeps no prompt cache on disk", "its volume at ... has too little free"),
+        ("cache-held", "does not keep this prompt cache after it stops", None),
+    ],
+)
+@run_async
+async def test_a_cache_that_splash_does_not_keep_is_reported(
+    files: Files,
+    cleaned: None,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+    how: str,
+    said: str,
+    off_reason: str | None,
+) -> None:
+    add_engine(files, how)
+    async with launcher(files) as opened:
+        instance = opened.new_instance(files.check().names["chat"])
+        await instance.start()
+        cache = await instance.prompt_cache()
+    assert said in caplog.text and "someone" not in caplog.text
+    assert cache is not None and cache.persistent is False
+    if off_reason is None:
+        assert cache.off_reason is None
+    else:
+        assert cache.off_reason is not None and off_reason in cache.off_reason
+        assert "someone" not in cache.off_reason
+
+
+@pytest.mark.parametrize(("mode", "waits"), [("persistent", True), ("session", False)])
+@run_async
+async def test_only_a_persistent_cache_gets_longer_to_stop(
+    files: Files,
+    cleaned: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    waits: bool,
+) -> None:
+    add_engine(files, prompt_cache=mode)
+    engine = read_host_config(files.write()).engines["fast"]
+    assert isinstance(engine, SplashEngine)
+    needed = engine.stop_timeout_s(profile(prompt_cache=mode))
+    assert needed == (PERSISTENT_STOP_TIMEOUT_S if waits else None)
+
+
+@pytest.mark.parametrize(
+    ("mode", "left", "warned"),
+    [
+        ("off", True, True),
+        ("session", True, True),
+        ("off", False, False),
+        ("persistent", True, False),
+    ],
+)
+@run_async
+async def test_a_cache_that_is_left_behind_is_said(
+    files: Files,
+    cleaned: None,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+    left: bool,
+    warned: bool,
+) -> None:
+    add_engine(files, prompt_cache=mode)
+    folder = files.root / "data" / CACHE_NAME
+    if left:
+        (folder / ("0" * 32)).mkdir(parents=True)
+    async with launcher(files):
+        pass
+    assert ("still holds a prompt cache" in caplog.text) is warned
+    assert str(files.root) not in caplog.text
+    assert folder.exists() is left  # Berth deletes nothing
+
+
+@run_async
+async def test_state_shows_the_prompt_cache(files: Files, engines: FakeOmlx) -> None:
+    async with engines.running(), berth_with(files, engines) as berth:
+        await chat(berth, "chat")
+        await chat(berth, "coding")
+        await chat(berth, "chat")
+        [load] = (await berth.state())["loads"]
+        assert load["prompt_cache"] == {
+            "setting": "persistent",
+            "used_bytes": 1000,
+            "limit_bytes": 32 * 1024**3,
+            "persistent": True,
+            "off_reason": None,
+        }
+        await chat(berth, "coding")
+        [other] = (await berth.state())["loads"]
+        assert other["prompt_cache"] is None

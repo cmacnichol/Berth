@@ -1311,6 +1311,10 @@ class OmlxModel:
     async def running_requests(self) -> int:
         return await self._engine.working_on(self.model)
 
+    async def prompt_cache(self) -> None:
+        """oMLX's cache is set in oMLX, not by Berth."""
+        return None
+
     async def measure(self) -> Measured | None:
         size = self._engine.size_of(self)
         return Measured(size, "load") if size is not None else None

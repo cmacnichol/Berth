@@ -222,7 +222,7 @@ function asProfile(values) {
   for (const [name, text] of Object.entries(values)) {
     if (text === "") continue;
     if (name === "drafting" || name === "resident") profile[name] = text === "true";
-    else if (name === "task" || name === "draft") profile[name] = text;
+    else if (name === "task" || name === "draft" || name === "prompt_cache") profile[name] = text;
     else if (name === "options") profile[name] = asOptions(text);
     else profile[name] = text.trim() === "" || Number.isNaN(Number(text)) ? text : Number(text);
   }
@@ -273,7 +273,9 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
     const value =
       setting === "context_length"
         ? engine?.context_length?.default
-        : host.setting_defaults[setting];
+        : setting === "prompt_cache"
+          ? engine?.prompt_cache
+          : host.setting_defaults[setting];
     if (value !== undefined && value !== null) return `Default: ${plain(setting, value)}`;
     return { gpu_layers: "The engine decides", memory_gb: "Estimated", draft: "The only one" }[
       setting
@@ -298,6 +300,7 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
       ]),
       drafting: [["true", "on"], ["false", "off"]],
       resident: [["true", "yes"], ["false", "no"]],
+      prompt_cache: ["persistent", "session", "off"].map((one) => [one, one]),
       draft: [
         ...new Set([...Object.keys(model?.drafts ?? {}), values.draft].filter(Boolean)),
       ].map((one) => [one, one]),
@@ -384,7 +387,10 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
         ),
       ),
       (format ? `Only engines that serve ${format} are listed.` : "Choose a model first.") +
-        (engine?.support_notes ? ` ${engine.support_notes}` : ""),
+        (engine?.support_notes ? ` ${engine.support_notes}` : "") +
+        (engine?.prompt_cache === "persistent"
+          ? " It keeps prompts and replies unencrypted on disk. To turn that off, set prompt_cache: off for the engine in the host config."
+          : ""),
     ),
     Object.keys(SETTINGS)
       .filter((setting) => offered(setting) || values[setting])

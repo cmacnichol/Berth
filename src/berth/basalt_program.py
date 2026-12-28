@@ -110,6 +110,9 @@ class BasaltProgram:
     async def context_length(self, url: str) -> int | None:
         return None  # it has no setting for one
 
+    async def prompt_cache(self, url: str) -> None:
+        return None
+
     async def version(self, url: str) -> str | None:
         return version_in(await self._ask(url + "/api/v1/health"), "version")
 

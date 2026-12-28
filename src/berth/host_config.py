@@ -26,6 +26,7 @@ from berth import basalt, llama_server, mlx_serve, omlx_options, splash
 from berth.problems import ConfigError, Problem, from_validation
 from berth.profile import (
     ALL_SETTINGS,
+    PROMPT_CACHES,
     TEXT_TASKS,
     ContextLimits,
     EffectiveProfile,
@@ -33,6 +34,7 @@ from berth.profile import (
     GivenOptions,
     Option,
     Options,
+    PromptCache,
     Strict,
     Task,
     exactly,
@@ -200,6 +202,11 @@ def _splash_options(options: dict[str, Option] | None) -> dict[str, Option] | No
     return _engine_options(splash.PROFILE, splash.PROFILE.problem, options)
 
 
+def _prompt_cache(value: Any) -> Any:
+    """YAML reads a bare off as false."""
+    return "off" if value is False else value
+
+
 def _mlx_serve_tasks(value: Any) -> tuple[Task, ...]:
     text = (["chat", "embeddings"], ["embeddings", "chat"], ["chat"], ["embeddings"])
     if value not in (*text, ["images"]):
@@ -288,6 +295,12 @@ class _EngineBase(Strict):
     paths_not_served: ClassVar[frozenset[str]] = frozenset()
     """Endpoints of Berth's that this engine does not have."""
 
+    @property
+    def default_prompt_cache(self) -> PromptCache | None:
+        """The setting `prompt_cache` of a profile that does not give it. None for an engine type
+        without the setting."""
+        return None
+
     def finishes_unseen(self, task: Task) -> bool:
         """Whether the engine goes on with a request for this task when its client has left, and
         does not count it among those it is working on. Then only its answer says that it is done.
@@ -364,6 +377,11 @@ class OneModelEngine(_EngineBase):
     def load_options(self, profile: EffectiveProfile) -> Hashable:
         return exactly(self.support.load_options(self.options, dict(profile.options)))
 
+    def stop_timeout_s(self, profile: EffectiveProfile) -> float | None:
+        """How long an instance may take to stop before it is killed, when it needs longer than
+        other engines do."""
+        return None
+
     def failure_note(self, output: str) -> str:
         """What to add to the reason when the engine ends by itself before it is ready. `output` is
         what it wrote; none of it is to be repeated."""
@@ -379,7 +397,7 @@ class LlamaServerEngine(OneModelEngine):
 
     support: ClassVar = llama_server.PROFILE
     blocked_options_from: ClassVar = llama_server.PROFILE.made_from
-    known_settings: ClassVar = ALL_SETTINGS
+    known_settings: ClassVar = tuple(name for name in ALL_SETTINGS if name != "prompt_cache")
     tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
     parallel_is_load_setting: ClassVar[bool] = True
 
@@ -419,7 +437,9 @@ class MlxServeEngine(OneModelEngine):
 
     support: ClassVar = mlx_serve.PROFILE
     blocked_options_from: ClassVar = mlx_serve.PROFILE.made_from
-    known_settings: ClassVar = tuple(name for name in ALL_SETTINGS if name != "gpu_layers")
+    known_settings: ClassVar = tuple(
+        name for name in ALL_SETTINGS if name not in ("gpu_layers", "prompt_cache")
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -461,7 +481,9 @@ class BasaltEngine(OneModelEngine):
     support: ClassVar = basalt.PROFILE
     blocked_options_from: ClassVar = basalt.PROFILE.made_from
     known_settings: ClassVar = tuple(
-        name for name in ALL_SETTINGS if name not in ("context_length", "drafting", "gpu_layers")
+        name
+        for name in ALL_SETTINGS
+        if name not in ("context_length", "drafting", "gpu_layers", "prompt_cache")
     )
     tasks: ClassVar[tuple[Task, ...]] = ("chat",)
     parallel_is_load_setting: ClassVar[bool] = True
@@ -512,6 +534,12 @@ class SplashEngine(OneModelEngine):
     """Options of Splash for every load of this engine, from its support profile."""
     overhead_gb: Annotated[float, Field(ge=0)] = 2
     """What the server takes beside `--max-memory`, which is the rest of what a load reserves."""
+    prompt_cache: Annotated[PromptCache, BeforeValidator(_prompt_cache)] = "persistent"
+    """What is kept of prompts on disk. A profile may only lower it."""
+    prompt_cache_gb: Annotated[float, Field(ge=0.001)] = splash.PROMPT_CACHE_GB
+    """The most one instance keeps there."""
+    prompt_cache_daily_writes_gb: Annotated[float, Field(ge=0.001)] | None = None
+    """The most one instance writes there a day. Left out, there is no limit."""
 
     support: ClassVar = splash.PROFILE
     blocked_options_from: ClassVar = splash.PROFILE.made_from
@@ -526,6 +554,14 @@ class SplashEngine(OneModelEngine):
         if self.context_length is not None and self.context_length.max > splash.MAX_CONTEXT:
             raise ValueError(f"context_length: Splash takes at most {splash.MAX_CONTEXT} tokens")
         return self
+
+    @property
+    def default_prompt_cache(self) -> PromptCache:
+        return self.prompt_cache
+
+    def stop_timeout_s(self, profile: EffectiveProfile) -> float | None:
+        kept = profile.prompt_cache == "persistent"
+        return splash.PERSISTENT_STOP_TIMEOUT_S if kept else None
 
     def failure_note(self, output: str) -> str:
         return splash.failure_note(output)
@@ -547,6 +583,12 @@ class SplashEngine(OneModelEngine):
         problems = []
         if not profile.drafting:
             problems.append("drafting is off, and Splash always drafts; turn drafting on")
+        asked = profile.prompt_cache or self.prompt_cache
+        if PROMPT_CACHES.index(asked) > PROMPT_CACHES.index(self.prompt_cache):
+            problems.append(
+                f"prompt_cache is {asked}, and the engine's is {self.prompt_cache}: a profile may "
+                "only lower it"
+            )
         if profile.parallel > splash.MAX_PARALLEL:
             problems.append(
                 f"parallel is {profile.parallel}, and Splash takes at most {splash.MAX_PARALLEL}"
@@ -578,7 +620,9 @@ class OmlxEngine(_EngineBase):
     support: ClassVar = omlx_options.PROFILE
     blocked_options_from: ClassVar = omlx_options.PROFILE.made_from
     known_settings: ClassVar = tuple(
-        name for name in ALL_SETTINGS if name not in ("context_length", "gpu_layers")
+        name
+        for name in ALL_SETTINGS
+        if name not in ("context_length", "gpu_layers", "prompt_cache")
     )
     tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
 

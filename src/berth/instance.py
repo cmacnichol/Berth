@@ -9,7 +9,7 @@ from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
-from berth.profile import GivenOptions, exactly
+from berth.profile import GivenOptions, PromptCache, exactly
 from berth.resolve import Resolved
 
 
@@ -66,6 +66,21 @@ class Measured:
     size: int
     when: Literal["now", "load"]
     """`load`: from when the model was loaded, so without what it has taken since."""
+
+
+@dataclass(frozen=True)
+class PromptCacheState:
+    """The prompt cache on disk of one engine instance, for state. None is not known."""
+
+    setting: PromptCache
+    """What the load was started with."""
+    used_bytes: int | None = None
+    limit_bytes: int | None = None
+    """What it may take now: its cap, or less where the volume is full."""
+    persistent: bool | None = None
+    """Whether the engine says that it keeps it after it stops."""
+    off_reason: str | None = None
+    """Why the engine keeps none although it was asked to."""
 
 
 @dataclass(frozen=True)
@@ -154,6 +169,11 @@ class EngineInstance(Protocol):
 
     async def measure(self) -> Measured | None:
         """What it takes in memory, or None when that is not known. May be called at any time."""
+        ...
+
+    async def prompt_cache(self) -> PromptCacheState | None:
+        """Its prompt cache on disk, or None for an engine without the setting `prompt_cache`.
+        May be called at any time."""
         ...
 
 
