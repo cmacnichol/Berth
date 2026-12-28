@@ -31,6 +31,7 @@ Berth is for one host that runs local models. Clients ask for a model by name on
 
 - **A web UI** and a management API, both with the admin key: edit models and workloads while Berth runs, load, unload and reload a model, stop a running request, and export and import everything for a backup.
 - **Settings** on a page of their own: the memory budget, the free memory to keep, the hold limit, the wait before draining and the log level. A change counts without a restart. The first start takes them over from the host config ([Settings that Berth keeps](docs/configuration.md#settings-that-berth-keeps)).
+- **A shorter model list**: two settings leave models without a workload, or names that cannot be served, out of what clients see in `/v1/models`. A hidden name still answers ([The model list](docs/configuration.md#the-model-list)).
 - **State** shows each load with its times, its running requests, and the memory it has reserved and really takes. It also has the last 50 events with their reasons, and the versions of the engines.
 - **Measure** how fast a name answers, and see the last result of each name in one table.
 - **Reserve the host** for a program that needs it to itself for a while. Other requests get a `503` at once.
@@ -81,7 +82,7 @@ Follow [Go back](docs/configuration.md#go-back). What an earlier build does with
 - **A Splash engine**: an earlier build does not start with `type: splash`. Take the engine out of the host config, and name another engine where models or workloads name it. A build that has Splash but not its prompt cache does not start with the settings `prompt_cache…` or with `prompt_cache` in an engine's `settings`, and refuses entries that give it. It leaves `splash-prompt-cache` in `data_dir`: delete the folder.
 - **Client names**: a build from 2026-12-26 or earlier does not start while `inference_file` has any, and its `berth check` does not say so. Take the names out first.
 - **A Basalt engine**: an earlier build does not start with `type: basalt`. Take the engine out of the host config, and name another engine where models or workloads name it.
-- **Settings it does not know**: it does not start, and its `berth check` names them. Take `usage_keep_days` out of the host config if it is there. For a build from 2026-12-24 or earlier these can also be `log_level`, `memory.keep_free_gb`, `memory_max_gb`, `tasks` and `options`.
+- **Settings it does not know**: it does not start, and its `berth check` names them. Take `model_list` and `usage_keep_days` out of the host config if they are there. For a build from 2026-12-24 or earlier these can also be `log_level`, `memory.keep_free_gb`, `memory_max_gb`, `tasks` and `options`.
 - **Usage totals**: `usage.sqlite3` stays where it is, and nothing is counted meanwhile.
 - **oMLX**: profiles named `berth-…` can stay in oMLX, because a build from 2026-12-26 or earlier does not know them. They do no harm, and you can delete them on oMLX's page. A build that does not know `options` does not put back the settings that Berth has saved there for a model.
 

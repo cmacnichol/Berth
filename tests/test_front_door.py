@@ -637,6 +637,36 @@ async def test_the_model_list(files: Files) -> None:
         ]
 
 
+@pytest.mark.parametrize(
+    ("hide", "listed"),
+    [
+        ({}, {"coding", "chat", "broken", "coder", "small", "moved"}),
+        ({"hide_without_workload": True}, {"coding", "chat", "broken"}),
+        ({"hide_unservable": True}, {"coding", "chat", "coder", "small"}),
+        ({"hide_without_workload": True, "hide_unservable": True}, {"coding", "chat"}),
+    ],
+)
+@run_async
+async def test_the_model_list_leaves_out_what_is_hidden(
+    files: Files, hide: dict[str, bool], listed: set[str]
+) -> None:
+    files.store["workloads"]["broken"] = {"alias": "gone"}
+    gone = {"format": "gguf", "files": {"model": files.path("moved.gguf")}}
+    files.store["models"]["moved"] = gone
+    async with door(files, FakeEngine(echo)) as berth:
+        assert len(await berth.models()) == 6
+        entries = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
+        version = (await berth.state())["settings_version"]
+        body = json.dumps({"memory": {"budget_gb": 0.01}, "model_list": hide}).encode()
+        path = f"/api/v1/settings?version={version}"
+        assert (await berth.call("PUT", path, body, OPERATOR)).status == 200
+        assert set(await berth.models()) == listed  # none of them is loaded
+        # Nothing else changes.
+        assert (await berth.chat("coder")).status == 200
+        assert set(await berth.models()) == listed
+        assert (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data == entries
+
+
 async def context_lengths(berth: Door) -> dict[str, int | None]:
     listed = (await berth.call("GET", "/v1/models")).data["data"]
     fields = {"id", "object", "created", "owned_by", "max_model_len", "berth"}

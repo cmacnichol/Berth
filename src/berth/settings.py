@@ -17,7 +17,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, ValidationError
 
-from berth.host_config import HostConfig, LogLevel, Memory, Seconds
+from berth.host_config import HostConfig, LogLevel, Memory, ModelList, Seconds
 from berth.problems import ConfigError, Problem, from_validation, place
 from berth.profile import Strict
 from berth.workloads_file import read_json, replace_file, written
@@ -37,6 +37,7 @@ class Settings(Strict):
     hold_s: Seconds = 120
     drain_after_s: Annotated[float, Field(ge=0)] = 30
     log_level: LogLevel = "info"
+    model_list: ModelList = ModelList()
 
 
 NAMES = tuple(name for name in Settings.model_fields if name != "version")
@@ -97,8 +98,14 @@ def in_place_of(host: Mapping[str, Any], stored: Stored) -> dict[str, Any]:
 def no_longer_used(host: Mapping[str, Any], stored: Stored, file: str) -> list[Problem]:
     """The settings of the host config that say something else than the stored ones: somebody may
     have changed them there and wonder why nothing happens."""
-    given, kept = _flat(host), _flat(stored.values)
-    default = {name: one.default for name, one in Settings.model_fields.items()}
+    given = _flat({name: host[name] for name in NAMES if name in host})
+    kept = _flat(stored.values)
+    default = _flat(
+        {
+            name: written(one.default) if isinstance(one.default, Strict) else one.default
+            for name, one in Settings.model_fields.items()
+        }
+    )
     return [
         Problem(
             place(file, name),
@@ -111,10 +118,13 @@ def no_longer_used(host: Mapping[str, Any], stored: Stored, file: str) -> list[P
 
 
 def _flat(data: Mapping[str, Any]) -> dict[str, Any]:
-    flat = {name: data[name] for name in NAMES if name in data and name != "memory"}
-    memory = data.get("memory")
-    if isinstance(memory, Mapping):
-        flat |= {f"memory.{name}": memory[name] for name in Memory.model_fields if name in memory}
+    """With the place of each setting in a group, such as `memory.budget_gb`."""
+    flat = {}
+    for name, value in data.items():
+        if isinstance(value, Mapping):
+            flat |= {f"{name}.{inner}": one for inner, one in value.items()}
+        else:
+            flat[name] = value
     return flat
 
 

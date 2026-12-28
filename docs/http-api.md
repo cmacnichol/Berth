@@ -25,7 +25,7 @@ While the host is reserved, only requests with the header `X-Berth-Reservation` 
 
 Every answer from an engine, an error too, has the header `Berth-Alias` with the alias of the load that answered, also when the request named that alias. Berth's own errors do not have it. A character outside visible ASCII, and `%`, would be percent-encoded; the aliases Berth accepts have none.
 
-`/v1/models` is the OpenAI list with every workload and alias. Each entry has two fields more.
+`/v1/models` is the OpenAI list with every workload and alias, except those that the operator hides ([configuration.md](configuration.md#the-model-list)). A hidden name still answers. Each entry has two fields more.
 
 `max_model_len` is the context length of that name: the tokens for one request, prompt and answer together, whatever the number of requests in parallel. For embeddings on `mlx-serve` it is for one input ([configuration.md](configuration.md), "The `mlx-serve` support profile"). It is what the name's engine profile asks for, with the defaults filled in. While the model is loaded and its engine gives less, it is that lower number. It is `null` when `ready` is `false`, for images, and for a model on oMLX, whose context length Berth does not set.
 
@@ -422,7 +422,8 @@ Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, an
     "memory": { "budget_gb": 110, "keep_free_gb": 8 },
     "hold_s": 120,
     "drain_after_s": 30,
-    "log_level": "info"
+    "log_level": "info",
+    "model_list": { "hide_without_workload": false, "hide_unservable": false }
   },
   "problems": []
 }
