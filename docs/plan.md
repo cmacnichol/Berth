@@ -26,7 +26,7 @@ Steps 3 and 4 do not depend on each other. oMLX comes first because one memory b
 It is **1.0**, the version that real clients move to (owner, 2026-12-27, in place of the `v0.1.0` of 2026-12-25). `v1.0.0rc1` is tagged first and runs in the pilot. `v1.0.0` follows when the pilot has passed. Nothing is tagged yet. [CHANGELOG.md](../CHANGELOG.md) says what is in it, [issue 9](https://github.com/cmacnichol/Berth/issues/9) tracks it, and its tickets are in the [milestone 1.0](https://github.com/cmacnichol/Berth/milestone/1). The steps, each with the owner's go-ahead:
 
 1. The checks on macOS. Done on 2026-12-25: the catalog source (issue 28), and `mlx-serve` with several engines at once (issue 61). Done on 2026-12-27: most of the features that had only run with fake engines (issue 147). Left: a day of recent events and what the GPU limit does (issue 147), a start at boot, and signing in once with Safari through the internal reverse proxy (issue 28).
-2. The release candidate (issue 146). The version, the changelog and these documents are ready for it since 2026-12-27. The owner decided the rest there on the same day: tests on GitHub, rules for `main`, public reports of security problems, and the package attached to the GitHub release. The tests have passed on `main`, which is protected since, and the installed package ran on macOS. Left: Splash (issue 111), which comes in this candidate (owner, 2026-12-27), the same for the commit that is tagged, and the tag, which is the owner's. Splash was tried by hand on that day (issue 113): what it does, and the few model families it runs, is in [design.md](design.md), "What Splash does".
+2. The release candidate (issue 146). The version, the changelog and these documents are ready for it since 2026-12-27. The owner decided the rest there on the same day: tests on GitHub, rules for `main`, public reports of security problems, and the package attached to the GitHub release. The tests have passed on `main`, which is protected since, and the installed package ran on macOS. Left: Splash (issue 111) and Basalt (issues 89 and 104), which come in this candidate (owner, 2026-12-27), the same for the commit that is tagged, and the tag, which is the owner's. Splash was tried by hand on that day (issue 113): what it does, and the few model families it runs, is in [design.md](design.md), "What Splash does".
 3. The upgrade of the Berth on the inference host to the candidate.
 4. The pilot (issue 13), with one chat model through the LLM gateway, on a route without a cloud fallback. Its steps and the way back are in [gateway-pilot.md](gateway-pilot.md). A document archive with local OCR follows once it has been upgraded (issue 114). The release does not wait for it.
 
@@ -34,9 +34,8 @@ After it, in this order:
 
 1. Metrics (issue 88). Client names and usage totals (issues 86 and 87) are in 1.0, because what is not counted from the first client on cannot be counted later.
 2. Reserving what a load was measured to take (issue 112).
-3. Basalt (issues 89 and 104).
-4. Step 5, the sync to the LLM gateway (issue 12).
-5. The checks of image models (issues 69 and 73).
+3. Step 5, the sync to the LLM gateway (issue 12).
+4. The checks of image models (issues 69 and 73).
 
 Without a place in that order yet: the settings in the web UI (issue 145) and Anthropic's Messages API (issue 134).
 
