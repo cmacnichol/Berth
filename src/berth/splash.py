@@ -209,11 +209,15 @@ def failure_note(output: str) -> str:
     text = output.lower()
     if "serves at most" in text:
         return "The context is longer than the model's family takes: ask for a shorter one"
-    if "--max-context" in text and "exceeds" in text:
+    if (
+        "--max-context" in text and "exceeds" in text
+    ) or "resource_assembly/memory_planning" in text:
         return (
             "The model and this context do not fit in the memory reserved for the load: state a "
             "larger memory_gb, or ask for a shorter context"
         )
+    if "--kv-format" in text and "takes int8" in text:
+        return "The model's family does not take this kv-format: give another, or leave it out"
     if "no supported model has this architecture" in text:
         return NOTES
     if "is not a dflash2" in text or "draft loads" in text:

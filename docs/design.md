@@ -994,7 +994,7 @@ What the filter cannot tell from a plain word is shown: the name of a host or an
 
 ## Splash behind Berth
 
-Built on 2026-12-27 (issue 111): `src/berth/splash.py` has the support profile and the command line, `src/berth/splash_program.py` the rest. **It has run with a fake Splash only.** What a real 1.9.2 did by itself is in "What Splash does" (issue 113); **seen** below means seen there, **read** means read in its source or documentation.
+Built on 2026-12-27 (issue 111): `src/berth/splash.py` has the support profile and the command line, `src/berth/splash_program.py` the rest. What a real 1.9.2 does behind Berth is in "The support profiles with real engines", and what it did by itself in "What Splash does" (issue 113); **seen** below means seen there, **read** means read in its source or documentation.
 
 | Question | Choice | Why |
 |---|---|---|
@@ -1311,11 +1311,11 @@ From `splash serve --help`; the values were **read** there, not tried unless nam
 
 ### Not tried
 
-The seven other families, pictures in a request, LoRA, two Splash processes at once, Splash beside Berth's other engines, a start by launchd with nobody signed in, and 1.9.1 against 1.9.2.
+The seven other families, pictures in a request, LoRA, two Splash processes at once, a start by launchd with nobody signed in, and 1.9.1 against 1.9.2.
 
 ## What Basalt does
 
-[Basalt](https://github.com/goodmai/basalt) is the second one-model engine for MLX models (issue 89). **Berth has run with a fake one only**, on Windows; the check with a real one is issue 104. Its support profile and command line are in [configuration.md](configuration.md), "The Basalt support profile". Basalt releases every few days. These were **read** in the source of 0.25.0 (commit db4d596, a tag without a GitHub release yet; 0.24.0 was the latest release) on 2026-12-27, or **seen** on an Apple silicon Mac with 0.24.0 without Berth on 2026-12-23 and 2026-12-24.
+[Basalt](https://github.com/goodmai/basalt) is the second one-model engine for MLX models (issue 89). What a real 0.25.0 does behind Berth is in "The support profiles with real engines" (issue 104). Its support profile and command line are in [configuration.md](configuration.md), "The Basalt support profile". Basalt releases every few days. These were **read** in the source of 0.25.0 (commit db4d596, a tag without a GitHub release yet; 0.24.0 was the latest release) on 2026-12-27, or **seen** on an Apple silicon Mac with 0.24.0 without Berth on 2026-12-23 and 2026-12-24.
 
 | Question | Answer | |
 |---|---|---|
@@ -1349,6 +1349,55 @@ What Berth makes of it, decided by the owner on 2026-12-24 and with the support 
 | `parallel` | A load setting, passed as `--max-concurrent` | Basalt has room for so many. It can still answer `503` at once, by its source: it reserves memory for each request by its prompt and `max_tokens`, and refuses under memory pressure or heat. A lower `max-tokens` makes `parallel` above 1 more usable |
 | `/v1/completions` | Refused with `400` before a load | Basalt does not have it, so a client would wait for the load and then get `404` |
 | `Origin` | Not passed on to this engine. The other engines still get it | Basalt refuses a browser's |
+
+## The support profiles with real engines
+
+Run on 2026-12-28 behind Berth on the inference host (macOS 27.2.1, an M5 Max with 128 GB), with a Berth of its own on loopback, built from `main` at 67da8e5: `llama-server` 1.2.0 (build 13368, `7b923e60a`), `mlx-serve` 26.12.6, oMLX 0.8.9, Splash 1.9.2 and Basalt 0.25.0. **For each engine: every option of its support profile was given to it** (all together and, where an option has choices, each choice), and an unknown option, a refused one and a wrong value were refused. The models were small ones, but Qwen4-35B-A3B for Splash.
+
+| Engine | Options | What did not load, or had no effect |
+|---|---|---|
+| `llama-server` | All 49 load together, and every choice but one | `split-mode: row`: "device MTL0 does not support split buffers". Metal cannot |
+| `mlx-serve` | All 13, also for embeddings and images | Nothing. `cache-ram` of `llama-server` was added to the size of its load |
+| oMLX | 32 load settings one at a time, 19 request settings alone and together | Nine load settings that the model or the engine did not take, each refused by oMLX with a reason. A load without them put every setting back |
+| Splash | All 16, with a GGUF model | `kv-format: q4_gs32_zpf16` is for Muse Glimmer only. Berth's reason now says that the family does not take the format |
+| Basalt | All 3 | Nothing |
+
+A `reasoning-parser` of oMLX has to be one of the parsers of xgrammar, such as `qwen_3`: `qwen` was refused, though Berth's help named it.
+
+**Making room** worked between `mlx-serve`, Splash and Basalt: an idle model on one was evicted for one on another, and a busy one finished its answer first. Pictures of FLUX.2 klein (4-bit) at 512x512 took 1.1 to 1.9 s and 8 GB, with `no-w8a8`, `w8a8` or neither.
+
+### Splash 1.9.2 behind Berth
+
+Qwen4-35B-A3B, GGUF and MLX, `parallel` 2.
+
+| Question | Seen |
+|---|---|
+| Load | A cold load and first output after 3 s (GGUF) and 15 s (MLX) |
+| Requests | Two at once ran at once. Eight long ones two at a time: none refused. Chat, completions, responses, pictures and a request with an `Origin` were answered |
+| A client that leaves | The engine was idle within 0.2 s, streamed or not, also while the prompt was read |
+| A prompt above the context | `400` `context_length_exceeded`, and the next request was answered |
+| A wrong draft, a model of no family, `memory_gb: 4`, a context of 1,048,576 with `memory_gb: 10` | The load fails with a reason and no path, and no process is left |
+| **`memory_gb: 24`, with files of 35 GB** | It loads and reads experts from the SSD: 22 GB footprint, about 490 (GGUF) and 210 (MLX) tokens a second in a short answer. The log says so |
+| Unload | When idle, by hand, and after a running answer |
+| Its engine or its server is killed | The running request gets `runtime_unavailable`, and requests are answered again after under 2 s. A killed server is loaded again by the next request |
+| Berth is killed | Splash ended by itself within 1 s |
+| Privacy | No key in an argument, loopback only, no word of a prompt or answer in a file or log, nothing changed in the account's home |
+
+### Basalt 0.25.0 behind Berth
+
+Gemma 4 E2B, `parallel` 2, `prompt-cache-mb` 2048.
+
+| Question | Seen |
+|---|---|
+| Start and load | It starts with Berth's arguments, `CFFIXED_USER_HOME` moves its home, and first output came after 1.6 s |
+| Requests | Two at once ran at once. Eight long ones two at a time, `max_tokens` 4000: no `503`. **How often it answers `503` under memory pressure or with long prompts is still open** |
+| A client that leaves | A streamed answer stopped within 0.1 s, and within 4 s while the prompt was read. **One that is not streamed is generated to its end** (25 s). Berth keeps its place until Basalt counts it no more, as for `llama-server` |
+| **A very long prompt** | **504,516 tokens were answered, not refused with `413`**, in 160 s, with a footprint of 18.3 GB at the most where 10.4 GB were reserved, and 4.8 GB after it (issue 171) |
+| A folder that is no model for it | An image model leaves it in stub mode, and the load fails after `start_timeout_s` (issue 172). An embedding model that is a causal language model loads and answers nonsense |
+| Memory | Footprint 3.2 GB loaded, 4.8 GB after twelve prompts of 14,000 tokens, 5.9 GB after two of 54,000 at once. Reserved 10.4 GB. With `no-wired-limit` the same |
+| Unload | When idle, by hand, and after a running answer |
+| Berth is killed | **Basalt keeps running.** The next start of Berth ends it |
+| Privacy | No key in an argument, loopback only, no word of a prompt or answer in a file or in its `app.log`, nothing made in the account's home |
 
 ## Engine instances
 
