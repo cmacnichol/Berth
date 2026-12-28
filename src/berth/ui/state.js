@@ -357,6 +357,7 @@ function loadRow(load, engines, act) {
       fact("Model", load.draft ? `${load.alias} with draft ${load.draft}` : load.alias),
       fact("Engine", load.engine),
       fact("Reserved memory", sized(load)),
+      load.prompt_cache && fact("Prompt cache on disk", cacheOf(load.prompt_cache)),
       hasEngine && fact("Measured memory", load.measured ? measuredAt(load.measured) : "Not known"),
       fact("In flight", String(load.in_flight)),
       fact("Queued", String(load.queued)),
@@ -373,6 +374,12 @@ function loadRow(load, engines, act) {
         "p",
         { class: "attention" },
         `It takes more memory than Berth reserves for it. Set its memory size to more than ${size(load.measured.bytes)}.`,
+      ),
+    load.prompt_cache?.off_reason &&
+      h(
+        "p",
+        { class: "attention" },
+        `The engine keeps no prompt cache on disk: ${load.prompt_cache.off_reason}`,
       ),
     load.context_cut_to &&
       h(
@@ -399,6 +406,17 @@ function loadRow(load, engines, act) {
 }
 
 // Always there for a loaded one, so that the page does not jump each time a request comes or ends.
+function cacheOf({ setting, used_bytes: used, limit_bytes: limit, persistent, off_reason: off }) {
+  if (setting === "off" || off) return "Off";
+  const kept =
+    setting === "session"
+      ? "While loaded"
+      : persistent === false
+        ? "Not kept after it stops"
+        : "Kept on disk, with prompts and replies unencrypted";
+  return used === null || limit === null ? kept : `${kept}: ${size(used)} of ${size(limit)}`;
+}
+
 function idleUnload({ resident, unloads_in_s: left }) {
   if (resident) return "Never, it is resident";
   return left === null ? "Not while it is busy" : `In ${roughly(left)} without a request`;

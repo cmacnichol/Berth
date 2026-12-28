@@ -12,6 +12,12 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstr
 
 Task = Literal["chat", "embeddings", "rerank", "images"]
 
+PromptCache = Literal["off", "session", "persistent"]
+"""What an engine keeps of prompts on disk, from the least to the most: nothing, what it needs while
+the model is loaded, or also after it has stopped."""
+
+PROMPT_CACHES: tuple[PromptCache, ...] = get_args(PromptCache)
+
 EngineSetting = Literal[
     "task",
     "context_length",
@@ -21,6 +27,7 @@ EngineSetting = Literal[
     "idle_unload_s",
     "resident",
     "memory_gb",
+    "prompt_cache",
     "options",
 ]
 """What an engine's `settings` list in the host config may name. `drafting` also allows `draft`."""
@@ -119,6 +126,8 @@ class EngineProfile(Strict):
     idle_unload_s: Annotated[int, Field(ge=1)] | None = None
     resident: bool | None = None
     memory_gb: Annotated[float, Field(gt=0)] | None = None
+    prompt_cache: PromptCache | None = None
+    """Only for an engine that keeps a prompt cache on disk, and never more than it has."""
     options: Options = None
     """Options of the engine's own by their long name. On a command line, true gives one that takes
     no value, and false leaves out one that the model default or the engine has."""
@@ -139,6 +148,8 @@ class EffectiveProfile:
     resident: bool
     memory_gb: float | None
     options: GivenOptions = ()
+    prompt_cache: PromptCache | None = None
+    """None for an engine without the setting."""
 
 
 @dataclass(frozen=True)
@@ -164,11 +175,13 @@ def resolve_profile(
     tasks: Sequence[Task] = ALL_TASKS,
     option_problem: Callable[[str, Option], str | None] = lambda name, value: None,
     opposites: Sequence[Sequence[str]] = (),
+    prompt_cache: PromptCache | None = None,
 ) -> tuple[EffectiveProfile | None, list[str]]:
     """The profile that applies, taking each setting from the first layer that has it, and of
     `options` each option. `option_problem` says why the engine is not given an option. Of a group
     in `opposites`, the first layer that switches one on decides, and no layer may switch on two.
     An option that is false stays, so that it can undo one that the engine has in the host config.
+    `prompt_cache` is the engine's, which applies when no layer has the setting.
 
     Returns None and the reasons when the engine cannot be given the result.
     """
@@ -238,6 +251,7 @@ def resolve_profile(
             resident=values.get("resident", False),
             memory_gb=values.get("memory_gb"),
             options=tuple(sorted(given.items(), key=lambda one: one[0])),
+            prompt_cache=values.get("prompt_cache", prompt_cache),
         ),
         [],
     )

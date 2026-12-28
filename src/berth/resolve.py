@@ -155,6 +155,7 @@ class Resolved:
             profile.context_length,
             self.draft.alias if self.draft is not None else None,
             profile.gpu_layers,
+            profile.prompt_cache,
             engine.load_options(profile),
             profile.parallel if engine.parallel_is_load_setting else None,
         )
@@ -500,6 +501,7 @@ class _Resolver:
             tasks=engine.tasks,
             option_problem=engine.option_problem,
             opposites=engine.support.opposites if engine.support else (),
+            prompt_cache=engine.default_prompt_cache,
         )
         if effective is None:
             raise _CannotServe(*engine.explain(reasons))

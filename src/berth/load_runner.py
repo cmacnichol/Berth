@@ -35,6 +35,7 @@ from berth.instance import (
     Measured,
     NeedsEmptyEngine,
     Others,
+    PromptCacheState,
 )
 from berth.inventory import MODEL
 from berth.loads import (
@@ -420,6 +421,21 @@ class LoadRunner:
             return None if instance is None else await instance.measure()
         except Exception as error:
             log.error("load %s: it cannot be measured: %s", short(load_id), where(error))
+            return None
+
+    async def prompt_caches(self) -> Mapping[str, PromptCacheState]:
+        """By load ID, for the loads with a prompt cache that Berth sets. Never fails."""
+        ids = list(self._instances)
+        found = await asyncio.gather(*(self.prompt_cache(load_id) for load_id in ids))
+        return {load_id: one for load_id, one in zip(ids, found, strict=True) if one is not None}
+
+    async def prompt_cache(self, load_id: str) -> PromptCacheState | None:
+        """The same for one load."""
+        instance = self._instances.get(load_id)
+        try:
+            return None if instance is None else await instance.prompt_cache()
+        except Exception as error:
+            log.error("load %s: its prompt cache cannot be read: %s", short(load_id), where(error))
             return None
 
     def versions(self) -> Mapping[str, str]:

@@ -37,6 +37,7 @@ from berth.instance import (
     InUse,
     LoadsWait,
     Measured,
+    PromptCacheState,
 )
 from berth.llama_server_program import LlamaServerPrograms
 from berth.logs import where
@@ -53,6 +54,7 @@ from berth.processes import (
     stop_tree,
 )
 from berth.resolve import Resolved
+from berth.splash_program import CACHE_NAME as SPLASH_CACHE
 from berth.splash_program import SplashPrograms
 
 log = logging.getLogger(__name__)
@@ -109,6 +111,10 @@ class Program(Protocol):
         """The engine's version, or None when it does not say."""
         ...
 
+    async def prompt_cache(self, url: str) -> PromptCacheState | None:
+        """Its prompt cache on disk, or None for an engine without the setting."""
+        ...
+
 
 class Programs(Protocol):
     """One engine type, for all engines of that type in the host config."""
@@ -143,6 +149,7 @@ class OneModelLauncher:
     async def __aenter__(self) -> Self:
         await self.file.take_over()
         self._open = True
+        _look_for_left_cache(self._engines, self.data_dir)
         return self
 
     async def __aexit__(
@@ -306,7 +313,9 @@ class OneModelInstance:
             if self._process.returncode is None:
                 with suppress(psutil.Error):
                     stop_tree(psutil.Process(self._process.pid), force=force)
-            done, _ = await asyncio.wait({self._watcher}, timeout=None if force else STOP_TIMEOUT_S)
+            needed = self._engine.stop_timeout_s(self._load.profile)
+            timeout = max(STOP_TIMEOUT_S, needed or 0)
+            done, _ = await asyncio.wait({self._watcher}, timeout=None if force else timeout)
             if done:
                 return
             log.warning("the engine of %s did not stop and is killed", self._load.alias)
@@ -324,6 +333,12 @@ class OneModelInstance:
             return None
         size = await asyncio.to_thread(memory_of, process.pid)
         return Measured(size, "now") if size is not None else None
+
+    async def prompt_cache(self) -> PromptCacheState | None:
+        process = self._process
+        if process is None or process.returncode is not None:
+            return None
+        return await self._program.prompt_cache(self.url)
 
     async def _start_once(self) -> None:
         async with asyncio.timeout(self._engine.start_timeout_s):
@@ -471,6 +486,27 @@ class OneModelInstance:
                 for written in (json.dumps(folder)[1:-1], folder):
                     text = text.replace(written, "...")
         return text
+
+
+def _look_for_left_cache(engines: Mapping[str, object], data_dir: Path) -> None:
+    """Only a start with a persistent cache empties its folder of old caches. When no engine keeps
+    one any more, what is there stays until somebody deletes it, so say it."""
+    if any(
+        isinstance(engine, SplashEngine) and engine.prompt_cache == "persistent"
+        for engine in engines.values()
+    ):
+        return
+    folder = data_dir / SPLASH_CACHE
+    try:
+        left = folder.is_dir() and any(folder.iterdir())
+    except OSError:
+        left = True
+    if left:
+        log.warning(
+            "the folder %s in data_dir still holds a prompt cache, with prompts and replies "
+            "unencrypted, and no engine keeps one now: delete it",
+            SPLASH_CACHE,
+        )
 
 
 def _is_free(host: str, port: int) -> bool:
