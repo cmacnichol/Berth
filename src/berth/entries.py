@@ -238,13 +238,15 @@ class Entries:
         async with self._one_at_a_time:
             await self._look_again()
 
-    async def use_inventory(self, inventory: Inventory) -> None:
-        """The catalog's latest. It changes no entry."""
+    async def use_inventory(self, inventory: Inventory, url: str | None) -> None:
+        """The catalog's latest, and the address it came from. It changes no entry."""
 
         async def change() -> None:
             async with self._one_at_a_time:
-                self._offered = inventory
                 now = self.checked
+                if url != now.config.catalog.url:
+                    return  # an edit was before it: these are the models of another catalog
+                self._offered = inventory
                 same = now.inventory is not None and now.inventory.models == inventory.models
                 if same and not now.kept - set(self._with_a_load()) and not self.trouble:
                     now.inventory = inventory  # only its time is new

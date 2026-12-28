@@ -31,7 +31,7 @@ class Berth:
         self.load = load
         self.used: list[Inventory] = []
 
-    async def use(self, inventory: Inventory) -> None:
+    async def use(self, inventory: Inventory, url: str | None) -> None:
         self.used.append(inventory)
 
 
@@ -350,6 +350,29 @@ async def test_questions_for_the_inventory_at_the_same_time_share_one(
         await until(lambda: len(berth.used) == 1)
         await asyncio.gather(*(berth.catalog.refresh() for _ in range(10)))
         assert len(berth.used) == 3  # the first of them, and one for all that came after it
+
+
+@run_async
+async def test_an_inventory_whose_address_is_changed_while_it_is_read_is_not_used(
+    files: Files, catalog: FakeCatalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop, read = asyncio.get_running_loop(), catalog_module.read_inventory
+    changed = []
+
+    def slowly(data: bytes) -> Inventory:
+        async def change() -> None:
+            changed.append(1)
+            berth.catalog.use(berth.catalog._config.model_copy(update={"url": "http://[::1]:1"}))
+
+        if not changed:
+            asyncio.run_coroutine_threadsafe(change(), loop).result(5)
+        return read(data)
+
+    monkeypatch.setattr(catalog_module, "read_inventory", slowly)
+    async with catalog.running(), asking(files, catalog) as berth:
+        berth.catalog.watch(berth.use)
+        await until(lambda: "does not answer" in str(berth.catalog.status.problem))
+        assert changed and berth.used == []
 
 
 # --- The token ---

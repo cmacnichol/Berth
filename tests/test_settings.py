@@ -1,5 +1,6 @@
 """The settings that Berth keeps itself: the file, what a bad one does at a start, and edits."""
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -17,6 +18,7 @@ from berth import settings
 from berth.cli import main
 from berth.entries import Entries
 from berth.host_config import ModelList
+from berth.inventory import Inventory
 from berth.problems import ConfigError
 from berth.settings import Settings
 
@@ -472,6 +474,32 @@ async def test_a_default_engine_counts_for_a_loaded_model_of_the_catalog(
             assert (await save(berth, now)).status == 200
             assert (await berth.chat()).status == 200
             assert "other" in {load["engine"] for load in (await berth.state())["loads"]}
+
+
+@run_async
+async def test_an_inventory_that_waited_for_a_new_address_is_not_used(
+    files: Files, catalog: FakeCatalog
+) -> None:
+    async with catalog.running():
+        files.use_catalog(catalog)
+        files.cache_inventory(catalog)
+        async with door(files, FakeEngine(echo)) as berth:
+            assert berth.front is not None
+            entries, before = berth.front._entries, files.cache.read_text()
+            now = (await shown(berth))["settings"]
+            now["catalog"]["url"] = "http://127.0.0.1:1"
+            old = Inventory(models={}, generated_at="")
+            async with entries._one_at_a_time:
+                saving = asyncio.create_task(save(berth, now))
+                async with asyncio.timeout(5):
+                    while not entries._running:
+                        await asyncio.sleep(0.01)
+                late = asyncio.create_task(entries.use_inventory(old, catalog.url))
+                await asyncio.sleep(0)
+            assert (await saving).status == 200
+            await late
+            assert "coding" in entries.checked.names
+            assert files.cache.read_text() == before
 
 
 @run_async
