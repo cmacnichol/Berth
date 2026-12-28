@@ -18,7 +18,6 @@ from test_hooks import RELEASED, refused, release
 from test_hooks import state as state_for_catalog
 from test_management import Manager
 from test_mlx_serve import (
-    OPTIONS,
     SETTINGS,
     add_engine,
     chat,
@@ -36,7 +35,6 @@ from test_mlx_serve import (
 from test_omlx import berth_with
 
 from berth import launcher as launcher_module
-from berth.command_template import split_command
 from berth.instance import EngineError
 from berth.mlx_serve import build_command
 from berth.processes import stop_tree
@@ -68,7 +66,7 @@ def draft_with(files: Files, **settings: Any) -> None:
 
 def test_the_command_line() -> None:
     """`--no-drafter` would override `--drafter`, so only one of them is given."""
-    command = split_command(f"mlx-serve {OPTIONS}")
+    command = ["mlx-serve"]
     model, draft = Path("m"), Path("a folder") / "draft --lora x"
     plain = build_command(command, port=9300, model=model, draft=None, profile=profile())
     wanted = profile(drafting=True, options=(("no-mtp", True),))

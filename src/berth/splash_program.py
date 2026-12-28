@@ -1,0 +1,171 @@
+"""What `berth.launcher` has to know about Splash. See `berth.launcher.Program`.
+
+What the engine does is in docs/design.md, "What Splash does". Its command line is in
+`berth.splash`.
+"""
+
+import asyncio
+import json
+import logging
+import os
+import secrets
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+
+from berth.host_config import SplashEngine
+from berth.instance import EngineError
+from berth.resolve import Resolved
+from berth.splash import build_command
+from berth.units import gb_to_bytes
+
+log = logging.getLogger(__name__)
+
+HOME_NAME = "splash-home"
+KEY_VARIABLE = "SPLASH_API_KEY"
+PARENT_VARIABLE = "SPLASH_APP_PID"
+"""Splash stops itself when the process with this ID ends."""
+
+_ANSWER_TIMEOUT_S = 10
+
+# What a program needs to run. No `SPLASH_` or `HF_` variable of Berth's is among them: they hold
+# settings, keys, tokens and where it writes.
+_PASSED_ON = {
+    *("PATH", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT"),
+    *("USER", "LOGNAME", "LANG", "TZ"),
+}
+
+
+class SplashPrograms:
+    def __init__(self, session: aiohttp.ClientSession, data_dir: Path) -> None:
+        self.session = session
+        self.home = data_dir / HOME_NAME
+        """The engine's `HOME`. Below it, it keeps its locks, links to the model files and what it
+        derives from them."""
+
+    def new(self, engine: SplashEngine, load: Resolved) -> "SplashProgram":
+        return SplashProgram(self, engine, load)
+
+
+class SplashProgram:
+    def __init__(self, programs: SplashPrograms, engine: SplashEngine, load: Resolved) -> None:
+        self._programs = programs
+        self._engine = engine
+        self._load = load
+        self._key = secrets.token_urlsafe(32)
+
+    @property
+    def headers(self) -> Mapping[str, str]:
+        return {"Authorization": f"Bearer {self._key}"}
+
+    def arguments(self, port: int) -> list[str]:
+        load = self._load
+        return build_command(
+            self._engine.program,
+            engine_options=self._engine.options,
+            port=port,
+            model=load.model,
+            projector=load.projector,
+            draft=load.draft.path if load.draft else None,
+            # What is reserved for the load, less what the processes take beside the cap.
+            max_memory=max(1, load.size.size - gb_to_bytes(self._engine.overhead_gb)),
+            profile=load.profile,
+        )
+
+    def environment(self) -> dict[str, str]:
+        """Also makes the `HOME` when it is not there."""
+        try:
+            self._programs.home.mkdir(mode=0o700, exist_ok=True)
+        except OSError as error:
+            log.error("the home folder of Splash cannot be made: %s", error.strerror)
+            raise EngineError("the data folder cannot be written") from None
+        kept = {
+            name: value
+            for name, value in os.environ.items()
+            if name.upper() in _PASSED_ON or name.startswith("LC_")
+        }
+        return kept | {
+            "HOME": str(self._programs.home),
+            KEY_VARIABLE: self._key,
+            PARENT_VARIABLE: str(os.getpid()),
+        }
+
+    async def is_ready(self, url: str) -> bool:
+        """`/ready`, not `/health`, which also says `200` while Splash starts a failed engine
+        again."""
+        try:
+            async with (
+                asyncio.timeout(1),
+                self._programs.session.get(url + "/ready") as answer,
+            ):
+                return answer.status == 200
+        except (aiohttp.ClientError, TimeoutError):
+            return False
+
+    async def running_requests(self, url: str) -> int:
+        """The higher of the requests its engine holds and those its server has admitted, which
+        may not have reached the engine yet. A status that is old, as while Splash starts a failed
+        engine again, says nothing about now."""
+        status = await self._status(url)
+        transport, http = status.get("transport"), status.get("http")
+        active = status.get("active_requests")
+        admitted = http.get("requests") if isinstance(http, dict) else None
+        admitted = admitted.get("active") if isinstance(admitted, dict) else None
+        fresh = (
+            isinstance(transport, dict)
+            and transport.get("ready") is True
+            and transport.get("status_stale") is False
+        )
+        if not fresh or not isinstance(active, list) or type(admitted) is not int or admitted < 0:
+            raise EngineError("the engine did not say which requests are running")
+        return max(len(active), admitted)
+
+    async def uses_draft(self, url: str) -> bool:
+        """It always decodes with a draft, and does not start when it cannot use the one given.
+
+        With less memory than the model takes, it reads parts of the model from the SSD, which is
+        how some of its models are meant to run. It may then also give a shorter context. That is
+        no load that Berth asked for, so this, which is asked once it is ready, raises EngineError
+        for it."""
+        status = await self._status(url)
+        context = status.get("maximum_context_tokens")
+        if type(context) is not int:
+            raise EngineError("the engine did not say what it has in memory")
+        plan = status.get("memory_plan")
+        budget = plan.get("budget") if isinstance(plan, dict) else None
+        bounds = budget.get("context_bounds") if isinstance(budget, dict) else None
+        cut = isinstance(bounds, dict) and bounds.get("bound") == "memory"
+        asked = self._load.profile.context_length
+        if cut and context < (asked or 0):
+            raise EngineError(
+                "the context does not fit beside the model in the memory reserved for it: state a "
+                "larger memory_gb, or ask for a shorter context"
+            )
+        if status.get("streamed_experts") is not None:
+            log.info("Splash reads parts of a model from the SSD, to stay within its memory")
+        return True
+
+    def try_draft_again(self) -> bool:
+        return False
+
+    async def context_length(self, url: str) -> int | None:
+        value = (await self._status(url)).get("maximum_context_tokens")
+        return value if type(value) is int and value > 0 else None
+
+    async def version(self, url: str) -> str | None:
+        """None: no answer of it with a version was found in its source."""
+        return None
+
+    async def _status(self, url: str) -> dict[str, Any]:
+        """What the engine says about itself, empty when it does not. Never to be logged."""
+        try:
+            async with (
+                asyncio.timeout(_ANSWER_TIMEOUT_S),
+                self._programs.session.get(url + "/status", headers=self.headers) as answer,
+            ):
+                said = json.loads(await answer.read()) if answer.status == 200 else None
+        except (aiohttp.ClientError, TimeoutError, ValueError):
+            return {}
+        return said if isinstance(said, dict) else {}

@@ -16,12 +16,11 @@ from fake_omlx import FakeOmlx
 from serving import run_async
 from test_front_door import CHAT, OPERATOR, USER, Answer, Door
 from test_management import Manager
-from test_mlx_serve import OPTIONS, SETTINGS, add_engine, chat, get, in_flight, loaded, profile
+from test_mlx_serve import SETTINGS, add_engine, chat, get, in_flight, loaded, profile
 from test_mlx_serve import running as processes
 from test_omlx import berth_with
 
 from berth import load_runner as load_runner_module
-from berth.command_template import split_command
 from berth.host_config import read_host_config
 from berth.mlx_serve import build_command
 from berth.problems import ConfigError
@@ -45,15 +44,17 @@ def add_reader(files: Files, **settings: Any) -> None:
 
 
 def test_the_command_line() -> None:
-    """The context length of the template is no limit for embeddings, so they get it once more."""
-    command = split_command(f"mlx-serve {OPTIONS} --embedding-max-length 1")
-    chat_command = build_command(command, port=9300, model=Path("m"), draft=None, profile=profile())
-    wanted = profile(task="embeddings", options=(("no-warmup-eager", True),))
-    assert build_command(command, port=9300, model=Path("m"), draft=None, profile=wanted) == [
+    """`--ctx-size` is no limit for embeddings, so they get the context length once more."""
+    model = Path("m")
+    chat_command = build_command(
+        ["mlx-serve"], port=9300, model=model, draft=None, profile=profile()
+    )
+    wanted = profile(task="embeddings", options=(("no-mtp", True),))
+    assert build_command(["mlx-serve"], port=9300, model=model, draft=None, profile=wanted) == [
         *chat_command,
-        *("--embedding-max-length", "8192", "--no-warmup-eager"),
+        *("--embedding-max-length", "8192", "--no-mtp"),
     ]
-    assert chat_command.count("--embedding-max-length") == 1  # what the template gave
+    assert "--embedding-max-length" not in chat_command
 
 
 def test_one_engine_for_both_tasks(files: Files) -> None:
@@ -107,13 +108,6 @@ def test_an_engine_can_be_for_one_of_them(
         (
             {"tasks": ["embeddings"], "settings": ["task", "drafting"]},
             "engines.quick.settings: an engine for embeddings has no drafting",
-        ),
-        (
-            {
-                "tasks": ["embeddings"],
-                "command": f"mlx-serve {OPTIONS}".replace("--ctx-size {context_length}", ""),
-            },
-            "engines.quick.command: must contain {context_length}",
         ),
     ],
 )

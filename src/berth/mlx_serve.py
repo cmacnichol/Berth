@@ -1,32 +1,21 @@
-"""The `mlx-serve` command line: the host config's template and what Berth adds to it.
+"""The `mlx-serve` command line, and its support profile: the options that can be set.
 
-Option names were read from the source and docs/cli.md of mlx-serve 26.12.6 on 2026-12-23, not from
+Names, values and defaults were read from the source and docs/cli.md of mlx-serve 26.12.6, not from
 a run; what was seen in a run is in docs/design.md, "What `mlx-serve` does". Pure: nothing here
 starts a process.
 """
 
-import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from berth.command_template import (
-    added_options,
-    check_placeholders,
-    fill,
-    is_loopback,
-    option_values,
-    placeholders,
-    why_blocked,
-)
-from berth.profile import EffectiveProfile, Option, Task
+from berth.command_template import added_options, split_command
+from berth.profile import EffectiveProfile, Option
+from berth.support import SupportOption, SupportProfile
 from berth.versions import MadeFrom
 
-PLACEHOLDERS = ("port", "model")
-CONTEXT = "context_length"
-"""A placeholder that a template must have, except one for images, which may not."""
+LISTEN_HOST = "127.0.0.1"
+"""Berth gives it: without one, `mlx-serve` listens on every address."""
 
-# These are found by exact name, and the value of one is always the next argument.
-_NOT_AN_OPTION = re.compile(r"--[^=]*[=_]")
 # As the first argument, each makes the program do something else than serve one model.
 _SUBCOMMANDS = ("run", "pull", "list", "serve", "launch", "plugin", "worker", "dist-probe")
 
@@ -35,132 +24,162 @@ _REQUEST_TEXT = "it would write parts of requests to disk"
 _OTHERS = "it would let other programs or computers reach the engine without Berth"
 _TWO_HOSTS = "Berth counts and stops what runs on this host only"
 _ADAPTERS = "the model would not answer as the one that is registered"
-_DRAFTS = "Berth decides about drafts, and counts their memory"
-# Each option, and why the template may not contain it.
-_REFUSED = {
-    ("--api-key", "--api-key-env", "--api-key-file", "--api-key-strict"): _KEYS,
-    ("--ablation-profiles", "--ablation-key-file"): _KEYS,
-    ("--recall", "--recall-shared", "--recall-read-only", "--recall-dir", "--recall-gib"): (
-        _REQUEST_TEXT
+
+# The options that can be set, for the engine as a whole in the host config and for a model in its
+# engine profile. An option of mlx-serve that is not here cannot be set until it is added, so this
+# list and the reasons below have to be looked at again with each version of it.
+PROFILE = SupportProfile(
+    engine="mlx-serve",
+    made_from=MadeFrom(commit="9b6e8e1", date="2026-12-27"),
+    options=(
+        SupportOption(
+            "log-level",
+            "choice",
+            "info, which writes the beginning of each prompt to the output",
+            "How much the engine writes. debug is not offered: it writes answers",
+            choices=("error", "warn", "info"),
+        ),
+        SupportOption(
+            "prefix-cache-mem",
+            "size",
+            "2GB, or more on some kinds of model",
+            "Memory for the prefix cache. KB, MB and GB count in powers of 1024, a bare number "
+            "is GB",
+        ),
+        SupportOption(
+            "prefix-cache-entries",
+            "whole number",
+            "32",
+            "Entries in the prefix cache. 0 turns reuse off",
+            minimum=0,
+        ),
+        SupportOption(
+            "kv-quant",
+            "choice",
+            "off",
+            "Quantize the KV cache to this many bits",
+            choices=("off", "4", "8"),
+        ),
+        SupportOption(
+            "prefill-chunk",
+            "whole number",
+            "8192",
+            "Tokens of a prompt processed at once. Lower takes less memory at the peak",
+            minimum=1,
+        ),
+        SupportOption(
+            "no-mtp",
+            "flag",
+            "drafts",
+            "Do not draft with the model's own MTP head, when it has one",
+        ),
+        SupportOption("no-pld", "flag", "drafts", "Do not draft from repeated text of the prompt"),
+        SupportOption(
+            "no-vision", "flag", "reads pictures", "Do not load the part that reads pictures"
+        ),
+        SupportOption(
+            "max-tokens",
+            "whole number",
+            "what is left of the context window, or 4096 when that is not known",
+            "Longest answer of a request that sets none",
+            minimum=1,
+        ),
+        SupportOption(
+            "temp",
+            "number",
+            "the model's own, else 1",
+            "Temperature of a request that sets none",
+            minimum=0,
+            maximum=2,
+        ),
+        SupportOption(
+            "reasoning-budget",
+            "whole number",
+            "-1, no limit",
+            "Tokens a model may think for. 0 turns thinking off",
+            minimum=-1,
+        ),
+        SupportOption(
+            "no-w8a8",
+            "flag",
+            "w8a8 on an M5 with 64 GB or more",
+            "For image models: keep the weights as they are in the files",
+        ),
+        SupportOption(
+            "w8a8",
+            "flag",
+            "on an M5 with 64 GB or more",
+            "For image models: the faster way that changes pictures a little and can take more "
+            "memory",
+        ),
     ),
-    ("--cache-transfer", "--cache-transfer-key-file"): _OTHERS,
-    ("--lan-share", "--lan-discover", "--lan-name"): _OTHERS,
-    (
-        "--dist",
-        "--dist-model",
-        "--dist-coordinator",
-        "--dist-device",
-        "--dist-split",
-        "--dist-size",
-        "--dist-join-timeout",
-    ): _TWO_HOSTS,
-    ("--lora", "--lora-module", "--glp", "--glp-alpha"): _ADAPTERS,
-    ("--drafter", "--no-drafter"): _DRAFTS,
-    ("--model-dir",): "an engine instance serves one model",
-    ("--idle-evict-secs",): "Berth decides when a model is unloaded",
-    ("--strict-model-ids",): "the engine would refuse the names Berth gives its models",
-}
-
-# What an engine profile may not give in `options`. Anything else goes to the engine, also what a
-# later mlx-serve adds, so this list has to be looked at again with each version. It was made from
-# the options in src/main.zig. Unlike the template, a profile may give an adapter, and options that
-# write parts of requests to disk.
-BLOCKED_FROM = MadeFrom(commit="9b6e8e1", date="2026-12-23")
-_BLOCKED = {
-    "host": _OTHERS,
-    "port": "Berth sets it",
-    **dict.fromkeys(("ctx-size", "embedding-max-length"), "use the setting context_length"),
-    **dict.fromkeys(("drafter", "no-drafter"), "use the setting drafting"),
-    "log-file": "it could overwrite any file of the account Berth runs as",
-    "idle-evict-secs": "Berth decides when a model is unloaded",
-    "strict-model-ids": "the engine would refuse the names Berth gives its models",
-}
-_BLOCKED_BEGINNINGS = {
-    "api-key": _KEYS,
-    "ablation-": _KEYS,
-    "cache-transfer": _OTHERS,
-    "lan-": _OTHERS,
-    "dist": _TWO_HOSTS,
-    "model": "Berth decides which files the engine loads",
-}
+    refused={
+        "host": _OTHERS,
+        "port": "Berth sets it",
+        "ctx-size": "use the setting context_length",
+        "embedding-max-length": "use the setting context_length",
+        "drafter": "use the setting drafting",
+        "no-drafter": "use the setting drafting",
+        "log-file": "Berth turns the log file off",
+        "idle-evict-secs": "Berth decides when a model is unloaded",
+        "strict-model-ids": "the engine would refuse the names Berth gives its models",
+        "model*": "Berth decides which files the engine loads",
+        "api-key*": _KEYS,
+        "ablation-*": _KEYS,
+        "cache-transfer*": _OTHERS,
+        "lan-*": _OTHERS,
+        "dist*": _TWO_HOSTS,
+        "prefix-cache-disk": _REQUEST_TEXT,
+        "recall*": _REQUEST_TEXT,
+        "lora*": _ADAPTERS,
+        "glp*": _ADAPTERS,
+    },
+    opposites=(("w8a8", "no-w8a8"),),
+)
 
 
-def check_command(command: Sequence[str]) -> None:
-    """Raise ValueError when Berth could not use this template safely. What depends on the task is
-    in `check_task`."""
-    used = placeholders(command)
-    if "total_context" in used or "parallel" in used:
+def read_program(text: str) -> tuple[str, ...]:
+    """The program, and what goes before its options when another program runs it. Raise ValueError
+    for anything that could be an option: those are set by name."""
+    words = split_command(text)
+    if not words:
+        raise ValueError("is empty")
+    if any(word.startswith("-") or "{" in word for word in words):
         raise ValueError(
-            "must not contain {total_context} or {parallel}: mlx-serve takes the context length "
-            "of one request, {context_length}, and Berth itself limits the parallel requests"
+            "must be the program alone: Berth gives the address, port and model itself, and "
+            "other settings go in options"
         )
-    check_placeholders(command, PLACEHOLDERS, (CONTEXT,))
-    if len(command) > 1 and command[1] in _SUBCOMMANDS:
-        raise ValueError("must have options after the program, not a command of mlx-serve")
-    if any(_NOT_AN_OPTION.match(part) for part in command):
-        raise ValueError("must give each option as --name value: mlx-serve knows no other form")
-
-    hosts = option_values(command, "--host")
-    # It takes no IPv6 address.
-    if not hosts or not all(is_loopback(host) and ":" not in host for host in hosts):
-        raise ValueError(
-            "must contain --host with a loopback IPv4 address, such as 127.0.0.1: otherwise "
-            "mlx-serve listens on every address"
-        )
-    logs = option_values(command, "--log-file")
-    if not logs or not all(value in ("off", "none") for value in logs):
-        raise ValueError("must contain --log-file off: otherwise mlx-serve writes a log file")
-    if "debug" in option_values(command, "--log-level"):
-        raise ValueError("must not contain --log-level debug: it would write answers to its output")
-    if any(value not in ("0", "off") for value in option_values(command, "--prefix-cache-disk")):
-        raise ValueError(f"must not turn on --prefix-cache-disk: {_REQUEST_TEXT}")
-    for names, reason in _REFUSED.items():
-        for name in names:
-            if name in command:
-                raise ValueError(f"must not contain {name}: {reason}")
-
-
-def check_task(command: Sequence[str], task: Task) -> None:
-    """Raise ValueError when a template that passes `check_command` is not one for this task."""
-    given = CONTEXT in placeholders(command)
-    if task == "images" and given:
-        raise ValueError("must not contain {context_length}: a load for images has no context")
-    if task != "images" and not given:
-        raise ValueError("must contain {context_length}")
-
-
-def option_problem(name: str, value: Option) -> str | None:
-    """Why a profile may not give the engine this option, or None."""
-    return why_blocked(name, _BLOCKED, _BLOCKED_BEGINNINGS)
-
-
-def listen_host(command: Sequence[str]) -> str:
-    """The loopback address an engine instance listens on."""
-    return option_values(command, "--host")[-1]
+    if len(words) > 1 and words[1] in _SUBCOMMANDS:
+        raise ValueError("must be the program alone, without a command of mlx-serve")
+    return words
 
 
 def build_command(
-    command: Sequence[str],
+    program: Sequence[str],
     *,
     port: int,
     model: Path,
     draft: Path | None,
     profile: EffectiveProfile,
+    engine_options: Mapping[str, Option] | None = None,
 ) -> list[str]:
     """The arguments that start one engine instance."""
     if profile.task == "rerank":
         raise ValueError("mlx-serve has no rerank")
-    values = {"port": str(port), "model": str(model)}
+    command = [*program, "--host", LISTEN_HOST, "--port", str(port), "--model", str(model)]
     if profile.task != "images":
         if profile.context_length is None:
             raise ValueError(f"mlx-serve needs a context length for {profile.task}")
-        values[CONTEXT] = str(profile.context_length)
+        command += ["--ctx-size", str(profile.context_length)]
+    command += ["--log-file", "off"]
     # Without the first, some drafts inside the model's folder are loaded, which nobody has asked
     # for. It overrides --drafter, so only one of them is given.
-    own = ["--no-drafter"] if draft is None else ["--drafter", str(draft)]
+    command += ["--no-drafter"] if draft is None else ["--drafter", str(draft)]
     # Without the last, the engine does not say which requests it is working on.
-    own += ["--no-plugins", "--metrics"]
+    command += ["--no-plugins", "--metrics"]
     if profile.task == "embeddings":
-        # The context length in the template is no limit for these.
-        own += ["--embedding-max-length", values[CONTEXT]]
-    return [*fill(command, values), *own, *added_options(profile.options)]
+        # --ctx-size is no limit for these.
+        command += ["--embedding-max-length", str(profile.context_length)]
+    # The model's come over the engine's, and false leaves one out.
+    given = PROFILE.merge(engine_options, dict(profile.options))
+    return [*command, *added_options(list(given.items()))]

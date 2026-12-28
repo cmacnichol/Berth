@@ -23,7 +23,8 @@ SPEEDS = fake_chat.SLOW if HOW == "slow" else os.environ.get("FAKE_SPEEDS", fake
 WITH_VALUE = {
     *("--model", "--host", "--port", "--ctx-size", "--log-file", "--log-level", "--timeout"),
     *("--prefix-cache-mem", "--prefix-cache-disk", "--max-tokens", "--embedding-max-length"),
-    *("--drafter", "--draft-block-size"),
+    *("--drafter", "--draft-block-size", "--kv-quant", "--prefill-chunk", "--temp"),
+    *("--prefix-cache-entries", "--reasoning-budget"),
 }
 # The longest context of the model, and its longest input for an embedding.
 MODEL_MAX = 16384

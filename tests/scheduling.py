@@ -40,8 +40,8 @@ def host(
     engines: dict[str, Any] = {
         "llama": {
             "type": "llama-server",
-            "command": "llama-server --port {port} --model {model} --alias {alias} --fit off "
-            "--cache-ram 0 --ctx-size {total_context} --parallel {parallel}",
+            "program": "llama-server",
+            "options": {"cache-ram": 0},
             "ports": "9100-9119",
             "formats": ["gguf"],
             "overhead_factor": 1,

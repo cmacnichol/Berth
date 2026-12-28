@@ -28,11 +28,10 @@ from fake_engine import LAST_CHUNK, post, read_head
 from serving import run_async, serving
 from test_serve import USER, Berth
 
-from berth.command_template import split_command
 from berth.forward import is_ready, new_engine_session
 from berth.instance import EngineError
 from berth.launcher import OneModelLauncher
-from berth.llama_server import build_command, check_command
+from berth.llama_server import build_command
 from berth.load_runner import LoadRunner
 from berth.processes import FILE_NAME, Started
 from berth.profile import ALL_SETTINGS, EngineProfile, Layer, resolve_profile
@@ -66,13 +65,6 @@ async def llama_server(log: Path) -> AsyncIterator[tuple[str, aiohttp.ClientSess
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
-    template = (
-        "llama-server --host 127.0.0.1 --port {port} --model {model} --alias {alias} --fit off "
-        "--cache-ram 0 --ctx-size {total_context} --parallel {parallel}"
-    )
-    # The program is put in after splitting, because its path may hold spaces.
-    command = (PROGRAM, *split_command(template)[1:])
-    check_command(command)
     profile, reasons = resolve_profile(
         [Layer("test", EngineProfile(context_length=2048, parallel=2))],
         engine="llama-server",
@@ -81,7 +73,8 @@ async def llama_server(log: Path) -> AsyncIterator[tuple[str, aiohttp.ClientSess
     )
     assert profile is not None, reasons
     arguments = build_command(
-        command,
+        (PROGRAM,),
+        engine_options={"cache-ram": 0},
         port=port,
         alias="engine-name",
         model=Path(MODEL),
@@ -158,9 +151,7 @@ def on_file(files: Files) -> list[Started]:
 async def test_the_launcher(files: Files, caplog: pytest.LogCaptureFixture) -> None:
     assert PROGRAM and MODEL
     engine = files.host["engines"]["llama"]
-    engine["command"] = engine["command"].replace(
-        f'"{sys.executable}" "fake engine.py"', f'"{PROGRAM}"'
-    )
+    engine["program"] = f'"{PROGRAM}"'
     engine["ports"] = "29100-29101"
     engine["context_length"]["default"] = 2048
     files.host["models"]["folders"] += folders_of(MODEL)
@@ -294,10 +285,7 @@ def use_real_models(berth: Berth) -> None:
     assert PROGRAM and MODEL
     files = berth.files
     engine = files.host["engines"]["llama"]
-    engine["command"] = (
-        f'"{PROGRAM}" --host 127.0.0.1 --port {{port}} --model {{model}} --alias {{alias}} '
-        "--fit off --cache-ram 0 --ctx-size {total_context} --parallel {parallel}"
-    )
+    engine["program"] = f'"{PROGRAM}"'
     engine["start_timeout_s"] = 300
     berth.engine.use(ports=3)
     files.host["memory"]["budget_gb"] = 100

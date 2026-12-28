@@ -266,9 +266,8 @@ def write_berths_files(root: Path, port: int, keys: Keys, cases: list[Case], not
         "engines": {
             "fake": {
                 "type": "llama-server",
-                "command": f"{engine} --host 127.0.0.1 --port {{port}} --model {{model}} "
-                "--alias {alias} --fit off --cache-ram 0 --ctx-size {total_context} "
-                "--parallel {parallel}",
+                "program": f"{engine}",
+                "options": {"cache-ram": 0},
                 "ports": f"{port + 10}-{port + 99}",
                 "formats": ["gguf"],
                 "overhead_factor": 1,

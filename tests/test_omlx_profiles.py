@@ -512,14 +512,14 @@ async def test_an_omlx_that_answers_nothing_about_profiles_and_all_else(
 @run_async
 async def test_a_value_that_omlx_refuses(files: Files, shared: FakeOmlx) -> None:
     """The model cannot be loaded with it either, and the others go on."""
-    give(files, "cold", temperature="warm")
+    give(files, "cold", **{"reasoning-parser": "warm"})
     async with both(files, shared) as berth:
         await ask(berth, "hot")
         answer = await berth.chat("cold")
         assert answer.status == 502
-        assert "oMLX refuses the change of temperature" in answer.message
+        assert "oMLX refuses the change of reasoning-parser" in answer.message
         await ask(berth, "hot", "small")
-        shown = await until_problem(berth, "it refuses temperature: a value cannot be used")
+        shown = await until_problem(berth, "it refuses reasoning-parser: a value cannot be used")
         assert "warm" not in shown + answer.message
     assert used(shared) == [HOT, HOT, {}]
 
@@ -851,7 +851,7 @@ async def test_after_omlx_was_away_no_profile_is_used_before_its_settings_are_re
 async def test_a_value_of_a_resident_name_that_omlx_refuses_costs_the_others_nothing(
     files: Files, shared: FakeOmlx
 ) -> None:
-    give(files, "cold", temperature="warm")
+    give(files, "cold", **{"reasoning-parser": "warm"})
     files.store["workloads"]["cold"]["profile"]["resident"] = True
     del files.store["models"]["other"], files.store["model_defaults"]["other"]
     async with both(files, shared) as berth:
@@ -859,10 +859,10 @@ async def test_a_value_of_a_resident_name_that_omlx_refuses_costs_the_others_not
         for _ in range(2):
             answer = await berth.chat("cold")
             assert answer.status == 503
-            assert "cannot give single requests this temperature" in answer.message
-        await until_problem(berth, "it refuses temperature: a value cannot be used")
+            assert "cannot give single requests this reasoning-parser" in answer.message
+        await until_problem(berth, "it refuses reasoning-parser: a value cannot be used")
         state = (await berth.state())["rejected"]
-        assert "cannot give single requests this temperature" in str(state)
+        assert "cannot give single requests this reasoning-parser" in str(state)
         await ask(berth, "small", "quiet")
         assert loads_of(shared) == [f"load {MODEL}"]
 

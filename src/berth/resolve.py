@@ -14,6 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Literal, get_args
 
+from berth import splash
 from berth.host_config import (
     Engine,
     HostConfig,
@@ -41,14 +42,19 @@ from berth.memory import (
     residents_that_do_not_fit,
 )
 from berth.model_files import FileMissing, FileProblem, Measured, ModelFolders, can_be
-from berth.problems import ENGINE_TYPES, ConfigError, Problem, place
+from berth.problems import (
+    ENGINE_TYPES,
+    ONLY_WHERE_CONFIGURED,
+    ConfigError,
+    Problem,
+    place,
+)
 from berth.profile import (
     DEFAULT_TASK,
     EffectiveProfile,
     EngineProfile,
     Layer,
     Task,
-    exactly,
     resolve_profile,
 )
 from berth.units import gb_to_bytes
@@ -99,6 +105,8 @@ class Resolved:
     dependencies: Mapping[str, str] = field(default_factory=dict)
     """The catalog's alias of each file the model always needs, by role. The draft is not one."""
     format: ModelFormat | None = None
+    draft_format: ModelFormat | None = None
+    """What the draft is when the engine wants another kind than the model's `format`."""
     engine_from: EngineFrom = "host"
     next_engine: str | None = None
     """Where the catalog's suggestions now send this name, when it has a load on another engine and
@@ -147,7 +155,7 @@ class Resolved:
             profile.context_length,
             self.draft.alias if self.draft is not None else None,
             profile.gpu_layers,
-            exactly(profile.options),
+            engine.load_options(profile),
             profile.parallel if engine.parallel_is_load_setting else None,
         )
 
@@ -163,6 +171,8 @@ def with_files(load: Resolved, files: Mapping[str, Path]) -> Resolved:
         if role not in files:
             raise ValueError(f"it gives no path for the {role}")
         kind = "gguf" if role == PROJECTOR else load.format
+        if role == DRAFT:
+            kind = load.draft_format or kind
         if kind is None or not can_be(files[role], kind):
             raise ValueError(f"its path for the {role} is not one of a {kind} model")
     draft = None if load.draft is None else DraftFile(load.draft.alias, files[DRAFT])
@@ -353,9 +363,12 @@ def _host_problems(config: HostConfig, file: str) -> list[Problem]:
                 Problem(place(file, "models", "folders", index), "there is no folder at this path")
             )
     for name, engine in config.engines.items():
-        if isinstance(engine, OneModelEngine) and shutil.which(engine.command[0]) is None:
+        if isinstance(engine, OneModelEngine) and shutil.which(engine.program_path) is None:
             problems.append(
-                Problem(place(file, "engines", name, "command"), "its program was not found")
+                Problem(
+                    place(file, "engines", name, engine.program_setting),
+                    "its program was not found",
+                )
             )
     return problems
 
@@ -486,14 +499,19 @@ class _Resolver:
             context=engine.context,
             tasks=engine.tasks,
             option_problem=engine.option_problem,
-            false_is_a_value=engine.false_is_a_value,
+            opposites=engine.support.opposites if engine.support else (),
         )
         if effective is None:
-            raise _CannotServe(*reasons)
-        if isinstance(model, CatalogModel):
-            served = _of_the_catalog(name, model, engine_name, engine, effective)
-            return replace(served, engine_from=engine_from, next_engine=next_engine), []
-        draft = _choose_draft(model, effective)
+            raise _CannotServe(*engine.explain(reasons))
+        if reasons := engine.profile_problems(effective):
+            raise _CannotServe(*engine.explain(reasons))
+        try:
+            if isinstance(model, CatalogModel):
+                served = _of_the_catalog(name, model, engine_name, engine, effective)
+                return replace(served, engine_from=engine_from, next_engine=next_engine), []
+            draft = _choose_draft(model, effective)
+        except _CannotServe as error:
+            raise _CannotServe(*engine.explain(list(error.reasons))) from None
         size, missing = self._size(model, draft, engine, effective)
         resolved = Resolved(
             name=name,
@@ -505,8 +523,13 @@ class _Resolver:
             projector=model.files.projector,
             draft=draft,
             size=size,
-            real_draft=self._measured[draft.path, model.format].real if draft else None,
+            real_draft=(
+                self._measured[draft.path, engine.draft_format(model.format)].real
+                if draft
+                else None
+            ),
             format=model.format,
+            draft_format=engine.draft_format(model.format),
             engine_from=engine_from,
         )
         return resolved, missing
@@ -529,9 +552,11 @@ class _Resolver:
         files: dict[Path, int] = {}  # keyed by real path, so a shared file counts once
         reasons, missing = [], []
         for role, path in roles.items():
-            known = path, model.format
+            of_draft = role.startswith("drafts.")
+            kind = engine.draft_format(model.format) if of_draft else model.format
+            known = path, kind
             try:
-                self._measured[known] = self._folders.measure(path, model.format)
+                self._measured[known] = self._folders.measure(path, kind)
             except FileProblem as problem:
                 before = isinstance(problem, FileMissing) and known in self._measured
                 (missing if before else reasons).append(f"{role}: {problem}")
@@ -547,6 +572,7 @@ class _Resolver:
                 engine.overhead_gb,
                 profile.memory_gb,
                 engine.cache_bytes(profile),
+                in_part=engine.reads_from_disk,
             )
             return size, missing
         except ValueError as error:
@@ -604,10 +630,18 @@ def _engine_for(
                 f"{config.engines[host].type} is set to Does not work for this model in the catalog"
             )
         # What the catalog lists is partly its guess, so it only counts when none of it can run.
-        if model.engines and not set(model.engines) & set(ENGINE_TYPES):
+        configured = {engine.type for engine in config.engines.values()}
+        runnable = (set(ENGINE_TYPES) - ONLY_WHERE_CONFIGURED) | configured
+        if model.engines and not set(model.engines) & runnable:
+            why = (
+                "for which the host config has no engine"
+                if set(model.engines) & ONLY_WHERE_CONFIGURED
+                else "which Berth cannot run"
+            )
+            notes = f". {splash.NOTES}" if "splash" in model.engines else ""
             raise _CannotServe(
-                f"no engine: the catalog lists it for {_type_names(model.engines)} only, which "
-                "Berth cannot run"
+                f"no engine: the catalog lists it for {_type_names(model.engines)} only, "
+                f"{why}{notes}"
             )
     if host is None:
         raise _CannotServe(
@@ -673,6 +707,7 @@ def _of_the_catalog(
             engine.overhead_gb,
             profile.memory_gb,
             engine.cache_bytes(profile),
+            in_part=engine.reads_from_disk,
         )
     except ValueError as error:
         raise _CannotServe(str(error)) from None
@@ -690,6 +725,7 @@ def _of_the_catalog(
         revisions=revisions,
         dependencies={role: one.alias for role, one in dependencies.items()},
         format="gguf" if model.format == "gguf" else "mlx",
+        draft_format=engine.draft_format("gguf" if model.format == "gguf" else "mlx"),
     )
     files = dict(model.files) if model.on_serving_tier else {}
     files.pop(DRAFT, None)

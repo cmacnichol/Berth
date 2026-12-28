@@ -33,6 +33,8 @@ from berth.instance import EngineError
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
 from berth.omlx_options import (
+    _FOR_A_REQUEST,
+    PROFILE,
     Change,
     Replaced,
     change_for,
@@ -850,6 +852,21 @@ async def test_options_are_written_for_a_load_and_put_back_for_the_next(
 
 
 @run_async
+async def test_the_management_api_refuses_a_setting_that_is_not_offered(
+    files: Files, options: FakeOmlx
+) -> None:
+    async with both(files, options) as berth:
+        entries = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
+        answer = await berth.call(
+            "PUT",
+            f"/api/v1/workloads/chat?version={entries['version']}&confirm=true",
+            json.dumps({"alias": "small", "profile": {"options": {"lora-adapter": "x"}}}),
+            OPERATOR,
+        )
+        assert answer.status == 422 and "lora-adapter" in str(answer.data)
+
+
+@run_async
 async def test_what_was_there_outlives_berth(files: Files, options: FakeOmlx) -> None:
     options.known["small-mlx"].set(max_context_window=900)
     async with options.running():
@@ -870,11 +887,11 @@ async def test_what_was_there_outlives_berth(files: Files, options: FakeOmlx) ->
 async def test_a_model_without_saved_settings_is_asked_for_them_first(
     files: Files, options: FakeOmlx
 ) -> None:
-    give(files, **{"qwen35-ane-prefill-dual-ane": False, "max-context-window": 500})
+    give(files, **{"turboquant-skip-last": False, "max-context-window": 500})
     async with both(files, options) as berth:
         assert options.known["small-mlx"].settings is None
         assert (await berth.chat("chat")).status == 200
-        names = ("qwen35_ane_prefill_dual_ane", "max_context_window")
+        names = ("turboquant_skip_last", "max_context_window")
         assert options.written[0] == ("small-mlx", {}, False)
         assert saved(options, *names) == [False, 500]
         assert (await berth.chat("small")).status == 200
@@ -935,10 +952,14 @@ async def test_own_heads_that_a_profile_asks_for_are_no_problem(
 @pytest.mark.parametrize(
     ("given", "expected"),
     [
-        ({"no-such-option": 1}, "this oMLX does not know the option no-such-option"),
         (
-            {"max-context-window": "warm"},
-            "oMLX refuses the change of max-context-window: a value cannot be used",
+            {"a8-prefill-enabled": True},  # as an older oMLX
+            "this oMLX does not know the option a8-prefill-enabled",
+        ),
+        (
+            {"turboquant-kv-scheme": "affine4", "turboquant-kv-bits": 6},
+            "oMLX refuses the change of turboquant-kv-bits, turboquant-kv-scheme: a value cannot "
+            "be used",
         ),
         (
             {"qwen4-ple-ssd-offload": True, "top-k": 5},
@@ -955,7 +976,7 @@ async def test_an_option_that_omlx_does_not_take(
         answer = await berth.chat("chat")
         assert answer.status == 502
         assert expected in answer.data["error"]["message"]
-        assert "warm" not in answer.data["error"]["message"]
+        assert "affine4" not in answer.data["error"]["message"]
         assert "load small-mlx" not in options.log
         assert (await berth.chat("small")).status == 200
         assert saved(options, "top_k", "max_context_window") == [None, None]
@@ -1030,6 +1051,77 @@ def test_a_crash_between_remembering_and_writing() -> None:
 )
 def test_options_a_profile_may_not_give(name: str) -> None:
     assert str(option_problem(name, False)).startswith("is not allowed: ")
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "said"),
+    [
+        ("temperature", "warm", "must be a number, 0 or more"),
+        ("temperature", False, "must be a number, 0 or more"),
+        ("top-p", 1.5, "must be a number from 0 to 1"),
+        ("max-tokens", 0, "must be a whole number, 1 or more"),
+        ("max-context-window", 2.5, "must be a whole number, 0 or more"),
+        ("force-sampling", "true", "must be true or false"),
+        ("force-sampling", 1, "must be true or false"),
+        ("reasoning-parser", 3, "must be text"),
+        ("forced-ct-kwargs", "[1]", "must be a list of names in JSON, as text"),
+        ("gpu-power-limit-w", 1, "must be 0 or from 2 to 1000"),
+        ("gpu-power-limit-w", 1001, "must be a whole number from 0 to 1000"),
+        ("turboquant-kv-bits", 5, "must be one of 2, 2.5, 3, 3.5, 4, 6, 8"),
+        ("turboquant-kv-bits", "4", "must be one of 2, 2.5, 3, 3.5, 4, 6, 8"),
+        ("turboquant-kv-scheme", "zip", "must be one of turboquant, affine4, affine8"),
+        ("lora-adapter", "x", "is not allowed: the model would not answer as the one that is"),
+        ("qwen35-ane-prefill-gdn", True, "is not allowed: Berth offers only the switch"),
+        ("no-such-option", 1, "is not an option that Berth offers for omlx"),
+    ],
+)
+def test_a_value_that_the_support_profile_refuses(name: str, value: Any, said: str) -> None:
+    assert str(option_problem(name, value)).startswith(said)
+
+
+def test_the_support_profile() -> None:
+    names = [one.name for one in PROFILE.options]
+    assert len(names) == len(set(names))
+    assert set(names) >= _FOR_A_REQUEST
+    assert all(one.help and one.when_left_out for one in PROFILE.options)
+    assert [name for name in names if PROFILE.refused.get(name)] == []
+    taken: dict[str, Any] = {
+        "temperature": 0,
+        "presence-penalty": -1.5,
+        "force-sampling": False,
+        "max-context-window": 0,
+        "gpu-power-limit-w": 0,
+        "turboquant-kv-bits": 2.5,
+        "dflash-draft-quant-group-size": 128,
+        "dflash-verify-mode": "off",
+        "guided-grammar": "",
+    }
+    assert [option_problem(*one) for one in taken.items()] == [None] * len(taken)
+
+
+def test_the_configuration_page_lists_the_support_profile() -> None:
+    text = (Path(__file__).parents[1] / "docs" / "configuration.md").read_text(encoding="utf-8")
+    section = text.split("#### Engine options on oMLX")[1].split("### Which value applies")[0]
+    missing = [one.name for one in PROFILE.options if f"\n| `{one.name}` | " not in section]
+    assert missing == []
+
+
+@run_async
+async def test_what_an_earlier_berth_wrote_is_put_back_also_when_not_offered(
+    files: Files, options: FakeOmlx
+) -> None:
+    """The file in the data folder is what counts, not the support profile."""
+    path = options.known["small-mlx"].path
+    options.known["small-mlx"].set(qwen4_ple_ssd_offload=True, external_engine="splash")
+    replaced = {
+        "external_engine": {"before": None, "written": ["splash"]},
+        "qwen4_ple_ssd_offload": {"before": False, "written": [True]},
+    }
+    kept = {"version": 1, "engines": {"omlx": {path: replaced}}}
+    (files.root / "data" / "omlx-settings.json").write_text(json.dumps(kept), encoding="utf-8")
+    async with both(files, options) as berth:
+        assert (await berth.chat("small")).status == 200
+    assert saved(options, "external_engine", "qwen4_ple_ssd_offload") == [None, False]
 
 
 def test_options_that_are_json() -> None:

@@ -66,8 +66,12 @@ Berth asking the catalog to make one model's files ready on the serving tier, wi
 One artifact or registered model in memory on one engine with one set of load settings. Names that agree on all three share one load. Each request in it still gets the request settings of its own name.
 
 **Engine option**:
-An option of the engine's own, such as `cache-ram` of `llama-server`, that an engine profile gives by name with one value. On oMLX it is one of the settings oMLX saves for a model. All are allowed except a blocked list. Each is a load setting, or on oMLX a request setting.
+An option of the engine's own, such as `cache-ram` of `llama-server`, that an engine profile gives by name with one value. On oMLX it is one of the settings oMLX saves for a model. Which can be given is up to the support profile of the engine type, or where it has none, all but a blocked list. Each is a load setting, or on oMLX a request setting.
 _Avoid_: "argument", "flag"
+
+**Support profile**:
+The list, in Berth's code, of the options that can be set for one engine type, with the values each takes. Not an engine profile, which is a model's load settings.
+_Avoid_: "profile" alone
 
 **Load setting**:
 A setting in an engine profile that the engine is given when it loads the model, such as context length. Two profiles that differ in one need separate loads. Idle unload time, the resident mark and request settings are not load settings.

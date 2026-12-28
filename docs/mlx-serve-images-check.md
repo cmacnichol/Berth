@@ -318,7 +318,7 @@ After an engine was killed or has ended by itself, `images start` starts it agai
 | Result of the trial | What it decides in part 2 |
 |---|---|
 | **Start** (2.1, 2.2) | A model that did not start is left out |
-| **Memory** (2.3 to 2.6) | `W8A8`, the option in Berth's command: `--no-w8a8` unless `--w8a8` is faster by enough for the memory it takes. `IMAGE_GB`, the `overhead_gb` of the images engine: the largest `most - files × 1.2` of all pictures with that option, rounded up |
+| **Memory** (2.3 to 2.6) | `W8A8`, the option of Berth's engine: `no-w8a8` unless `w8a8` is faster by enough for the memory it takes. `IMAGE_GB`, the `overhead_gb` of the images engine: the largest `most - files × 1.2` of all pictures with that option, rounded up |
 | **Time** (2.3 to 2.7) | `BIG`, if the largest size takes too long to be of use, the hold limit for 5.11, and the answer to 5.12 |
 | **Client leaves** (2.8, 2.9) | What 5.13 and 5.14 expect |
 | **Running requests** (2.10) | If the count has images in it after all, Berth could ask for it: write an issue |

@@ -8,9 +8,9 @@ from conftest import Files
 from fake_catalog import FakeCatalog
 
 from berth import omlx_options
-from berth.host_config import HostConfig, MlxServeEngine, read_host_config
+from berth.host_config import Engine, HostConfig, read_host_config
 from berth.launcher import STOP_TIMEOUT_S
-from berth.llama_server import option_problem
+from berth.llama_server import PROFILE as LLAMA_SERVER
 from berth.memory import load_size
 from berth.problems import ConfigError
 from berth.resolve import check
@@ -107,8 +107,8 @@ def test_all_client_facing_settings(files: Files) -> None:
         ("engines.llama.type", None, "engines.llama: type is required"),
         (
             "engines.llama.type",
-            "splash",
-            "engines.llama: type must be llama-server, mlx-serve or",
+            "lm-studio",
+            "engines.llama: type must be llama-server, mlx-serve, omlx, basalt or splash",
         ),
         ("engines.llama.ports", "9119-9100", "engines.llama.ports: must be a range of ports"),
         ("engines.llama.ports", "8000-8100", "engines.llama.ports: uses a port that listen"),
@@ -165,23 +165,23 @@ def test_the_catalog_is_on_this_host(files: Files, catalog: FakeCatalog, url: st
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "expected"),
+    ("changes", "expected"),
     [
-        (" --port {port}", "", "must contain {port}"),
-        ("{alias}", "{name}", "has an unknown placeholder"),
-        (" --fit off", "", "must contain --fit off"),
-        (" --cache-ram 0", "", "must contain --cache-ram once"),
-        ("--host 127.0.0.1", "--host 0.0.0.0", "must give --host a loopback address"),
-        ("--host 127.0.0.1", "--host=127.0.0.1,192.0.2.20", "must give --host a loopback"),
-        ("--fit off", "--fit off --api-key hunter2", "must not contain --api-key"),
-        ('"fake engine.py"', '"fake engine.py', "has a quote that is not closed"),
+        ({"program": ""}, "program: is empty"),
+        ({"program": "llama-server --host 0.0.0.0"}, "program: must be the program alone"),
+        ({"program": '"fake engine.py'}, "program: has a quote that is not closed"),
+        ({"options": {"api-key": "hunter2"}}, "options: api-key is not allowed: secrets"),
+        ({"options": {"host": "0.0.0.0"}}, "options: host is not allowed"),
+        ({"options": {"cache-ram": -1}}, "options: cache-ram must be a whole number, 0 or more"),
+        ({"options": {"threds": 4}}, "options: threds is not an option that Berth offers"),
+        ({"command": "llama-server --api-key hunter2"}, "command is no setting of llama-server"),
     ],
 )
-def test_command_template(files: Files, old: str, new: str, expected: str) -> None:
-    engine = files.host["engines"]["llama"]
-    engine["command"] = engine["command"].replace(old, new)
+def test_a_llama_server_engine(files: Files, changes: dict, expected: str) -> None:
+    files.host["engines"]["llama"].update(changes)
     message = errors(files)
-    assert f"engines.llama.command: {expected}" in message
+    assert "engines.llama" in message
+    assert expected in message
     assert "hunter2" not in message
     assert "fake engine" not in message
 
@@ -253,12 +253,12 @@ def read_example(file: Path, tmp_path: Path) -> HostConfig:
 def test_the_example_config_is_valid(example: HostConfig) -> None:
     assert list(example.engines) == ["omlx", "llama-server"]
     llama = example.engines["llama-server"]
-    assert llama.command[0] == "/usr/local/bin/llama-server"
-    assert "--cache-ram 4096" in " ".join(llama.command)
+    assert llama.program[0].endswith("/usr/local/bin/llama-server")
+    assert llama.options == {"cache-ram": 4096}
     assert llama.settings == list(llama.known_settings)
 
 
-def commented_engine(name: str, tmp_path: Path) -> MlxServeEngine:
+def commented_engine(name: str, tmp_path: Path) -> Engine:
     """One of the engines that are comments in the example, as if its lines were not."""
     text = EXAMPLE.read_text(encoding="utf-8")
     block = text.partition(f"  # {name}:\n")[2].partition("\n\n")[0]
@@ -266,7 +266,6 @@ def commented_engine(name: str, tmp_path: Path) -> MlxServeEngine:
     whole = tmp_path / "whole.yml"
     whole.write_text(text + "".join(f"  {line}\n" for line in lines), encoding="utf-8")
     engine = read_example(whole, tmp_path).engines[name]
-    assert isinstance(engine, MlxServeEngine)
     return engine
 
 
@@ -274,7 +273,7 @@ def test_the_engine_for_images_in_the_example_is_valid_too(tmp_path: Path) -> No
     engine = commented_engine("mlx-serve-images", tmp_path)
     assert engine.tasks == ("images",)
     assert engine.settings == ["task", "idle_unload_s", "resident", "memory_gb", "options"]
-    assert "--no-w8a8" in engine.command
+    assert engine.options == {"no-w8a8": True, "log-level": "warn"}
 
 
 def test_the_mlx_serve_engine_in_the_example_is_valid_too(tmp_path: Path) -> None:
@@ -314,6 +313,8 @@ def test_the_documented_workloads_file_is_valid(tmp_path: Path) -> None:
     file = WorkloadsFile.model_validate(json.loads(example.replace("/opt", tmp_path.as_posix())))
     assert file.workloads["coding-default"].alias in file.models
     options = Workload.model_validate(json.loads(with_options)).profile.options
-    assert options and all(option_problem(name, value) is None for name, value in options.items())
+    assert options and all(
+        LLAMA_SERVER.problem(name, value) is None for name, value in options.items()
+    )
     options = Workload.model_validate(json.loads(on_omlx)).profile.options
     assert options and not any(omlx_options.option_problem(*one) for one in options.items())

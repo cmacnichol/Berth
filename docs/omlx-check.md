@@ -10,7 +10,7 @@ A check by hand that Berth works with a real oMLX ([issue 28](https://github.com
 
 Every step that was run passed. Two small defects turned up beside them (issues [118](https://github.com/cmacnichol/Berth/issues/118) and [119](https://github.com/cmacnichol/Berth/issues/119)), and one between Berth and ModelHarbor ([issue 120](https://github.com/cmacnichol/Berth/issues/120)). All three have been corrected since, the last one in ModelHarbor, and not run again.
 
-**Changed on 2026-12-26** (issue 133): section 4 used `temperature` where it now has `max-context-window`, because `temperature` is a request setting now, and "Request settings" at its end is new. The owner approved the run of that day only.
+**Changed on 2026-12-26** (issue 133): section 4 used `temperature` where it now has `max-context-window`, because `temperature` is a request setting now, and "Request settings" at its end is new. The owner approved the run of that day only. **Changed on 2026-12-27**: the row "Unknown" of section 4, because Berth now refuses a setting that it does not offer.
 
 **The owner approved it on 2026-12-22**, to be run directly on the Mac when the macOS testing is done ([issue 28](https://github.com/cmacnichol/Berth/issues/28)). The approval covers the check as this page describes it: a second, separate oMLX, not the installed one. The step "Client leaves while the prompt is read" was added afterwards, and the owner approved it too, on the same day. Any change to the inference host itself, such as its services, firewall, installed engines or LLM gateway, still needs an approval of its own. Section 3, "Drafting", was approved on the same day, with the same two chat models, and then with a third one of 60 GB and its DFlash draft. "A draft that cannot be loaded" needs a new folder among the models and has not been run. Other models need the owner's yes.
 
@@ -193,7 +193,7 @@ turboquant-kv-enabled = true
 | After a restart | `ask warm`, stop Berth, start it, `ask first`, then `settings` | As before: 9000 and off |
 | By hand | `ask warm`, set the context window to 5000 on the test oMLX's own page, wait a minute, look at `state`, and `ask first` | A problem under `engines` that names `max-context-window`. After `ask first` it is still 5000 |
 | A model with nothing saved | Give a workload of `<second>` the option `max-context-window = 4000`, ask for it, then for `second` | Two answers. `max_context_window` is 4000, then `null` |
-| Unknown | Add `no-such-option = 1` to `warm`, and `ask warm` | `502` that names it, and nothing in `settings` has changed |
+| Unknown | Add `no-such-option = 1` to `warm` and save | Not saved: not an option that Berth offers for omlx. Changed on 2026-12-27: before, the edit was saved and the load failed with `502` |
 
 ### Request settings
 

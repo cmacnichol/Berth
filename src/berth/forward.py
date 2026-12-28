@@ -131,6 +131,7 @@ async def forward(
     content_type: str = "application/json",
     left: Callable[[Awaitable[None]], None] | None = None,
     facts: AnswerFacts | None = None,
+    left_out: frozenset[str] = frozenset(),
 ) -> web.StreamResponse:
     """Forward `request` with `body` to the same path on the engine.
 
@@ -145,7 +146,8 @@ async def forward(
     that is not streamed has none before it is complete, so it is not called for one.
 
     `engine_headers` are added to the client's: the engine's own key. `content_type` is what the
-    body has been read as.
+    body has been read as. `left_out` names more headers of the client's, in lower case, that this
+    engine does not get.
 
     `left` is for an engine that would go on without the client and not say so. When the client
     leaves before the engine has answered, its request there stays open, and `left` is given what
@@ -155,7 +157,7 @@ async def forward(
     """
     if facts is None:
         facts = AnswerFacts(request.path)
-    headers = _passed_on(request.headers, _NOT_TO_ENGINE)
+    headers = _passed_on(request.headers, _NOT_TO_ENGINE | left_out)
     headers["Content-Type"] = content_type
     headers["Accept-Encoding"] = "identity"
     headers.update(engine_headers)

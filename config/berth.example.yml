@@ -60,26 +60,25 @@ engines:
 
   llama-server:
     type: llama-server           # one-model: Berth starts one instance per loaded model
-    command: >-                  # split into arguments without a shell; quotes group words
-      /usr/local/bin/llama-server --host 127.0.0.1 --port {port}
-      --model {model} --alias {alias} --fit off
-      --ctx-size {total_context} --parallel {parallel} --cache-ram 4096
+    program: /usr/local/bin/llama-server   # the program alone: Berth gives address, port and model
+    options:                     # only those Berth offers for llama-server: docs/configuration.md
+      cache-ram: 4096            # MiB of prompt cache for each instance; 2048 when left out
+      # sse-ping-interval: 10    # behind the LLM gateway, which ends a stream that is silent for 15 s
     ports: 9100-9119
     formats: [gguf]
-    overhead_factor: 1.2         # Berth adds the prompt cache, --cache-ram in MiB, to each chat load by itself
+    overhead_factor: 1.2         # Berth adds the prompt cache, cache-ram, to each chat load by itself
     settings: [task, context_length, parallel, drafting, gpu_layers, idle_unload_s, resident, memory_gb, options]
-    context_length: { default: 16384, max: 131072 }   # for one request; Berth works out {total_context}
+    context_length: { default: 16384, max: 131072 }   # for one request
     start_timeout_s: 300         # may exceed hold_s: the client gets 503 and the load carries on
-    # Berth adds the arguments for task, gpu_layers, a projector, a draft and options after the command.
 
   # Remove the first "# " of each line below to serve MLX models with mlx-serve too. A workload or
   # model default has to name it, or default_engine.mlx, or the user suggests its type in the catalog.
   # mlx-serve:
   #   type: mlx-serve              # one-model: Berth starts one instance per loaded model
-  #   command: >-
-  #     /usr/local/bin/mlx-serve --host 127.0.0.1 --port {port}
-  #     --model {model} --ctx-size {context_length}
-  #     --log-file off --log-level warn --prefix-cache-mem 2GB
+  #   program: /usr/local/bin/mlx-serve   # the program alone: Berth gives address, port and model
+  #   options:                   # only those Berth offers for mlx-serve: docs/configuration.md
+  #     log-level: warn
+  #     prefix-cache-mem: 2GB
   #   ports: 9120-9139
   #   formats: [mlx]
   #   overhead_factor: 1.1         # with the next line, enough for three chat models of 1 to 16 GB with
@@ -88,17 +87,45 @@ engines:
   #   context_length: { default: 16384, max: 131072 }   # for one request, whatever parallel is
   #   start_timeout_s: 300         # the first start of a model after an update of mlx-serve takes longer
 
+  # Remove the first "# " of each line below to serve chat models with Splash. It runs only a few
+  # model families, each with its DFlash2 draft: docs/configuration.md, "The Splash support profile".
+  # splash:
+  #   type: splash                 # one-model: Berth starts one instance per loaded model
+  #   program: /usr/local/bin/splash    # the program alone: Berth gives serve and every option it needs
+  #   ports: 9160-9179
+  #   formats: [gguf, mlx]
+  #   overhead_factor: 1.2
+  #   overhead_gb: 2               # what its processes take beside --max-memory
+  #   settings: [task, context_length, parallel, drafting, idle_unload_s, resident, memory_gb, options]
+  #   context_length: { default: 16384, max: 131072 }   # for one request, whatever parallel is
+  #   start_timeout_s: 300
+
   # The same for a second mlx-serve engine, which makes images. A workload has to name it and set
   # task: images.
   # mlx-serve-images:
   #   type: mlx-serve
   #   tasks: [images]              # chat and embeddings when left out
-  #   command: >-                  # an engine for images has no context length
-  #     /usr/local/bin/mlx-serve --host 127.0.0.1 --port {port} --model {model}
-  #     --no-w8a8 --log-file off --log-level warn
+  #   program: /usr/local/bin/mlx-serve   # an engine for images has no context_length
+  #   options:
+  #     no-w8a8: true
+  #     log-level: warn
   #   ports: 9140-9149
   #   formats: [mlx]
   #   overhead_factor: 1.2         # a guess, not measured
   #   overhead_gb: 8               # a guess, for pictures of up to about 1024x1024. More for larger ones
   #   settings: [task, idle_unload_s, resident, memory_gb, options]
+  #   start_timeout_s: 300
+
+  # Remove the first "# " of each line below to serve MLX models with Basalt, for chat only. A
+  # workload or model default has to name it, or the user suggests its type in the catalog.
+  # basalt:
+  #   type: basalt                 # one-model: Berth starts one instance per loaded model
+  #   program: /usr/local/bin/basalt   # the program alone: Berth gives serve, address, port, model and key
+  #   options:                     # only those Berth offers for Basalt: docs/configuration.md
+  #     prompt-cache-mb: 2048      # required: MiB for the prompt cache, counted in each load. 0: none
+  #   ports: 9150-9159
+  #   formats: [mlx]
+  #   overhead_factor: 1.2         # not measured with a real Basalt
+  #   overhead_gb: 4               # not measured. Each request running at once has a KV cache of its own
+  #   settings: [task, parallel, idle_unload_s, resident, memory_gb, options]   # no context_length
   #   start_timeout_s: 300

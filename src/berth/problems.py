@@ -10,7 +10,10 @@ from itertools import takewhile
 
 from pydantic import ValidationError
 
-ENGINE_TYPES = ("llama-server", "mlx-serve", "omlx")
+ENGINE_TYPES = ("llama-server", "mlx-serve", "omlx", "basalt", "splash")
+ONLY_WHERE_CONFIGURED = frozenset({"basalt", "splash"})
+"""The types whose models no other type takes over: a model that the catalog lists for these only
+is unavailable on a host without such an engine."""
 
 
 @dataclass(frozen=True)

@@ -103,7 +103,7 @@ WORKLOADS: dict[str, dict[str, Any]] = {
         "profile": {
             "context_length": 16384,
             "gpu_layers": "all",
-            "options": {"cache-ram": 512, "threads": 8, "mlock": True},
+            "options": {"cache-ram": 512, "threads": 8, "load-mode": "mlock"},
         },
     },
     "search-embeddings": {
@@ -245,9 +245,7 @@ def write_berths_files(root: Path, port: int, from_catalog: bool = False) -> Pat
             },
             "llama-server": {
                 "type": "llama-server",
-                "command": f"{engine} llama_server --host 127.0.0.1 --port {{port}} "
-                "--model {model} --alias {alias} --fit off --cache-ram 2048 "
-                "--ctx-size {total_context} --parallel {parallel}",
+                "program": f"{engine} llama_server",
                 "ports": f"{port + 10}-{port + 29}",
                 "formats": ["gguf"],
                 "overhead_factor": 1.2,
@@ -260,8 +258,8 @@ def write_berths_files(root: Path, port: int, from_catalog: bool = False) -> Pat
             "mlx-serve-images": {
                 "type": "mlx-serve",
                 "tasks": ["images"],
-                "command": f"{engine} mlx_serve --host 127.0.0.1 --port {{port}} "
-                "--model {model} --no-w8a8 --log-file off --log-level warn",
+                "program": f"{engine} mlx_serve",
+                "options": {"no-w8a8": True, "log-level": "warn"},
                 "ports": f"{port + 30}-{port + 39}",
                 "formats": ["mlx"],
                 "overhead_factor": 1.2,

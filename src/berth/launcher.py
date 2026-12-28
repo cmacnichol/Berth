@@ -1,7 +1,8 @@
 """Starts and stops the one-model engines, one engine instance per load, as children of Berth.
 
 The interface is in `berth.instance`. What belongs to one engine type only is behind `Program`:
-`berth.llama_server_program` has it for `llama-server`, `berth.mlx_serve_program` for `mlx-serve`.
+`berth.llama_server_program` has it for `llama-server`, `berth.mlx_serve_program` for `mlx-serve`,
+`berth.basalt_program` for Basalt and `berth.splash_program` for Splash.
 """
 
 import asyncio
@@ -19,7 +20,15 @@ from typing import Any, Protocol, Self
 import aiohttp
 import psutil
 
-from berth.host_config import HostConfig, LlamaServerEngine, MlxServeEngine, OneModelEngine
+from berth.basalt_program import BasaltPrograms
+from berth.host_config import (
+    BasaltEngine,
+    HostConfig,
+    LlamaServerEngine,
+    MlxServeEngine,
+    OneModelEngine,
+    SplashEngine,
+)
 from berth.instance import (
     EngineChanged,
     EngineError,
@@ -44,6 +53,7 @@ from berth.processes import (
     stop_tree,
 )
 from berth.resolve import Resolved
+from berth.splash_program import SplashPrograms
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +67,13 @@ class Program(Protocol):
     A `url` is that of the running engine. What it answers may hold request text, so none of it is
     logged or put into an error.
     """
+
+    @property
+    def headers(self) -> Mapping[str, str]:
+        """For every request to the instance, in place of any key of a client: the instance's own
+        key, when the engine is given one. `environment` gives it to the engine, and what the
+        program asks of the engine sends it."""
+        ...
 
     def arguments(self, port: int) -> list[str]:
         """The command line for the next start, the engine program first."""
@@ -110,6 +127,8 @@ class OneModelLauncher:
         self._programs: dict[type[OneModelEngine], Programs] = {
             LlamaServerEngine: LlamaServerPrograms(session),
             MlxServeEngine: MlxServePrograms(session, config.data_dir),
+            BasaltEngine: BasaltPrograms(session, config.data_dir),
+            SplashEngine: SplashPrograms(session, config.data_dir),
         }
         self.data_dir = config.data_dir
         self.file = InstanceFile(config.data_dir)
@@ -229,11 +248,11 @@ class OneModelInstance:
 
     @property
     def model(self) -> str:
-        return self._load.alias
+        return self._engine.model_name or self._load.alias
 
     @property
     def headers(self) -> Mapping[str, str]:
-        return {}
+        return self._program.headers
 
     @property
     def context_cut_to(self) -> int | None:
@@ -388,6 +407,12 @@ class OneModelInstance:
                 return
             await asyncio.wait({self._ended}, timeout=_POLL_S)
         reason = self._ended.result() if self._ended.done() else None
+        if reason and reason.endswith(("exit code 1", "exit code 2")):
+            assert self._reader is not None
+            await asyncio.wait({self._reader}, timeout=1)
+            output = (self._output or b"").decode("utf-8", "replace")
+            if note := self._engine.failure_note(self._without_folders(output)):
+                reason = f"{reason}. {note}"
         raise EngineError(reason or "the engine was stopped while it was starting")
 
     async def _watch(self, process: asyncio.subprocess.Process, started: Started | None) -> None:
@@ -429,6 +454,8 @@ class OneModelInstance:
             await asyncio.wait({self._reader}, timeout=1)
         if self._output:
             text = self._without_folders(self._output.decode("utf-8", "replace").strip())
+            for value in self._program.headers.values():
+                text = text.replace(value.rpartition(" ")[2], "...")  # the instance's key
             log.warning("engine %s, last output before it failed:\n%s", self._load.engine, text)
 
     def _without_folders(self, text: str) -> str:
@@ -436,7 +463,7 @@ class OneModelInstance:
         load = self._load
         draft = load.draft.path if load.draft else None
         files = (load.model, load.real_model, load.projector, draft, load.real_draft)
-        folders = [path.parent for path in (*files, Path(self._engine.command[0])) if path]
+        folders = [path.parent for path in (*files, Path(self._engine.program_path)) if path]
         for path in (*folders, self._launcher.data_dir):
             if path.is_absolute():
                 folder = str(path)

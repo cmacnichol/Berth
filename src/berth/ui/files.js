@@ -7,7 +7,8 @@ import { count, size } from "./words.js";
 const SHARD = /-(\d{5})-of-(\d{5})\.gguf$/i;
 
 // Resolves to a path, or null when nothing was chosen. `folders` asks for an MLX model's folder.
-export function chooseFile({ folders }) {
+// `either`: a gguf file, or a folder with a model in it.
+export function chooseFile({ folders, either = false }) {
   return new Promise((resolve) => {
     const place = h("p", { class: "path", role: "status" });
     const contents = h("div", { class: "contents" });
@@ -58,7 +59,7 @@ export function chooseFile({ folders }) {
       show(
         contents,
         up(trail),
-        folders &&
+        (folders || either) &&
           isModel &&
           h(
             "p",

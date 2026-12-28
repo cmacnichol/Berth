@@ -554,7 +554,8 @@ def slow_down(files: Files, omlx: FakeOmlx) -> None:
     omlx.speeds = fake_chat.SLOW
     for engine in ("llama", "quick"):
         given = files.host["engines"][engine]
-        given["command"] = given["command"].replace(" well ", " slow ")
+        assert given["program"].endswith(" well")
+        given["program"] = given["program"].removesuffix(" well") + " slow"
 
 
 async def seen_by_a_client(berth: Door, name: str) -> tuple[float, float]:
@@ -822,7 +823,7 @@ async def test_a_model_that_does_not_load(
     engines: FakeOmlx,  # noqa: F811
 ) -> None:
     llama = files.host["engines"]["llama"]
-    llama["command"] = llama["command"].replace(" well ", " fails ")
+    llama["program"] = llama["program"].removesuffix(" well") + " fails"
     async with engines.running(), berth_with(files, engines) as berth:
         assert await reason_of(berth) == (
             "the model could not be loaded, or its engine stopped: the engine ended with exit "

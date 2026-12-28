@@ -27,7 +27,7 @@ Every answer from an engine, an error too, has the header `Berth-Alias` with the
 
 `/v1/models` is the OpenAI list with every workload and alias. Each entry has two fields more.
 
-`max_model_len` is the context length of that name: the tokens for one request, prompt and answer together, whatever the number of requests in parallel. For embeddings on `mlx-serve` it is for one input ([configuration.md](configuration.md), "The `mlx-serve` template"). It is what the name's engine profile asks for, with the defaults filled in. While the model is loaded and its engine gives less, it is that lower number. It is `null` when `ready` is `false`, for images, and for a model on oMLX, whose context length Berth does not set.
+`max_model_len` is the context length of that name: the tokens for one request, prompt and answer together, whatever the number of requests in parallel. For embeddings on `mlx-serve` it is for one input ([configuration.md](configuration.md), "The `mlx-serve` support profile"). It is what the name's engine profile asks for, with the defaults filled in. While the model is loaded and its engine gives less, it is that lower number. It is `null` when `ready` is `false`, for images, and for a model on oMLX, whose context length Berth does not set.
 
 `berth` is an object:
 
@@ -47,6 +47,7 @@ A request to `/v1/responses` can continue an earlier answer by naming its `id` i
 | oMLX | Works for the last 1,000 answers, also after an unload or a restart |
 | `mlx-serve` | Works for the last 256, until the model is unloaded |
 | `llama-server` | Refused by the engine. It keeps nothing, whatever `store` says |
+| Basalt | Not found in its source (0.25.0): assume it does not work |
 
 An `id` that the engine does not have gets its `404`. Berth has no endpoint to read or delete a kept answer. All of this was read in the engines' source, and not run through Berth.
 
@@ -77,7 +78,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 
 | Endpoint | What it does |
 |---|---|
-| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for and context length limits. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
+| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for, context length limits and `support_options`: for an engine type with a support profile, each option that can be set, with its `name`, `kind` (`flag`, `whole number`, `number`, `choice`, `size`, `true or false`, `text`, `JSON object` or `JSON list`; with `choices`, a `whole number` or `number` takes only those), `choices`, `minimum`, `maximum`, `when_left_out` and `help`, and `null` for any other. An engine type with something to know before choosing it, as `splash`, also has `support_notes`, a text. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
 | `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons, and when it failed (`failed_at`). The last `events`, and `measurements`, `reservation`, `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads` | Loads a model without a request: [below](#loading-a-model-without-a-request) |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
@@ -195,8 +196,8 @@ A load has `measured` beside `size_bytes`: `null` when it is not known, else `by
 | Field | Value |
 |---|---|
 | `name` | The engine's name |
-| `version` | What the engine itself last gave as its version, in its own form, or `null` when that is not known. `llama-server` and `mlx-serve` are asked each time they have loaded a model, and oMLX once a minute and when it answers again. It stays until another one is seen, also while no model is loaded, and is not kept when Berth restarts |
-| `blocked_options_from` | The source of the engine that Berth's list of its blocked options was made from ([configuration.md](configuration.md), "Engine options"): `version`, or `null` when the source is not that of a version, `commit`, and the `date` it was read |
+| `version` | What the engine itself last gave as its version, in its own form, or `null` when that is not known. `llama-server`, `mlx-serve` and Basalt are asked each time they have loaded a model, and oMLX once a minute and when it answers again. It stays until another one is seen, also while no model is loaded, and is not kept when Berth restarts |
+| `blocked_options_from` | The source of the engine that Berth's list of its options was made from, offered or blocked ([configuration.md](configuration.md), "Engine options"): `version`, or `null` when the source is not that of a version, `commit`, and the `date` it was read |
 
 `catalog` in state is `null` with the local model source. With the catalog:
 
@@ -432,6 +433,7 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 | `400` | None | The body is not a JSON object with one `model` name, or cannot be decompressed. On the edits endpoint: it is not a form with one part `model` that Berth can read for certain |
 | `400` | None | A request for images names adapter files |
 | `400` | `wrong_task` | The model is for another task than the endpoint |
+| `400` | `no_such_endpoint` | The model's engine does not have the endpoint: Basalt has no `/v1/completions`. Nothing is loaded |
 | `400` | `request_stopped` | The user stopped this request by hand, before any of its answer was sent. Nothing is wrong with the request |
 | `401` | `invalid_api_key` | No key or session, or one that does not open this endpoint |
 | `404` | `model_not_found` | No workload or alias has this name |

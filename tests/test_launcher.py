@@ -67,11 +67,7 @@ class Host:
         self.engine["ports"] = f"{self.port}-{self.port + ports - 1}"
 
     def behaves(self, how: str) -> None:
-        self.engine["command"] = (
-            f'"{sys.executable}" "{FAKE}" {how} --port {{port}} --model {{model}} '
-            "--alias {alias} --fit off --cache-ram 0 --ctx-size {total_context} "
-            "--parallel {parallel}"
-        )
+        self.engine["program"] = f'"{sys.executable}" "{FAKE}" {how}'
 
     @property
     def file(self) -> Path:
@@ -144,8 +140,17 @@ async def test_start_use_and_stop(host: Host, monkeypatch: pytest.MonkeyPatch) -
 
         seen = await ask(instance, "/seen")
         model = host.files.path("coder.gguf")
-        assert seen["arguments"][:6] == [
-            *("--port", str(host.port), "--model", model, "--alias", "coder"),
+        assert seen["arguments"][:8] == [
+            *(
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(host.port),
+                "--model",
+                model,
+                "--alias",
+                "coder",
+            ),
         ]
         assert seen["environment"] == []
         assert [each.running() is not None for each in host.on_file()] == [True]
@@ -190,7 +195,7 @@ async def test_a_failed_start_gives_the_reason_and_the_next_one_may_work(
 
 @run_async
 async def test_a_program_that_is_not_there(host: Host, caplog: pytest.LogCaptureFixture) -> None:
-    host.engine["command"] = host.engine["command"].replace(sys.executable, "no-such-program")
+    host.engine["program"] = host.engine["program"].replace(sys.executable, "no-such-program")
     async with host.launcher() as launcher:
         for _ in range(2):  # the port was given back
             with pytest.raises(EngineError, match="could not be started") as error:

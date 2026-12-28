@@ -9,6 +9,7 @@ import shutil
 import sys
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -28,14 +29,12 @@ from test_mlx_serve import SETTINGS as CHAT_SETTINGS
 from test_omlx import berth_with
 
 from berth import load_runner as load_runner_module
-from berth.command_template import split_command
 from berth.forward import MAX_REQUEST_BYTES
 from berth.host_config import read_host_config
-from berth.mlx_serve import build_command, check_command
+from berth.mlx_serve import PROFILE, build_command
 from berth.model_files import FileProblem, ModelFolders
 from berth.problems import ConfigError
 
-OPTIONS = "--host 127.0.0.1 --port {port} --model {model} --log-file off --no-w8a8"
 SETTINGS = ["task", "idle_unload_s", "resident", "memory_gb"]
 GENERATE = "/v1/images/generations"
 EDIT = "/v1/images/edits"
@@ -46,7 +45,8 @@ def add_pictures(files: Files, **changes: Any) -> dict[str, Any]:
     first = free_ports(3)
     engine = {
         "type": "mlx-serve",
-        "command": f'"{sys.executable}" "{FAKE}" well {OPTIONS}',
+        "program": f'"{sys.executable}" "{FAKE}" well',
+        "options": {"no-w8a8": True},
         "ports": f"{first}-{first + 2}",
         "formats": ["mlx"],
         "tasks": ["images"],
@@ -74,13 +74,19 @@ def add_pictures(files: Files, **changes: Any) -> dict[str, Any]:
 
 
 def test_the_command_line() -> None:
-    command = split_command(f"mlx-serve {OPTIONS}")
-    check_command(command)
     model = Path("painter")
     wanted = profile(task="images", context_length=None, parallel=1)
-    assert build_command(command, port=9300, model=model, draft=None, profile=wanted) == [
+    built = build_command(
+        ["mlx-serve"],
+        port=9300,
+        model=model,
+        draft=None,
+        profile=wanted,
+        engine_options={"no-w8a8": True},
+    )
+    assert built == [
         *("mlx-serve", "--host", "127.0.0.1", "--port", "9300", "--model", "painter"),
-        *("--log-file", "off", "--no-w8a8", "--no-drafter", "--no-plugins", "--metrics"),
+        *("--log-file", "off", "--no-drafter", "--no-plugins", "--metrics", "--no-w8a8"),
     ]
 
 
@@ -104,10 +110,6 @@ def test_an_engine_for_images_beside_one_for_chat(files: Files) -> None:
             for tasks in (["chat", "images"], [], ["rerank"], "images", None, ["images"] * 2)
         ),
         (
-            {"command": f"mlx-serve {OPTIONS} --ctx-size {{context_length}}"},
-            "engines.pictures.command: must not contain {context_length}",
-        ),
-        (
             {"context_length": {"default": 1, "max": 2}},
             "engines.pictures.context_length: is not for an engine for images",
         ),
@@ -116,7 +118,6 @@ def test_an_engine_for_images_beside_one_for_chat(files: Files) -> None:
             for name in ("context_length", "parallel", "drafting")
         ),
         ({"settings": ["memory_gb"]}, "engines.pictures.settings: must contain task"),
-        ({"tasks": ["chat"]}, "engines.pictures.command: must contain {context_length}"),
         ({"tasks": ["chat"]}, "engines.pictures.context_length: is required"),
     ],
 )
@@ -469,6 +470,9 @@ async def test_what_berth_says_about_it(files: Files, studio: FakeOmlx) -> None:
             "settings": SETTINGS,
             "tasks": ["images"],
             "context_length": None,
+            "support_options": [
+                asdict(one) | {"choices": list(one.choices)} for one in PROFILE.options
+            ],
         }
         await draw(berth)
         state = await berth.state()

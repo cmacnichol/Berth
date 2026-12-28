@@ -6,7 +6,7 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Berth serves GGUF models with `llama-server`, and MLX models with oMLX or `mlx-serve`.** Models and workloads are edited while it runs, in a small web UI or through the management API behind it. On macOS, which it is made for, it has run with all three engines side by side, with models registered in Berth and with models from a catalog. On Windows and Linux it has run with `llama-server`. **Making images with `mlx-serve` has only been tested with a stand-in.** There is no release yet: 1.0 is being prepared, and [CHANGELOG.md](CHANGELOG.md) says what it does and what has not been checked with a real engine. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
+**Berth serves GGUF models with `llama-server`, and MLX models with oMLX, `mlx-serve` or Basalt.** It can also run Splash, with the few model families Splash runs. Basalt and Splash are for chat only and have only been tested with stand-ins. Models and workloads are edited while it runs, in a small web UI or through the management API behind it. On macOS, which it is made for, it has run with all three engines side by side, with models registered in Berth and with models from a catalog. On Windows and Linux it has run with `llama-server`. **Making images with `mlx-serve` has only been tested with a stand-in.** There is no release yet: 1.0 is being prepared, and [CHANGELOG.md](CHANGELOG.md) says what it does and what has not been checked with a real engine. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|
@@ -21,13 +21,13 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 | Berth | Left to others |
 |---|---|
-| Starts one `llama-server` or `mlx-serve` process per model and stops it | Downloading, copying, verifying and deleting model files (a catalog such as [ModelHarbor](https://github.com/cmacnichol/ModelHarbor)) |
+| Starts one `llama-server`, `mlx-serve` or Basalt process per model and stops it | Downloading, copying, verifying and deleting model files (a catalog such as [ModelHarbor](https://github.com/cmacnichol/ModelHarbor)) |
 | Loads and unloads models inside a multi-model engine such as oMLX | Routing between hosts and cloud providers, client keys, spend limits (an LLM gateway) |
 | Holds a request while a model loads | Finding and choosing models to keep (you, or a catalog) |
 | Keeps the workloads: which model, engine and settings each client-facing name gets | Installing engines and defining how they are started (the host config) |
 | Decides which loaded model leaves memory | Keeping a multi-model engine's own process running (the service manager) |
 
-Berth never opens, writes, moves or deletes a model file (it lists names and sizes in the folders you give it), and it does not store or log request or response bodies. Engines have rules of their own. `llama-server` and `mlx-serve` write requests to disk only when you give them an option for that. **oMLX does it by default**, and keeps the text of requests to `/v1/responses` with their answers. What each engine keeps, and what you can do about it, is in [docs/configuration.md](docs/configuration.md), "What engines keep of requests".
+Berth never opens, writes, moves or deletes a model file (it lists names and sizes in the folders you give it), and it does not store or log request or response bodies. Engines have rules of their own. Berth offers no option that makes `llama-server`, `mlx-serve`, Basalt or Splash keep prompts on disk, and turns Basalt's session log off. **oMLX does it by default**, and keeps the text of requests to `/v1/responses` with their answers. What each engine keeps, and what you can do about it, is in [docs/configuration.md](docs/configuration.md), "What engines keep of requests".
 
 ## How a request flows
 
@@ -62,7 +62,7 @@ A request for a loaded model calls no hook, so a loaded model keeps answering wh
 
 Berth reads two files. Every setting, default and unit is in [docs/configuration.md](docs/configuration.md).
 
-- The **host config** (YAML) holds the listen address, key files, the memory budget, the model folders, and each engine with its command template and allowed settings. Copy [config/berth.example.yml](config/berth.example.yml) to `config/berth.yml`, which Git ignores, and set real values there.
+- The **host config** (YAML) holds the listen address, key files, the memory budget, the model folders, and each engine with how it is started and its allowed settings. Copy [config/berth.example.yml](config/berth.example.yml) to `config/berth.yml`, which Git ignores, and set real values there.
 - The **models and workloads file** (`workloads.json` in the data folder) holds the registered models, their defaults and the workloads. Start with `{ "version": 1 }`; while Berth runs, only Berth writes it.
 
 Check both without starting anything:

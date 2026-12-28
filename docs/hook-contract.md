@@ -136,7 +136,7 @@ When an engine profile has `drafting` on, Berth uses the draft the profile names
 
 `id` is a string Berth makes for each load and never reuses, not even after a restart. Tell loads apart by `id` only: one alias can have several at once. `names` lists the workloads and aliases that share the load. It is empty when an edit has pointed them all elsewhere and the load is only finishing its requests or waiting to be unloaded.
 
-While a multi-model engine does not answer (`reachable` is `false`), what Berth had loaded there stays in `loaded`: nobody can say that its files are closed. A one-model engine (`llama-server`, `mlx-serve`) is always `reachable`.
+While a multi-model engine does not answer (`reachable` is `false`), what Berth had loaded there stays in `loaded`: nobody can say that its files are closed. A one-model engine (`llama-server`, `mlx-serve`, `basalt`) is always `reachable`.
 
 Each entry in `engines` has the engine's `type`, by the names under "Transport", and `others`: the models in its memory, or being loaded there, that are not Berth's loads. Something else loaded such a model, it is left from before Berth started, or its load failed in Berth while the engine went on with it. Berth unloads it once nobody uses it, and until then its files are open. `model` is the engine's name for it, not an alias. `path` is the model's folder as the engine gives it, unchanged, or `null` when Berth does not know it.
 
