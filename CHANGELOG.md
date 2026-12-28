@@ -11,9 +11,9 @@ Berth is for one host that runs local models. Clients ask for a model by name on
 ### Serve models by name
 
 - **One OpenAI-compatible address** for chat, completions, responses, embeddings, rerank and images ([docs/http-api.md](docs/http-api.md)). A request for a model that is not loaded waits up to 120 s, or as long as you set, and then gets a `503` with the reason.
-- **Splash** for chat, for the few model families it runs, each with its DFlash2 draft: add an engine of type `splash` to the host config ([The Splash support profile](docs/configuration.md#the-splash-support-profile)). Nothing has to change in a config without one. Splash may read parts of a model from the SSD, so a `memory_gb` below the size of the files runs a model in less memory. It has only run with a fake Splash.
+- **Splash** for chat, for the few model families it runs, each with its DFlash2 draft: add an engine of type `splash` to the host config ([The Splash support profile](docs/configuration.md#the-splash-support-profile)). Nothing has to change in a config without one. Splash may read parts of a model from the SSD, so a `memory_gb` below the size of the files runs a model in less memory. Only the Qwen4-35B-A3B family has run.
 - **Splash keeps its prompt cache on disk, on by default**, so the next turn of a long conversation need not read its whole prompt again after an unload or restart. **This stores prompts and replies unencrypted** in `splash-prompt-cache` in `data_dir`, up to 32 GiB for each running instance. Turn it off with `prompt_cache: off` on the engine, or keep it only while a model is loaded with `session` ([The prompt cache of Splash](docs/configuration.md#the-prompt-cache-of-splash)).
-- **Engines side by side.** Berth starts and stops `llama-server` for GGUF models and `mlx-serve` or [Basalt](https://github.com/goodmai/basalt) (chat only, not checked with a real one) for MLX models, one process for each loaded model. It attaches to an oMLX that your service manager keeps running, and loads and unloads models inside it. Splash runs one process for each model too.
+- **Engines side by side.** Berth starts and stops `llama-server` for GGUF models and `mlx-serve` or [Basalt](https://github.com/goodmai/basalt) (chat only) for MLX models, one process for each loaded model. It attaches to an oMLX that your service manager keeps running, and loads and unloads models inside it. Splash runs one process for each model too.
 - **Workloads**: stable names for clients. Point one at another model, engine or profile, and no client has to change. A model can also be asked for by its alias.
 - **Engine profiles**: context length, requests in parallel, idle unload time and more, for a workload or as a model's default. `options` gives an engine those of its own options that Berth offers for it.
 - **Names that need the same load share it.** On oMLX that includes names that differ only in request settings, such as `temperature`.
@@ -84,11 +84,12 @@ Follow [Go back](docs/configuration.md#go-back). What an earlier build does with
 
 ### Not checked with a real engine
 
-Berth has run on macOS with `llama-server` 1.2.0 (build 13368), `mlx-serve` 26.12.6 and oMLX 0.8.9, also beside each other and with ModelHarbor, and on Windows and Linux with `llama-server`. **What follows is in this release, but has only been checked with the stand-ins of the tests.** The details are in [docs/plan.md](docs/plan.md), "Unverified".
+Berth has run on macOS with `llama-server` 1.2.0 (build 13368), `mlx-serve` 26.12.6, oMLX 0.8.9, Splash 1.9.2 and Basalt 0.25.0, also beside each other and, but for the last two, with ModelHarbor, and on Windows and Linux with `llama-server`. **What follows is in this release, but has only been checked with the stand-ins of the tests.** The details are in [docs/plan.md](docs/plan.md), "Unverified".
 
-- **Splash, all of it, behind Berth.** A real Splash was tried by itself; Berth has only run a stand-in ([issue 111](https://github.com/cmacnichol/Berth/issues/111)).
-- **The support profiles.** Their options were read in the engines' sources. A few of `llama-server` were given to a real one on Windows; none of the profiles has run on macOS.
-- **Basalt, all of it.** It was written against the source of Basalt 0.25.0, which releases often, and has only run against a stand-in ([issue 104](https://github.com/cmacnichol/Berth/issues/104)).
+- **Splash** with a model family other than Qwen4-35B-A3B, and two of its models loaded at once.
+- **The prompt cache of Splash**, which came after the run with a real Splash.
+- **What each engine option does to an answer.** Each was given to its real engine on macOS, and the load answered.
+- **Basalt** with a large model. A prompt of 500,000 tokens took 8 GB more than Berth had reserved for a small one, and Basalt keeps running when Berth is killed, until Berth starts again.
 - **Images on `mlx-serve`, all of it.** This is the largest part. Nobody has made or changed a picture through Berth yet. Not known are the memory it takes (the `overhead_gb` in the example is a guess) and how long a picture takes. Which fields of a request the engine follows was only read in its source. The checks come after 1.0 ([issue 69](https://github.com/cmacnichol/Berth/issues/69), [issue 73](https://github.com/cmacnichol/Berth/issues/73)).
 - **The recent events over a longer time**, and what oMLX leaves in them while it is only busy ([issue 147](https://github.com/cmacnichol/Berth/issues/147)).
 - **The State page beside real engines**: the running requests with their last output, and the time until an idle model is unloaded. The values it shows were right.

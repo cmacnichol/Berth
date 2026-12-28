@@ -550,7 +550,7 @@ The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which B
 
 #### The Splash support profile
 
-A `splash` engine runs [Splash](https://github.com/incoai/splash), for chat. It needs a Mac with an Apple M3 or newer and macOS 26.4 or later. Berth starts one process for each loaded model. **It has not run behind Berth with a real Splash yet.** What a real one did by itself is in [design.md](design.md), "What Splash does".
+A `splash` engine runs [Splash](https://github.com/incoai/splash), for chat. It needs a Mac with an Apple M3 or newer and macOS 26.4 or later. Berth starts one process for each loaded model. What a real 1.9.2 did behind Berth is in [design.md](design.md), "The support profiles with real engines".
 
 **Splash is not a general engine.** It runs only the model families it has code for, and every model decodes with a DFlash2 draft trained for its family. A quantised copy of a draft, a draft of another kind or no draft is refused. In 1.9.2:
 
@@ -607,7 +607,7 @@ splash:
 | `strict-thinking` | `auto`, `on`, `off`, as text: `"on"` in YAML | `off` | Keeps an answer from ending while the model still thinks |
 | `max-image-pixels` | 65536 to 4194304 | 4194304 | Pixels a picture is scaled down to |
 
-The names, values and defaults were read from `splash serve --help` of 1.9.2. Which of them a model family ignores was not tried.
+The names, values and defaults were read from `splash serve --help` of 1.9.2. Each was given to 1.9.2 with a Qwen4 model. Which of them a model family ignores was not tried.
 
 Berth gives these itself, so none of them is a setting: `serve`, `--host 127.0.0.1`, `--port`, `--model berth/model` (the name Berth sends Splash), `--model-dir`, `--draft-model`, `--mmproj`, `--offline`, `--no-webui`, `--allowed-origin '*'` (Berth passes a client's `Origin` on, and Splash would refuse the request; only a request with the key gets an answer), `--max-context`, `--max-concurrent-requests`, `--max-memory`, `--idle-release off` and those of the prompt cache, below.
 
@@ -641,7 +641,7 @@ Splash keeps what it has computed from prompts, so that the next turn of a conve
 
 #### The Basalt support profile
 
-[Basalt](https://github.com/goodmai/basalt) is an engine for MLX models on Apple silicon, not the CUDA engine of the same name. Berth uses it for chat only, and **has not run it**: it was written against the source of 0.25.0 and tested with a stand-in ([issue 104](https://github.com/cmacnichol/Berth/issues/104) is the check with a real one). Basalt has releases every few days. As for `mlx-serve`, an engine names its `program`, and only the options of its support profile can be set.
+[Basalt](https://github.com/goodmai/basalt) is an engine for MLX models on Apple silicon, not the CUDA engine of the same name. Berth uses it for chat only. It was written against the source of 0.25.0 and run with that version on macOS ([design.md](design.md), "The support profiles with real engines"). Basalt has releases every few days. As for `mlx-serve`, an engine names its `program`, and only the options of its support profile can be set.
 
 ```yaml
 basalt:
@@ -659,8 +659,8 @@ basalt:
 
 Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 127.0.0.1`, `--port`, `--model-path`, `--pin-model` (no request can load or switch a model), `--session-log off`, `--no-default-config`, `--no-cloud-fallback`, `--no-mtp` and `--max-concurrent` with `parallel`. So `parallel` is a load setting, as for `llama-server`.
 
-- **No context length.** Basalt has no option for one, so the engine has no `context_length` and a profile may not give it. A request's answer is cut to what memory has room for, and a prompt that leaves no room gets `413`.
-- **Memory** beside the files and the prompt cache: each request that runs at once has a KV cache of its own. `overhead_gb` has to cover it, or give the profile a `memory_gb`, which then has to cover the prompt cache too. Nothing was measured.
+- **No context length.** Basalt has no option for one, so the engine has no `context_length` and a profile may not give it. A request's answer is cut to what memory has room for, and a prompt that leaves no room gets `413`. That room is what the host has, not what Berth reserved: a prompt of 500,000 tokens was answered, and the engine took 8 GB more than its reservation while it did.
+- **Memory** beside the files and the prompt cache: each request that runs at once has a KV cache of its own. `overhead_gb` has to cover it, or give the profile a `memory_gb`, which then has to cover the prompt cache too. A small model stayed within the reservation of the example up to prompts of 54,000 tokens.
 - **A key for each engine instance.** Berth makes a random one, gives it in `BASALT_API_KEY` and sends it with every request to the instance. Without one, whoever reaches the port could also use Basalt's admin routes, which download and load models.
 - **A home of its own**: `basalt-home` in `data_dir`, which Berth makes for its own account only and never empties. Basalt ignores `HOME` and asks macOS for the account's home, so Berth also sets `CFFIXED_USER_HOME`. Of Berth's environment it gets only `PATH`, `TMPDIR`, `USER`, `LOGNAME`, `LANG`, `LC_…`, `TZ` and what Windows needs.
 - **Parallel requests.** Basalt reserves memory for each running request by its prompt and its `max_tokens`, 65536 at most when it sets none, and answers `503` at once when there is no room, also under memory pressure or heat. With `parallel` above 1, a lower `max-tokens` lets more requests run at once. Read in its source.
@@ -770,7 +770,7 @@ There are two kinds. **Request settings** are for single requests to a loaded mo
 | `preserve-thinking` | `true`, `false` | kept when the chat template can | Keep the thinking of earlier turns |
 | `thinking-budget-enabled` | `true`, `false` | false | Limit how long it thinks |
 | `thinking-budget-tokens` | A whole number, 0 or more | no limit | Tokens it may think for, with thinking-budget-enabled. 0 takes back a saved limit |
-| `reasoning-parser` | Text | found by itself | How grammars treat thinking: the name of a parser of xgrammar, such as qwen |
+| `reasoning-parser` | Text | found by itself | How grammars treat thinking: the name of a parser of xgrammar, such as `qwen_3` or `gemma_4`. oMLX refuses a name it does not have, and the load fails |
 | `cache-reasoning-output` | `true`, `false` | cached when later turns keep it | Cache the thinking for the next turn |
 | `max-tool-result-tokens` | A whole number, 0 or more | no limit | Longer results of tools are cut. 0 takes back a saved limit |
 | `chat-template-kwargs` | An object of JSON, as text | none | Further values for the chat template |

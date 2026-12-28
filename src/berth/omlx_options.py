@@ -94,7 +94,7 @@ _REQUEST_SETTINGS = (
         "reasoning-parser",
         "text",
         "found by itself",
-        "How grammars treat thinking: the name of a parser of xgrammar, such as qwen",
+        "How grammars treat thinking: the name of a parser of xgrammar, such as qwen_3",
     ),
     Setting(
         "cache-reasoning-output",

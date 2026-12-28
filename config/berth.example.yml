@@ -128,7 +128,7 @@ engines:
   #     prompt-cache-mb: 2048      # required: MiB for the prompt cache, counted in each load. 0: none
   #   ports: 9150-9159
   #   formats: [mlx]
-  #   overhead_factor: 1.2         # not measured with a real Basalt
-  #   overhead_gb: 4               # not measured. Each request running at once has a KV cache of its own
+  #   overhead_factor: 1.2         # a guess
+  #   overhead_gb: 4               # enough for a small model. Each request running at once has a KV cache of its own
   #   settings: [task, parallel, idle_unload_s, resident, memory_gb, options]   # no context_length
   #   start_timeout_s: 300

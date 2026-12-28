@@ -666,6 +666,15 @@ async def test_a_context_above_the_models_is_a_failed_start(
         ("Qwen4 serves at most 262144 tokens of context", "longer than the model's family takes"),
         ("--max-context 9 exceeds the 5 tokens the model and --max-memory allow", "do not fit"),
         ("no supported model has this architecture", "Splash runs only these model families"),
+        (
+            "error: runtime bootstrap failed [resource_assembly/memory_planning]: model weights",
+            "do not fit",
+        ),
+        (
+            "--kv-format q4_gs32_zpf16 is the KV format Muse-Glimmer-1.5-30B was trained with; "
+            "Qwen4-35B-A3B takes int8, bf16 or nvfp4",
+            "does not take this kv-format",
+        ),
         ("error: draft is not a DFlash2 model", "Splash cannot use the draft"),
         ("only Muse Glimmer's fractional_q4 draft loads quantized weights", "cannot use the draft"),
         ("it needs 12345 bytes", "too small or the context too long"),
