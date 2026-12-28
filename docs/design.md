@@ -1000,7 +1000,7 @@ Built on 2026-12-27 (issue 111): `src/berth/splash.py` has the support profile a
 |---|---|---|
 | How it runs | One process per loaded model, as `mlx-serve` | Berth then counts, watches and stops it. Through oMLX it would do none of that |
 | The model's name | `--model berth/model`, which Berth puts in each request | It takes only the form `owner/name` and answers `404` to another name (seen). An alias need not have that form |
-| Draft | Always named. A profile without one is refused | It always drafts (read), and would take a draft from the cache of its `HOME` by itself (seen) |
+| Draft | Always named. `drafting` is on without being asked for, `false` is refused, and so is a name with no draft to name | It always drafts (read), and would take a draft from the cache of its `HOME` by itself (seen). A setting that has one value need not be written (2026-12-28, in place of `drafting: true` on every name). So the host config need not list `drafting` in the engine's `settings` |
 | A GGUF model's draft | A folder, so the draft's kind is the engine's and not the model's | DFlash2 drafts are folders |
 | Memory | `--max-memory` is what is reserved less `overhead_gb`. Splash chooses what it reads from the SSD (owner, 2026-12-28, in place of the whole model in memory, decided on 2026-12-25) | Some of its models are made to run so: the trial saw an 11 GB table stay on the SSD with room to spare, and experts stream under a tight cap. Berth reserves the size of the files unless `memory_gb` says less |
 | A context cut for memory | The load fails, when `/status` has a context below the one asked and `context_bounds.bound` = `memory`. A start with `streamed_experts` is taken, and logged | The context is what the profile asked for. Reading from the SSD changes speed only |
@@ -1200,7 +1200,7 @@ Tried by hand on 2026-12-27, without Berth (issue 113): Splash 1.9.2 from its Ho
 | Inkling-2-Mini | `incoai/Inkling-2-Mini-DFlash2` | 1,010,000 | yes |
 | Muse-Glimmer-1.5-30B | `meta-models/Muse-Glimmer-1.5-30B-assistant` | 1,048,576 | yes, and video |
 
-The families and limits are what `splash families` prints in 1.9.2; the drafts and the pictures are **read**.
+The families and limits are what `splash families` prints in 1.9.2; the drafts and the pictures are **read**. **1.9.3 adds Mistral 5 Nano** (family `NemoChonk-Nano-95B-A7B`, draft `tlwu/NemoChonk-Nano-95B-A7B-DFlash2`, 1,048,576 tokens, text and pictures, GGUF and MLX), **read** in its source on 2026-12-28.
 
 - **One draft per family**, trained for it. It is not made per file or quantisation: the GGUF and the MLX build took the same one. A fine-tune of a family is that family (**read**).
 - **A draft is refused when it is not a DFlash2 checkpoint of the family**, in under a second: a Gemma 4 assistant draft ("draft is not a DFlash2 model"), and a third party's 8-bit MLX copy of the Qwen4 draft ("only Muse Glimmer's fractional_q4 draft loads quantized weights"). So a smaller copy of a draft is no draft.
@@ -1274,6 +1274,8 @@ Only Qwen4-35B-A3B was run. A Splash engine in Berth has to say all this where a
 - **Key:** `SPLASH_API_KEY`. Without the key, or with a wrong one, every route but `/health`, `/ready`, `/` and the chat page's files answered `401`. Without `SPLASH_API_KEY` all are open, also `/v1/memory/release`. The key was in no argument. `--no-webui` turns the chat page off (**read**).
 
 ### Options of 1.9.2
+
+1.9.3 has the same option names and choices (**read** in its source, `server/serve_options.py`, on 2026-12-28). Its persistent cache is now encrypted, and it refuses a `--queue-size` above 3000, which Berth does not give.
 
 From `splash serve --help`; the values were **read** there, not tried unless named above. A size is bytes or with `K`, `M`, `G`; a time is seconds or with `s`, `m`, `h`.
 

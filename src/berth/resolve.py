@@ -572,6 +572,7 @@ class _Resolver:
             option_problem=engine.option_problem,
             opposites=engine.support.opposites if engine.support else (),
             prompt_cache=engine.default_prompt_cache,
+            drafting=engine.default_drafting,
         )
         if effective is None:
             raise _CannotServe(*engine.explain(reasons))
@@ -847,15 +848,39 @@ def _choose(profile: EffectiveProfile, drafts: list[str], usable: list[str]) -> 
     return usable[0]
 
 
-def named_draft(file: WorkloadsFile, workload: Workload) -> str | None:
+def named_draft(checked: Checked, workload: Workload) -> str | None:
     """The draft a workload names, itself or by its model's default, whether or not it can be served
     now. None with drafting off, or when no draft is named."""
-    default = file.model_defaults.get(workload.alias, ModelDefault())
+    default = checked.file.model_defaults.get(workload.alias, ModelDefault())
     profiles = workload.profile, default.profile
-    drafting = next((one.drafting for one in profiles if one.drafting is not None), False)
-    return (
-        next((one.draft for one in profiles if one.draft is not None), None) if drafting else None
-    )
+    engine = workload.engine or default.engine
+    model = checked.models.get(workload.alias)
+    if engine is None and model is not None:
+        engine = _engine_if_any(checked.config, model, None, None, _task(profiles))
+    if not _drafting(checked.config, engine, profiles):
+        return None
+    return next((one.draft for one in profiles if one.draft is not None), None)
+
+
+def _engine_if_any(
+    config: HostConfig,
+    model: RegisteredModel | CatalogModel,
+    workload: str | None,
+    default: str | None,
+    task: Task,
+) -> str | None:
+    try:
+        return _choose_engine(config, model, workload, default, task)[0]
+    except _CannotServe:
+        return None
+
+
+def _drafting(config: HostConfig, engine: str | None, profiles: Iterable[EngineProfile]) -> bool:
+    """Whether drafting is on by the first profile that says it, else by the engine."""
+    given = next((one.drafting for one in profiles if one.drafting is not None), None)
+    if given is not None:
+        return given
+    return engine in config.engines and config.engines[engine].default_drafting
 
 
 def with_recorded_draft[E: (ModelDefault, Workload)](checked: Checked, alias: str, entry: E) -> E:
@@ -864,22 +889,19 @@ def with_recorded_draft[E: (ModelDefault, Workload)](checked: Checked, alias: st
     nothing. Only the file, the config and the models of `checked` are looked at."""
     default = checked.file.model_defaults.get(alias, ModelDefault())
     layers = [entry, default] if isinstance(entry, Workload) else [entry]
-    drafting = next(
-        (one.profile.drafting for one in layers if one.profile.drafting is not None), False
-    )
+    profiles = [one.profile for one in layers]
     model = checked.models.get(alias)
-    if model is None or not drafting or any(one.profile.draft is not None for one in layers):
+    if model is None or any(one.draft is not None for one in profiles):
+        return entry
+    named = entry.engine if isinstance(entry, Workload) else None
+    by_default = default.engine if isinstance(entry, Workload) else entry.engine
+    engine = _engine_if_any(checked.config, model, named, by_default, _task(profiles))
+    if not _drafting(checked.config, engine, profiles):
         return entry
     if isinstance(model, CatalogModel):
-        named = entry.engine if isinstance(entry, Workload) else None
-        by_default = default.engine if isinstance(entry, Workload) else entry.engine
-        try:
-            name, _ = _choose_engine(
-                checked.config, model, named, by_default, _task(one.profile for one in layers)
-            )
-        except _CannotServe:
+        if engine is None:
             return entry
-        usable = _usable(model, checked.config.engines[name])
+        usable = _usable(model, checked.config.engines[engine])
     else:
         usable = list(model.drafts)
     if len(usable) != 1:

@@ -304,6 +304,9 @@ class _EngineBase(Strict):
     paths_not_served: ClassVar[frozenset[str]] = frozenset()
     """Endpoints of Berth's that this engine does not have."""
 
+    default_drafting: ClassVar[bool] = False
+    """The setting `drafting` of a profile that does not give it."""
+
     @property
     def default_prompt_cache(self) -> PromptCache | None:
         """The setting `prompt_cache` of a profile that does not give it. None for an engine type
@@ -556,6 +559,7 @@ class SplashEngine(OneModelEngine):
     tasks: ClassVar[tuple[Task, ...]] = ("chat",)
     parallel_is_load_setting: ClassVar[bool] = True
     model_name: ClassVar[str | None] = splash.MODEL_NAME
+    default_drafting: ClassVar[bool] = True
     reads_from_disk: ClassVar[bool] = True
 
     @model_validator(mode="after")
@@ -781,9 +785,6 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
     for name, engine in config.engines.items():
         if isinstance(engine, MlxServeEngine):
             found += [(f"engines.{name}.{at}", why) for at, why in _task_conflicts(engine)]
-        if isinstance(engine, SplashEngine) and "drafting" not in engine.settings:
-            why = "must contain drafting: Splash always drafts, and nothing else turns it on"
-            found.append((f"engines.{name}.settings", why))
     return found + _file_conflicts(config) + _port_conflicts(config)
 
 

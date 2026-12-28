@@ -275,7 +275,9 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
         ? engine?.context_length?.default
         : setting === "prompt_cache"
           ? engine?.prompt_cache
-          : host.setting_defaults[setting];
+          : setting === "drafting"
+            ? (engine?.drafting ?? host.setting_defaults.drafting)
+            : host.setting_defaults[setting];
     if (value !== undefined && value !== null) return `Default: ${plain(setting, value)}`;
     return { gpu_layers: "The engine decides", memory_gb: "Estimated", draft: "The only one" }[
       setting
@@ -908,7 +910,7 @@ export function modelPage(context, alias) {
           hint: "Only for a model that reads images. Leave empty otherwise.",
         }),
       h("h2", null, "Drafts"),
-      h("p", { class: "hint" }, "Smaller models that speed this one up. Turn drafting on in a profile to use one."),
+      h("p", { class: "hint" }, "Smaller models that speed this one up. Turn drafting on in a profile to use one. A Splash engine always drafts."),
       chosen.drafts.map((draft, index) =>
         h(
           "div",
