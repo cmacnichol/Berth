@@ -483,6 +483,7 @@ async def test_an_inventory_that_waited_for_a_new_address_is_not_used(
     async with catalog.running():
         files.use_catalog(catalog)
         files.cache_inventory(catalog)
+        catalog.answers["inventory"] = None  # so that only the edit waits for the lock
         async with door(files, FakeEngine(echo)) as berth:
             assert berth.front is not None
             entries, before = berth.front._entries, files.cache.read_text()
