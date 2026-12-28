@@ -34,7 +34,7 @@ After it, in this order:
 
 1. Metrics (issue 88). Client names and usage totals (issues 86 and 87) are in 1.0, because what is not counted from the first client on cannot be counted later.
 2. Reserving what a load was measured to take (issue 112).
-3. Splash: first a trial by hand (issue 113), then the engine (issue 111).
+3. Splash: the engine (issue 111). It was tried by hand on 2026-12-27 (issue 113): what it does, and the few model families it runs, is in [design.md](design.md), "What Splash does".
 4. Basalt (issues 89 and 104).
 5. Step 5, the sync to the LLM gateway (issue 12).
 6. The checks of image models (issues 69 and 73).
