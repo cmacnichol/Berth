@@ -31,7 +31,7 @@ def test_a_budget_above_the_limit_names_both_numbers_and_what_to_change() -> Non
     warning = above_gpu_limit(110 * GB, 102_400 * MIB, MAC)
     assert warning == (
         "The memory budget is 110 GB, and macOS lets the GPU use 107.3 GB (iogpu.wired_limit_mb is "
-        "102400). Models may not get all of the budget. Lower memory.budget_gb in the host config, "
+        "102400). Models may not get all of the budget. Lower memory.budget_gb, "
         "or raise iogpu.wired_limit_mb."
     )
 
@@ -54,7 +54,7 @@ def test_without_a_limit_the_default_of_the_system_is_an_estimate() -> None:
         "The memory budget is 110 GB, and no limit for the GPU is set on this Mac "
         "(iogpu.wired_limit_mb is 0). Then the default of macOS applies, about three quarters of "
         "the memory. Berth estimates that at 103 GB here. Models may not get all of the budget. "
-        "Lower memory.budget_gb in the host config, or set iogpu.wired_limit_mb."
+        "Lower memory.budget_gb, or set iogpu.wired_limit_mb."
     )
     assert above_gpu_limit(103 * GB, 0, MAC) is None
     assert above_gpu_limit(110 * GB, 0, None) is None  # of how much is not known

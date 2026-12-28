@@ -758,7 +758,7 @@ Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and e
 | Failed requests | One warning each, with an id, the model, the status, the time and Berth's own reason | Before, most reached only the client: a load that failed on oMLX, an engine's `500`, an expired hold, a wrong key |
 | What an engine says in an error | Its status only | The text can quote the request |
 | Debug level | For Berth's own lines only, aiohttp and asyncio stay at `info` | Berth cannot vouch for what a library says at debug level |
-| Where it is set | `log_level` in the host config, and no option on the command line | A service is changed there, and one place is enough |
+| Where it is set | `log_level`, one of the settings that Berth keeps, and no option on the command line | One place is enough, and it changes without a restart |
 | Failures the scheduler decides | It hands them out as actions, which `load_runner.py` logs | `loads.py` stays pure |
 
 For about 0.1 s after an engine instance has died, until Berth notices, a request can still be forwarded to it and gets `502`.
@@ -1445,7 +1445,7 @@ Rules that keep a hosts view cheap to add later:
 3. Workloads, model defaults and registered models can be exported and imported. This is also the backup.
 4. Every edit carries the version it was based on. A stale edit is refused and shown the newer version.
 
-**What the UI does**: shows loads, memory, requests in flight and rejected names with reasons; unloads or reloads a model; registers models (local source); edits workloads and model defaults. **What it does not do**: downloads, chat, logs ("The last events" says why those are none), charts, or anything in the host config. Engine commands, addresses and key files are never shown or edited there.
+**What the UI does**: shows loads, memory, requests in flight and rejected names with reasons; unloads or reloads a model; registers models (local source); edits workloads and model defaults. **What it does not do**: downloads, chat, logs ("The last events" says why those are none), charts, or anything in the host config but the settings that Berth keeps itself ("Settings that Berth keeps"). Engine commands, addresses and key files are never shown or edited there.
 
 **Security**: the management API and UI need the admin key. The browser session that signing in creates is protected against cross-site requests. The UI can be turned off in the host config.
 
@@ -1512,4 +1512,30 @@ A **hosts view** could let one Berth's UI manage the others. It is not planned u
 
 ## Host config
 
-See [configuration.md](configuration.md) and [config/berth.example.yml](../config/berth.example.yml). The host config is installed with the host, and edited neither in Berth's UI nor through the catalog: it holds the listen address, key files, the memory budget, the model source, the default engine per format, and each engine's type, endpoint or program and options, allowed settings and memory overhead.
+See [configuration.md](configuration.md) and [config/berth.example.yml](../config/berth.example.yml). The host config is installed with the host, and edited neither in Berth's UI nor through the catalog: it holds the listen address, key files, the model source, the default engine per format, and each engine's type, endpoint or program and options, allowed settings and memory overhead.
+
+## Settings that Berth keeps
+
+Issue 145 moves the settings of the host config into Berth, to be edited in the web UI, in parts. The first was built on 2026-12-28: the memory budget, the free memory to keep, the hold limit, the wait before draining and the log level. `src/berth/settings.py` has the file, `src/berth/entries.py` the edits. What each does is in [configuration.md](configuration.md), "Settings that Berth keeps". **Still in the host config**: the model source and the catalog, keys, engines and addresses.
+
+The owner decided three things on 2026-12-28:
+
+| Question | Choice | Not chosen |
+|---|---|---|
+| What an existing host config is for | Its settings are taken over once, and then only the stored ones count. Berth says when the host config still has another value | The host config wins over the stored ones, or both can be edited: then one setting has two places |
+| A stored setting that cannot be used at a start | Berth starts and shows it. Only what depends on the setting is unavailable | The last good settings: Berth would run with others than the file says. A repair mode, with nothing but the UI: one wrong number would stop every model |
+| When a change of the model source counts | After a restart. For a later part | At once: every name, load and hook depends on it |
+
+The rest follows from these, or from how entries work:
+
+| Question | Choice | Why |
+|---|---|---|
+| Which file | `settings.json` in `data_dir`, beside `workloads.json` | An export of the entries stays what it was, and an older Berth ignores the new file |
+| When they are taken over | At the first `berth serve`, once no other Berth can use the data folder. If the file cannot be written, Berth logs it and goes on with the host config | `berth check` changes nothing, and runs under other accounts |
+| An edit | All settings together, with a version of their own | An edit of a workload does not make an open Settings page stale. One lock serves both, because each decides what the other may do |
+| The settings and the names change in one step | `Loads.set_names` takes both | No request is judged by the new names and the old budget |
+| A lower budget | Idle loads go, least recently used first. Nothing is drained, and no resident load goes | It must not end or delay an answer. A busy load goes once it is idle |
+| A budget that is too small for the pools, maxima or resident models | An edit is refused. At a start Berth shows it | An edit has somebody who can choose another number at once |
+| A bad memory setting at a start | Nothing is loaded | There is no default for the budget, and a guess could take the memory that the host needs |
+| Resident models that do not fit at a start | All of those are left out, and an edit may leave that so until they fit | Berth does not choose which of them matters less. Before there is a `settings.json`, this still stops the start |
+| Export and import | A file and buttons of their own, on the Backup page. No command for it: `settings.json` is the same file | Settings belong to one host, and entries may be taken to another |

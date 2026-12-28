@@ -95,10 +95,16 @@ def parse[T: BaseModel](
     person who reads them.
     """
     try:
-        return form.model_validate(
-            json.loads(
-                data.decode("utf-8-sig"), object_pairs_hook=_object, parse_constant=_constant
-            )
+        return form.model_validate(read_json(data, where, names))
+    except ValidationError as error:
+        raise ConfigError(from_validation(where, error, names)) from None
+
+
+def read_json(data: bytes, where: str, names: Container[str] | None = None) -> Any:
+    """The same for its first half: JSON text of any form."""
+    try:
+        return json.loads(
+            data.decode("utf-8-sig"), object_pairs_hook=_object, parse_constant=_constant
         )
     except UnicodeDecodeError:
         reason = "is not UTF-8 text"
@@ -109,8 +115,6 @@ def parse[T: BaseModel](
         reason = f"has {name} twice in one group"
     except _NotAccepted as error:
         reason = str(error)
-    except ValidationError as error:
-        raise ConfigError(from_validation(where, error, names)) from None
     except (ValueError, RecursionError):  # such as a number with thousands of digits
         reason = "is not valid JSON"
     raise ConfigError([Problem(where, reason)])

@@ -1,4 +1,5 @@
-"""The registered models, model defaults and workloads Berth serves now, and every change to them.
+"""The registered models, model defaults and workloads Berth serves now, the settings it keeps
+itself, and every change to them.
 
 An edit is checked against the host config and the model files, written, and then used at once.
 Edits run one at a time. Each names the version it was based on, so of two made on the same one only
@@ -13,12 +14,15 @@ from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, 
 from dataclasses import dataclass, replace
 from typing import Any
 
+from berth import logs, settings
+from berth.host_config import HostConfig
 from berth.inventory import Inventory, write_cache
 from berth.resolve import (
     Checked,
     ResidentsDoNotFit,
     Resolved,
     Section,
+    budget_problems,
     resolve_file,
     switching,
     with_recorded_draft,
@@ -79,11 +83,12 @@ class Entries:
     def __init__(
         self,
         checked: Checked,
-        use: Callable[[Mapping[str, Resolved], Mapping[str, Sequence[str]]], None],
+        use: Callable[[Mapping[str, Resolved], Mapping[str, Sequence[str]], HostConfig], None],
         with_a_load: Callable[[], Collection[str]] = lambda: (),
     ) -> None:
-        """`use` is given the names to serve after each change (`LoadRunner.set_names`), and
-        `with_a_load` gives those that have one now (`LoadRunner.names_with_a_load`)."""
+        """`use` is given the names to serve after each change, and the config with the settings to
+        go by (`LoadRunner.set_names`). `with_a_load` gives those that have one now
+        (`LoadRunner.names_with_a_load`)."""
         self.checked = checked
         self.version = version_of(checked.file)
         self.trouble: list[str] = []
@@ -154,6 +159,47 @@ class Entries:
             return _with_recorded_drafts(now, file, saved)
 
         await self._edit(version, change, review, "imported all entries")
+
+    @property
+    def settings_version(self) -> str:
+        return settings.version_of(settings.of(self.checked.config), self.checked.bad_settings)
+
+    def keep_settings(self) -> None:
+        """At the first start: those of the host config are Berth's own from now on."""
+        now = self.checked
+        if now.has_settings:
+            return
+        name = settings.FILE_NAME
+        try:
+            settings.write(now.config.data_dir / name, settings.of(now.config))
+        except OSError as error:
+            log.error("%s cannot be written: %s", name, error.strerror)
+            return
+        log.info(
+            "%s now has the memory, request and log settings of %s, and is what counts from now on",
+            name,
+            now.config_name,
+        )
+
+    async def save_settings(self, new: settings.Settings, version: str, confirmed: bool) -> None:
+        """All of them. What is loaded stays until it is idle, also when it no longer fits."""
+
+        def review(before: Checked, after: Checked) -> None:
+            if (unavailable := _newly_unavailable(before, after)) and not confirmed:
+                raise NeedsConfirming(unavailable, [], {})
+
+        config = settings.applied(self.checked.config, new)
+        if wrong := budget_problems(config):
+            raise CannotServe(wrong)
+        path = config.data_dir / settings.FILE_NAME
+        await self._edit(
+            version,
+            lambda now: now.file,
+            review,
+            "saved the settings",
+            config=lambda now: settings.applied(now, new),
+            write=lambda _: settings.write(path, new),
+        )
 
     async def refresh(self) -> None:
         """Look at the model files again: they may have come, changed or gone."""
@@ -229,19 +275,28 @@ class Entries:
         change: Callable[[Checked], WorkloadsFile],
         review: Callable[[Checked, Checked], None],
         what: str,
+        *,
+        config: Callable[[HostConfig], HostConfig] | None = None,
+        write: Callable[[Checked], None] | None = None,
     ) -> None:
+        """With `config` it is an edit of the settings, which have a version of their own. `write`
+        puts it on disk, in place of the entries."""
+        write = write or (lambda after: write_workloads_file(self._path, after.file))
+
+        name = FILE_NAME if config is None else settings.FILE_NAME
+
         async def edit() -> None:
             async with self._one_at_a_time:
-                if version != self.version:
+                if version != (self.version if config is None else self.settings_version):
                     raise Stale
                 with_a_load = self._with_a_load()
-                before, after = await asyncio.to_thread(self._compare, change, with_a_load)
+                before, after = await asyncio.to_thread(self._compare, change, with_a_load, config)
                 review(before, after)
                 try:
-                    await asyncio.to_thread(write_workloads_file, self._path, after.file)
+                    await asyncio.to_thread(write, after)
                 except OSError as error:
                     # Here, because nobody hears of it when the client has left.
-                    log.error("not %s: %s cannot be written: %s", what, FILE_NAME, error.strerror)
+                    log.error("not %s: %s cannot be written: %s", what, name, error.strerror)
                     raise
                 self._change_to(after)
                 await self._write_cache()
@@ -251,11 +306,15 @@ class Entries:
         await _to_the_end(edit(), self._running)
 
     def _compare(
-        self, change: Callable[[Checked], WorkloadsFile], with_a_load: Collection[str]
+        self,
+        change: Callable[[Checked], WorkloadsFile],
+        with_a_load: Collection[str],
+        config: Callable[[HostConfig], HostConfig] | None = None,
     ) -> tuple[Checked, Checked]:
         """What is served now, looked at again so that the edit is not blamed for a file that has
         gone meanwhile, and what would be."""
         now = self.checked
+        new_config = config(now.config) if config is not None else None
         # An edit may be what makes the latest inventory usable. Any other goes on with the last.
         inventories = [self._offered]
         if self._offered is not now.inventory:
@@ -264,7 +323,7 @@ class Entries:
         for inventory in inventories:
             file = change(replace(now, inventory=inventory))
             try:
-                after = self._resolve(file, inventory, with_a_load)
+                after = self._resolve(file, inventory, with_a_load, new_config)
             except ResidentsDoNotFit as problem:
                 refused = problem
                 continue
@@ -276,8 +335,13 @@ class Entries:
         raise CannotServe([refusal.reason for refusal in refused.refusals])
 
     def _resolve(
-        self, file: WorkloadsFile, inventory: Inventory | None, with_a_load: Collection[str]
+        self,
+        file: WorkloadsFile,
+        inventory: Inventory | None,
+        with_a_load: Collection[str],
+        new_config: HostConfig | None = None,
     ) -> Checked:
+        """`new_config` has settings that were just given, so none of them is a bad one."""
         now = self.checked
         keep = {
             name: served
@@ -287,12 +351,25 @@ class Entries:
             and file.workloads.get(name) == now.file.workloads.get(name)
             and file.model_defaults.get(served.alias) == now.file.model_defaults.get(served.alias)
         }
-        return resolve_file(now.config, now.config_name, file, now.measured, inventory, keep)
+        return resolve_file(
+            new_config or now.config,
+            now.config_name,
+            file,
+            now.measured,
+            inventory,
+            keep,
+            bad_settings=now.bad_settings if new_config is None else {},
+            # Once they fit, edits are held to it again.
+            leave_residents_out=now.residents_left_out,
+        )
 
     def _change_to(self, checked: Checked) -> None:
         now = self.checked
-        if (checked.names, checked.rejected) != (now.names, now.rejected):
-            self._use(checked.names, checked.rejected)
+        new_settings = checked.config != now.config
+        if new_settings or (checked.names, checked.rejected) != (now.names, now.rejected):
+            self._use(checked.names, checked.rejected, checked.config)
+        if checked.config.log_level != now.config.log_level:
+            logs.set_level(checked.config.log_level)
         self.checked = checked
         self.version = version_of(checked.file)
         if checked.inventory is self._offered:

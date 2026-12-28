@@ -633,18 +633,10 @@ class Loads:
         self, config: HostConfig, new_id: Callable[[], str] = lambda: uuid.uuid4().hex
     ) -> None:
         self._engines = config.engines
-        self._rooms = memory_rooms(config)
-        self._maxima = memory_maxima(config)
-        """By multi-model engine without a pool. Its loads are in the room of the other engines."""
-        self._limits = memory_limits(config)
+        self._use_settings(config)
         multi_model = [name for name in config.engines if name in {*self._rooms, *self._maxima}]
         self._status = {name: EngineStatus() for name in multi_model}
         """By multi-model engine, which are the ones with a pool or a maximum."""
-        self._hold_s = config.hold_s
-        # A request never waits longer than the hold, so at or above it nothing is ever drained.
-        self._drain_after_s = config.drain_after_s if config.drain_after_s < config.hold_s else None
-        keep_free = config.memory.keep_free_gb
-        self._keep_free = None if keep_free is None else gb_to_bytes(keep_free)
         self._host: HostMemory | None = None
         """As last measured. None when it has to be measured before anything is decided by it."""
         self._measured_at = 0.0
@@ -672,23 +664,49 @@ class Loads:
         """The multi-model engines whose trouble is an event, so that its end is one too."""
         self._reservation: Reservation | None = None
 
+    def _use_settings(self, config: HostConfig) -> None:
+        """Those that can change while Berth runs. The engines stay the same."""
+        self._rooms = memory_rooms(config)
+        self._maxima = memory_maxima(config)
+        """By multi-model engine without a pool. Its loads are in the room of the other engines."""
+        self._limits = memory_limits(config)
+        self._hold_s = config.hold_s
+        # A request never waits longer than the hold, so at or above it nothing is ever drained.
+        self._drain_after_s = config.drain_after_s if config.drain_after_s < config.hold_s else None
+        keep_free = config.memory.keep_free_gb
+        self._keep_free = None if keep_free is None else gb_to_bytes(keep_free)
+
     # What happened. Each is followed by `decide`.
 
     def set_names(
-        self, names: Mapping[str, Resolved], rejected: Mapping[str, Sequence[str]], now: float
+        self,
+        names: Mapping[str, Resolved],
+        rejected: Mapping[str, Sequence[str]],
+        now: float,
+        config: HostConfig | None = None,
     ) -> None:
         """Use these names from now on. Requests already given to a load stay with it, and all of
         them keep the settings that their name had when they came.
 
+        `config` has new settings, when they have changed too. What is loaded stays when it does not
+        fit any more, until it is idle. A request that waits keeps its hold.
+
         Raises ValueError, and changes nothing, when the resident loads do not fit together.
         """
         whole = self._whole(names)
-        for limit in self._limits:
+        for limit in self._limits if config is None else memory_limits(config):
             here = [
                 share for share in whole.values() if names[share.names[0]].engine in limit.engines
             ]
             if (problem := residents_that_do_not_fit(here, limit.capacity)) is not None:
                 raise ValueError(problem)
+        if config is not None:
+            before = self._drain_after_s
+            self._use_settings(config)
+            after = self._drain_after_s
+            if before is not None and (after is None or after > before):
+                for group in self._groups.values():
+                    group.overdue = False  # `decide` finds those that have waited that long too
         self._given = dict(names)
         self._refused = {name: list(reasons) for name, reasons in rejected.items()}
         self._set_groups(now, edited=True)
@@ -1408,6 +1426,7 @@ class Loads:
         if self._has_to_measure(now):
             self._measuring = True
             self._actions.append(Measure())
+        self._shrink(now)
         self._host_room = self._room_on_host()
         for room in self._rooms:
             self._make_room(room, now)
@@ -1631,6 +1650,33 @@ class Loads:
                 load.engine_at_most += 1
             load.last_used = now
             self._actions.append(Forward(request, load, profile))
+
+    def _shrink(self, now: float) -> None:
+        """Evict idle loads while more is reserved than there is, as after the budget was lowered.
+        A busy one goes once it is idle, if that is still so: nothing is drained for it. Otherwise
+        loads are only started when they fit, so there is nothing to do."""
+        for limit in self._limits:
+            stay = [
+                load
+                for load in self._loads.values()
+                if load.given.engine in limit.engines
+                and load.phase not in NOT_IN_MEMORY
+                and load.phase is not Phase.UNLOADING
+                and not (load.by_hand is not None and not load.resident)
+            ]
+            over = _total(stay) - limit.capacity
+            if over <= 0:
+                continue
+            idle = [
+                load
+                for load in sorted(stay, key=lambda load: load.last_used)
+                if load.phase is Phase.LOADED
+                and not (load.resident or load.in_flight or load.waits_for_profile)
+                and not (load.group.queue or self._away(load))
+            ]
+            for load in _least_recent(idle, lambda some, over=over: _total(some) >= over) or idle:
+                why = f"more memory is reserved than the {limit.name} has"
+                self._unload(load, now, why)
 
     def _make_room(self, part: str | None, now: float) -> None:
         """Start the loads that fit, longest wait first, and make room for the others.

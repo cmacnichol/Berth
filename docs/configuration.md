@@ -1,12 +1,12 @@
 # Configuration
 
-What Berth reads: the **host config**, a YAML file installed with the host, and the **models and workloads file**, `workloads.json` in the data folder. This page is the reference for every setting, and for installing Berth, running it as a service and backing it up. The reasons are in [design.md](design.md), and a full host config to copy is [berth.example.yml](../config/berth.example.yml).
+What Berth reads: the **host config**, a YAML file installed with the host, and two files in the data folder that only Berth writes: the **models and workloads file**, `workloads.json`, and the [settings that Berth keeps](#settings-that-berth-keeps), `settings.json`. This page is the reference for every setting, and for installing Berth, running it as a service and backing it up. The reasons are in [design.md](design.md), and a full host config to copy is [berth.example.yml](../config/berth.example.yml).
 
 ## Commands
 
 | Command | What it does | Exit code |
 |---|---|---|
-| `berth check --config <path>` | Checks both files, prints each problem, a note when the memory budget is above [the GPU limit of macOS](#the-gpu-limit-of-macos), then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
+| `berth check --config <path>` | Checks the host config, `workloads.json` and, when it is there, `settings.json`, prints each problem, a note when the memory budget is above [the GPU limit of macOS](#the-gpu-limit-of-macos), then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
 | `berth serve --config <path>` | Makes the same checks, reads the key files, then listens and serves until it is asked to stop. What it answers is in [http-api.md](http-api.md) | `0` after a stop, `1` when it cannot start |
 | `berth --version` | Prints the version | `0` |
 
@@ -14,12 +14,14 @@ What Berth reads: the **host config**, a YAML file installed with the host, and 
 
 There are two kinds of problem:
 
-- **Berth cannot start**: a file that cannot be read or does not follow this page, a missing key file or key variable, or resident models that do not fit together. For `berth serve` also a key file without a usable key, a `listen` address in use, or another Berth on the same `data_dir`.
+- **Berth cannot start**: a file that cannot be read or does not follow this page, a missing key file or key variable, or, before the first start, resident models that do not fit together. For `berth serve` also a key file without a usable key, a `listen` address in use, or another Berth on the same `data_dir`.
 - **A name cannot be served**: the reason is shown and every other name still works. Examples are an unknown alias, a missing model file, a setting the engine does not allow, or a model that can never fit. A model folder or engine program that is not there is reported the same way.
+
+A mistake in `settings.json` is of the second kind, so that the web UI can be opened to repair it: see [Settings that Berth keeps](#settings-that-berth-keeps).
 
 `berth check` fails on both. `berth serve` stops only on the first kind. An oMLX that does not answer is no problem of either kind: Berth starts, and requests for its models wait for it.
 
-`berth serve` reads the host config and `workloads.json` once, at the start. While it runs, models and workloads are edited through the [management API](http-api.md). Its log goes to standard error: see [The log](#the-log).
+`berth serve` reads its files once, at the start. While it runs, models, workloads and the settings that Berth keeps are edited through the [management API](http-api.md). Its log goes to standard error: see [The log](#the-log).
 
 ### Stopping
 
@@ -144,7 +146,7 @@ Then install the service: [on macOS](#as-a-service-on-macos) or [on Linux](#as-a
 1. Read [CHANGELOG.md](../CHANGELOG.md) for every version since your build. It says which host configs need a change, and what to do before you go back.
 2. Install the new build beside the old one, with the first block above.
 3. Check your files with it, while the old one goes on serving: `sudo -u service-user $build/bin/berth check --config /usr/local/etc/berth/berth.yml`.
-4. Keep both files as they are now, in the folder of the build they belong to: `sudo cp -p /usr/local/etc/berth/berth.yml /usr/local/var/berth/workloads.json /usr/local/berth/<former build>/`
+4. Keep the files as they are now, in the folder of the build they belong to: `sudo cp -p /usr/local/etc/berth/berth.yml /usr/local/var/berth/workloads.json /usr/local/berth/<former build>/`, and the same with `/usr/local/var/berth/settings.json` if it is there.
 5. Change the host config if step 1 or 3 asks for it, switch with `sudo ln -sfn $build /usr/local/berth/current`, and restart the service. That unloads all models.
 
 Delete the folder of the build before once you no longer want to go back to it.
@@ -155,7 +157,8 @@ Delete the folder of the build before once you no longer want to go back to it.
 2. Stop the service.
 3. Only if it refused a file: put back the one you kept, with `sudo cp -p`. With `workloads.json`, every edit since the update is lost, so [export](#backup) first. A Berth from before 2026-12-27 refuses `usage_keep_days` in the host config: there it is enough to take that line out.
 4. Only if the former build is from before 2026-12-27 and `inference_file` has [names of clients](#key-files): take `client=<name>` out of each line and leave the key. Such a Berth does not start with a name, and says which line is not a key. Step 1 does not find this, because `berth check` does not read the key files.
-5. Switch the link to the former build, and start the service.
+5. Only if the former build is from before 2026-12-28: it does not know `settings.json` and goes by the host config. Write the values of the web UI's Settings page there, in the [form they have in the host config](#settings-that-berth-keeps).
+6. Switch the link to the former build, and start the service.
 
 Leave `usage.sqlite3` where it is. A Berth from before 2026-12-27 does not know it, and the usage totals go on after the next update, without the time in between. A later one that finds a file with a newer layout than its own leaves it alone, says so in the log, and keeps its totals in memory only.
 
@@ -182,6 +185,8 @@ Berth needs an account of its own, without a login and without administrator rig
 
 Registered models, model defaults and workloads have their only record in Berth. An **export** has them all: "Export entries" on the web UI's Backup page, or `GET export` of the [management API](http-api.md). It holds no key and no model file. `workloads.json` in `data_dir` has the same content. Berth replaces that file in one step, so a copy of it is whole at any time, and a scheduled backup can take it without a key.
 
+The Settings page has an export of its own, "Export settings" on the same page or `GET settings/export`. It has the [settings that Berth keeps](#settings-that-berth-keeps) and no key. `settings.json` in `data_dir` is the same, and a copy of it is whole at any time too.
+
 What else to keep:
 
 - **The host config and the service definition**, wherever the host is set up from.
@@ -205,7 +210,9 @@ sudo install -o service-user -g service-user -m 600 <export> /usr/local/var/bert
 sudo -u service-user /usr/local/berth/current/bin/berth check --config /usr/local/etc/berth/berth.yml
 ```
 
-**Or into a Berth that runs**, started with an empty `workloads.json`: import the file on the Backup page, or with `POST import`.
+The export of the settings becomes `settings.json` in the same way. Without it, the first start takes the settings from the host config.
+
+**Or into a Berth that runs**, started with an empty `workloads.json`: import the files on the Backup page, or with `POST import` and `PUT settings`.
 
 Both give the same entries. They name engines and paths, so the host config needs engines with the same names, and the model files have to be where they were. An entry that cannot be served is kept, and shown with the reason.
 
@@ -276,14 +283,14 @@ The files of oMLX and its log line for a `422` were seen with a real one. The re
 | `trusted_proxies` | None | List of IP addresses or networks whose `X-Forwarded-Host` and `X-Forwarded-Proto` Berth believes. They count only without a `public_url` |
 | `hooks_listen` | None | Loopback address and port for the catalog's calls, state and release. Required with `source: catalog`, and not used without it |
 | `keys.inference_file`, `keys.admin_file` | Required | Two different files, see "Key files". They must exist; `berth check` does not read them |
-| `hold_s` | `120` | How long a request waits before `503`. Above 0 |
-| `drain_after_s` | `30` | How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
-| `memory.budget_gb` | Required | What loaded models may use together on all engines, pools included. Above 0. On a Mac see "The GPU limit of macOS" |
-| `memory.keep_free_gb` | None | How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
-| `data_dir` | Required | The folder that holds `workloads.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` and, with a persistent prompt cache, `splash-prompt-cache`, which holds prompts and replies ("The prompt cache of Splash"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"); do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
+| `hold_s` | `120` | How long a request waits before `503`. Above 0. [Berth keeps it](#settings-that-berth-keeps) |
+| `drain_after_s` | `30` | [Berth keeps it](#settings-that-berth-keeps). How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
+| `memory.budget_gb` | Required before the first start | [Berth keeps it](#settings-that-berth-keeps). What loaded models may use together on all engines, pools included. Above 0. On a Mac see "The GPU limit of macOS" |
+| `memory.keep_free_gb` | None | [Berth keeps it](#settings-that-berth-keeps). How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
+| `data_dir` | Required | The folder that holds `workloads.json` and `settings.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` and, with a persistent prompt cache, `splash-prompt-cache`, which holds prompts and replies ("The prompt cache of Splash"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"); do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
 | `usage_keep_days` | `400` | How many days the [usage totals](http-api.md#usage-totals) are kept, in `usage.sqlite3` in `data_dir`. `0` turns them off: Berth then neither reads nor writes the file, and does not delete it. At most 36,500 |
-| `log_level` | `info` | `info` or `debug`, see [The log](#the-log). It takes a restart |
+| `log_level` | `info` | `info` or `debug`, see [The log](#the-log). [Berth keeps it](#settings-that-berth-keeps) |
 | `models.source` | `local` | `local` or `catalog`, see "The catalog source" |
 | `models.folders` | None | The only folders Berth looks for model files in. Required with `source: local` |
 | `models.default_engine` | None | An engine name for each format: `gguf`, `mlx`. Used when neither the workload nor the model default names an engine and, with the catalog source, the user has suggested none of this host's there ([design.md](design.md), "Which engine") |
@@ -294,6 +301,35 @@ The files of oMLX and its log line for a `422` were seen with a real one. The re
 | `engines` | Required | One or more engines, each under a name of your choice: letters, digits, `.`, `_`, `-` |
 
 No two of the listen addresses, engine ports, engine endpoints and the catalog's URL may use the same port.
+
+### Settings that Berth keeps
+
+Berth keeps five settings itself, in `settings.json` in `data_dir`: `memory.budget_gb`, `memory.keep_free_gb`, `hold_s`, `drain_after_s` and `log_level`. **The first `berth serve` takes them over from the host config. From then on only `settings.json` counts**, and they are changed on the web UI's Settings page or through the [management API](http-api.md#settings).
+
+They may stay in the host config or be taken out of it. When one there says something else, `berth check` prints a note and `berth serve` logs a warning that it is not used any more. `berth check` writes nothing, so before the first start it goes by the host config.
+
+A change counts at once, without a restart:
+
+| Setting | From when |
+|---|---|
+| `memory.budget_gb` | At once. With a higher budget, loads that wait can start. With a lower one, idle models are unloaded, least recently used first, until the rest fits. A resident model and one with a request in flight stay, and a busy one goes once it is idle. Until then more is reserved than the budget has, and nothing new is loaded |
+| `memory.keep_free_gb` | For the next loads. Nothing is unloaded because of the change alone |
+| `hold_s` | For requests that arrive after it |
+| `drain_after_s` | At once, also for requests that wait |
+| `log_level` | At once |
+
+A change is refused when the memory pools or maxima of the engines, or the resident models, do not fit the new budget. When other names could not be served any more, Berth asks first.
+
+**A mistake in the file does not stop Berth.** It can only come from editing the file by hand, from damage, or from a change of the engines in the host config. Berth starts, shows the reason on the Settings and State pages, and `berth check` fails:
+
+| What is wrong | What Berth does |
+|---|---|
+| `hold_s`, `drain_after_s` or `log_level` | Uses the default |
+| A memory setting, or the file as a whole | Loads nothing, because it does not know what fits. Every name is unavailable |
+| The budget is too small for the memory pools or maxima in the host config | The same |
+| The resident models do not fit together | Those are unavailable. The others are served |
+
+Saving the Settings page repairs it without a restart.
 
 ### Key files
 
@@ -891,7 +927,7 @@ macOS limits how much memory the GPU may use. The setting is `iogpu.wired_limit_
 
 It is only a warning. Berth loads and unloads as without it, and `berth check` does not fail because of it. To end it, do one of these:
 
-- Lower `memory.budget_gb` to the number that the warning gives for the GPU.
+- Lower the memory budget on the Settings page to the number that the warning gives for the GPU.
 - Raise the limit: `sudo sysctl iogpu.wired_limit_mb=<MiB>`. 1 GB of the budget is about 954 MiB. Leave some memory for the system, and restart Berth, which reads the limit again then. The new limit lasts until the Mac restarts.
 
 On Windows and Linux, and when the setting cannot be read, there is no warning.

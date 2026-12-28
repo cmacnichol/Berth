@@ -17,7 +17,7 @@ from typing import Annotated, Any
 from aiohttp import web
 from pydantic import AfterValidator, Field, StringConstraints, TypeAdapter, ValidationError
 
-from berth import __version__
+from berth import __version__, settings
 from berth.answers import SERVER, error, error_with, refusal, sentence
 from berth.catalog import Catalog
 from berth.entries import (
@@ -159,6 +159,9 @@ class Management:
             ("POST", "/reservation/{reservation_id}", self._renew_reservation),
             ("DELETE", "/reservation/{reservation_id}", self._end_reservation),
             ("GET", "/entries", self._show_entries),
+            ("GET", "/settings", self._show_settings),
+            ("PUT", "/settings", self._save_settings),
+            ("GET", "/settings/export", self._export_settings),
             ("GET", "/files", self._list_files),
             ("GET", "/export", self._export),
             ("POST", "/import", self._import),
@@ -261,6 +264,7 @@ class Management:
                 "host": socket.gethostname(),
                 "api_version": API_VERSION,
                 "version": self._entries.version,
+                "settings_version": self._entries.settings_version,
                 "memory": [
                     {
                         "engine": room.engine,
@@ -584,19 +588,63 @@ class Management:
             return _invalid(problem)
         return await self._change(request, lambda *given: self._entries.replace(file, *given))
 
+    # The settings that Berth keeps itself.
+
+    def _settings(self) -> dict[str, Any]:
+        checked = self._entries.checked
+        now = settings.of(checked.config).model_dump(mode="json", exclude={"version"})
+        if settings.has_no_budget(checked.config, checked.bad_settings):
+            now["memory"] = None
+        return {
+            "version": self._entries.settings_version,
+            "settings": now,
+            "problems": [str(one) for one in checked.setting_problems()],
+        }
+
+    async def _show_settings(self, request: web.Request) -> web.Response:
+        return web.json_response(self._settings())
+
+    async def _save_settings(self, request: web.Request) -> web.Response:
+        try:
+            new = parse(await request.read(), settings.Settings, "settings")
+        except ConfigError as problem:
+            return _invalid(problem)
+        return await self._change(
+            request,
+            lambda *given: self._entries.save_settings(new, *given),
+            answer=self._settings,
+            stale=lambda: {"settings": self._settings()},
+        )
+
+    async def _export_settings(self, request: web.Request) -> web.Response:
+        checked = self._entries.checked
+        if checked.bad_settings:
+            message = "Some settings cannot be used, so there is nothing whole to export."
+            reasons = [str(one) for one in checked.setting_problems()]
+            return error_with(409, message, "settings_unusable", reasons=reasons)
+        headers = {"Content-Disposition": 'attachment; filename="berth-settings.json"'}
+        return web.json_response(written(settings.of(checked.config)), headers=headers)
+
     async def _change(
-        self, request: web.Request, edit: Callable[[str, bool], Awaitable[None]]
+        self,
+        request: web.Request,
+        edit: Callable[[str, bool], Awaitable[None]],
+        answer: Callable[[], dict[str, Any]] | None = None,
+        stale: Callable[[], dict[str, Any]] | None = None,
     ) -> web.Response:
-        """Every edit answers with all entries, as they are after it."""
+        """Every edit answers with all of what it is an edit of, as it is after it: without
+        `answer` that is the entries."""
+        answer = answer or self._all_entries
+        stale = stale or (lambda: {"entries": self._all_entries()})
         version = request.query.get("version")
         if not version:
-            message = "Say which version the edit is based on: ?version=, from the entries."
+            message = "Say which version the edit is based on: ?version=, from what it changes."
             return error(400, message, code="version_required")
         try:
             await edit(version, request.query.get("confirm") == "true")
         except Stale:
-            message = "The entries have changed since the version this edit is based on."
-            return error_with(409, message, "stale_version", entries=self._all_entries())
+            message = "Something was edited since the version this edit is based on."
+            return error_with(409, message, "stale_version", **stale())
         except NoSuchEntry:
             return error(404, "There is no entry with this name.", code="entry_not_found")
         except FromCatalog:
@@ -616,7 +664,7 @@ class Management:
         except OSError as problem:
             message = f"Not saved: the file cannot be written: {problem.strerror}."
             return error(500, message, SERVER, "not_saved")
-        return web.json_response(self._all_entries())
+        return web.json_response(answer())
 
     async def _list_files(self, request: web.Request) -> web.Response:
         """One folder at a time, so that a large tree is never read as a whole."""

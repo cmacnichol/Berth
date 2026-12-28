@@ -8,20 +8,22 @@ opens the last inventory instead, looks at no model file and asks the catalog no
 import os
 import re
 import shutil
-from collections.abc import Collection, Hashable, Iterable, Mapping
+from collections.abc import Collection, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
-from berth import splash
+from berth import settings, splash
 from berth.host_config import (
     Engine,
     HostConfig,
     ModelFormat,
     OmlxEngine,
     OneModelEngine,
-    read_host_config,
+    budget_conflicts,
+    checked_config,
+    read_yaml,
 )
 from berth.inventory import (
     DRAFT,
@@ -240,6 +242,15 @@ class Checked:
     kept: frozenset[str] = frozenset()
     """Names that have a load, and whose next one could not be served any more or would be on
     another engine."""
+    bad_settings: Mapping[str, str] = field(default_factory=dict)
+    """Why some of the settings that Berth keeps cannot be used, by their place in settings.json.
+    Also in `problems`."""
+    residents_left_out: bool = False
+    """The resident models did not fit together when Berth started. None of them can be served."""
+    has_settings: bool = False
+    """The settings are from settings.json, and not from the host config."""
+    not_used: Sequence[Problem] = ()
+    """Settings in the host config that say something else than settings.json, which counts."""
 
     @property
     def from_catalog(self) -> bool:
@@ -265,6 +276,12 @@ class Checked:
         where = self.place(section, name)
         return [one.reason for one in (*self.problems, *self.notes) if one.where == where]
 
+    def setting_problems(self) -> list[Problem]:
+        return [
+            Problem(place(settings.FILE_NAME, *([where] if where else [])), reason)
+            for where, reason in self.bad_settings.items()
+        ]
+
     def host_problems(self) -> list[Problem]:
         return [p for p in self.problems if not p.where.startswith(f"{FILE_NAME}: ")]
 
@@ -274,7 +291,33 @@ _CATALOG = "catalog"
 
 def check(config_path: Path) -> Checked:
     """Raises ConfigError when Berth could not start with these files at all."""
-    config = read_host_config(config_path)
+    data = read_yaml(config_path)
+    stored = _stored_settings(data)
+    if stored is None:
+        config = checked_config(data, config_path.name)
+        bad: dict[str, str] = {}
+    else:
+        now = settings.in_place_of(data, stored)
+        config = checked_config(now, config_path.name, own_budget=False)
+        bad = dict(stored.bad)
+        if settings.stops_loads(bad) is None and (wrong := budget_problems(config)):
+            bad["memory.budget_gb"] = "; ".join(wrong)
+
+    def resolved(inventory: Inventory | None = None) -> Checked:
+        checked = resolve_file(
+            config,
+            config_path.name,
+            file,
+            {},
+            inventory,
+            bad_settings=bad,
+            leave_residents_out=stored is not None,
+        )
+        if stored is not None:
+            checked.has_settings = True
+            checked.not_used = settings.no_longer_used(data, stored, config_path.name)
+        return checked
+
     errors = _key_file_problems(config, config_path.name)
     try:
         file = read_workloads_file(config.data_dir / FILE_NAME)
@@ -283,7 +326,7 @@ def check(config_path: Path) -> Checked:
     if errors:
         raise ConfigError(errors)
     if config.models.source == "local" or config.catalog is None:
-        return resolve_file(config, config_path.name, file, {})
+        return resolved()
     where = place(config_path.name, "catalog", "inventory_cache")
     inventory, problem = None, None
     try:
@@ -292,10 +335,25 @@ def check(config_path: Path) -> Checked:
             problem = "there is no inventory yet; berth serve asks the catalog for it"
     except InventoryProblem as error:
         problem = f"the last inventory cannot be used: {error}; berth serve asks for a new one"
-    checked = resolve_file(config, config_path.name, file, {}, inventory)
+    checked = resolved(inventory)
     if problem is not None:
         checked.problems.insert(0, Problem(where, problem))
     return checked
+
+
+def _stored_settings(data: Mapping[str, Any]) -> settings.Stored | None:
+    folder = data.get("data_dir")
+    if not isinstance(folder, str) or not Path(folder).is_absolute():
+        return None  # which the host config's own check says
+    return settings.read(Path(folder) / settings.FILE_NAME)
+
+
+def budget_problems(config: HostConfig) -> list[str]:
+    """`budget_conflicts` for a budget that is not in the host config."""
+    return [
+        reason if where == "memory.budget_gb" else f"{where} {reason}"
+        for where, reason in budget_conflicts(config)
+    ]
 
 
 def resolve_file(
@@ -305,17 +363,29 @@ def resolve_file(
     measured: Known,
     inventory: Inventory | None = None,
     keep: Mapping[str, Resolved] = MappingProxyType({}),
+    *,
+    bad_settings: Mapping[str, str] = MappingProxyType({}),
+    leave_residents_out: bool = False,
 ) -> Checked:
-    """Raises ResidentsDoNotFit. Files that are missing now and are in `measured` count with the
-    size they had, so that a loaded model goes on answering; it is still reported.
+    """Raises ResidentsDoNotFit, or with `leave_residents_out` refuses the names of those that do
+    not fit together, so that Berth can start and the others are served.
+
+    Files that are missing now and are in `measured` count with the size they had, so that a loaded
+    model goes on answering; it is still reported.
 
     `keep` does the same for the catalog source: what names that have a load were served with. One
     that this inventory cannot serve any more stays as it was.
     """
-    checked = Checked(config, config_name, file, dict(measured), inventory=inventory)
+    checked = Checked(
+        config, config_name, file, dict(measured), inventory=inventory, bad_settings=bad_settings
+    )
+    checked.problems += checked.setting_problems()
     checked.problems += _host_problems(config, config_name)
     _resolve_names(checked, keep)
-    _apply_memory(checked, keep)
+    if (why := settings.stops_loads(bad_settings)) is not None:
+        for name in list(checked.names):
+            _refuse(checked, name, f"nothing can be loaded: {why}")
+    _apply_memory(checked, keep, leave_residents_out)
     return checked
 
 
@@ -828,7 +898,8 @@ def memory_rooms(config: HostConfig) -> dict[str | None, int]:
         for name, engine in config.engines.items()
         if isinstance(engine, OmlxEngine) and engine.memory_pool_gb is not None
     }
-    return {None: gb_to_bytes(config.memory.budget_gb) - sum(pools.values()), **pools}
+    left = gb_to_bytes(config.memory.budget_gb) - sum(pools.values())
+    return {None: max(0, left), **pools}  # below 0 only with a budget that is refused as a whole
 
 
 def memory_maxima(config: HostConfig) -> dict[str, int]:
@@ -870,7 +941,9 @@ def memory_limits(config: HostConfig) -> list[MemoryLimit]:
     return limits
 
 
-def _apply_memory(checked: Checked, keep: Mapping[str, Resolved]) -> None:
+def _apply_memory(
+    checked: Checked, keep: Mapping[str, Resolved], leave_residents_out: bool
+) -> None:
     """Refuse resident marks that do not fit together, and names that can never be loaded."""
     config = checked.config
 
@@ -891,6 +964,15 @@ def _apply_memory(checked: Checked, keep: Mapping[str, Resolved]) -> None:
         for limit, shared in limits
         if (reason := residents_that_do_not_fit(shared.values(), limit.capacity)) is not None
     ]
+    if refusals and leave_residents_out:
+        checked.residents_left_out = True
+        for limit, shared in limits:
+            reason = residents_that_do_not_fit(shared.values(), limit.capacity)
+            for load in shared.values() if reason is not None else ():
+                for name in load.names if load.resident else ():
+                    if name in checked.names:
+                        _refuse(checked, name, f"{limit.name}: {reason}")
+        return _apply_memory(checked, keep, leave_residents_out)
     if refusals:
         # Keep what is already known: a name's own problem may be the one to fix.
         raise ResidentsDoNotFit(checked.problems, refusals)

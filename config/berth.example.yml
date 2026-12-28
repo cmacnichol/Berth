@@ -16,6 +16,8 @@ keys:                            # one key per line, read again when a file chan
   inference_file: /usr/local/etc/berth/inference.keys
   admin_file: /usr/local/etc/berth/admin.key   # without names
 
+# Berth takes hold_s, drain_after_s, memory and log_level over at its first start. After that they are
+# changed on the Settings page of the web UI, and what is here is not used any more.
 hold_s: 120                      # how long a request waits before 503 with Retry-After
 drain_after_s: 30                # how long it waits for room before a busy model gets no new requests
 
@@ -23,7 +25,7 @@ memory:
   budget_gb: 110                 # what loaded models may use together, engine pools included
   keep_free_gb: 8                # hold a load back that would leave the host less free memory than this
 
-data_dir: /usr/local/var/berth   # holds workloads.json: models, defaults, workloads. Back this up
+data_dir: /usr/local/var/berth   # holds workloads.json and settings.json. Back this up
 usage_keep_days: 400             # hourly totals of requests and tokens, in usage.sqlite3 there. 0: none
 
 ui: true                         # the web UI on the client address; needs the admin key
