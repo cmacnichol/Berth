@@ -16,7 +16,7 @@ keys:                            # one key per line, read again when a file chan
   inference_file: /usr/local/etc/berth/inference.keys
   admin_file: /usr/local/etc/berth/admin.key   # without names
 
-# Berth takes hold_s, drain_after_s, memory and log_level over at its first start. After that they are
+# Berth takes hold_s, drain_after_s, memory, log_level and model_list over at its first start. After that they are
 # changed on the Settings page of the web UI, and what is here is not used any more.
 hold_s: 120                      # how long a request waits before 503 with Retry-After
 drain_after_s: 30                # how long it waits for room before a busy model gets no new requests
@@ -31,6 +31,10 @@ usage_keep_days: 400             # hourly totals of requests and tokens, in usag
 ui: true                         # the web UI on the client address; needs the admin key
 
 log_level: info                  # debug also logs each request and what is decided; never prompts or answers
+
+model_list:                      # what clients do not see in /v1/models. A hidden name still answers
+  hide_without_workload: false   # true: list workloads only
+  hide_unservable: false         # true: leave out names that cannot be served
 
 models:
   source: local                  # local: models registered in Berth. catalog: those of the section below

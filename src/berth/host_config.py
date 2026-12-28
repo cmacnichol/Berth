@@ -245,6 +245,15 @@ class Memory(Strict):
     by the budget alone."""
 
 
+class ModelList(Strict):
+    """What `/v1/models` leaves out. A name that is not in it is served all the same."""
+
+    hide_without_workload: bool = False
+    """Only workloads are listed: no alias, also not that of a model that a workload uses."""
+    hide_unservable: bool = False
+    """Names that are not `ready` are not listed."""
+
+
 class Models(Strict):
     source: Literal["local", "catalog"] = "local"
     folders: list[AbsolutePath] = []
@@ -683,6 +692,7 @@ class HostConfig(Strict):
     usage_keep_days: Annotated[int, Field(ge=0, le=36_500)] = 400
     ui: bool = True
     log_level: LogLevel = "info"
+    model_list: ModelList = ModelList()
     models: Models
     catalog: Catalog | None = None
     engines: Annotated[dict[EngineName, Engine], Field(min_length=1)]

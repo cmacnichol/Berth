@@ -15,19 +15,31 @@ const FIELDS = [
 ];
 const LEVELS = { info: "info: loads, and requests that failed", debug: "debug: every request too" };
 
-const flat = ({ memory, ...rest }) => ({
+const LISTED = [
+  ["model_list.hide_without_workload", "Models without a workload", "When they are hidden, clients see workload names only: also the alias of a model that a workload uses is left out."],
+  ["model_list.hide_unservable", "Names that cannot be served", "Workloads and models that Berth cannot serve, such as one whose files are missing. A model that is only unloaded can be served."],
+];
+
+const flat = ({ memory, model_list: listed, ...rest }) => ({
   ...rest,
   "memory.budget_gb": memory?.budget_gb,
   "memory.keep_free_gb": memory?.keep_free_gb,
+  "model_list.hide_without_workload": listed.hide_without_workload,
+  "model_list.hide_unservable": listed.hide_unservable,
 });
 
 function given(form) {
+  const hidden = (name) => form.elements[name].value === "true";
   const number = (name) => (form.elements[name].value.trim() === "" ? null : Number(form.elements[name].value));
   return {
     memory: { budget_gb: number("memory.budget_gb"), keep_free_gb: number("memory.keep_free_gb") },
     hold_s: number("hold_s"),
     drain_after_s: number("drain_after_s"),
     log_level: form.elements.log_level.value,
+    model_list: {
+      hide_without_workload: hidden("model_list.hide_without_workload"),
+      hide_unservable: hidden("model_list.hide_unservable"),
+    },
   };
 }
 
@@ -38,11 +50,12 @@ export function settingsPage(context) {
 
   const control = (name, more) =>
     h("input", { id: name, name, type: "number", step: "any", min: 0, value: values[name], "aria-describedby": `${name}-hint`, ...more });
-  const level = h(
-    "select",
-    { id: "log_level", name: "log_level", value: values.log_level, "aria-describedby": "log_level-hint" },
-    Object.entries(LEVELS).map(([value, label]) => h("option", { value }, label)),
-  );
+  const choice = (name, options) =>
+    h(
+      "select",
+      { id: name, name, value: String(values[name]), "aria-describedby": `${name}-hint` },
+      Object.entries(options).map(([value, label]) => h("option", { value }, label)),
+    );
 
   const send = async (event) => {
     event?.preventDefault();
@@ -79,8 +92,13 @@ export function settingsPage(context) {
         h("h2", null, title),
         fields.map(([name, label, hint, more]) => field(name, label, control(name, more), hint)),
       ]),
+      h("h2", null, "Model list"),
+      h("p", { class: "hint" }, "What clients see when they ask for the list of models. A hidden name still answers, and the pages here show every model."),
+      LISTED.map(([name, label, hint]) =>
+        field(name, label, choice(name, { false: "Listed", true: "Hidden" }), hint),
+      ),
       h("h2", null, "Log"),
-      field("log_level", "Log level", level, "What Berth writes to its log. No level has a prompt, an answer or a key."),
+      field("log_level", "Log level", choice("log_level", LEVELS), "What Berth writes to its log. No level has a prompt, an answer or a key."),
     ),
     trouble,
     h("p", { class: "actions" }, h("button", { type: "submit", class: "main" }, "Save")),

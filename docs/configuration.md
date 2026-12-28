@@ -291,6 +291,7 @@ The files of oMLX and its log line for a `422` were seen with a real one. The re
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
 | `usage_keep_days` | `400` | How many days the [usage totals](http-api.md#usage-totals) are kept, in `usage.sqlite3` in `data_dir`. `0` turns them off: Berth then neither reads nor writes the file, and does not delete it. At most 36,500 |
 | `log_level` | `info` | `info` or `debug`, see [The log](#the-log). [Berth keeps it](#settings-that-berth-keeps) |
+| `model_list.hide_without_workload`, `model_list.hide_unservable` | `false` | What clients do not see in the list of models: [The model list](#the-model-list). [Berth keeps them](#settings-that-berth-keeps) |
 | `models.source` | `local` | `local` or `catalog`, see "The catalog source" |
 | `models.folders` | None | The only folders Berth looks for model files in. Required with `source: local` |
 | `models.default_engine` | None | An engine name for each format: `gguf`, `mlx`. Used when neither the workload nor the model default names an engine and, with the catalog source, the user has suggested none of this host's there ([design.md](design.md), "Which engine") |
@@ -304,7 +305,7 @@ No two of the listen addresses, engine ports, engine endpoints and the catalog's
 
 ### Settings that Berth keeps
 
-Berth keeps five settings itself, in `settings.json` in `data_dir`: `memory.budget_gb`, `memory.keep_free_gb`, `hold_s`, `drain_after_s` and `log_level`. **The first `berth serve` takes them over from the host config. From then on only `settings.json` counts**, and they are changed on the web UI's Settings page or through the [management API](http-api.md#settings).
+Berth keeps these settings itself, in `settings.json` in `data_dir`: `memory.budget_gb`, `memory.keep_free_gb`, `hold_s`, `drain_after_s`, `log_level` and [`model_list`](#the-model-list). **The first `berth serve` takes them over from the host config. From then on only `settings.json` counts**, and they are changed on the web UI's Settings page or through the [management API](http-api.md#settings).
 
 They may stay in the host config or be taken out of it. When one there says something else, `berth check` prints a note and `berth serve` logs a warning that it is not used any more. `berth check` writes nothing, so before the first start it goes by the host config.
 
@@ -316,7 +317,7 @@ A change counts at once, without a restart:
 | `memory.keep_free_gb` | For the next loads. Nothing is unloaded because of the change alone |
 | `hold_s` | For requests that arrive after it |
 | `drain_after_s` | At once, also for requests that wait |
-| `log_level` | At once |
+| `log_level`, `model_list` | At once |
 
 A change is refused when the memory pools or maxima of the engines, or the resident models, do not fit the new budget. When other names could not be served any more, Berth asks first.
 
@@ -324,12 +325,23 @@ A change is refused when the memory pools or maxima of the engines, or the resid
 
 | What is wrong | What Berth does |
 |---|---|
-| `hold_s`, `drain_after_s` or `log_level` | Uses the default |
+| `hold_s`, `drain_after_s`, `log_level` or `model_list` | Uses the default. For `model_list` that is both of its settings |
 | A memory setting, or the file as a whole | Loads nothing, because it does not know what fits. Every name is unavailable |
 | The budget is too small for the memory pools or maxima in the host config | The same |
 | The resident models do not fit together | Those are unavailable. The others are served |
 
 Saving the Settings page repairs it without a restart.
+
+#### The model list
+
+Two settings say which names clients see in [`GET /v1/models`](http-api.md#with-an-inference-key). Both are off by default, and then every workload and alias is listed:
+
+| Setting | When it is `true` |
+|---|---|
+| `model_list.hide_without_workload` | Only workloads are listed. No alias is, also not that of a model that a workload uses |
+| `model_list.hide_unservable` | Names that cannot be served, those with `ready: false`, are not listed. A model that is only unloaded can be served and stays |
+
+**They change the list only.** A client that asks for a hidden name is served as before, and the web UI and the management API still show every model. A client or LLM gateway that reads the list from time to time may take a name out when it is not there any more: with `hide_unservable`, that can happen while a model file is away.
 
 ### Key files
 

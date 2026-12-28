@@ -437,9 +437,11 @@ class FrontDoor:
             return error(400, sentence(str(problem)), INVALID)
 
     async def _list_models(self, request: web.Request) -> web.Response:
-        """Every workload and alias, also those that cannot be served, which are not ready."""
+        """Every workload and alias that the settings do not hide. One that cannot be served is not
+        ready."""
         checked = self._entries.checked
         workloads, names = checked.file.workloads, checked.names
+        hide = checked.config.model_list
         state = self._loads.state()
         lengths = {
             name: served.profile.context_length
@@ -454,6 +456,10 @@ class FrontDoor:
                     phases[name] = load.reported
                 if load.phase is Phase.LOADED and load.context_cut_to and name in lengths:
                     lengths[name] = load.context_cut_to
+        ready = {name for name in names if name not in state.rejected}
+        # A workload hides an alias of the same name. One that the catalog no longer lists is still
+        # served while it is loaded.
+        aliases = () if hide.hide_without_workload else (*checked.models, *names)
         models = [
             {
                 "id": name,
@@ -464,13 +470,12 @@ class FrontDoor:
                 "berth": {
                     "kind": "workload" if name in workloads else "alias",
                     "task": names[name].profile.task if name in names else None,
-                    "ready": name in names and name not in state.rejected,
+                    "ready": name in ready,
                     "load": phases.get(name, "unloaded"),
                 },
             }
-            # A workload hides an alias of the same name. One that the catalog no longer lists is
-            # still served while it is loaded.
-            for name in dict.fromkeys([*workloads, *checked.models, *names])
+            for name in dict.fromkeys([*workloads, *aliases])
+            if name in ready or not hide.hide_unservable
         ]
         return web.json_response({"object": "list", "data": models})
 

@@ -1516,7 +1516,7 @@ See [configuration.md](configuration.md) and [config/berth.example.yml](../confi
 
 ## Settings that Berth keeps
 
-Issue 145 moves the settings of the host config into Berth, to be edited in the web UI, in parts. The first was built on 2026-12-28: the memory budget, the free memory to keep, the hold limit, the wait before draining and the log level. `src/berth/settings.py` has the file, `src/berth/entries.py` the edits. What each does is in [configuration.md](configuration.md), "Settings that Berth keeps". **Still in the host config**: the model source and the catalog, keys, engines and addresses.
+Issue 145 moves the settings of the host config into Berth, to be edited in the web UI, in parts. The first was built on 2026-12-28: the memory budget, the free memory to keep, the hold limit, the wait before draining and the log level, and the same day what the model list hides (issue 161). `src/berth/settings.py` has the file, `src/berth/entries.py` the edits. What each does is in [configuration.md](configuration.md), "Settings that Berth keeps". **Still in the host config**: the model source and the catalog, keys, engines and addresses.
 
 The owner decided three things on 2026-12-28:
 
@@ -1538,4 +1538,6 @@ The rest follows from these, or from how entries work:
 | A budget that is too small for the pools, maxima or resident models | An edit is refused. At a start Berth shows it | An edit has somebody who can choose another number at once |
 | A bad memory setting at a start | Nothing is loaded | There is no default for the budget, and a guess could take the memory that the host needs |
 | Resident models that do not fit at a start | All of those are left out, and an edit may leave that so until they fit | Berth does not choose which of them matters less. Before there is a `settings.json`, this still stops the start |
+| What `model_list.hide_without_workload` leaves (owner, 2026-12-28) | Workload names only. Not chosen: also the alias of a model that a workload uses | Clients then pick the stable name, and the workload can move to another model without them |
+| A name that the list hides (owner, 2026-12-28) | Is served as before. Not chosen: `404`, as for an unknown name | Hiding is for a tidy list. Clients that use an alias would stop working when it is turned on |
 | Export and import | A file and buttons of their own, on the Backup page. No command for it: `settings.json` is the same file | Settings belong to one host, and entries may be taken to another |

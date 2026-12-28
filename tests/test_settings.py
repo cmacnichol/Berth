@@ -13,6 +13,7 @@ from test_management import Manager, code
 
 from berth import settings
 from berth.cli import main
+from berth.host_config import ModelList
 from berth.problems import ConfigError
 from berth.settings import Settings
 
@@ -47,6 +48,7 @@ def test_without_the_file_the_host_config_counts(files: Files) -> None:
 def test_with_the_file_the_host_config_does_not_count(files: Files) -> None:
     files.host |= {"hold_s": 90, "log_level": "info"}
     files.host["memory"] = {"budget_gb": 0.02}
+    files.host["model_list"] = {"hide_unservable": True, "hide_without_workload": False}
     keep(files)
     checked = files.check()
     assert not checked.problems
@@ -54,7 +56,11 @@ def test_with_the_file_the_host_config_does_not_count(files: Files) -> None:
     assert checked.config.memory.budget_gb == 0.01
     # Only what differs is worth a word.
     places = [str(one).split(": is not used")[0] for one in checked.not_used]
-    assert sorted(places) == ["berth.yml: hold_s", "berth.yml: memory.budget_gb"]
+    assert sorted(places) == [
+        "berth.yml: hold_s",
+        "berth.yml: memory.budget_gb",
+        "berth.yml: model_list.hide_unservable",
+    ]
 
 
 def test_the_host_config_may_leave_them_out_once_they_are_kept(files: Files) -> None:
@@ -71,6 +77,7 @@ def test_the_host_config_may_leave_them_out_once_they_are_kept(files: Files) -> 
         ({"hold_s": 0}, "hold_s", 120),
         ({"drain_after_s": "soon"}, "drain_after_s", 30),
         ({"log_level": "loud"}, "log_level", "info"),
+        ({"model_list": {"hide_unservable": "maybe"}}, "model_list", ModelList()),
     ],
 )
 def test_a_bad_setting_with_a_default(
@@ -81,7 +88,7 @@ def test_a_bad_setting_with_a_default(
     assert getattr(checked.config, setting) == default
     assert len(checked.names) == 4
     [problem] = checked.host_problems()
-    assert str(problem).startswith(f"settings.json: {setting}: ")
+    assert str(problem).startswith(f"settings.json: {setting}")
 
 
 @pytest.mark.parametrize(
@@ -155,6 +162,7 @@ async def test_an_edit_counts_at_once_and_after_a_restart(files: Files, quiet: N
         before = await shown(berth)
         memory = {"budget_gb": 0.02, "keep_free_gb": 0.001}
         new = {"memory": memory, "hold_s": 5, "drain_after_s": 1, "log_level": "debug"}
+        new["model_list"] = {"hide_without_workload": True, "hide_unservable": False}
         answer = await save(berth, new)
         assert (answer.status, answer.data["settings"]) == (200, new)
         assert answer.data["problems"] == []
