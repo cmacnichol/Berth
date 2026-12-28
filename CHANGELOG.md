@@ -30,6 +30,7 @@ Berth is for one host that runs local models. Clients ask for a model by name on
 ### See and control it
 
 - **A web UI** and a management API, both with the admin key: edit models and workloads while Berth runs, load, unload and reload a model, stop a running request, and export and import everything for a backup.
+- **Settings** on a page of their own: the memory budget, the free memory to keep, the hold limit, the wait before draining and the log level. A change counts without a restart. The first start takes them over from the host config ([Settings that Berth keeps](docs/configuration.md#settings-that-berth-keeps)).
 - **State** shows each load with its times, its running requests, and the memory it has reserved and really takes. It also has the last 50 events with their reasons, and the versions of the engines.
 - **Measure** how fast a name answers, and see the last result of each name in one table.
 - **Reserve the host** for a program that needs it to itself for a while. Other requests get a `503` at once.
@@ -57,6 +58,7 @@ Every build before this one says version `0.0.1`, so go by the date of its commi
 |---|---|---|
 | 2026-12-27 or earlier | Each `mlx-serve` engine | **Required: Berth does not start without it.** Replace `command` by `program`, the path alone, and `options` with what else the command set ([The `mlx-serve` support profile](docs/configuration.md#the-mlx-serve-support-profile)). Options that Berth does not offer, such as `--timeout`, `--max-concurrent` and `--gpu-ceiling-gib`, are left out. A path with a space needs quotes of its own. Models and workloads with an option that is not in the list are unavailable: `berth check` names them |
 | 2026-12-27 or earlier | Each `llama-server` engine | **Required: Berth does not start without it.** Replace `command` by `program`, the path alone, and `options` with what else the command set, without `--host`, `--port`, `--model`, `--alias`, `--fit off`, `--ctx-size` and `--parallel`, which Berth gives ([The `llama-server` support profile](docs/configuration.md#the-llama-server-support-profile)). Flags for what is on already (`--jinja`, `--cache-prompt`, `--slots`) are left out, and `--metrics` too. `--no-webui` stays, as an option. `-ngl` or `--n-gpu-layers` becomes the profile setting `gpu_layers` of each model default or workload that needs it, with `gpu_layers` in the engine's `settings`: there is no value for the whole engine. `mlock` or `no-mmap` becomes the option `load-mode`, which an older `llama-server` does not have: check yours first. A path with a space needs quotes of its own |
+| 2026-12-28 or earlier | `memory`, `hold_s`, `drain_after_s` and `log_level` in the host config | Nothing has to be done. The first start takes them over into `settings.json` in `data_dir`, and from then on a change in the host config has no effect: use the Settings page. A script that sets them in the host config has to use `PUT settings` instead. Add `settings.json` to your backup |
 | 2026-12-28 or earlier | A `splash` engine | It now keeps prompts and replies on disk, unencrypted. Give the engine `prompt_cache: off` if it must not. Allow the service manager more than 60 s to stop Berth, as the examples now do with 90 |
 | 2026-12-27 or earlier | A model or workload with options for `llama-server` | An option that is not in the list, also `cache-disk`, `log-prompts-dir`, `slot-save-path` and `lora`, makes it unavailable, and so does a number written as text, one above the option's maximum, or `cpu-moe` together with `n-cpu-moe`: `berth check` names them |
 | 2026-12-23 or earlier | Each `llama-server` engine | Berth adds `cache-ram`, 2048 MiB when left out, to the size of each chat load: check that your models still fit the budget ([The prompt cache of `llama-server`](docs/configuration.md#the-prompt-cache-of-llama-server)) |
@@ -74,6 +76,7 @@ Every build before this one says version `0.0.1`, so go by the date of its commi
 
 Follow [Go back](docs/configuration.md#go-back). What an earlier build does with what this one leaves:
 
+- **The settings on the Settings page**: an earlier build does not know `settings.json` and goes by the host config, so write your values there. `memory.budget_gb` is required in it. The file can stay. If you change settings while you are back, delete it before you update again, and they are taken over anew.
 - **`llama-server` and `mlx-serve` engines**: an earlier build needs `command` and does not start with `program`. Put back the host config that you kept for that build.
 - **A Splash engine**: an earlier build does not start with `type: splash`. Take the engine out of the host config, and name another engine where models or workloads name it. A build that has Splash but not its prompt cache does not start with the settings `prompt_cache…` or with `prompt_cache` in an engine's `settings`, and refuses entries that give it. It leaves `splash-prompt-cache` in `data_dir`: delete the folder.
 - **Client names**: a build from 2026-12-26 or earlier does not start while `inference_file` has any, and its `berth check` does not say so. Take the names out first.
@@ -88,6 +91,7 @@ Berth has run on macOS with `llama-server` 1.2.0 (build 13368), `mlx-serve` 26.1
 
 - **Splash** with a model family other than Qwen4-35B-A3B, and two of its models loaded at once.
 - **The prompt cache of Splash**, which came after the run with a real Splash.
+- **A change of the memory budget while models are loaded**, with real engines.
 - **What each engine option does to an answer.** Each was given to its real engine on macOS, and the load answered.
 - **Basalt** with a large model. A prompt of 500,000 tokens took 8 GB more than Berth had reserved for a small one, and Basalt keeps running when Berth is killed, until Berth starts again.
 - **Images on `mlx-serve`, all of it.** This is the largest part. Nobody has made or changed a picture through Berth yet. Not known are the memory it takes (the `overhead_gb` in the example is a guess) and how long a picture takes. Which fields of a request the engine follows was only read in its source. The checks come after 1.0 ([issue 69](https://github.com/cmacnichol/Berth/issues/69), [issue 73](https://github.com/cmacnichol/Berth/issues/73)).

@@ -76,6 +76,8 @@ async def run(
 ) -> None:
     config = checked.config
     log.info("Berth %s starts, with log level %s", __version__, config.log_level)
+    for problem in checked.not_used:
+        log.warning("%s", problem)
     keys = KeyRing(config.keys, file)
     doubts = Doubts.read(config.data_dir / DOUBTS) if checked.from_catalog else None
     # The addresses are taken first: when one is in use, no resident model is loaded in vain.
@@ -94,6 +96,7 @@ async def run(
                 Usage(config.data_dir / USAGE, config.usage_keep_days)
             )
             entries = Entries(checked, loads.set_names, loads.names_with_a_load)
+            entries.keep_settings()
             if catalog is not None:
                 catalog.watch(entries.use_inventory)
                 if hooks is not None:

@@ -148,7 +148,7 @@ def above_gpu_limit(budget: int, limit: int | None, total: int | None) -> str | 
         return None
     return (
         f"The memory budget is {budget / GB:g} GB, and {there} Models may not get all of the "
-        f"budget. Lower memory.budget_gb in the host config, or {change} {_SETTING}."
+        f"budget. Lower memory.budget_gb, or {change} {_SETTING}."
     )
 
 

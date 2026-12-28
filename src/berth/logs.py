@@ -22,8 +22,13 @@ def set_up(level: LogLevel) -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
-    logging.getLogger("berth").setLevel(logging.DEBUG if level == "debug" else logging.INFO)
+    set_level(level)
     logging.getLogger("berth.http").setLevel(logging.INFO)  # aiohttp's server, in Berth's name
+
+
+def set_level(level: LogLevel) -> None:
+    """Also while Berth runs."""
+    logging.getLogger("berth").setLevel(logging.DEBUG if level == "debug" else logging.INFO)
 
 
 def where(error: BaseException) -> str:

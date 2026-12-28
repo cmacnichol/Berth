@@ -96,6 +96,8 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | `DELETE` on the same paths | Deletes one entry |
 | `GET export` | All entries, in the form of `workloads.json`. This is the backup: [configuration.md](configuration.md), "Backup" |
 | `POST import` | Uses such a file **in place of** all entries. What it has that cannot be served is kept, with the reason |
+| `GET settings`, `PUT settings` | The settings that Berth keeps itself: [below](#settings) |
+| `GET settings/export` | The same settings, in the form of `settings.json`. `409` with `code: settings_unusable` while some of them cannot be used |
 | `GET files?folder=<path>` | What one folder inside the model folders holds: name, path, `kind` (`folder`, `file` or `link`) and size. Without `folder`, the model folders. A `link` leads out of the model folders, or to nothing, and is not followed |
 
 For the three on a load: `404` when there is no such load, `409` when it cannot be done now, for example while the model is loading, or a reload while its engine can load nothing. A `cancel` that ends a load answers `200` with the load as it was last; every other success is a `202`. An unload or reload of an `unknown` load is accepted, and carried out once Berth can use the engine again.
@@ -180,7 +182,7 @@ A load has `measured` beside `size_bytes`: `null` when it is not known, else `by
 | Field | Value |
 |---|---|
 | `total_bytes`, `available_bytes` | What it has, and what it can still give to programs. `null` when the system does not say |
-| `keep_free_bytes` | `memory.keep_free_gb` of the host config, or `null` without it: then no load is held back for free memory ([configuration.md](configuration.md), "Free memory") |
+| `keep_free_bytes` | `memory.keep_free_gb`, or `null` without it: then no load is held back for free memory ([configuration.md](configuration.md), "Free memory") |
 | `gpu_limit_bytes` | What macOS lets the GPU use, as it was when Berth started. `0` when no limit is set, so that the default of macOS applies. `null` on another system, and when Berth cannot read it |
 | `gpu_limit_warning` | The warning that the memory budget is above that, as a text for the operator, or `null`. Nothing goes by it ([configuration.md](configuration.md), "The GPU limit of macOS") |
 
@@ -408,6 +410,27 @@ Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, an
 | `409` | `confirm_needed` | The edit affects more than its own entry, and nothing is saved yet. Send it again with `&confirm=true` to go ahead. `unavailable` lists names that could no longer be served, with the reasons; `switches_with` as above; `replaces` what an import would remove or change |
 | `422` | `cannot_be_served` | The entry cannot run on this host, or the resident models would not fit together. `reasons` says why |
 | `500` | `not_saved` | The file cannot be written. Nothing has changed |
+
+### Settings
+
+`GET settings` has the `settings` that count now, their `version`, and `problems`: why some in `settings.json` cannot be used. `memory` is `null` when that leaves no budget. What each means is in [configuration.md](configuration.md#settings-that-berth-keeps).
+
+```json
+{
+  "version": "5f0c2d9a7b1e4c36",
+  "settings": {
+    "memory": { "budget_gb": 110, "keep_free_gb": 8 },
+    "hold_s": 120,
+    "drain_after_s": 30,
+    "log_level": "info"
+  },
+  "problems": []
+}
+```
+
+`PUT settings?version=<version>` replaces all of them, and answers as `GET settings` does. The body is `settings` as above, or an export. `memory.budget_gb` is required, and what else is left out gets its default. It is written to disk before it counts, and counts without a restart.
+
+The errors are those of [Edits](#edits), with these differences: `stale_version` has the current ones in `settings`, `confirm_needed` has only `unavailable`, and `cannot_be_served` means that the memory pools or maxima of the engines or the resident models do not fit the budget. This `version` is not that of the entries. State has it as `settings_version`.
 
 ### The web UI
 

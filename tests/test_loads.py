@@ -85,6 +85,8 @@ class Host:
         self.short: list[str] = []
         self.status = EngineStatus()
         """Of the multi-model engine, as the test has said last."""
+        self.may_be_over = False
+        """More can be reserved than there is, because the budget was lowered."""
         self.answers_profiles = True
         self.profiles: list[tuple[Load, GivenOptions]] = []
         """What it was asked to keep. The name it gives is the place in this list."""
@@ -144,7 +146,7 @@ class Host:
                     self.short.append(f"{load.given.alias}: {reason}")
         state = self.state()
         for room in (*state.rooms, *state.maxima):
-            assert room.used <= room.capacity
+            assert room.used <= room.capacity or self.may_be_over
         assert state.failed_at.keys() == state.failed.keys()
         for one in state.loads:
             assert len(one.running_requests) == one.in_flight
@@ -2675,3 +2677,88 @@ def test_nothing_is_measured_for_an_engine_that_does_not_answer() -> None:
     berth.ask("p")
     berth.wait(60)
     assert (berth.log, berth.measured) == ([], before)
+
+
+# --- Settings that change while Berth runs ---
+
+
+def change(berth: Host, *models: Resolved, **settings: Any) -> None:
+    berth.loads.set_names(named(*models), {}, berth.now, host(**settings))
+    berth.decide()
+
+
+def test_a_lower_budget_evicts_idle_loads_least_recently_used_first() -> None:
+    models = [model(name, 3) for name in "abc"]
+    berth = Host(*models)
+    for name in "abca":
+        berth.serve(name)
+    berth.may_be_over = True
+    change(berth, *models, budget_gb=6)
+    assert berth.log[3:] == ["stop b"]
+    berth.settle()
+    berth.may_be_over = False
+    berth.decide()
+    assert berth.phases().keys() == {"a", "c"}
+
+
+def test_a_lower_budget_ends_no_request_and_no_resident_load() -> None:
+    models = [model("r", 2, resident=True), model("a", 4), model("b", 4)]
+    berth = Host(*models)
+    berth.settle()
+    busy = berth.ask("a")
+    berth.settle()
+    berth.may_be_over = True
+    change(berth, *models, budget_gb=5)
+    assert berth.log == ["start r", "start a"]
+    waiting = berth.ask("b")
+    assert berth.log == ["start r", "start a"]  # nothing new meanwhile
+    berth.finish(busy)
+    assert berth.log[2:] == ["stop a"]  # idle now
+    berth.settle()
+    assert waiting not in berth.placed  # 4 beside the resident 2 is more than 5
+
+
+def test_a_higher_budget_starts_what_waits() -> None:
+    models = [model("a", 6), model("b", 6)]
+    berth = Host(*models)
+    busy = berth.ask("a")
+    berth.settle()
+    waiting = berth.ask("b")
+    assert berth.log == ["start a"]
+    change(berth, *models, budget_gb=12)
+    berth.settle()
+    assert berth.log == ["start a", "start b"]
+    assert {busy, waiting} <= {*berth.placed}
+
+
+def test_a_changed_hold_is_for_later_requests() -> None:
+    models = [model("a", 6), model("b", 6)]
+    berth = Host(*models, config=host(hold_s=100, drain_after_s=100))
+    berth.ask("a")
+    berth.settle()
+    first = berth.ask("b")
+    change(berth, *models, hold_s=10, drain_after_s=100)
+    second = berth.ask("b")
+    berth.wait(11)
+    assert second in berth.refused
+    assert first not in berth.refused
+
+
+def test_a_changed_drain_counts_for_those_that_wait() -> None:
+    models = [model("a", 6), model("b", 6)]
+    berth = Host(*models, config=host(hold_s=100, drain_after_s=100))
+    berth.ask("a")
+    berth.settle()
+    berth.ask("b")
+    berth.wait(20)
+    assert not berth.load("a").draining
+    change(berth, *models, hold_s=100, drain_after_s=10)
+    assert berth.load("a").draining
+
+
+def test_settings_the_residents_do_not_fit_change_nothing() -> None:
+    models = [model("r", 6, resident=True)]
+    berth = Host(*models)
+    with pytest.raises(ValueError, match="resident models need 6 GB"):
+        change(berth, *models, budget_gb=5)
+    assert berth.state().rooms[0].capacity == 10 * GB

@@ -10,7 +10,7 @@ import { count, engineOf, SECTIONS, served, SETTINGS, size } from "./words.js";
 
 // Asks first when Berth says that the edit does more than change its own entry. Resolves to the
 // entries as they are afterwards, or null when the user did not agree.
-async function edit(method, path, { version, body, yes }) {
+export async function edit(method, path, { version, body, yes }) {
   try {
     return await call(method, path, { query: { version }, body });
   } catch (error) {
@@ -57,7 +57,7 @@ async function edit(method, path, { version, body, yes }) {
   }
 }
 
-function problem(error) {
+export function problem(error) {
   const reasons = error instanceof Refused ? error.reasons : [];
   return h(
     "div",
@@ -107,7 +107,7 @@ function asWritten(entry) {
   return flat(Object.fromEntries(Object.entries(entry).filter(([key]) => !SHOWN_ONLY.includes(key))));
 }
 
-function stalePanel({ was, now, what, keep, discard }) {
+export function stalePanel({ was, now, what, keep, discard }) {
   const [before, after] = [asWritten(was), asWritten(now)];
   const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(
     (key) => before[key] !== after[key],
@@ -156,7 +156,7 @@ function stalePanel({ was, now, what, keep, discard }) {
 
 // --- Forms ---
 
-const field = (id, label, control, hint) =>
+export const field = (id, label, control, hint) =>
   h(
     "div",
     { class: "field" },
@@ -1058,48 +1058,74 @@ function defaultForm(context, alias, model) {
 // --- Backup ---
 
 export function backupPage(context) {
-  const trouble = h("div");
-  const file = h("input", { type: "file", id: "import", accept: "application/json,.json", required: true });
-  const send = async (event) => {
-    event.preventDefault();
-    show(trouble);
-    try {
+  const parts = importForm({
+    id: "import",
+    label: "Exported file",
+    send: async (body) => {
       const { version } = context.store.entries;
-      const result = await edit("POST", "import", {
-        version,
-        body: await file.files[0].text(),
-        yes: "Replace them",
-      });
+      const result = await edit("POST", "import", { version, body, yes: "Replace them" });
       if (!result) return;
       const names = Object.values(result.workloads).concat(Object.values(result.models));
       const off = names.filter((one) => one.reasons.length).length;
       const message = off ? `Imported. ${count(off, "entry", "entries")} cannot be served: see State.` : "Imported.";
       context.saved(result, message, off ? "attention" : "good", "#/workloads");
+    },
+    stale: ({ entries }) => (context.store.entries = entries),
+  });
+  const settings = importForm({
+    id: "import-settings",
+    label: "Exported settings",
+    send: async (body) => {
+      const { version } = context.store.settings;
+      const result = await edit("PUT", "settings", { version, body, yes: "Import anyway" });
+      if (result) context.settingsSaved(result, "Imported the settings. They count from now on.", "#/settings");
+    },
+    stale: ({ settings }) => (context.store.settings = settings),
+  });
+  return [
+    h("h1", { tabindex: "-1" }, "Backup"),
+    h("h2", null, "Models and workloads"),
+    h("p", null, "One file with every registered model, model default and workload. It holds no model files and no keys."),
+    h("p", null, h("a", { class: "button main", href: "/api/v1/export", download: "berth-export.json" }, "Export entries")),
+    h("p", null, "An import replaces everything Berth has of these. Berth asks before it changes or removes anything."),
+    parts,
+    h("h2", null, "Settings"),
+    h("p", null, "One file with what is on the Settings page. It holds no keys, and not what is in the host config."),
+    h(
+      "p",
+      null,
+      h("a", { class: "button main", href: "/api/v1/settings/export", download: "berth-settings.json" }, "Export settings"),
+    ),
+    h("p", null, "An import replaces all of them at once."),
+    settings,
+  ];
+}
+
+function importForm({ id, label, send, stale }) {
+  const trouble = h("div");
+  const file = h("input", { type: "file", id, accept: "application/json,.json", required: true });
+  const onsubmit = async (event) => {
+    event.preventDefault();
+    show(trouble);
+    try {
+      await send(await file.files[0].text());
     } catch (error) {
-      if (error.code === "stale_version") context.store.entries = error.data.entries;
-      const panel =
-        error.code === "stale_version"
-          ? problem(new Error("Not imported: something was edited meanwhile. Import again to go on."))
-          : problem(error);
+      const old = error.code === "stale_version";
+      if (old) stale(error.data);
+      const panel = problem(
+        old ? new Error("Not imported: something was edited meanwhile. Import again to go on.") : error,
+      );
       show(trouble, panel);
       panel.focus();
     }
   };
-  return [
-    h("h1", { tabindex: "-1" }, "Backup"),
-    h("h2", null, "Export"),
-    h("p", null, "One file with every registered model, model default and workload. It holds no model files and no keys."),
-    h("p", null, h("a", { class: "button main", href: "/api/v1/export", download: "berth-export.json" }, "Export entries")),
-    h("h2", null, "Import"),
-    h("p", null, "An import replaces everything Berth has. Berth asks before it changes or removes anything."),
-    h(
-      "form",
-      { onsubmit: send },
-      field("import", "Exported file", file),
-      trouble,
-      h("p", { class: "actions" }, h("button", { type: "submit" }, "Import")),
-    ),
-  ];
+  return h(
+    "form",
+    { onsubmit },
+    field(id, label, file),
+    trouble,
+    h("p", { class: "actions" }, h("button", { type: "submit" }, "Import")),
+  );
 }
 
 // --- Pieces ---

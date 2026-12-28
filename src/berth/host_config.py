@@ -708,6 +708,11 @@ class _Loader(yaml.SafeLoader):
 
 def read_host_config(path: Path) -> HostConfig:
     """Read and check the host config, or raise ConfigError with every problem found."""
+    return checked_config(read_yaml(path), path.name)
+
+
+def read_yaml(path: Path) -> dict[str, Any]:
+    """The host config's data, of which only the form is checked."""
     file = path.name
     try:
         data = yaml.load(path.read_text(encoding="utf-8-sig"), Loader=_Loader)
@@ -727,12 +732,19 @@ def read_host_config(path: Path) -> HostConfig:
         raise ConfigError([Problem(file, "is not valid YAML")]) from None
     if not isinstance(data, dict):
         raise ConfigError([Problem(file, "must be a group of named settings")])
+    return data
 
+
+def checked_config(data: dict[str, Any], file: str, *, own_budget: bool = True) -> HostConfig:
+    """Raises ConfigError with every problem found. Without `own_budget` the memory budget is not
+    from this file, and whether it goes with the engines is not looked at: `budget_conflicts`."""
     try:
         config = HostConfig.model_validate(data)
     except ValidationError as error:
         raise ConfigError(from_validation(file, error)) from None
     problems = [Problem(f"{file}: {where}", reason) for where, reason in _conflicts(config)]
+    if own_budget:
+        problems += [Problem(f"{file}: {where}", why) for where, why in budget_conflicts(config)]
     if problems:
         raise ConfigError(problems)
     return config
@@ -762,7 +774,12 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
         if isinstance(engine, SplashEngine) and "drafting" not in engine.settings:
             why = "must contain drafting: Splash always drafts, and nothing else turns it on"
             found.append((f"engines.{name}.settings", why))
+    return found + _file_conflicts(config) + _port_conflicts(config)
 
+
+def budget_conflicts(config: HostConfig) -> list[tuple[str, str]]:
+    """What the engines are promised of the memory budget and it does not have."""
+    found = []
     multi_model = {n: e for n, e in config.engines.items() if isinstance(e, OmlxEngine)}
     pools = sum(engine.memory_pool_gb or 0 for engine in multi_model.values())
     left = config.memory.budget_gb - pools
@@ -784,7 +801,7 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
                 f"{config.memory.budget_gb:g} GB",
             )
         )
-    return found + _file_conflicts(config) + _port_conflicts(config)
+    return found
 
 
 _NOT_FOR: dict[Task, tuple[EngineSetting, ...]] = {
@@ -821,6 +838,7 @@ def _file_conflicts(config: HostConfig) -> list[tuple[str, str]]:
         config.catalog.token_file,
         # Berth's own files. Their names are fixed in the modules that write them.
         config.data_dir / "workloads.json",
+        config.data_dir / "settings.json",
         config.data_dir / "instances.json",
         config.data_dir / "catalog-doubts.json",
         config.data_dir / "omlx-settings.json",

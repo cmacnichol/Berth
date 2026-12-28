@@ -151,6 +151,10 @@ _Avoid_: "log" for that list; "event" for a request
 One registered model, model default or workload: what an edit creates, changes or deletes. All entries together have one **version**, which an edit has to name.
 _Avoid_: "revision" for this version; a revision is the catalog's
 
+**Stored settings**:
+The settings of the inference host that Berth keeps itself and that are edited while it runs, such as the memory budget. They were taken over from the host config once. All of them together have one version, which is not that of the entries.
+_Avoid_: "host config" for these; "load setting", which is of an engine profile
+
 **Management API**:
 The JSON endpoints that show state, load or unload a model and edit workloads, model defaults and registered models. They need the admin key. Berth's web UI uses nothing else.
 

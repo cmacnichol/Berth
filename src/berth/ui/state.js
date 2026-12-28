@@ -230,7 +230,9 @@ function quay(room, state) {
       !["preparing", "waiting"].includes(load.phase) &&
       (room.engine === null ? !pools.includes(load.engine) : load.engine === room.engine),
   );
-  const free = Math.max(0, room.capacity_bytes - room.used_bytes);
+  const over = room.used_bytes - room.capacity_bytes; // after the budget was lowered
+  const whole = Math.max(room.capacity_bytes, room.used_bytes);
+  const left = over > 0 ? `${size(over)} too much, until models in use are idle` : `${size(-over)} left`;
   const name = room.engine === null ? "Memory budget" : `Memory pool of ${room.engine}`;
   const hulls = here.map((load) => {
     const hull = h(
@@ -238,7 +240,7 @@ function quay(room, state) {
       { class: `hull ${load.phase}${load.draining ? " draining" : ""}` },
       h("span", null, load.names[0] ?? load.alias),
     );
-    hull.style.width = `${(100 * load.size_bytes) / room.capacity_bytes}%`;
+    hull.style.width = `${(100 * load.size_bytes) / whole}%`;
     return hull;
   });
   return h(
@@ -249,7 +251,7 @@ function quay(room, state) {
       "p",
       null,
       h("strong", null, size(room.used_bytes)),
-      ` of ${size(room.capacity_bytes)} reserved, ${size(free)} left`,
+      ` of ${size(room.capacity_bytes)} reserved, ${left}`,
     ),
     (room.engine !== null || here.length > 0) && h("p", null, measuredIn(room)),
     room.measured_bytes > room.capacity_bytes &&
@@ -290,7 +292,7 @@ function sharing({ engine, ...one }) {
       h(
         "p",
         { class: "attention" },
-        `${engine} takes more than that, and the budget does not count it. Have ${engine} keep less in its caches, or leave room for them: lower memory.budget_gb or set memory.keep_free_gb in the host config.`,
+        `${engine} takes more than that, and the budget does not count it. Have ${engine} keep less in its caches, or leave room for them: lower the memory budget or set the free memory to keep on the Settings page.`,
       ),
   ];
 }

@@ -628,7 +628,7 @@ def test_files_that_do_not_match_the_format(
         ModelFolders([files.models]).measure(files.models / path, model_format)
 
 
-def test_only_the_two_files_are_opened(files: Files) -> None:
+def test_only_its_own_files_are_opened(files: Files) -> None:
     path = files.write()
     opened = []
 
@@ -641,4 +641,4 @@ def test_only_the_two_files_are_opened(files: Files) -> None:
     checked = check(path)
     recording = False
     assert not checked.problems
-    assert opened == ["berth.yml", "workloads.json"]
+    assert opened == ["berth.yml", "settings.json", "workloads.json"]

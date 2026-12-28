@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import logging
 import signal
 import socket
 import subprocess
@@ -275,6 +276,26 @@ async def test_what_is_edited_while_serving_is_there_after_a_restart(berth: Bert
         assert (await berth.chat())[1]["request"]["model"] == "second"
 
 
+@run_async
+async def test_the_first_start_takes_the_settings_over(
+    berth: Berth, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO)
+    kept = berth.files.root / "data" / "settings.json"
+    berth.files.host["hold_s"] = 77
+    async with berth.running():
+        assert json.loads(kept.read_text())["hold_s"] == 77
+    assert "settings.json now has the memory, request and log settings of berth.yml" in caplog.text
+    first = kept.read_bytes()
+    berth.files.host["hold_s"] = 88
+    berth.stop = Stop()
+    async with berth.running():
+        shown = (await berth.call("GET", "/api/v1/settings", headers=OPERATOR))[1]
+        assert shown["settings"]["hold_s"] == 77
+    assert kept.read_bytes() == first
+    assert "berth.yml: hold_s: is not used any more" in caplog.text
+
+
 @pytest.mark.parametrize("how", ["limit", "asked twice"])
 @run_async
 async def test_an_answer_that_takes_too_long_is_cut_off(
@@ -388,7 +409,8 @@ async def test_a_first_start_with_the_catalog_and_one_without_it(
     (files.root / "data" / "catalog-doubts.json").write_text(
         json.dumps({"coder": "coder@" + "a" * 40})
     )
-    files.host["hold_s"] = 0.5
+    kept = files.root / "data" / "settings.json"  # the host config's own counts no more
+    kept.write_text(json.dumps(json.loads(kept.read_text()) | {"hold_s": 0.5}))
     berth.stop = Stop()
     async with berth.running():
         assert (await berth.chat())[0] == 503

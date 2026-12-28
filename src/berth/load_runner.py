@@ -236,10 +236,14 @@ class LoadRunner:
                 waiter.set_exception(ShuttingDown("Berth is stopping"))
 
     def set_names(
-        self, names: Mapping[str, Resolved], rejected: Mapping[str, Sequence[str]]
+        self,
+        names: Mapping[str, Resolved],
+        rejected: Mapping[str, Sequence[str]],
+        config: HostConfig | None = None,
     ) -> None:
-        """Use these names for new requests. Raises ValueError when the residents do not fit."""
-        self._loads.set_names(names, rejected, self._now())
+        """Use these names for new requests, and the settings in `config` when they have changed.
+        Raises ValueError when the residents do not fit."""
+        self._loads.set_names(names, rejected, self._now(), config)
         self._step()
 
     @asynccontextmanager

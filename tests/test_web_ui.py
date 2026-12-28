@@ -421,7 +421,9 @@ def test_both_lists_can_be_searched_and_each_name_copied(page: str) -> None:
 
 
 def test_a_search_is_kept_until_the_user_signs_out() -> None:
-    assert "entries: null, searches: {} });" in part("app.js", "const nothing = ", "const store")
+    assert "entries: null, settings: null, searches: {} });" in part(
+        "app.js", "const nothing = ", "const store"
+    )
     assert "store.searches[page] = " in part("app.js", "search(page, given) {", "\n  },\n")
     assert "searches" not in part("app.js", "function open() {", "\n}\n")
     assert "Object.assign(store, nothing());" in part("app.js", 'at("sign-out")', "\n});\n")

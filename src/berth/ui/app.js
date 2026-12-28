@@ -4,6 +4,7 @@ import { call, whenSignedOut } from "./api.js";
 import { ask, copied, h, refreshed, show } from "./dom.js";
 import { backupPage, modelPage, modelsPage, workloadPage, workloadsPage } from "./entries.js";
 import { measurementsPage } from "./measurements.js";
+import { settingsPage } from "./settings.js";
 import { actOn, statePage } from "./state.js";
 import { clock } from "./words.js";
 
@@ -11,7 +12,7 @@ const STATE_EVERY_MS = 2000;
 const FILES_EVERY_MS = 30000; // Reading the entries makes Berth look at the model files again.
 
 const at = (id) => document.getElementById(id);
-const nothing = () => ({ host: null, state: null, entries: null, searches: {} });
+const nothing = () => ({ host: null, state: null, entries: null, settings: null, searches: {} });
 const store = nothing(); // `searches`: what the user looks for, by page
 let shown = ""; // what the page was last drawn from
 let entriesAt = 0;
@@ -31,6 +32,18 @@ const context = {
       location.hash = go;
     } else {
       open();
+    }
+  },
+  settingsSaved(settings, message, go = null) {
+    store.settings = settings;
+    entriesAt = 0; // which names can be served may have changed too
+    say(message);
+    if (go && location.hash !== go) {
+      keepMessage = true;
+      location.hash = go;
+    } else {
+      open();
+      refresh();
     }
   },
   failed: (error) => say(error.message, "bad"),
@@ -81,6 +94,7 @@ function page() {
     return { name, live: true, draw: () => all(context) };
   }
   if (name === "measurements") return { name, live: true, draw: () => measurementsPage(store, act) };
+  if (name === "settings") return { name, draw: () => settingsPage(context) };
   if (name === "backup") return { name, draw: () => backupPage(context) };
   return { name: "state", live: true, draw: () => statePage(store, act, endReservation) };
 }
@@ -167,7 +181,10 @@ async function refresh() {
       entriesAt = asked;
       entriesFrom = listed;
     }
+    let settings = store.settings;
+    if (state.settings_version !== settings?.version) settings = await call("GET", "settings");
     if (mine !== running) return; // a later one is under way
+    store.settings = settings;
     store.state = state;
     store.entries = entries;
     at("connection").hidden = true;
