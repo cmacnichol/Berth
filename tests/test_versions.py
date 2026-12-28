@@ -22,9 +22,9 @@ from berth.launcher import OneModelLauncher
 from berth.versions import version_in
 
 LISTS = {
-    "llama-server": {"version": None, "commit": "1d113fe07", "date": "2026-12-23"},
+    "llama-server": {"version": None, "commit": "96585a55b", "date": "2026-12-27"},
     "mlx-serve": {"version": None, "commit": "9b6e8e1", "date": "2026-12-27"},
-    "omlx": {"version": "0.8.9", "commit": "dca25f1", "date": "2026-12-23"},
+    "omlx": {"version": "0.8.9", "commit": "7053ba8", "date": "2026-12-27"},
 }
 
 
@@ -267,7 +267,7 @@ def test_the_lists_say_what_they_were_made_from() -> None:
         (mlx_serve, "mlx-serve"),
         (omlx_options, "omlx"),
     ):
-        made = module.PROFILE.made_from if module is mlx_serve else module.BLOCKED_FROM
+        made = module.PROFILE.made_from
         assert {"version": made.version, "commit": made.commit, "date": made.date} == LISTS[kind]
 
 

@@ -168,6 +168,7 @@ const field = (id, label, control, hint) =>
 // An option of a support profile, with what may be written for it.
 function spelled(option) {
   if (option.kind === "flag") return option.name;
+  if (option.kind === "true or false") return `${option.name} = ${option.kind}`;
   return `${option.name} = ${option.choices.length ? option.choices.join(" or ") : `a ${option.kind}`}`;
 }
 
@@ -193,8 +194,9 @@ function optionValue(text) {
       // Not quoted text, so it is taken as it is.
     }
   }
-  // Only a number that comes out as it was written: 1.0 or a long one stays text.
-  return text !== "" && String(Number(text)) === text && Number.isFinite(Number(text)) ? Number(text) : text;
+  // A number that loses nothing but zeros at the end of its decimals: 1.0 is 1, 007 and a long one stay text.
+  const short = text.includes(".") ? text.replace(/\.?0+$/, "") : text;
+  return text !== "" && String(Number(text)) === short && Number.isFinite(Number(text)) ? Number(text) : text;
 }
 
 // Also takes what a command line has: `--cache-ram 4096`.
@@ -312,7 +314,19 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
       return h("input", { ...shared, type: "text", placeholder: inherited(setting), autocomplete: "off" });
     }
     if (setting === "options") {
-      return h("textarea", { ...shared, rows: 4, spellcheck: "false", autocapitalize: "off", autocomplete: "off" });
+      const offers = engine?.support_options;
+      return [
+        h("textarea", { ...shared, rows: 4, spellcheck: "false", autocapitalize: "off", autocomplete: "off" }),
+        // Some engine types have dozens, so they are not part of the hint.
+        offers?.length
+          ? h(
+              "details",
+              { class: "hint" },
+              h("summary", null, `The ${offers.length} options that ${name} takes`),
+              h("ul", null, offers.map((one) => h("li", null, spelled(one)))),
+            )
+          : null,
+      ];
     }
     const limits = {
       context_length: { min: 1, max: engine?.context_length?.max, step: 1 },
@@ -336,10 +350,10 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
       return "This model has no draft.";
     }
     const also = setting === "options" && fallback?.profile?.options;
-    const offers = setting === "options" && engine?.support_options;
+    const none = setting === "options" && engine?.support_options?.length === 0;
     return (
       SETTINGS[setting].hint +
-      (offers ? ` ${name} takes these: ${offers.map(spelled).join("; ")}.` : "") +
+      (none ? ` ${name} takes none yet.` : "") +
       (most ? ` Up to ${most}.` : "") +
       (also ? ` Added to those of the model default: ${plain(setting, also)}.` : "")
     );
@@ -369,7 +383,8 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
           h("option", { value: one }, one),
         ),
       ),
-      format ? `Only engines that serve ${format} are listed.` : "Choose a model first.",
+      (format ? `Only engines that serve ${format} are listed.` : "Choose a model first.") +
+        (engine?.support_notes ? ` ${engine.support_notes}` : ""),
     ),
     Object.keys(SETTINGS)
       .filter((setting) => offered(setting) || values[setting])
@@ -821,9 +836,9 @@ export function modelPage(context, alias) {
     drafts: Object.entries(one?.drafts ?? {}).map(([name, path]) => ({ name, path })),
   };
 
-  function pathField(id, label, target, key, redraw, { required, hint, folders = false }) {
+  function pathField(id, label, target, key, redraw, { required, hint, folders = false, either = false }) {
     const pick = async () => {
-      const path = await chooseFile({ folders });
+      const path = await chooseFile({ folders, either });
       if (path !== null) {
         target[key] = path;
         redraw();
@@ -900,6 +915,8 @@ export function modelPage(context, alias) {
           pathField(`d-${index}-path`, mlx ? "Draft folder" : "Draft file", draft, "path", redraw, {
             required: true,
             folders: mlx,
+            either: !mlx,
+            hint: mlx ? undefined : "For Splash, the folder of the DFlash2 draft of the model's family.",
           }),
           h(
             "button",

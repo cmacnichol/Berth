@@ -124,14 +124,21 @@ def test_without_a_suggestion_that_can_run_it_is_the_hosts_default(
 def test_a_model_for_types_that_berth_cannot_run(
     files: Files, catalog: FakeCatalog, small: Any
 ) -> None:
-    small.engines, small.suggested = ["basalt", "splash", "basalt"], ["basalt"]
+    small.engines, small.suggested = ["basalt", "lm-studio", "basalt"], ["basalt"]
     assert why_not(files, catalog) == [
-        "no engine: the catalog lists it for basalt, splash only, which Berth cannot run"
+        "no engine: the catalog lists it for basalt, lm-studio only, for which the host config has "
+        "no engine"
     ]
     checked = files.check()
     assert set(engines_by_default(checked, checked.models["small"]).values()) == {None}
     small.engines = ["a\nb", "", "x" * 100]  # not shown, as it could be anything
     assert "lists it for other engines only" in why_not(files, catalog)[0]
+    small.engines = ["splash"]
+    [why] = why_not(files, catalog)
+    assert why.startswith(
+        "no engine: the catalog lists it for splash only, for which the host config has no "
+        "engine. Splash runs only"
+    )
     files.store["workloads"]["chat"]["engine"] = "omlx"  # the user knows better
     assert chosen(files, catalog) == ("omlx", "workload")
 

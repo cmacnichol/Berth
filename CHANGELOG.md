@@ -11,11 +11,12 @@ Berth is for one host that runs local models. Clients ask for a model by name on
 ### Serve models by name
 
 - **One OpenAI-compatible address** for chat, completions, responses, embeddings, rerank and images ([docs/http-api.md](docs/http-api.md)). A request for a model that is not loaded waits up to 120 s, or as long as you set, and then gets a `503` with the reason.
-- **Three engines side by side.** Berth starts and stops `llama-server` for GGUF models and `mlx-serve` for MLX models, one process for each loaded model. It attaches to an oMLX that your service manager keeps running, and loads and unloads models inside it.
+- **Splash** for chat, for the few model families it runs, each with its DFlash2 draft: add an engine of type `splash` to the host config ([The Splash support profile](docs/configuration.md#the-splash-support-profile)). Nothing has to change in a config without one. Splash may read parts of a model from the SSD, so a `memory_gb` below the size of the files runs a model in less memory. It has only run with a fake Splash.
+- **Engines side by side.** Berth starts and stops `llama-server` for GGUF models and `mlx-serve` or [Basalt](https://github.com/goodmai/basalt) (chat only, not checked with a real one) for MLX models, one process for each loaded model. It attaches to an oMLX that your service manager keeps running, and loads and unloads models inside it. Splash runs one process for each model too.
 - **Workloads**: stable names for clients. Point one at another model, engine or profile, and no client has to change. A model can also be asked for by its alias.
-- **Engine profiles**: context length, requests in parallel, idle unload time and more, for a workload or as a model's default. `options` gives `llama-server` and oMLX nearly any option of their own, except a list that Berth blocks, and `mlx-serve` those that Berth offers for it.
+- **Engine profiles**: context length, requests in parallel, idle unload time and more, for a workload or as a model's default. `options` gives an engine those of its own options that Berth offers for it.
 - **Names that need the same load share it.** On oMLX that includes names that differ only in request settings, such as `temperature`.
-- **Draft models** on all three engines. When the engine does not use the draft, the load fails with the reason and is not served without it.
+- **Draft models** on `llama-server`, `mlx-serve`, oMLX and Splash. When the engine does not use the draft, the load fails with the reason and is not served without it.
 
 ### Keep the host inside its memory
 
@@ -49,18 +50,21 @@ Berth is for one host that runs local models. Clients ask for a model by name on
 
 ### Coming from an earlier build
 
-Every build before this one says version `0.0.1`, so go by the date of its commit. A host config without `mlx-serve` that a build from 2026-12-26 accepts needs no change.
+Every build before this one says version `0.0.1`, so go by the date of its commit. **Each `llama-server` and `mlx-serve` engine needs a change.** A host config with `omlx` engines only that a build from 2026-12-26 accepts needs none. Workloads and model defaults can need one.
 
 | Your build is from | It concerns | What to do |
 |---|---|---|
-| 2026-12-27 or earlier | Each `mlx-serve` engine | **Required: Berth does not start without it.** Replace `command` by `program`, the path alone, and `options` with what else the command set ([The `mlx-serve` support profile](docs/configuration.md#the-mlx-serve-support-profile)). Models and workloads with an option that is not in the list are unavailable: `berth check` names them |
-| 2026-12-23 or earlier | Each `llama-server` engine | **Required: Berth does not start without it.** Give `command` the option `--cache-ram` with a number of MiB. Berth adds it to the size of each chat load, so check that your models still fit the budget ([The prompt cache of `llama-server`](docs/configuration.md#the-prompt-cache-of-llama-server)) |
+| 2026-12-27 or earlier | Each `mlx-serve` engine | **Required: Berth does not start without it.** Replace `command` by `program`, the path alone, and `options` with what else the command set ([The `mlx-serve` support profile](docs/configuration.md#the-mlx-serve-support-profile)). Options that Berth does not offer, such as `--timeout`, `--max-concurrent` and `--gpu-ceiling-gib`, are left out. A path with a space needs quotes of its own. Models and workloads with an option that is not in the list are unavailable: `berth check` names them |
+| 2026-12-27 or earlier | Each `llama-server` engine | **Required: Berth does not start without it.** Replace `command` by `program`, the path alone, and `options` with what else the command set, without `--host`, `--port`, `--model`, `--alias`, `--fit off`, `--ctx-size` and `--parallel`, which Berth gives ([The `llama-server` support profile](docs/configuration.md#the-llama-server-support-profile)). Flags for what is on already (`--jinja`, `--cache-prompt`, `--slots`) are left out, and `--metrics` too. `--no-webui` stays, as an option. `-ngl` or `--n-gpu-layers` becomes the profile setting `gpu_layers` of each model default or workload that needs it, with `gpu_layers` in the engine's `settings`: there is no value for the whole engine. `mlock` or `no-mmap` becomes the option `load-mode`, which an older `llama-server` does not have: check yours first. A path with a space needs quotes of its own |
+| 2026-12-27 or earlier | A model or workload with options for `llama-server` | An option that is not in the list, also `cache-disk`, `log-prompts-dir`, `slot-save-path` and `lora`, makes it unavailable, and so does a number written as text, one above the option's maximum, or `cpu-moe` together with `n-cpu-moe`: `berth check` names them |
+| 2026-12-23 or earlier | Each `llama-server` engine | Berth adds `cache-ram`, 2048 MiB when left out, to the size of each chat load: check that your models still fit the budget ([The prompt cache of `llama-server`](docs/configuration.md#the-prompt-cache-of-llama-server)) |
+| 2026-12-27 or earlier | Workloads and model defaults that give oMLX `options` | Only the settings in [Berth's list](docs/configuration.md#engine-options-on-omlx) can be given, with values of the right kind. Others, such as `lora-adapter`, make the name unavailable: `berth check` names them. Take them out. What Berth had written into oMLX for them is put back at the next load of the model |
 | 2026-12-23 or earlier | With the catalog: models for which nothing in Berth names an engine | Berth now follows the engine type that was set to Works in the catalog, before `default_engine`. A model that the catalog lists only for engine types Berth cannot run is unavailable. To decide it yourself, name the engine in the workload or the model default |
 | 2026-12-24 or earlier | The same models | Berth no longer takes an engine or a draft of a type that was set to Does not work in the catalog. Name it in Berth if you want it all the same |
 | 2026-12-24 or earlier | An `mlx-serve` engine without `tasks` | It is now for embeddings too. With the catalog, a model for embeddings moves to it from `default_engine` when `mlx-serve` was set to Works for the model there. `tasks: [chat]` keeps it as it was |
 | 2026-12-24 or earlier | A systemd service copied from the example | Add `LimitCORE=1`. Without it, a crash can leave Berth's memory on the disk, with keys and requests in it |
 | 2026-12-25 or earlier | An `mlx-serve` engine with the numbers of the example | They are measured now: `overhead_factor: 1.1` and `overhead_gb: 5`, in place of 1.2 and 4, which were too low for one of the models that were measured |
-| 2026-12-25 or earlier | `llama-server` behind the LLM gateway | Add `--sse-ping-interval 10` to `command`. Otherwise the gateway can end a stream while a long prompt is read |
+| 2026-12-25 or earlier | `llama-server` behind the LLM gateway | Give the engine the option `sse-ping-interval: 10`. Otherwise the gateway can end a stream while a long prompt is read |
 | 2026-12-26 or earlier | A script that reads the log | Lines about a request to a model now have `from client <name>` after the model |
 | 2026-12-26 or earlier | An inference key that begins with `client=` | Replace it: Berth does not start with it |
 
@@ -68,7 +72,10 @@ Every build before this one says version `0.0.1`, so go by the date of its commi
 
 Follow [Go back](docs/configuration.md#go-back). What an earlier build does with what this one leaves:
 
+- **`llama-server` and `mlx-serve` engines**: an earlier build needs `command` and does not start with `program`. Put back the host config that you kept for that build.
+- **A Splash engine**: an earlier build does not start with `type: splash`. Take the engine out of the host config, and name another engine where models or workloads name it.
 - **Client names**: a build from 2026-12-26 or earlier does not start while `inference_file` has any, and its `berth check` does not say so. Take the names out first.
+- **A Basalt engine**: an earlier build does not start with `type: basalt`. Take the engine out of the host config, and name another engine where models or workloads name it.
 - **Settings it does not know**: it does not start, and its `berth check` names them. Take `usage_keep_days` out of the host config if it is there. For a build from 2026-12-24 or earlier these can also be `log_level`, `memory.keep_free_gb`, `memory_max_gb`, `tasks` and `options`.
 - **Usage totals**: `usage.sqlite3` stays where it is, and nothing is counted meanwhile.
 - **oMLX**: profiles named `berth-…` can stay in oMLX, because a build from 2026-12-26 or earlier does not know them. They do no harm, and you can delete them on oMLX's page. A build that does not know `options` does not put back the settings that Berth has saved there for a model.
@@ -77,6 +84,9 @@ Follow [Go back](docs/configuration.md#go-back). What an earlier build does with
 
 Berth has run on macOS with `llama-server` 1.2.0 (build 13368), `mlx-serve` 26.12.6 and oMLX 0.8.9, also beside each other and with ModelHarbor, and on Windows and Linux with `llama-server`. **What follows is in this release, but has only been checked with the stand-ins of the tests.** The details are in [docs/plan.md](docs/plan.md), "Unverified".
 
+- **Splash, all of it, behind Berth.** A real Splash was tried by itself; Berth has only run a stand-in ([issue 111](https://github.com/cmacnichol/Berth/issues/111)).
+- **The support profiles.** Their options were read in the engines' sources. A few of `llama-server` were given to a real one on Windows; none of the profiles has run on macOS.
+- **Basalt, all of it.** It was written against the source of Basalt 0.25.0, which releases often, and has only run against a stand-in ([issue 104](https://github.com/cmacnichol/Berth/issues/104)).
 - **Images on `mlx-serve`, all of it.** This is the largest part. Nobody has made or changed a picture through Berth yet. Not known are the memory it takes (the `overhead_gb` in the example is a guess) and how long a picture takes. Which fields of a request the engine follows was only read in its source. The checks come after 1.0 ([issue 69](https://github.com/cmacnichol/Berth/issues/69), [issue 73](https://github.com/cmacnichol/Berth/issues/73)).
 - **The recent events over a longer time**, and what oMLX leaves in them while it is only busy ([issue 147](https://github.com/cmacnichol/Berth/issues/147)).
 - **The State page beside real engines**: the running requests with their last output, and the time until an idle model is unloaded. The values it shows were right.
@@ -94,6 +104,7 @@ Not tried either: on macOS a start at boot, the steps that install the package a
 - On macOS, the free memory that the system reports can stay too low after a `llama-server` has ended. `memory.keep_free_gb` then holds loads back without need.
 - **oMLX writes requests to `/v1/responses` and their answers to disk by default**, and has no setting against it ([What engines keep of requests](docs/configuration.md#what-engines-keep-of-requests)).
 - Through an LLM gateway, `Retry-After` and Berth's reason for a `503` may not reach the client. The one that was tried drops both. On a route with a fallback it asks that after any error, also when you have stopped the request in Berth.
+- Basalt has no `/v1/completions`; Berth refuses it for a model on Basalt.
 - Anthropic's Messages API is not supported, there are no metrics for Prometheus, and a workload has no second model to fall back to.
 - Windows is for development and tests. Berth is not supported as a Windows service.
 - The web UI has not been tried with a screen reader.

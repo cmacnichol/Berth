@@ -41,6 +41,9 @@ SETTINGS: dict[str, Any] = {
     "is_pinned": False,
     "external_engine": None,
     "turboquant_kv_enabled": False,
+    "turboquant_kv_scheme": "turboquant",
+    "turboquant_kv_bits": 4,
+    "turboquant_skip_last": True,
     "specprefill_enabled": False,
     "specprefill_draft_model": None,
     "dflash_enabled": False,
@@ -49,7 +52,6 @@ SETTINGS: dict[str, Any] = {
     "vlm_mtp_enabled": False,
     "vlm_mtp_draft_model": None,
     "active_profile_name": None,
-    "qwen35_ane_prefill_dual_ane": True,
     "qwen4_ple_ssd_offload": False,
 }
 """Some of what it saves for each model, with the defaults. It shows them all once one is saved."""
@@ -354,6 +356,8 @@ class FakeOmlx:
             if name.endswith("_draft_model") or name == "max_tool_result_tokens":
                 value = value or None
             now[name] = bool(value) if name.endswith("_enabled") else value
+        if now["turboquant_kv_scheme"] == "affine4" and now["turboquant_kv_bits"] != 4:
+            return _detail(422, "affine4 requires turboquant_kv_bits=4")
         diffusion = model.config_type == "diffusion"
         if diffusion:
             now |= {"dflash_enabled": False, "vlm_mtp_enabled": False, "mtp_enabled": False}
@@ -759,6 +763,8 @@ def _kept(settings: dict[str, Any]) -> dict[str, Any]:
 
 def _is_wrong(name: str, value: Any) -> bool:
     number = name in ("temperature", "top_p", "top_k", "min_p", "max_tokens", "max_context_window")
+    if name == "reasoning_parser":  # it knows the parsers of xgrammar
+        return value not in (None, "", "qwen", "qwen_3")
     return number and value is not None and type(value) not in (int, float)
 
 

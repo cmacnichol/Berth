@@ -35,9 +35,8 @@ models:
 engines:
   llama-server:
     type: llama-server
-    command: >-
-      "$program" --host 127.0.0.1 --port {port} --model {model} --alias {alias}
-      --fit off --cache-ram 1024 --ctx-size {total_context} --parallel {parallel}
+    program: '"$program"'
+    options: { cache-ram: 1024 }
     ports: 19100-19109
     formats: [gguf]
     overhead_factor: 1.2
@@ -133,9 +132,8 @@ models: { folders: ['$folder'], default_engine: { gguf: llama-server } }
 engines:
   llama-server:
     type: llama-server
-    command: >-
-      $program --host 127.0.0.1 --port {port} --model {model} --alias {alias}
-      --fit off --cache-ram 1024 --ctx-size {total_context} --parallel {parallel}
+    program: '$program'
+    options: { cache-ram: 1024 }
     ports: 19100-19109
     formats: [gguf]
     overhead_factor: 1.2

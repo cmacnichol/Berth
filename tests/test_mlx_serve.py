@@ -532,9 +532,7 @@ def engines(files: Files, cleaned: None, monkeypatch: pytest.MonkeyPatch) -> Fak
     first = free_ports(3)
     llama |= {
         "ports": f"{first}-{first + 2}",
-        "command": f'"{sys.executable}" "{FAKE_LLAMA_SERVER}" well --port {{port}} '
-        "--model {model} --alias {alias} --fit off --cache-ram 0 --ctx-size {total_context} "
-        "--parallel {parallel}",
+        "program": f'"{sys.executable}" "{FAKE_LLAMA_SERVER}" well',
     }
     files.host["memory"]["budget_gb"] = 8
     files.host["engines"]["omlx"]["memory_pool_gb"] = 3

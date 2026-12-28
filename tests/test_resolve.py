@@ -88,16 +88,16 @@ def test_settings_come_from_the_workload_then_the_model_then_the_host(files: Fil
 
 
 def test_each_option_comes_from_the_workload_then_the_model(files: Files) -> None:
-    inherited = {"threads": 4, "swa-full": True, "mlock": True, "temp": 1}
+    inherited = {"threads": 4, "swa-full": True, "no-warmup": True, "temp": 1}
     files.store["model_defaults"]["coder"] = {"profile": {"options": inherited}}
-    workload(files, options={"threads": 8, "mlock": False, "seed": -1})
+    workload(files, options={"threads": 8, "no-warmup": False, "seed": -1})
     names = files.check().names
     assert names["coder"].profile.options == (
-        *(("mlock", True), ("swa-full", True)),
+        *(("no-warmup", True), ("swa-full", True)),
         *(("temp", 1), ("threads", 4)),
     )
     assert names["coding"].profile.options == (
-        *(("seed", -1), ("swa-full", True)),
+        *(("no-warmup", False), ("seed", -1), ("swa-full", True)),
         *(("temp", 1), ("threads", 8)),
     )
     workload(files, options={})  # as if it was left out
@@ -107,13 +107,13 @@ def test_each_option_comes_from_the_workload_then_the_model(files: Files) -> Non
     )
 
 
-def test_options_that_look_alike_are_not_one_load(files: Files) -> None:
+def test_one_number_written_two_ways_is_one_load(files: Files) -> None:
     keys = []
-    for value in (True, 1):  # equal in Python
-        workload(files, options={"flash-attn": value})
+    for value in (1, 1.0):
+        workload(files, options={"temp": value})
         load = files.check().names["coding"]
         keys.append(load.load_key(LlamaServerEngine.model_construct()))
-    assert keys[0] != keys[1]
+    assert keys[0] == keys[1]
 
 
 def test_options_an_engine_is_not_given(files: Files) -> None:
@@ -122,10 +122,11 @@ def test_options_an_engine_is_not_given(files: Files) -> None:
     said = reasons(files.check())
     assert "options.host (default of model coder): is not allowed: it would let others" in said
     assert "options.tools (workload coding): is not allowed: it lets a model run commands" in said
-    assert "options.cache-ram (workload coding): must be a whole number of MiB" in said
+    assert "options.cache-ram (workload coding): must be a whole number, 0 or more" in said
     assert "threads" not in said and "192.0.2.1" not in said
 
-    workload(files, options={"host": False})  # leaves the inherited one out
+    files.store["model_defaults"]["coder"] = {"profile": {"options": {"threads": 4}}}
+    workload(files, options={"threads": False})  # leaves the inherited one out
     assert "coding" in files.check().names
     files.host["engines"]["llama"]["settings"].remove("options")
     said = reasons(files.check())
@@ -135,7 +136,7 @@ def test_options_an_engine_is_not_given(files: Files) -> None:
 def test_a_profiles_own_prompt_cache_counts(files: Files) -> None:
     files.host["memory"]["budget_gb"] = 1
     engine = files.host["engines"]["llama"]
-    engine["command"] = engine["command"].replace("--cache-ram 0", "--cache-ram 100")
+    engine["options"] = {"cache-ram": 100}
     workload(files, options={"cache-ram": 10})
     names = files.check().names
     assert names["coder"].size.size == 1_500_000 + 104_857_600
@@ -197,10 +198,10 @@ def test_default_for_an_unknown_model(files: Files) -> None:
 
 def test_engine_program_and_model_folder_that_are_not_there(files: Files) -> None:
     engine = files.host["engines"]["llama"]
-    engine["command"] = "berth-no-such-program " + engine["command"].split('" ', 1)[1]
+    engine["program"] = "berth-no-such-program"
     files.host["models"]["folders"].append(str(files.root / "gone"))
     text = reasons(files.check())
-    assert "engines.llama.command: its program was not found" in text
+    assert "engines.llama.program: its program was not found" in text
     assert "models.folders[1]: there is no folder" in text
 
 
@@ -280,7 +281,7 @@ def test_overhead_gb_is_added_once_for_each_load(files: Files) -> None:
 def test_the_prompt_cache_counts_for_each_chat_load_of_llama_server(files: Files) -> None:
     files.host["memory"]["budget_gb"] = 1
     engine = files.host["engines"]["llama"]
-    engine["command"] = engine["command"].replace("--cache-ram 0", "--cache-ram 100")
+    engine["options"] = {"cache-ram": 100}
     workload(files, parallel=3)  # a load of its own, with one cache whatever is in parallel
     names = files.check().names
     assert names["coder"].size.size == names["coding"].size.size == 1_500_000 + 104_857_600

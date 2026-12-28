@@ -68,14 +68,19 @@ PROFILE = SupportProfile(
             minimum=1,
         ),
         SupportOption(
-            "no-mtp", "flag", "on", "Do not draft with the model's own MTP head, when it has one"
+            "no-mtp",
+            "flag",
+            "drafts",
+            "Do not draft with the model's own MTP head, when it has one",
         ),
-        SupportOption("no-pld", "flag", "on", "Do not draft from repeated text of the prompt"),
-        SupportOption("no-vision", "flag", "on", "Do not load the part that reads pictures"),
+        SupportOption("no-pld", "flag", "drafts", "Do not draft from repeated text of the prompt"),
+        SupportOption(
+            "no-vision", "flag", "reads pictures", "Do not load the part that reads pictures"
+        ),
         SupportOption(
             "max-tokens",
             "whole number",
-            "100",
+            "what is left of the context window, or 4096 when that is not known",
             "Longest answer of a request that sets none",
             minimum=1,
         ),
@@ -129,6 +134,7 @@ PROFILE = SupportProfile(
         "lora*": _ADAPTERS,
         "glp*": _ADAPTERS,
     },
+    opposites=(("w8a8", "no-w8a8"),),
 )
 
 
@@ -175,6 +181,5 @@ def build_command(
         # --ctx-size is no limit for these.
         command += ["--embedding-max-length", str(profile.context_length)]
     # The model's come over the engine's, and false leaves one out.
-    options = {**(engine_options or {}), **dict(profile.options)}
-    given = [(name, value) for name, value in options.items() if value is not False]
-    return [*command, *added_options(given)]
+    given = PROFILE.merge(engine_options, dict(profile.options))
+    return [*command, *added_options(list(given.items()))]

@@ -121,7 +121,7 @@ class EngineProfile(Strict):
     memory_gb: Annotated[float, Field(gt=0)] | None = None
     options: Options = None
     """Options of the engine's own by their long name. On a command line, true gives one that takes
-    no value, and false leaves out one that the model default has."""
+    no value, and false leaves out one that the model default or the engine has."""
 
 
 @dataclass(frozen=True)
@@ -163,11 +163,12 @@ def resolve_profile(
     context: ContextLimits | None,
     tasks: Sequence[Task] = ALL_TASKS,
     option_problem: Callable[[str, Option], str | None] = lambda name, value: None,
-    false_is_a_value: bool = False,
+    opposites: Sequence[Sequence[str]] = (),
 ) -> tuple[EffectiveProfile | None, list[str]]:
     """The profile that applies, taking each setting from the first layer that has it, and of
-    `options` each option. `option_problem` says why the engine is not given an option.
-    Unless `false_is_a_value`, an option that is false is left out.
+    `options` each option. `option_problem` says why the engine is not given an option. Of a group
+    in `opposites`, the first layer that switches one on decides, and no layer may switch on two.
+    An option that is false stays, so that it can undo one that the engine has in the host config.
 
     Returns None and the reasons when the engine cannot be given the result.
     """
@@ -187,14 +188,23 @@ def resolve_profile(
                 f"engine {engine} does not allow the setting {setting} ({origins[setting]})"
             )
     options: dict[str, tuple[Option, str]] = {}
+    decided: set[int] = set()  # the groups of opposites
     for layer in layers:
-        for name, value in (layer.profile.options or {}).items():
-            options.setdefault(name, (value, layer.origin))
-    given = {
-        name: value
-        for name, (value, _) in options.items()
-        if value is not False or false_is_a_value
-    }
+        own = layer.profile.options or {}
+        skipped = {name for index in decided for name in opposites[index]}
+        for index, group in enumerate(opposites):
+            on = [name for name in group if own.get(name, False) is not False]
+            if len(on) > 1:
+                reasons.append(
+                    f"options.{on[0]} and options.{on[1]} ({layer.origin}) exclude each other; "
+                    "give one"
+                )
+            if on:
+                decided.add(index)
+        for name, value in own.items():
+            if name not in skipped or value is False:
+                options.setdefault(name, (value, layer.origin))
+    given = {name: value for name, (value, _) in options.items()}
     if "options" in allowed:
         for name, value in given.items():
             if (problem := option_problem(name, value)) is not None:

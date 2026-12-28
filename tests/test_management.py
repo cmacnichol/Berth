@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import quote
 
 import pytest
-from conftest import FAKE_COMMAND, Files, has_number
+from conftest import FAKE_PROGRAM, Files, has_number
 from fake_engine import LAST_CHUNK, FakeEngine, post
 from serving import run_async
 from test_front_door import CHAT, OPERATOR, USER, Answer, Door, door, echo, stream
@@ -122,7 +122,13 @@ async def test_from_empty_to_a_workload_that_moves_while_an_answer_runs(empty: F
 
 @run_async
 async def test_options_are_kept_as_they_were_given(files: Files) -> None:
-    given = {"threads": 4, "temp": 0.5, "swa-full": True, "mlock": False, "cache-type-k": "q8_0"}
+    given = {
+        "threads": 4,
+        "temp": 0.5,
+        "swa-full": True,
+        "no-warmup": False,
+        "cache-type-k": "q8_0",
+    }
     async with door(files, FakeEngine(echo)) as berth:
         manager = Manager(berth)
         body = {"alias": "coder", "profile": {"options": given}}
@@ -131,6 +137,7 @@ async def test_options_are_kept_as_they_were_given(files: Files) -> None:
         assert shown["profile"] == {"options": given}
         assert shown["served"]["options"] == {
             "cache-type-k": "q8_0",
+            "no-warmup": False,
             "swa-full": True,
             "temp": 0.5,
             "threads": 4,
@@ -202,7 +209,7 @@ async def test_host_name_and_api_version(files: Files) -> None:
         assert set(llama) - {"support_options"} == {
             *("name", "formats", "settings", "tasks", "context_length")
         }
-        assert llama["support_options"] is None  # it has no support profile yet
+        assert "cache-ram" in [one["name"] for one in llama["support_options"]]
         assert llama["tasks"] == ["chat", "embeddings", "rerank"]
         assert (omlx["formats"], omlx["context_length"]) == (["mlx"], None)
         assert host["max_parallel"] == 256
@@ -860,7 +867,7 @@ async def test_no_answer_holds_a_command_an_address_or_a_key(
     for private in (
         *("inference-key", "admin-key", "fake engine", "--port", url, "127.0.0.1:8001"),
         *(json.dumps(path)[1:-1] for path in (*keys.values(), str(files.root / "omlx.key"))),
-        FAKE_COMMAND,
+        FAKE_PROGRAM,
     ):
         assert private not in text
     assert not has_number(text, 9100)  # an engine's port

@@ -229,9 +229,7 @@ def shared(files: Files, omlx: FakeOmlx) -> FakeOmlx:  # noqa: F811
     first = free_ports(3)
     files.host["engines"]["llama"] |= {
         "ports": f"{first}-{first + 2}",
-        "command": f'"{sys.executable}" "{FAKE_LLAMA_SERVER}" well --port {{port}} '
-        "--model {model} --alias {alias} --fit off --cache-ram 0 --ctx-size {total_context} "
-        "--parallel {parallel}",
+        "program": f'"{sys.executable}" "{FAKE_LLAMA_SERVER}" well',
     }
     files.host["memory"]["budget_gb"] = 5
     share(files, 4)

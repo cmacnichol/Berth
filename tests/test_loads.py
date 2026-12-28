@@ -612,11 +612,11 @@ def test_an_engine_pool_is_reserved_and_its_models_compete_only_with_each_other(
 
 
 def test_one_model_engines_share_what_the_pools_leave() -> None:
-    llama = host().engines["llama"].model_dump(mode="json", exclude={"command", "ports"})
-    command = " ".join(host().engines["llama"].command)
+    llama = host().engines["llama"].model_dump(mode="json", exclude={"program", "ports"})
+    program = " ".join(host().engines["llama"].program)
     engines = {
-        "llama": llama | {"command": command, "ports": "9100-9119"},
-        "second": llama | {"command": command, "ports": "9200-9219"},
+        "llama": llama | {"program": program, "ports": "9100-9119"},
+        "second": llama | {"program": program, "ports": "9200-9219"},
     }
     berth = Host(
         model("a", 4),
@@ -2034,8 +2034,8 @@ def test_a_resident_model_loads_first_once_its_engine_is_back() -> None:
 
 def test_two_engines_share_the_budget_each_up_to_its_own_maximum() -> None:
     llama = {
-        name: one.model_dump(mode="json", exclude={"command", "ports"})
-        | {"command": " ".join(one.command), "ports": "9100-9119"}
+        name: one.model_dump(mode="json", exclude={"program", "ports"})
+        | {"program": " ".join(one.program), "ports": "9100-9119"}
         for name, one in host().engines.items()
     }
     engines = llama | {

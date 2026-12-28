@@ -360,6 +360,15 @@ class FrontDoor:
                 INVALID,
                 "wrong_task",
             )
+        served_by = checked.config.engines[resolved.engine] if resolved is not None else None
+        if served_by is not None and request.path in served_by.paths_not_served:
+            call.outcome = "refused"
+            return error(
+                400,
+                f"{model.name} is on engine {resolved.engine}, which has no {request.path}.",
+                INVALID,
+                "no_such_endpoint",
+            )
         try:
             log.debug("request %s waits for a place: %s", note.id, _asked(request))
             asked = _endpoint(request)
@@ -407,6 +416,7 @@ class FrontDoor:
                     content_type,
                     left if unseen else None,
                     facts,
+                    engine.headers_not_passed_on,
                 )
                 call.came_to_an_end()
                 return response

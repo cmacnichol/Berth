@@ -103,7 +103,7 @@ state() { curl -s "$B/api/v1/state" -H @"$T/admin.header" | python3 -c 'import j
 | 2.6 Another model | `ask gateway auto true 2000 &`, then point `pilot-chat` at an MLX model in Berth's UI, `ask gateway auto; wait; state` | The first answer is whole and from the old model. The second comes from the new one, on the other engine. Nothing was changed on the gateway |
 | 2.7 Another setting | Change only the context length of `pilot-chat`, `ask gateway auto; state` | A new load of the same model. No copy |
 | 2.8 Responses | `curl -s $G/v1/responses -H @"$T/gateway.header" -H 'Content-Type: application/json' -d "{\"model\":\"auto\",\"input\":\"$MARK. Say hello.\"}"` | `200`, with `output`. Berth sees a request to `/v1/chat/completions` |
-| 2.9 A long prompt | Send a prompt of several thousand tokens through the gateway, streamed, that the engine reads for over 15 s | A whole answer. A `502` after 15 s means that the engine sends no pings ([configuration.md](configuration.md), "The `llama-server` template") |
+| 2.9 A long prompt | Send a prompt of several thousand tokens through the gateway, streamed, that the engine reads for over 15 s | A whole answer. A `502` after 15 s means that the engine sends no pings ([configuration.md](configuration.md), "The `llama-server` support profile") |
 | 2.10 The client leaves | `ask gateway auto true 2000`, stopped with Ctrl-C after 5 s, then `state` | Nothing in flight within 2 s |
 
 ## 3. Straight from Berth

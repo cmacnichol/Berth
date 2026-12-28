@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,10 @@ class MlxServeProgram:
         self._programs = programs
         self._engine = engine
         self._load = load
+
+    @property
+    def headers(self) -> Mapping[str, str]:
+        return {}  # Berth sends this engine no key
 
     def arguments(self, port: int) -> list[str]:
         load = self._load

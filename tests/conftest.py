@@ -21,10 +21,7 @@ from fake_catalog import FakeCatalog
 
 from berth.resolve import Checked, check
 
-FAKE_COMMAND = (
-    f'"{sys.executable}" "fake engine.py" --host 127.0.0.1 --port {{port}} --model {{model}} '
-    "--alias {alias} --fit off --cache-ram 0 --ctx-size {total_context} --parallel {parallel}"
-)
+FAKE_PROGRAM = f'"{sys.executable}" "fake engine.py"'
 ALL_LLAMA_SETTINGS = [
     "task",
     "context_length",
@@ -100,7 +97,8 @@ class Files:
             "engines": {
                 "llama": {
                     "type": "llama-server",
-                    "command": FAKE_COMMAND,
+                    "program": FAKE_PROGRAM,
+                    "options": {"cache-ram": 0},
                     "ports": "9100-9119",
                     "formats": ["gguf"],
                     "overhead_factor": 1.5,

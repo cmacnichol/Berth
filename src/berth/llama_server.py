@@ -1,151 +1,293 @@
-"""The `llama-server` command line: the host config's template and the settings Berth fills in.
+"""The `llama-server` command line, and its support profile: the options that can be set.
 
-Option names were read from llama.cpp's source and server README on 2026-12-22 (commit a1798ca),
-not from a run; what was then seen in a run is in docs/design.md, "What `llama-server` does".
-Pure: nothing here starts a process.
+Names, values and defaults were read from common/arg.cpp, common/common.h and the server README of
+llama.cpp at commit 96585a55b, not from a run; what was seen in a run is in docs/design.md, "What
+`llama-server` does". Pure: nothing here starts a process.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from berth.command_template import (
-    added_options,
-    argument,
-    check_placeholders,
-    fill,
-    is_loopback,
-    option_values,
-    why_blocked,
-)
+from berth.command_template import added_options, split_command
 from berth.profile import EffectiveProfile, Option
+from berth.support import SupportOption, SupportProfile
 from berth.versions import MadeFrom
 
-PLACEHOLDERS = ("port", "model", "alias", "total_context", "parallel")
+LISTEN_HOST = "127.0.0.1"
+"""Berth gives it, though it is also the engine's default."""
+
+DEFAULT_CACHE_RAM_MIB = 2048
+"""The prompt cache of one engine instance for a chat load when nobody gives `cache-ram`. Berth
+always gives the engine a limit, because its own is 8192 MiB."""
 
 _KEYS = "secrets do not belong in arguments, and the engine would refuse Berth's requests"
 _REQUEST_TEXT = "it would write parts of requests to disk"
-_DRAFTS = "the drafting setting of a profile decides about drafts"
-# The spellings of each option, and why the template may not contain it.
-_REFUSED = {
-    ("--api-key",): _KEYS,
-    ("--api-key-file",): _KEYS,
-    ("--kv-unified", "-kvu"): "the context would not be split between the parallel requests",
-    ("--no-slots",): "Berth asks the engine which requests are running",
-    ("--model-draft", "-md", "--spec-draft-model"): _DRAFTS,
-    ("--hf-repo-draft", "-hfd", "-hfrd", "--spec-draft-hf"): _DRAFTS,
-    ("--spec-type",): _DRAFTS,
-    ("--spec-default",): _DRAFTS,
-    ("--log-file",): _REQUEST_TEXT,
-}
-
-# What an engine profile may not give in `options`, beside the long names in `_REFUSED`. Anything
-# else goes to the engine, also what a later llama-server adds, so this list has to be looked at
-# again with each version. It was made from the options in common/arg.cpp.
-BLOCKED_FROM = MadeFrom(commit="1d113fe07", date="2026-12-23")
 _COMMANDS = "it lets a model run commands or use tools on this host"
 _OTHERS = "it would let others reach the engine, or files and addresses behind it, without Berth"
 _FILES = "Berth decides which files the engine loads"
 _BERTHS = "Berth sets it, or relies on the engine's own value"
 _OVERWRITES = "it could overwrite any file of the account Berth runs as"
-_BLOCKED = {
-    **{
-        name.removeprefix("--"): reason
-        for names, reason in _REFUSED.items()
-        for name in names
-        if name.startswith("--")
+_DRAFTS = "use the setting drafting"
+_ADAPTERS = "the model would not answer as the one that is registered"
+_UNCHECKED = "it takes free text or a file, which Berth cannot check"
+_LOAD_MODE = "llama-server no longer has it: use load-mode"
+
+_CACHE_TYPES = ("f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1")
+
+
+def _flag(name: str, when_left_out: str, help: str) -> SupportOption:
+    return SupportOption(name, "flag", when_left_out, help)
+
+
+def _whole(
+    name: str,
+    when_left_out: str,
+    help: str,
+    minimum: float,
+    maximum: float | None = None,
+    default: str = "",
+) -> SupportOption:
+    return SupportOption(
+        name,
+        "whole number",
+        when_left_out,
+        help,
+        minimum=minimum,
+        maximum=maximum,
+        default=default,
+    )
+
+
+def _number(
+    name: str, when_left_out: str, help: str, minimum: float, maximum: float | None = None
+) -> SupportOption:
+    return SupportOption(name, "number", when_left_out, help, minimum=minimum, maximum=maximum)
+
+
+def _choice(name: str, when_left_out: str, help: str, *choices: str) -> SupportOption:
+    return SupportOption(name, "choice", when_left_out, help, choices=choices)
+
+
+# The options that can be set, for the engine as a whole in the host config and for a model in its
+# engine profile. An option of llama-server that is not here cannot be set until it is added, so
+# this list and the reasons below have to be looked at again with each version of it.
+PROFILE = SupportProfile(
+    engine="llama-server",
+    made_from=MadeFrom(commit="96585a55b", date="2026-12-27"),
+    options=(
+        # Memory and the cache of prompts
+        _whole(
+            "cache-ram",
+            f"{DEFAULT_CACHE_RAM_MIB}, which Berth gives",
+            "MiB the prompt cache of one engine instance may take, or 0 for none. Berth adds it "
+            "to the size of each chat load",
+            0,
+            default=str(DEFAULT_CACHE_RAM_MIB),
+        ),
+        _flag("no-cache-idle-slots", "saved", "Do not copy idle slots to the prompt cache"),
+        _flag("no-cache-prompt", "reused", "Do not reuse the prompt of an earlier request"),
+        _whole("cache-reuse", "0", "Smallest chunk reused from the cache by shifting it", 0),
+        _whole("ctx-checkpoints", "32", "Context checkpoints kept for each slot at most", 0),
+        _whole("checkpoint-min-step", "8192", "Tokens between checkpoints at least", 0),
+        _flag("swa-full", "off", "Full-size cache for models with a sliding window"),
+        _choice("cache-type-k", "f16", "Data type of the K cache", *_CACHE_TYPES),
+        _choice("cache-type-v", "f16", "Data type of the V cache", *_CACHE_TYPES),
+        _flag("no-kv-offload", "on the GPU", "Keep the KV cache off the GPU"),
+        _choice(
+            "load-mode",
+            "auto",
+            "How the model file is read. mlock keeps the model in memory",
+            "auto",
+            "none",
+            "mmap",
+            "mlock",
+            "mmap+mlock",
+            "dio",
+        ),
+        _flag("no-repack", "repacked", "Do not repack the weights in memory"),
+        # Speed
+        _whole("threads", "chosen by the engine", "CPU threads while generating", 1),
+        _whole("threads-batch", "as threads", "CPU threads while reading a prompt", 1),
+        _whole(
+            "batch-size",
+            "2048; for embeddings and rerank the context length",
+            "Tokens in one logical batch",
+            1,
+        ),
+        _whole(
+            "ubatch-size",
+            "512; for embeddings and rerank the context length",
+            "Tokens in one physical batch",
+            1,
+        ),
+        _choice("flash-attn", "auto", "Flash Attention", "on", "off", "auto"),
+        _flag("no-warmup", "warms up", "No empty run after loading"),
+        _flag("no-op-offload", "offloaded", "Keep host tensor operations off the GPU"),
+        _choice(
+            "split-mode",
+            "layer",
+            "How the model is split over several GPUs",
+            "none",
+            "layer",
+            "row",
+            "tensor",
+        ),
+        _whole("main-gpu", "0", "The GPU for split-mode none or row", 0),
+        _flag("cpu-moe", "off", "Keep the expert weights of a mixture of experts on the CPU"),
+        _whole("n-cpu-moe", "0", "Layers whose expert weights stay on the CPU", 0, 1000),
+        # Vision
+        _flag("no-mmproj-offload", "on the GPU", "Keep the vision projector off the GPU"),
+        _whole("image-min-tokens", "the model's own", "Tokens a picture takes at least", 1),
+        _whole("image-max-tokens", "the model's own", "Tokens a picture takes at most", 1),
+        # Drafting
+        _whole("spec-draft-n-max", "3", "Tokens drafted at once at most", 0),
+        _whole("spec-draft-n-min", "0", "Tokens a draft needs at least to be used", 0),
+        _number("spec-draft-p-min", "0", "Least probability of a drafted token", 0, 1),
+        # Serving
+        _flag("no-webui", "served", "Do not serve the engine's own web page"),
+        _whole(
+            "sse-ping-interval",
+            "30",
+            "Seconds between pings on a silent stream, or -1 for none",
+            -1,
+        ),
+        _number("slot-prompt-similarity", "0.1", "How alike a prompt picks a slot", 0, 1),
+        _flag("context-shift", "off", "Drop old tokens when the context is full"),
+        # Chat and reasoning
+        _flag("no-jinja", "used", "Do not use the Jinja template engine for chat"),
+        _choice("reasoning", "auto", "Thinking, as the chat template has it", "on", "off", "auto"),
+        _choice(
+            "reasoning-format",
+            "auto",
+            "Where the thoughts of an answer are put",
+            "none",
+            "auto",
+            "deepseek",
+            "deepseek-legacy",
+        ),
+        _choice(
+            "reasoning-effort",
+            "default",
+            "Reasoning effort given to the chat template",
+            "default",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+        ),
+        _whole("reasoning-budget", "-1, no limit", "Tokens of thinking. 0 ends it at once", -1),
+        SupportOption(
+            "chat-template-kwargs", "JSON object", "none", "Further values for the chat template"
+        ),
+        _flag(
+            "no-reasoning-preserve",
+            "kept",
+            "Do not keep earlier thinking in the history, only that of the last answer",
+        ),
+        # What applies to a request that does not say
+        _whole("predict", "-1, no limit", "Longest answer in tokens", -1),
+        _number("temp", "the model's own, else 0.8", "Temperature", 0),
+        _whole("top-k", "the model's own, else 40", "Top-k sampling, 0 for off", 0),
+        _number("top-p", "the model's own, else 0.95", "Top-p sampling, 1 for off", 0, 1),
+        _number("min-p", "the model's own, else 0.05", "Min-p sampling, 0 for off", 0, 1),
+        _number(
+            "repeat-penalty", "the model's own, else 1 (off)", "Penalty for repeated tokens", 0.01
+        ),
+        _number("presence-penalty", "0, off", "Presence penalty", -2, 2),
+        _number("frequency-penalty", "0, off", "Frequency penalty", -2, 2),
+        _whole(
+            "repeat-last-n",
+            "the model's own, else 64",
+            "Tokens the penalties look back over, 0 for off",
+            0,
+        ),
+        _whole("seed", "-1, random", "Seed of the random numbers", -1, 4_294_967_295),
+        _choice(
+            "pooling",
+            "the model's own",
+            "Pooling of embeddings",
+            "none",
+            "mean",
+            "cls",
+            "last",
+            "rank",
+        ),
+    ),
+    # Every option that was blocked before, with its reason, and the others worth one.
+    refused={
+        **dict.fromkeys(("api-key*", "hf-token"), _KEYS),
+        **dict.fromkeys(("log-prompts-dir", "cache-disk*", "slot-save-path"), _REQUEST_TEXT),
+        **dict.fromkeys(("tools*", "mcp-*", "ui-mcp-*", "webui-mcp-*"), _COMMANDS),
+        **dict.fromkeys(("agent", "allow-unauthenticated-tools"), _COMMANDS),
+        "video-ffmpeg-dir": "it chooses a program that the engine runs",
+        **dict.fromkeys(("host", "path", "service-sock"), _OTHERS),
+        **dict.fromkeys(("connect*", "cors-*", "media-*", "rpc*"), _OTHERS),
+        **dict.fromkeys(("model*", "hf-*", "fim-qwen-*", "mmproj*", "no-mmproj*"), _FILES),
+        **dict.fromkeys(("docker-repo", "ple", "shard"), _FILES),
+        **dict.fromkeys(("alias", "port", "reuse-port", "api-prefix", "no-slots"), _BERTHS),
+        **dict.fromkeys(("ssl-*", "fit*", "kv-unified*"), _BERTHS),
+        **dict.fromkeys(("log-file", "lookup-cache-dynamic"), _OVERWRITES),
+        "ctx-size": "use the setting context_length",
+        "parallel": "use the setting parallel",
+        **dict.fromkeys(("gpu-layers", "n-gpu-layers"), "use the setting gpu_layers"),
+        **dict.fromkeys(("embedding*", "rerank*"), "use the setting task"),
+        "sleep-idle-seconds": "Berth decides when a model is unloaded",
+        **dict.fromkeys(
+            ("spec-draft-model", "spec-draft-hf", "spec-type", "spec-default"), _DRAFTS
+        ),
+        **dict.fromkeys(("lora*", "control-vector*"), _ADAPTERS),
+        **dict.fromkeys(("chat-template*", "grammar*", "json-schema*"), _UNCHECKED),
+        **dict.fromkeys(("device", "tensor-split", "override-tensor", "override-kv"), _UNCHECKED),
+        **dict.fromkeys(("mlock", "mmap", "no-mmap"), _LOAD_MODE),
+        **dict.fromkeys(("jinja", "cache-prompt"), "it is on already: leave it out"),
+        "slots": "it is on already, and Berth relies on it: leave it out",
+        "metrics": "Berth does not read the engine's metrics",
+        "n-predict": "its name here is predict",
+        "temperature": "its name here is temp",
     },
-    **dict.fromkeys(("agent", "allow-unauthenticated-tools"), _COMMANDS),
-    "video-ffmpeg-dir": "it chooses a program that the engine runs",
-    **dict.fromkeys(("host", "path", "service-sock"), _OTHERS),
-    **dict.fromkeys(("docker-repo", "ple", "shard"), _FILES),
-    **dict.fromkeys(("mmproj", "mmproj-url", "mmproj-auto"), _FILES),
-    **dict.fromkeys(("no-mmproj", "no-mmproj-auto"), _FILES),
-    **dict.fromkeys(("alias", "port", "reuse-port", "api-prefix"), _BERTHS),
-    **dict.fromkeys(("log-file", "lookup-cache-dynamic"), _OVERWRITES),
-    "ctx-size": "use the setting context_length",
-    "parallel": "use the setting parallel",
-    "gpu-layers": "use the setting gpu_layers",
-    "n-gpu-layers": "use the setting gpu_layers",
-    **dict.fromkeys(("embedding", "embeddings", "rerank", "reranking"), "use the setting task"),
-    "sleep-idle-seconds": "Berth decides when a model is unloaded",
-}
-_BLOCKED_BEGINNINGS = {
-    "tools": _COMMANDS,
-    "mcp-": _COMMANDS,
-    "ui-mcp-": _COMMANDS,
-    "webui-mcp-": _COMMANDS,
-    "connect": _OTHERS,
-    "cors-": _OTHERS,
-    "media-": _OTHERS,
-    "rpc": _OTHERS,
-    "ssl-": _BERTHS,
-    "fit": _BERTHS,
-    "kv-unified": _BERTHS,
-    "model": _FILES,  # models-dir and the like too
-    "hf-": _FILES,
-    "fim-qwen-": _FILES,
-}
-# --gpt-oss-20b-default and the like: each loads a model of its own on a port of its own.
-_BLOCKED_END = "-default"
+    opposites=(("cpu-moe", "n-cpu-moe"),),
+)
 
 _TASK_OPTIONS = {"chat": (), "embeddings": ("--embeddings",), "rerank": ("--rerank",)}
-_PROMPT_CACHE = ("--cache-ram", "-cram")
 _MIB = 1024 * 1024
 
 
-def check_command(command: Sequence[str]) -> None:
-    """Raise ValueError when Berth could not use this template safely."""
-    check_placeholders(command, PLACEHOLDERS)
-    if option_values(command, "--fit", "-fit") != ["off"]:
+def read_program(text: str) -> tuple[str, ...]:
+    """The program, and what goes before its options when another program runs it. Raise ValueError
+    for anything that could be an option: those are set by name."""
+    words = split_command(text)
+    if not words:
+        raise ValueError("is empty")
+    if any(word.startswith("-") or "{" in word for word in words):
         raise ValueError(
-            "must contain --fit off once: otherwise llama-server changes unset options to fit "
-            "the memory it finds"
+            "must be the program alone: Berth gives the address, port and model itself, and "
+            "other settings go in options"
         )
-    limits = option_values(command, *_PROMPT_CACHE)
-    if len(limits) != 1 or not _is_whole(limits[0]):
-        raise ValueError(
-            "must contain --cache-ram once, with the MiB that the prompt cache of one engine "
-            "instance may take, or 0 for none: Berth counts it for each chat load, and without it "
-            "llama-server takes up to 8192"
-        )
-    if not all(is_loopback(host) for host in option_values(command, "--host")):
-        raise ValueError("must give --host a loopback address, such as 127.0.0.1")
-    for names, reason in _REFUSED.items():
-        if option_values(command, *names):
-            raise ValueError(f"must not contain {names[0]}: {reason}")
+    return words
 
 
-def _is_whole(text: str | None) -> bool:
-    return text is not None and text.isascii() and text.isdigit()
+def _cache_ram_mib(profile: EffectiveProfile, engine_options: Mapping[str, Option] | None) -> int:
+    """The limit that one engine instance is given. Only chat has a prompt cache.
 
-
-def option_problem(name: str, value: Option) -> str | None:
-    """Why a profile may not give the engine this option, or None."""
-    if name == "cache-ram":
-        whole = _is_whole(argument(value))
-        return None if whole else "must be a whole number of MiB, 0 or more: Berth counts it"
-    if name.endswith(_BLOCKED_END):
-        return f"is not allowed: {_FILES}"
-    return why_blocked(name, _BLOCKED, _BLOCKED_BEGINNINGS)
-
-
-def prompt_cache_bytes(command: Sequence[str], profile: EffectiveProfile) -> int:
-    """What the prompt cache of one engine instance may take: the profile's limit, else that of the
-    template, which has to pass `check_command`. Only chat has one: see `build_command`."""
+    The model's option comes over the engine's, and false leaves both out."""
     if profile.task != "chat":
+        # They never read the cache, but fill it before llama.cpp's commit 2639a3b4e (2026-10-15).
         return 0
-    [limit] = option_values(command, *_PROMPT_CACHE)
-    limit = dict(profile.options).get("cache-ram", limit)
-    return int(limit) * _MIB
+    given = PROFILE.merge(engine_options, dict(profile.options))
+    return int(given.get("cache-ram", DEFAULT_CACHE_RAM_MIB))
 
 
-def listen_host(command: Sequence[str]) -> str:
-    """The loopback address an engine instance listens on."""
-    return (option_values(command, "--host") or ["127.0.0.1"])[-1]
+def prompt_cache_bytes(
+    profile: EffectiveProfile, engine_options: Mapping[str, Option] | None = None
+) -> int:
+    """What the prompt cache of one engine instance may take."""
+    return _cache_ram_mib(profile, engine_options) * _MIB
 
 
 def build_command(
-    command: Sequence[str],
+    program: Sequence[str],
     *,
     port: int,
     alias: str,
@@ -153,6 +295,7 @@ def build_command(
     projector: Path | None,
     draft: Path | None,
     profile: EffectiveProfile,
+    engine_options: Mapping[str, Option] | None = None,
     simple_draft: bool = False,
 ) -> list[str]:
     """The arguments that start one engine instance.
@@ -162,34 +305,40 @@ def build_command(
     """
     if profile.context_length is None:
         raise ValueError("llama-server needs a context length")
-    values = {
-        "port": str(port),
-        "model": str(model),
-        "alias": alias,
-        # llama-server divides --ctx-size evenly among its --parallel slots.
-        "total_context": str(profile.context_length * profile.parallel),
-        "parallel": str(profile.parallel),
-    }
-    arguments = fill(command, values)
-    arguments += _TASK_OPTIONS[profile.task]
+    own = dict(profile.options)
+
+    def added(options: Mapping[str, Option]) -> list[str]:
+        return added_options(
+            [
+                (name, value)
+                for name, value in options.items()
+                if value is not False and name != "cache-ram"
+            ]
+        )
+
+    command = [*program, "--host", LISTEN_HOST, "--port", str(port), "--model", str(model)]
+    # Without the last, the engine changes what is not set to fit the memory it finds.
+    command += ["--alias", alias, "--fit", "off"]
+    # llama-server divides --ctx-size evenly among its --parallel slots.
+    command += ["--ctx-size", str(profile.context_length * profile.parallel)]
+    command += ["--parallel", str(profile.parallel)]
+    command += ["--cache-ram", str(_cache_ram_mib(profile, engine_options))]
+    # The engine's options that the model does not give. What Berth adds below comes over them.
+    merged = PROFILE.merge(engine_options, own)
+    command += added({k: v for k, v in merged.items() if k not in own})
+    command += _TASK_OPTIONS[profile.task]
     if profile.task != "chat":
         # These tasks read one input in a single physical batch, so it must hold a whole request.
         # llama-server lowers --ubatch-size to --batch-size, which is 2048 unless given.
         batch = str(profile.context_length)
-        arguments += ["--batch-size", batch, "--ubatch-size", batch]
-        # They never read the prompt cache, but fill it before llama.cpp's commit 2639a3b4e
-        # (2026-10-15). The last value given counts.
-        arguments += ["--cache-ram", "0"]
+        command += ["--batch-size", batch, "--ubatch-size", batch]
     if profile.gpu_layers is not None:
-        arguments += ["--n-gpu-layers", str(profile.gpu_layers)]
+        command += ["--n-gpu-layers", str(profile.gpu_layers)]
     if projector is not None:
-        arguments += ["--mmproj", str(projector)]
+        command += ["--mmproj", str(projector)]
     if draft is not None:
-        arguments += ["--model-draft", str(draft)]
+        command += ["--model-draft", str(draft)]
         if simple_draft:
-            arguments += ["--spec-type", "draft-simple"]
-    # Last, so that they override the template's.
-    chat = profile.task == "chat"
-    return arguments + added_options(
-        [option for option in profile.options if chat or option[0] != "cache-ram"]
-    )
+            command += ["--spec-type", "draft-simple"]
+    # Last, so that the model's options override what is above.
+    return command + added(own)

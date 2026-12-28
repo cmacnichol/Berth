@@ -252,7 +252,7 @@ def test_the_size_is_that_of_every_part_the_load_uses(files: Files, catalog: Fak
     assert cached(files, catalog).names["coding"].size.size == 1_500_000 * 1.5 + 1_000_000
 
     engine = files.host["engines"]["llama"]
-    engine["command"] = engine["command"].replace("--cache-ram 0", "--cache-ram 1")
+    engine["options"] = {"cache-ram": 1}
     size = cached(files, catalog).names["coding"].size.size
     assert size == 1_500_000 * 1.5 + 1_000_000 + 1_048_576
 

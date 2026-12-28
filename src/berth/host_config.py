@@ -6,7 +6,7 @@ Reading it opens this one file and nothing else.
 import ipaddress
 import os
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Self
@@ -22,8 +22,7 @@ from pydantic import (
     model_validator,
 )
 
-from berth import llama_server, mlx_serve, omlx_options
-from berth.command_template import split_command
+from berth import basalt, llama_server, mlx_serve, omlx_options, splash
 from berth.problems import ConfigError, Problem, from_validation
 from berth.profile import (
     ALL_SETTINGS,
@@ -36,6 +35,7 @@ from berth.profile import (
     Options,
     Strict,
     Task,
+    exactly,
 )
 from berth.support import SupportProfile
 from berth.units import gb_to_bytes
@@ -155,15 +155,25 @@ def _loopback_origin(value: Any) -> str:
     return origin
 
 
-def _command(check: Callable[[Sequence[str]], None]) -> BeforeValidator:
-    """A command template that passes the checks of its engine type."""
+def _engine_options(
+    support: SupportProfile,
+    problem_of: Callable[[str, Option], str | None],
+    options: dict[str, Option] | None,
+) -> dict[str, Option] | None:
+    for name, value in (options or {}).items():
+        if problem := problem_of(name, value):
+            raise ValueError(f"{name} {problem}")
+    for first, second in support.clashes(options or {}):
+        raise ValueError(f"{first} and {second} exclude each other; give one")
+    return options
 
-    def read(value: Any) -> tuple[str, ...]:
-        command = split_command(_text(value))
-        check(command)
-        return command
 
-    return BeforeValidator(read)
+def _llama_server_program(value: Any) -> tuple[str, ...]:
+    return llama_server.read_program(_text(value))
+
+
+def _llama_server_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
+    return _engine_options(llama_server.PROFILE, llama_server.PROFILE.problem, options)
 
 
 def _mlx_serve_program(value: Any) -> tuple[str, ...]:
@@ -171,10 +181,23 @@ def _mlx_serve_program(value: Any) -> tuple[str, ...]:
 
 
 def _mlx_serve_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
-    for name, value in (options or {}).items():
-        if problem := mlx_serve.PROFILE.problem(name, value):
-            raise ValueError(f"{name} {problem}")
-    return options
+    return _engine_options(mlx_serve.PROFILE, mlx_serve.PROFILE.problem, options)
+
+
+def _basalt_program(value: Any) -> tuple[str, ...]:
+    return basalt.read_program(_text(value))
+
+
+def _basalt_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
+    return _engine_options(basalt.PROFILE, basalt.option_problem, options)
+
+
+def _splash_program(value: Any) -> tuple[str, ...]:
+    return splash.read_program(_text(value))
+
+
+def _splash_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
+    return _engine_options(splash.PROFILE, splash.PROFILE.problem, options)
 
 
 def _mlx_serve_tasks(value: Any) -> tuple[Task, ...]:
@@ -256,8 +279,11 @@ class _EngineBase(Strict):
     parallel_is_load_setting: ClassVar[bool] = False
     """Whether the engine is given the parallel requests when it loads a model. Otherwise only Berth
     applies the limit, and names that differ in it share one load."""
-    false_is_a_value: ClassVar[bool] = False
-    """Whether an option that is false is given to the engine. On a command line it is left out."""
+    headers_not_passed_on: ClassVar[frozenset[str]] = frozenset()
+    """Headers of a client's request, in lower case, that this engine does not get, beside those
+    that no engine gets."""
+    paths_not_served: ClassVar[frozenset[str]] = frozenset()
+    """Endpoints of Berth's that this engine does not have."""
 
     def finishes_unseen(self, task: Task) -> bool:
         """Whether the engine goes on with a request for this task when its client has left, and
@@ -266,13 +292,31 @@ class _EngineBase(Strict):
         return False
 
     def cache_bytes(self, profile: EffectiveProfile) -> int:
-        """Memory that `command` and the profile let the engine take for a cache, on top of the
-        model. 0 where Berth does not know of one: `overhead_gb` has to cover that."""
+        """Memory that the options of the engine and of the profile let it take for a cache, on
+        top of the model. 0 where Berth does not know of one: `overhead_gb` has to cover that."""
         return 0
 
     def option_problem(self, name: str, value: Option) -> str | None:
         """Why a profile may not give the engine this one of its own options, or None."""
         raise NotImplementedError
+
+    def profile_problems(self, profile: EffectiveProfile) -> list[str]:
+        """Why this engine type cannot be given the profile, beyond what its settings say."""
+        return []
+
+    def draft_format(self, model_format: ModelFormat) -> ModelFormat:
+        """What a draft for a model of this format is: a file for `gguf`, a folder for `mlx`."""
+        return model_format
+
+    def explain(self, reasons: list[str]) -> list[str]:
+        """The reasons why this engine cannot serve a name, with what helps to understand them."""
+        return reasons
+
+    def load_options(self, profile: EffectiveProfile) -> Hashable:
+        """The engine options of a load as they tell it from another one, so that names which only
+        write them differently share it."""
+        given = dict(profile.options)
+        return exactly(self.support.canonical(given) if self.support else profile.options)
 
     def request_options(self, profile: EffectiveProfile) -> GivenOptions:
         """The options of this profile that the engine can be given for single requests to a loaded
@@ -295,13 +339,15 @@ class OneModelEngine(_EngineBase):
     start_timeout_s: Seconds = 300
 
     kind: ClassVar[str] = "one-model"
-    program_setting: ClassVar[str] = "command"
+    program_setting: ClassVar[str] = "program"
     """The setting that names the program."""
+    model_name: ClassVar[str | None] = None
+    """The name the engine answers to in a request. None: the alias of the load."""
 
     @property
     def program_path(self) -> str:
         """The program Berth starts."""
-        raise NotImplementedError
+        return self.program[0]
 
     @property
     def listen_host(self) -> str:
@@ -312,31 +358,47 @@ class OneModelEngine(_EngineBase):
     def context(self) -> ContextLimits | None:
         return ContextLimits(self.context_length.default, self.context_length.max)
 
+    def load_options(self, profile: EffectiveProfile) -> Hashable:
+        return exactly(self.support.load_options(self.options, dict(profile.options)))
+
+    def failure_note(self, output: str) -> str:
+        """What to add to the reason when the engine ends by itself before it is ready. `output` is
+        what it wrote; none of it is to be repeated."""
+        return ""
+
 
 class LlamaServerEngine(OneModelEngine):
     type: Literal["llama-server"]
-    command: Annotated[tuple[str, ...], _command(llama_server.check_command)]
-    """The program and its arguments, with placeholders. `llama-server` has no support profile
-    yet."""
+    program: Annotated[tuple[str, ...], BeforeValidator(_llama_server_program)]
+    options: Annotated[Options, AfterValidator(_llama_server_options)] = None
+    """Options of `llama-server` for every load of this engine, from its support profile. An engine
+    profile's come over them."""
 
-    blocked_options_from: ClassVar = llama_server.BLOCKED_FROM
+    support: ClassVar = llama_server.PROFILE
+    blocked_options_from: ClassVar = llama_server.PROFILE.made_from
     known_settings: ClassVar = ALL_SETTINGS
     tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
     parallel_is_load_setting: ClassVar[bool] = True
 
-    @property
-    def program_path(self) -> str:
-        return self.command[0]
+    @model_validator(mode="before")
+    @classmethod
+    def _no_template(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "command" in data:
+            raise ValueError(
+                "command is no setting of llama-server any more: give program, the path of the "
+                "program, and in options what else the command set. See docs/configuration.md"
+            )
+        return data
 
     @property
     def listen_host(self) -> str:
-        return llama_server.listen_host(self.command)
+        return llama_server.LISTEN_HOST
 
     def cache_bytes(self, profile: EffectiveProfile) -> int:
-        return llama_server.prompt_cache_bytes(self.command, profile)
+        return llama_server.prompt_cache_bytes(profile, self.options)
 
     def option_problem(self, name: str, value: Option) -> str | None:
-        return llama_server.option_problem(name, value)
+        return llama_server.PROFILE.problem(name, value)
 
 
 class MlxServeEngine(OneModelEngine):
@@ -355,9 +417,6 @@ class MlxServeEngine(OneModelEngine):
     support: ClassVar = mlx_serve.PROFILE
     blocked_options_from: ClassVar = mlx_serve.PROFILE.made_from
     known_settings: ClassVar = tuple(name for name in ALL_SETTINGS if name != "gpu_layers")
-    program_setting: ClassVar[str] = "program"
-    false_is_a_value: ClassVar[bool] = True
-    """So that a profile can leave out an option that the engine has in the host config."""
 
     @model_validator(mode="before")
     @classmethod
@@ -368,10 +427,6 @@ class MlxServeEngine(OneModelEngine):
                 "program, and in options what else the command set. See docs/configuration.md"
             )
         return data
-
-    @property
-    def program_path(self) -> str:
-        return self.program[0]
 
     @property
     def context(self) -> ContextLimits | None:
@@ -386,6 +441,117 @@ class MlxServeEngine(OneModelEngine):
 
     def option_problem(self, name: str, value: Option) -> str | None:
         return mlx_serve.PROFILE.problem(name, value)
+
+
+class BasaltEngine(OneModelEngine):
+    """Basalt, for chat with MLX models. It has no setting for a context length."""
+
+    type: Literal["basalt"]
+    formats: Annotated[list[Literal["mlx"]], Field(min_length=1)]
+    program: Annotated[tuple[str, ...], BeforeValidator(_basalt_program)]
+    options: Annotated[Options, AfterValidator(_basalt_options)] = None
+    """Options of `basalt serve` for every load of this engine, from its support profile. An engine
+    profile's come over them. The limit of the prompt cache has to be among them."""
+    context_length: ContextLength | None = None
+    """Not a setting of this engine type: here only to be refused with the reason."""
+
+    support: ClassVar = basalt.PROFILE
+    blocked_options_from: ClassVar = basalt.PROFILE.made_from
+    known_settings: ClassVar = tuple(
+        name for name in ALL_SETTINGS if name not in ("context_length", "drafting", "gpu_layers")
+    )
+    tasks: ClassVar[tuple[Task, ...]] = ("chat",)
+    parallel_is_load_setting: ClassVar[bool] = True
+    """Basalt is started with room for so many, so its own queue is never used."""
+    headers_not_passed_on: ClassVar = frozenset({"origin"})
+    """It refuses a request with an `Origin` that is not its own address."""
+    paths_not_served: ClassVar = frozenset({"/v1/completions"})
+
+    @model_validator(mode="after")
+    def _no_context_length(self) -> Self:
+        if self.context_length is not None:
+            raise ValueError(
+                "context_length: Basalt has no setting for a context length, so leave it out"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _cache_is_limited(self) -> Self:
+        if basalt.CACHE not in (self.options or {}):
+            raise ValueError(
+                f"options: must give {basalt.CACHE}, the MiB that the prompt cache of one engine "
+                "instance may take, or 0 for none: Berth counts it for each load, and without it "
+                "Basalt takes half of what the GPU may use beside the model"
+            )
+        return self
+
+    @property
+    def context(self) -> ContextLimits | None:
+        return None
+
+    @property
+    def listen_host(self) -> str:
+        return basalt.LISTEN_HOST
+
+    def cache_bytes(self, profile: EffectiveProfile) -> int:
+        return basalt.prompt_cache_bytes(self.options, profile)
+
+    def option_problem(self, name: str, value: Option) -> str | None:
+        return basalt.option_problem(name, value)
+
+
+class SplashEngine(OneModelEngine):
+    """Berth runs one process per model, for chat, and always with a draft."""
+
+    type: Literal["splash"]
+    program: Annotated[tuple[str, ...], BeforeValidator(_splash_program)]
+    options: Annotated[Options, AfterValidator(_splash_options)] = None
+    """Options of Splash for every load of this engine, from its support profile."""
+    overhead_gb: Annotated[float, Field(ge=0)] = 2
+    """What the server takes beside `--max-memory`, which is the rest of what a load reserves."""
+
+    support: ClassVar = splash.PROFILE
+    blocked_options_from: ClassVar = splash.PROFILE.made_from
+    known_settings: ClassVar = tuple(name for name in ALL_SETTINGS if name != "gpu_layers")
+    tasks: ClassVar[tuple[Task, ...]] = ("chat",)
+    parallel_is_load_setting: ClassVar[bool] = True
+    model_name: ClassVar[str | None] = splash.MODEL_NAME
+
+    @model_validator(mode="after")
+    def _context_exists(self) -> Self:
+        if self.context_length is not None and self.context_length.max > splash.MAX_CONTEXT:
+            raise ValueError(f"context_length: Splash takes at most {splash.MAX_CONTEXT} tokens")
+        return self
+
+    def failure_note(self, output: str) -> str:
+        return splash.failure_note(output)
+
+    def explain(self, reasons: list[str]) -> list[str]:
+        """What it runs, beside a reason that has to do with the draft."""
+        if any("draft" in reason for reason in reasons):
+            return [*reasons, splash.NOTES]
+        return reasons
+
+    @property
+    def listen_host(self) -> str:
+        return splash.LISTEN_HOST
+
+    def option_problem(self, name: str, value: Option) -> str | None:
+        return splash.PROFILE.problem(name, value)
+
+    def profile_problems(self, profile: EffectiveProfile) -> list[str]:
+        problems = []
+        if not profile.drafting:
+            problems.append("drafting is off, and Splash always drafts; turn drafting on")
+        if profile.parallel > splash.MAX_PARALLEL:
+            problems.append(
+                f"parallel is {profile.parallel}, and Splash takes at most {splash.MAX_PARALLEL}"
+            )
+        return problems
+
+    def draft_format(self, model_format: ModelFormat) -> ModelFormat:
+        """A folder, also for a GGUF model."""
+        return "mlx"
 
 
 class OmlxEngine(_EngineBase):
@@ -405,12 +571,12 @@ class OmlxEngine(_EngineBase):
     start_timeout_s: Seconds = 300
 
     kind: ClassVar[str] = "multi-model"
-    blocked_options_from: ClassVar = omlx_options.BLOCKED_FROM
+    support: ClassVar = omlx_options.PROFILE
+    blocked_options_from: ClassVar = omlx_options.PROFILE.made_from
     known_settings: ClassVar = tuple(
         name for name in ALL_SETTINGS if name not in ("context_length", "gpu_layers")
     )
     tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
-    false_is_a_value: ClassVar[bool] = True
 
     @model_validator(mode="after")
     def _one_key(self) -> Self:
@@ -448,7 +614,10 @@ class OmlxEngine(_EngineBase):
 
 LogLevel = Literal["info", "debug"]
 
-Engine = Annotated[LlamaServerEngine | MlxServeEngine | OmlxEngine, Field(discriminator="type")]
+Engine = Annotated[
+    LlamaServerEngine | MlxServeEngine | BasaltEngine | SplashEngine | OmlxEngine,
+    Field(discriminator="type"),
+]
 
 
 class HostConfig(Strict):
@@ -542,6 +711,9 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
     for name, engine in config.engines.items():
         if isinstance(engine, MlxServeEngine):
             found += [(f"engines.{name}.{at}", why) for at, why in _task_conflicts(engine)]
+        if isinstance(engine, SplashEngine) and "drafting" not in engine.settings:
+            why = "must contain drafting: Splash always drafts, and nothing else turns it on"
+            found.append((f"engines.{name}.settings", why))
 
     multi_model = {n: e for n, e in config.engines.items() if isinstance(e, OmlxEngine)}
     pools = sum(engine.memory_pool_gb or 0 for engine in multi_model.values())

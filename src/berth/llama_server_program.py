@@ -7,6 +7,7 @@ What the engine does is in docs/design.md, "What `llama-server` does". Its comma
 import asyncio
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -47,10 +48,15 @@ class LlamaServerProgram:
         self._draft = load.draft.path if load.draft else None
         self._simple_draft = self._draft in programs.simple_drafts
 
+    @property
+    def headers(self) -> Mapping[str, str]:
+        return {}  # Berth sends this engine no key
+
     def arguments(self, port: int) -> list[str]:
         load = self._load
         return build_command(
-            self._engine.command,
+            self._engine.program,
+            engine_options=self._engine.options,
             port=port,
             alias=load.alias,
             model=load.model,
