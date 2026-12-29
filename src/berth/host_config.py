@@ -98,8 +98,12 @@ def _address(value: Any) -> Address:
     return Address(host, port)
 
 
+def _any_address(value: Any) -> Address:
+    return value if isinstance(value, Address) else _address(value)
+
+
 def _loopback_address(value: Any) -> Address:
-    address = value if isinstance(value, Address) else _address(value)
+    address = _any_address(value)
     if not address.loopback:
         raise ValueError("must be a loopback address, such as 127.0.0.1:8767")
     return address
@@ -121,6 +125,8 @@ def _absolute_path(value: Any) -> Path:
 
 
 def _network(value: Any) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
+    if isinstance(value, ipaddress.IPv4Network | ipaddress.IPv6Network):
+        return value
     try:
         return ipaddress.ip_network(_text(value))
     except ValueError:
@@ -282,6 +288,14 @@ class Catalog(CatalogSettings):
     folder."""
 
 
+ListenAddress = Annotated[Address, BeforeValidator(_any_address), PlainSerializer(str)]
+PublicUrl = Annotated[str, BeforeValidator(_origin)]
+Network = Annotated[
+    ipaddress.IPv4Network | ipaddress.IPv6Network, BeforeValidator(_network), PlainSerializer(str)
+]
+KeepDays = Annotated[int, Field(ge=0, le=36_500)]
+FIRST_LISTEN = Address("127.0.0.1", 8080)
+"""Where a new Berth listens: only this computer can reach it, until it is set up."""
 HooksAddress = Annotated[Address, BeforeValidator(_loopback_address), PlainSerializer(str)]
 
 
@@ -768,18 +782,16 @@ class Program(Strict):
 
 
 class HostConfig(Strict):
-    listen: Annotated[Address, BeforeValidator(_address)]
-    public_url: Annotated[str, BeforeValidator(_origin)] | None = None
-    trusted_proxies: list[
-        Annotated[ipaddress.IPv4Network | ipaddress.IPv6Network, BeforeValidator(_network)]
-    ] = []
+    listen: ListenAddress = FIRST_LISTEN
+    public_url: PublicUrl | None = None
+    trusted_proxies: list[Network] = []
     hooks_listen: HooksAddress | None = None
     keys: Keys
     hold_s: Seconds = 120
     drain_after_s: Annotated[float, Field(ge=0)] = 30
     memory: Memory
     data_dir: AbsolutePath
-    usage_keep_days: Annotated[int, Field(ge=0, le=36_500)] = 400
+    usage_keep_days: KeepDays = 400
     ui: bool = True
     log_level: LogLevel = "info"
     model_list: ModelList = ModelList()

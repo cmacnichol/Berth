@@ -37,6 +37,7 @@ only-include = [
     "tests",
     "docs",
     "config/berth.example.yml",
+    "config/berth.first-start.example.yml",
     "config/berth.launchd.example.plist",
     "config/berth.systemd.example.service",
     "CHANGELOG.md",

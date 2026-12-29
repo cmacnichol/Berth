@@ -13,8 +13,8 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from berth.host_config import HostConfig
 from berth.keys import KeyRing
+from berth.settings import Addresses
 
 COOKIE = "berth_session"
 COOKIE_PATH = "/api/v1"
@@ -26,14 +26,23 @@ Origin = tuple[str, str, int]
 
 class Sessions:
     def __init__(
-        self, config: HostConfig, keys: KeyRing, clock: Callable[[], float] = time.monotonic
+        self, addresses: Addresses, keys: KeyRing, clock: Callable[[], float] = time.monotonic
     ) -> None:
-        self._public = _origin(config.public_url) if config.public_url is not None else None
-        self._proxies = config.trusted_proxies
+        self._addresses = (addresses,)
         self._keys = keys
         self._clock = clock
         self._open: dict[bytes, tuple[bytes, float]] = {}
         """By digest of the token: the digest of the admin key, and when the session ends."""
+
+    def use(self, *addresses: Addresses) -> None:
+        """Go by these: each says for itself which pages are Berth's own. They are more than one
+        while new ones are on trial."""
+        self._addresses = addresses
+
+    @property
+    def ui(self) -> bool:
+        """Whether there is a web UI. Without one there are no sessions."""
+        return any(one.ui for one in self._addresses)
 
     def sign_in(self, request: web.Request, response: web.Response) -> bool:
         """False when the request does not hold an admin key itself; a session is not enough."""
@@ -44,7 +53,7 @@ class Sessions:
         self._open = {token: one for token, one in self._open.items() if one[1] > now}
         token = secrets.token_urlsafe(32)
         self._open[_digest(token)] = key, now + LASTS_S
-        own = self._own_origin(request)
+        own = _origin(request.headers.get("Origin", ""))
         response.set_cookie(
             COOKIE,
             token,
@@ -62,7 +71,7 @@ class Sessions:
 
     def allows(self, request: web.Request) -> bool:
         key, ends = self._open.get(_digest(request.cookies.get(COOKIE, "")), (b"", 0.0))
-        return self._clock() < ends and self._keys.is_admin(key)
+        return self.ui and self._clock() < ends and self._keys.is_admin(key)
 
     def from_own_page(self, request: web.Request) -> bool:
         """The cross-site check, for a request that changes something.
@@ -70,26 +79,33 @@ class Sessions:
         Browsers always say in `Origin` which page sends such a request. `SameSite` is not enough:
         another service under the same domain counts as the same site.
         """
+        return any(self.is_own_page_of(one, request) for one in self._addresses)
+
+    @staticmethod
+    def is_own_page_of(addresses: Addresses, request: web.Request) -> bool:
+        """Whether the page that sends this is Berth's own, with these addresses."""
         sent = _origin(request.headers.get("Origin", ""))
-        return sent is not None and sent == self._own_origin(request)
+        return addresses.ui and sent is not None and sent == _own_origin(addresses, request)
 
-    def _own_origin(self, request: web.Request) -> Origin | None:
-        """Where the browser has the UI open: `public_url`, else what the request says."""
-        if self._public is not None:
-            return self._public
-        scheme, host = "http", request.host
-        if self._is_trusted(request.remote):
-            if _last(request, "X-Forwarded-Proto").lower() == "https":
-                scheme = "https"
-            host = _last(request, "X-Forwarded-Host") or host
-        return _origin(f"{scheme}://{host}")
 
-    def _is_trusted(self, peer: str | None) -> bool:
-        try:
-            address = ipaddress.ip_address(peer or "")
-        except ValueError:
-            return False
-        return any(address in network for network in self._proxies)
+def _own_origin(addresses: Addresses, request: web.Request) -> Origin | None:
+    """Where the browser has the UI open: `public_url`, else what the request says."""
+    if addresses.public_url is not None:
+        return _origin(addresses.public_url)
+    scheme, host = "http", request.host
+    if _is_trusted(addresses, request.remote):
+        if _last(request, "X-Forwarded-Proto").lower() == "https":
+            scheme = "https"
+        host = _last(request, "X-Forwarded-Host") or host
+    return _origin(f"{scheme}://{host}")
+
+
+def _is_trusted(addresses: Addresses, peer: str | None) -> bool:
+    try:
+        address = ipaddress.ip_address(peer or "")
+    except ValueError:
+        return False
+    return any(address in network for network in addresses.trusted_proxies)
 
 
 def _last(request: web.Request, name: str) -> str:

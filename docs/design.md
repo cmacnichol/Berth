@@ -101,7 +101,7 @@ flowchart TD
 | State | Berth reports every workload with the artifact and draft it uses, models loaded and loading, instances, requests in flight and last request time per model. The catalog's agent reads it | The catalog's in-use guard and idle rule need it, and it has no other record of workloads |
 | Release | The catalog may ask Berth to unload one model, only as part of an action its user started. It also sends a release each time before it removes or replaces a model's files on the serving tier, automatic changes included, once it has read that nothing of that alias is loaded (the owner decided this on 2026-12-23). Refused while the model is loading, while a request is in flight and for a resident model | An update or removal should not wait for the idle unload. The second use is not meant to unload anything: after it, Berth does not fall back to the paths it kept for files that are about to change |
 | More than one host | One Berth per inference host, each owning its workloads. See "More than one inference host" | Choosing between hosts is the LLM gateway's job |
-| Listening | One address on the LAN for clients, the management API and the UI. The host is on an internal network, and browsers reach the UI through an internal reverse proxy that provides HTTPS. The LLM gateway and other model clients connect to Berth directly, so a long stream does not depend on the proxy's timeouts. The host config names the trusted proxy and the public URL, which the UI's session cookie and cross-site check need. A second listener on loopback for the catalog's calls (state, release). Engines listen on loopback only | One firewall rule; no client reaches an engine or a hook directly |
+| Listening | One address on the LAN for clients, the management API and the UI. The host is on an internal network, and browsers reach the UI through an internal reverse proxy that provides HTTPS. The LLM gateway and other model clients connect to Berth directly, so a long stream does not depend on the proxy's timeouts. The settings name the trusted proxy and the public URL, which the UI's session cookie and cross-site check need. A second listener on loopback for the catalog's calls (state, release). Engines listen on loopback only | One firewall rule; no client reaches an engine or a hook directly |
 | Platform | Built for macOS on Apple silicon, where the inference host is. It must also run on Linux and Windows against `llama-server` or a fake engine, for development and tests | The engines that matter are on the Mac; the work is not |
 | User interface | A small web UI over the management API. See "Workloads, the management API and the UI" | A standalone Berth needs a way to edit workloads other than a file |
 | Language | Python 3.12, `uv`, `ruff`, `pytest` | Same toolchain as the catalog; one host with a few streams does not need more |
@@ -1447,7 +1447,7 @@ Rules that keep a hosts view cheap to add later:
 
 **What the UI does**: shows loads, memory, requests in flight and rejected names with reasons; unloads or reloads a model; registers models (local source); edits workloads and model defaults. **What it does not do**: downloads, chat, logs ("The last events" says why those are none), charts, or anything in the host config but the settings that Berth keeps itself ("Settings that Berth keeps"). Engine commands and the paths of programs are never shown or edited there. The address of an oMLX is, since the engines are edited there: "Engines that Berth keeps". Keys are set and removed there and never shown, and the paths of key files are not either. The catalog's address and the one for its calls are, since 2026-12-28: they are loopback addresses, and the owner wants every setting in the UI (issue 145).
 
-**Security**: the management API and UI need the admin key. The browser session that signing in creates is protected against cross-site requests. The UI can be turned off in the host config.
+**Security**: the management API and UI need the admin key. The browser session that signing in creates is protected against cross-site requests. The UI can be turned off in the settings.
 
 **Files, with the local source**: Berth lists folder and file names and reads file sizes, inside the model folders in the host config and nowhere else, following no link out of them. It never opens a model file or changes one.
 
@@ -1512,11 +1512,11 @@ A **hosts view** could let one Berth's UI manage the others. It is not planned u
 
 ## Host config
 
-See [configuration.md](configuration.md) and [config/berth.example.yml](../config/berth.example.yml). The host config is installed with the host, and edited neither in Berth's UI nor through the catalog: it holds the listen address, the file with the admin key and the programs that engines may be started with.
+See [configuration.md](configuration.md) and [config/berth.example.yml](../config/berth.example.yml). The host config is installed with the host, and edited neither in Berth's UI nor through the catalog: it holds the data folder, the file with the admin key, the programs that engines may be started with and the custom options file. All else in it is for the first start.
 
 ## Settings that Berth keeps
 
-Issue 145 moves the settings of the host config into Berth, to be edited in the web UI, in parts. The first was built on 2026-12-28: the memory budget, the free memory to keep, the hold limit, the wait before draining and the log level, and the same day what the model list hides (issue 161). The second, also that day: the source of the models, the model folders, the default engines, and the catalog's address, poll time and `hooks_listen`. `src/berth/settings.py` has the file, `src/berth/entries.py` the edits. What each does is in [configuration.md](configuration.md), "Settings that Berth keeps". The third is the keys, in "Keys that Berth keeps" below, and the fourth the engines, in "Engines that Berth keeps". **Still in the host config**: the file with the admin key, the programs, and the addresses for clients and browsers.
+Issue 145 moves the settings of the host config into Berth, to be edited in the web UI, in parts. The first was built on 2026-12-28: the memory budget, the free memory to keep, the hold limit, the wait before draining and the log level, and the same day what the model list hides (issue 161). The second, also that day: the source of the models, the model folders, the default engines, and the catalog's address, poll time and `hooks_listen`. `src/berth/settings.py` has the file, `src/berth/entries.py` the edits. What each does is in [configuration.md](configuration.md), "Settings that Berth keeps". The third is the keys, in "Keys that Berth keeps" below, and the fourth the engines, in "Engines that Berth keeps". The fifth and last is how clients and browsers reach Berth, with the start of a new Berth, in "How Berth is reached, and a new Berth" below. **What stays in the host config**: the data folder, the file with the admin key, the programs and the custom options file.
 
 The owner decided three things on 2026-12-28:
 
@@ -1547,7 +1547,38 @@ The rest follows from these, or from how entries work:
 | `hooks_listen` that is in use | At an edit it is refused, before anything is saved. At a start Berth goes on and tries again every 5 s. Until 2026-12-28 it did not start | No answer is safe for the files, and the models can answer. Trying again replaces the restart by the service manager |
 | A new `catalog.url` while a question is open | Its answer is not used | It is from the old address, and its paths may not be the new catalog's |
 | The last inventory | `inventory.json` in `data_dir`, and no setting. The file at the old path is read while there is none, and copied at the start | An update has to survive a catalog that is away. The old file is left where it is: Berth deletes nothing it was only given the path of |
-| Export and import | A file and buttons of their own, on the Backup page. No command for it: `settings.json` is the same file | Settings belong to one host, and entries may be taken to another |
+| Export and import | A file and buttons of their own, on the Backup page. `settings.json` is the same file, and `berth settings` prints it | Settings belong to one host, and entries may be taken to another |
+
+## How Berth is reached, and a new Berth
+
+The last part of issue 145, built on 2026-12-28. `src/berth/client_side.py` has the listeners and the trial. What each setting does is in [configuration.md](configuration.md), "A change of how Berth is reached".
+
+The owner decided two things on 2026-12-28:
+
+| Question | Choice | Not chosen |
+|---|---|---|
+| What Berth still reads from the host | A small host config: `data_dir`, the admin key's file, `programs` and the custom options file. Two of these are enough to start | No file at all, with options on the command line: every service definition would need a change |
+| A change that would lock everybody out | It counts at once, and is undone after 5 minutes unless somebody signs in with it | After a restart: the operator finds out only then, with nobody at the page |
+
+The rest follows from these:
+
+| Question | Choice | Why |
+|---|---|---|
+| What is in `settings.json` during the trial | The addresses from before, with the rest of the edit | A stop, a crash or a restart then goes back by itself |
+| What shows that a change works | A sign-in that arrived at the new address, from a page that the new settings allow | It is the very thing that could be lost. A request with a key shows nothing of the browser's way |
+| A page that is signed in already | A button there | Browsers send the cookie to every port of a host, so no sign-in is asked for at the new address |
+| The web UI turned off | Goes on until the change is confirmed with the admin key | Nobody can sign in to show that it works |
+| The new address includes the old one, on the same port | The old listener is closed first, and taken again if that fails | No system that was tried, Windows 11 and Linux, lets the same program listen at both. Connections that are open go on |
+| The old address is gone when Berth wants it back | It tries again every 5 s | The new one was not confirmed, so there is nothing better |
+| Ports during the trial | Neither the new nor the old address may be given to an engine | Berth may have to go back |
+| A new Berth | Listens on loopback only and serves nothing | Until it is set up, nobody else needs to reach it |
+| A bad `listen` in the file | Loopback too, and never the address of the host config | A mistake must not open Berth to more than was meant |
+| A bad `usage_keep_days` | Counts as 0 | Any other number could delete totals |
+| A missing `workloads.json` | An empty one is made while there is no `settings.json` either. Later it stops the start, as before | It holds all the workloads, so a missing one is a mistake once there were some |
+| The way back from the command line | The file from before the last change, or the first addresses. Only while Berth is stopped | Berth has the settings in memory, and its next save would undo a repair |
+| An import from before this part | Keeps the addresses that Berth has | The defaults would take it off the network |
+
+**Not tried**: an IPv6 address, and any of this through a real reverse proxy or on macOS.
 
 ## Keys that Berth keeps
 

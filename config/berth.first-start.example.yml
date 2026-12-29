@@ -1,0 +1,151 @@
+# Example host config with every setting, for a host that is set up from a file. Berth takes the settings over at its
+# first start. A new Berth can do with the few lines of berth.example.yml, and is set up in the web UI.
+# Copy to config/berth.yml (ignored by Git) and set real values there.
+# Every setting, its range and its default: docs/configuration.md. Check your copy with
+#   berth check --config config/berth.yml
+# 1 GB is 1,000,000,000 bytes, and a name ending in _s is in seconds.
+
+listen: 192.0.2.20:8080          # clients, the LLM gateway, the management API and the UI
+public_url: https://berth.example.lan   # where browsers open the UI, through the reverse proxy
+trusted_proxies: [192.0.2.30]    # whose forwarded headers Berth believes
+hooks_listen: 127.0.0.1:8767     # where the catalog reads state and asks for a release; catalog source only
+
+keys:                            # one key per line
+  # Berth takes the keys of inference_file, catalog.token_file and admin_key_file over at its first start.
+  # After that they are changed on the Keys page of the web UI, and these files are not read any more.
+  # In inference_file the name of the client may follow its key, for the log and the totals:
+  #   <key> client=story-app
+  # Berth does not start with a mistake in a line.
+  # A Berth from before 2026-12-27 does not start with names: take them out before going back to one.
+  inference_file: /usr/local/etc/berth/inference.keys
+  admin_file: /usr/local/etc/berth/admin.key   # without names. Stays in use, and is read again when it changes
+
+# After the first start all but data_dir, keys.admin_file, programs and custom_options_file is changed in the web UI,
+# and what is here is not used any more. Only the program of each engine stays in use from here.
+hold_s: 120                      # how long a request waits before 503 with Retry-After
+drain_after_s: 30                # how long it waits for room before a busy model gets no new requests
+
+memory:
+  budget_gb: 110                 # what loaded models may use together, engine pools included
+  keep_free_gb: 8                # hold a load back that would leave the host less free memory than this
+
+data_dir: /usr/local/var/berth   # holds workloads.json and settings.json. Back this up
+usage_keep_days: 400             # hourly totals of requests and tokens, in usage.sqlite3 there. 0: none
+
+ui: true                         # the web UI on the client address; needs the admin key
+
+log_level: info                  # debug also logs each request and what is decided; never prompts or answers
+
+model_list:                      # what clients do not see in /v1/models. A hidden name still answers
+  hide_without_workload: false   # true: list workloads only
+  hide_unservable: false         # true: leave out names that cannot be served
+
+models:
+  source: local                  # local: models registered in Berth. catalog: those of the section below
+  folders:                       # local only: Berth lists names and sizes here and nowhere else
+    - /opt/models
+  default_engine:                # when no workload, model default or suggestion in the catalog names an engine
+    gguf: llama-server
+    mlx: omlx
+
+catalog:                         # used only with source: catalog
+  url: http://127.0.0.1:8770     # the catalog's agent on this host (ModelHarbor: ready_listen in agent.yml)
+  token_file: /usr/local/etc/berth/catalog.token   # the one token both directions use; not one of Berth's keys
+  inventory_poll_s: 30
+
+# Programs that an engine can be started with, by a name of your choice, beside those of the engines below.
+# The Engines page of the web UI offers these names. Another program can only be added here.
+# programs:
+#   llama-server-new: { type: llama-server, program: /opt/llama.cpp-new/bin/llama-server }
+
+# Engine options that Berth does not offer. NOT SUPPORTED BY BERTH: docs/configuration.md, "Custom options"
+# custom_options_file: /usr/local/etc/berth/custom-options.yml
+
+engines:                         # taken over at the first start. The program of each stays in use from here
+  omlx:                          # a name of your choice; workloads refer to it
+    type: omlx                   # multi-model: one instance, kept running by the service manager
+    endpoint: http://127.0.0.1:8001   # Berth must be its only client: it unloads what others load
+    admin_key_file: /usr/local/etc/berth/omlx-admin.key   # its main key; or admin_key_env: <variable>
+    formats: [mlx]
+    memory_pool_gb: 60           # part of the budget, reserved for this engine
+    # memory_max_gb: 60          # in place of the pool: share the budget with the others, up to this
+    overhead_factor: 1.15
+    overhead_gb: 1.2             # added once for each load. Rests on four models on one oMLX 0.8.8 (docs/design.md)
+    settings: [task, parallel, drafting, idle_unload_s, resident, memory_gb, options]   # Berth applies parallel itself
+    start_timeout_s: 300         # for one load
+    # What oMLX itself has to be set to: docs/configuration.md, "Setting up oMLX".
+
+  llama-server:
+    type: llama-server           # one-model: Berth starts one instance per loaded model
+    program: /usr/local/bin/llama-server   # the program alone: Berth gives address, port and model
+    options:                     # only those Berth offers for llama-server: docs/configuration.md
+      cache-ram: 4096            # MiB of prompt cache for each instance; 2048 when left out
+      # sse-ping-interval: 10    # behind the LLM gateway, which ends a stream that is silent for 15 s
+    ports: 9100-9119
+    formats: [gguf]
+    overhead_factor: 1.2         # Berth adds the prompt cache, cache-ram, to each chat load by itself
+    settings: [task, context_length, parallel, drafting, gpu_layers, idle_unload_s, resident, memory_gb, options]
+    context_length: { default: 16384, max: 131072 }   # for one request
+    start_timeout_s: 300         # may exceed hold_s: the client gets 503 and the load carries on
+
+  # Remove the first "# " of each line below to serve MLX models with mlx-serve too. A workload or
+  # model default has to name it, or default_engine.mlx, or the user suggests its type in the catalog.
+  # mlx-serve:
+  #   type: mlx-serve              # one-model: Berth starts one instance per loaded model
+  #   program: /usr/local/bin/mlx-serve   # the program alone: Berth gives address, port and model
+  #   options:                   # only those Berth offers for mlx-serve: docs/configuration.md
+  #     log-level: warn
+  #     prefix-cache-mem: 2GB
+  #   ports: 9120-9139
+  #   formats: [mlx]
+  #   overhead_factor: 1.1         # with the next line, enough for three chat models of 1 to 16 GB with
+  #   overhead_gb: 5               # two prompts of 27,000 tokens at once and the prefix cache above (docs/design.md)
+  #   settings: [task, context_length, parallel, drafting, idle_unload_s, resident, memory_gb, options]   # task: chat or embeddings
+  #   context_length: { default: 16384, max: 131072 }   # for one request, whatever parallel is
+  #   start_timeout_s: 300         # the first start of a model after an update of mlx-serve takes longer
+
+  # Remove the first "# " of each line below to serve chat models with Splash. It runs only a few
+  # model families, each with its DFlash2 draft: docs/configuration.md, "The Splash support profile".
+  # splash:
+  #   type: splash                 # one-model: Berth starts one instance per loaded model
+  #   program: /usr/local/bin/splash    # the program alone: Berth gives serve and every option it needs
+  #   ports: 9160-9179
+  #   formats: [gguf, mlx]
+  #   overhead_factor: 1.2
+  #   overhead_gb: 2               # what its processes take beside --max-memory
+  #   settings: [task, context_length, parallel, drafting, idle_unload_s, resident, memory_gb, prompt_cache, options]
+  #   context_length: { default: 16384, max: 131072 }   # for one request, whatever parallel is
+  #   prompt_cache: persistent     # keeps prompts and replies UNENCRYPTED in data_dir; session or off keep less
+  #   prompt_cache_gb: 34.36       # 32 GiB, the default, for each running instance
+  #   prompt_cache_daily_writes_gb: 200   # optional; no limit when left out
+  #   start_timeout_s: 300
+
+  # The same for a second mlx-serve engine, which makes images. A workload has to name it and set
+  # task: images.
+  # mlx-serve-images:
+  #   type: mlx-serve
+  #   tasks: [images]              # chat and embeddings when left out
+  #   program: /usr/local/bin/mlx-serve   # an engine for images has no context_length
+  #   options:
+  #     no-w8a8: true
+  #     log-level: warn
+  #   ports: 9140-9149
+  #   formats: [mlx]
+  #   overhead_factor: 1.2         # a guess, not measured
+  #   overhead_gb: 8               # a guess, for pictures of up to about 1024x1024. More for larger ones
+  #   settings: [task, idle_unload_s, resident, memory_gb, options]
+  #   start_timeout_s: 300
+
+  # Remove the first "# " of each line below to serve MLX models with Basalt, for chat only. A
+  # workload or model default has to name it, or the user suggests its type in the catalog.
+  # basalt:
+  #   type: basalt                 # one-model: Berth starts one instance per loaded model
+  #   program: /usr/local/bin/basalt   # the program alone: Berth gives serve, address, port, model and key
+  #   options:                     # only those Berth offers for Basalt: docs/configuration.md
+  #     prompt-cache-mb: 2048      # required: MiB for the prompt cache, counted in each load. 0: none
+  #   ports: 9150-9159
+  #   formats: [mlx]
+  #   overhead_factor: 1.2         # a guess
+  #   overhead_gb: 4               # enough for a small model. Each request running at once has a KV cache of its own
+  #   settings: [task, parallel, idle_unload_s, resident, memory_gb, options]   # no context_length
+  #   start_timeout_s: 300

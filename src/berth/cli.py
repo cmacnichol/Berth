@@ -1,14 +1,17 @@
 """The `berth` command. What it does: docs/configuration.md, "Commands"."""
 
 import argparse
+import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
-from berth import __version__, logs
+from berth import __version__, logs, settings
+from berth.host_config import read_yaml
 from berth.memory import above_gpu_limit
-from berth.problems import ConfigError, Problem
-from berth.processes import gpu_limit, host_memory
-from berth.resolve import Checked, check, memory_limits, memory_maxima
+from berth.problems import ConfigError, Problem, place
+from berth.processes import InstanceFile, gpu_limit, host_memory
+from berth.resolve import Checked, check, data_folder, memory_limits, memory_maxima
 from berth.serve import serve
 from berth.units import gb_to_bytes, show_gb
 
@@ -23,21 +26,39 @@ def main(argv: list[str] | None = None) -> int:
     for name, description in (
         ("check", "check the host config, models and workloads, and start nothing"),
         ("serve", "check the same, then serve until asked to stop"),
+        ("settings", "show the settings that Berth keeps, or repair them while it is stopped"),
     ):
         command = commands.add_parser(name, help=description, description=description)
         command.add_argument(
             "--config", type=Path, required=True, metavar="PATH", help="the host config"
         )
+        if name == "settings":
+            repair = command.add_mutually_exclusive_group()
+            repair.add_argument(
+                "--restore",
+                action="store_true",
+                help="put back the settings from before the last change. Again: undo that",
+            )
+            repair.add_argument(
+                "--reset-addresses",
+                action="store_true",
+                help="listen on this computer only, at 127.0.0.1:8080, with the web UI on and "
+                "without public_url and trusted_proxies",
+            )
     arguments = parser.parse_args(argv)
 
     if arguments.command is None:
         parser.print_help()
         return 0
     try:
+        if arguments.command == "settings" and (arguments.restore or arguments.reset_addresses):
+            return _repair(arguments.config, settings.restore if arguments.restore else None)
         checked = check(arguments.config)
     except ConfigError as error:
         _print_problems(error.problems)
         return 1
+    if arguments.command == "settings":
+        return _show_settings(checked)
     of_keys = checked.keys.problems(checked.config)
     if arguments.command == "serve":
         _print_problems([*of_keys, *checked.problems])
@@ -49,6 +70,30 @@ def main(argv: list[str] | None = None) -> int:
     _print_shared_budget(checked)
     _print_names(checked)
     return 1 if checked.problems or of_keys else 0
+
+
+def _show_settings(checked: Checked) -> int:
+    wrong = checked.setting_problems()
+    _print_problems(wrong)
+    if not wrong:
+        print(json.dumps(checked.all_settings.model_dump(mode="json"), indent=2))
+    return 1 if wrong else 0
+
+
+def _repair(config: Path, how: Callable[[Path], None] | None) -> int:
+    folder = data_folder(read_yaml(config))
+    if folder is None:
+        raise ConfigError([Problem(place(config.name, "data_dir"), "must be an absolute path")])
+    file = folder / settings.FILE_NAME
+    try:
+        with InstanceFile(folder).while_berth_is_stopped():
+            (how or settings.reset_addresses)(file)
+    except OSError as error:
+        why = f"cannot be written: {error.strerror}"
+        raise ConfigError([Problem(file.name, why)]) from None
+    done = "has the settings from before the last change" if how else "has the first addresses"
+    print(f"{file.name} {done}. Start Berth again")
+    return 0
 
 
 def _serve(checked: Checked, file: str) -> int:

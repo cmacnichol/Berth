@@ -1,6 +1,6 @@
 # HTTP API
 
-What Berth answers on the `listen` address of the host config. The reasons are in [design.md](design.md), "How Berth answers". The hooks the catalog calls are on an address of their own, `hooks_listen`, with their own token and none of the paths below ([hook-contract.md](hook-contract.md)).
+What Berth answers on its `listen` address. The reasons are in [design.md](design.md), "How Berth answers". The hooks the catalog calls are on an address of their own, `hooks_listen`, with their own token and none of the paths below ([hook-contract.md](hook-contract.md)).
 
 Every request needs `Authorization: Bearer <key>`, or for the management API a browser session (see "Browser sessions"). There are two kinds of key, and neither opens the other's part ([configuration.md](configuration.md), "Keys that Berth keeps" and "Key files").
 
@@ -431,6 +431,11 @@ Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, an
     },
     "catalog": { "url": null, "inventory_poll_s": 30 },
     "hooks_listen": null,
+    "usage_keep_days": 400,
+    "listen": "192.0.2.20:8080",
+    "public_url": "https://berth.example.lan",
+    "trusted_proxies": [],
+    "ui": true,
     "engines": {
       "llama-server": {
         "type": "llama-server",
@@ -449,13 +454,22 @@ Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, an
   "programs": [{ "name": "llama-server", "type": "llama-server", "found": true }],
   "custom_options": { "engines": { "llama-server": ["threads-http"] }, "models": {}, "workloads": {} },
   "after_restart": [],
+  "on_trial": null,
   "problems": []
 }
 ```
 
 `programs` are those of the host config that an engine's `program` can name, and `found` says whether the program is there now. **No answer has the path of one**, and another program cannot be given. `custom_options` has the names of the options from the [custom options](configuration.md#custom-options) file, which Berth does not support, by engine, model and workload. No answer has their values. Neither can be changed here, and `PUT settings` does not take them. What each setting of an engine means is in [configuration.md](configuration.md#engines).
 
-`PUT settings?version=<version>` replaces all of them, the engines too: an engine that is left out is removed. It answers as `GET settings` does. The body is `settings` as above, or an export. `memory.budget_gb`, `models` and `engines` are required, and what else is left out gets its default, which for `catalog.url` and `hooks_listen` is none. It is written to disk before it counts, and counts without a restart, but for `models.source`.
+`PUT settings?version=<version>` replaces all of them, the engines too: an engine that is left out is removed. It answers as `GET settings` does. The body is `settings` as above, or an export. `memory.budget_gb`, `models` and `engines` are required, and what else is left out gets its default, which for `catalog.url` and `hooks_listen` is none. It is written to disk before it counts, and counts without a restart, but for `models.source` and `usage_keep_days`, which are in `after_restart` until then. Of `usage_keep_days`, `listen`, `public_url`, `trusted_proxies` and `ui`, one that is left out stays as it is.
+
+**A change of `listen`, `public_url`, `trusted_proxies` or `ui` is on trial** for 5 minutes ([configuration.md](configuration.md#a-change-of-how-berth-is-reached)). `on_trial` then has the names of the changed `settings`, `until` when, and `before`, the values that Berth goes back to. Signing in with the new ones keeps them. So does `POST settings/addresses/keep`, without a body, sent to the new address with the admin key or from a page that is signed in there. It answers as `GET settings` does. Its errors:
+
+| Status | `code` | When |
+|---|---|---|
+| `409` | `nothing_on_trial` | No change is on trial: it was kept already, or the time was over |
+| `409` | `not_reached_by_them` | The request came to the old address, or from a page that the new settings do not allow |
+| `500` | `not_saved` | The file cannot be written. The change stays on trial |
 
 The errors are those of [Edits](#edits), with these differences: `stale_version` has the current ones in `settings`, `confirm_needed` has only `unavailable`, and `cannot_be_served` means that the settings do not fit together or this host, with the reasons: [configuration.md](configuration.md#settings-that-berth-keeps) lists them. This `version` is not that of the entries. State has it as `settings_version`.
 

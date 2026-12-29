@@ -8,6 +8,7 @@ files are never answered to an inference key. Outside this module only the state
 """
 
 import asyncio
+import contextlib
 import shutil
 import socket
 from collections.abc import Awaitable, Callable
@@ -19,7 +20,7 @@ from typing import Annotated, Any
 from aiohttp import web
 from pydantic import AfterValidator, Field, StringConstraints, TypeAdapter, ValidationError
 
-from berth import __version__, settings
+from berth import __version__, client_side, settings
 from berth.answers import SERVER, error, error_with, refusal, sentence
 from berth.catalog import Catalog
 from berth.entries import (
@@ -151,12 +152,11 @@ class Management:
         entries: Entries,
         loads: LoadRunner,
         speeds: SpeedMeter,
-        sessions: Sessions | None,
+        sessions: Sessions,
         catalog: Catalog | None,
         usage: Usage,
     ) -> None:
-        """`sessions` is None when the UI is turned off: only a browser needs them. `catalog` is
-        None with the local source."""
+        """`catalog` is None with the local source."""
         self._entries = entries
         self._loads = loads
         self._speeds = speeds
@@ -186,6 +186,9 @@ class Management:
             ("GET", "/settings", self._show_settings),
             ("PUT", "/settings", self._save_settings),
             ("GET", "/settings/export", self._export_settings),
+            ("POST", "/settings/addresses/keep", self._keep_addresses),
+            ("POST", "/session", self._sign_in),
+            ("DELETE", "/session", self._sign_out),
             ("GET", "/keys", self._show_keys),
             ("POST", "/keys/inference", self._add_client_key),
             ("PUT", "/keys/inference/{id}", self._change_client_key),
@@ -202,9 +205,6 @@ class Management:
             # A name may hold a slash, which a proxy may have decoded.
             routes.append(("PUT", f"/{path}/{{name:.+}}", self._save(section, form)))
             routes.append(("DELETE", f"/{path}/{{name:.+}}", self._delete(section)))
-        if self._sessions is not None:
-            routes.append(("POST", "/session", self._sign_in))
-            routes.append(("DELETE", "/session", self._sign_out))
         return [(method, ROOT + path, handler) for method, path, handler in routes]
 
     # Host and session.
@@ -257,16 +257,23 @@ class Management:
         )
 
     async def _sign_in(self, request: web.Request) -> web.Response:
-        assert self._sessions is not None
+        if not self._sessions.ui:
+            raise web.HTTPNotFound
         if not self._sessions.from_own_page(request):
             return cross_site()
         response = web.json_response({"signed_in": True})
         if not self._sessions.sign_in(request, response):
             return error(401, "Signing in needs the admin key.", code="invalid_api_key")
+        clients = self._entries.clients
+        if clients is not None and clients.reached_by(request, browser=True):
+            # If they cannot be written, they stay on trial, and the log says why.
+            with contextlib.suppress(OSError):
+                await self._entries.keep_addresses(clients.trial)
         return response
 
     async def _sign_out(self, request: web.Request) -> web.Response:
-        assert self._sessions is not None
+        if not self._sessions.ui:
+            raise web.HTTPNotFound
         response = web.json_response({"signed_in": False})
         self._sessions.sign_out(request, response)
         return response
@@ -632,6 +639,7 @@ class Management:
             "version": self._entries.settings_version,
             "settings": now,
             "after_restart": [*settings.waits_for_a_restart(checked.config, checked.all_settings)],
+            "on_trial": client_side.shown(self._entries.clients),
             "problems": [str(one) for one in checked.setting_problems()],
             # Never the paths, and of a custom option never the value: it may be a key.
             "programs": [
@@ -654,12 +662,36 @@ class Management:
             new = parse(await request.read(), settings.Settings, "settings")
         except ConfigError as problem:
             return _invalid(problem)
+        # An export from before Berth kept these must not take it off the network.
+        now = self._entries.checked.all_settings
+        left_out = {"usage_keep_days", *settings.ADDRESSES} - new.model_fields_set
+        new = new.model_copy(update={name: getattr(now, name) for name in left_out})
         return await self._change(
             request,
             lambda *given: self._entries.save_settings(new, *given),
             answer=self._settings,
             stale=lambda: {"settings": self._settings()},
         )
+
+    async def _keep_addresses(self, request: web.Request) -> web.Response:
+        """For a page that is signed in already, and for the key: without the UI nobody can sign
+        in."""
+        clients = self._entries.clients
+        if clients is None or clients.until is None:
+            return error(409, "No new addresses are on trial.", code="nothing_on_trial")
+        with_key = self._keys_given(request)
+        if not clients.reached_by(request, browser=not with_key):
+            message = "This did not come by the new addresses. Send it again by them."
+            return error(409, message, code="not_reached_by_them")
+        try:
+            await self._entries.keep_addresses(clients.trial)
+        except OSError as problem:
+            return _not_written(problem)
+        return web.json_response(self._settings())
+
+    @staticmethod
+    def _keys_given(request: web.Request) -> bool:
+        return (request.headers.get("Authorization") or "").lower().startswith("bearer")
 
     async def _export_settings(self, request: web.Request) -> web.Response:
         checked = self._entries.checked
@@ -840,7 +872,7 @@ def _engine_types() -> dict[str, dict[str, Any]]:
 def cross_site() -> web.Response:
     message = (
         "The request does not come from Berth's own page. When this is that page, the address it "
-        "was opened at is not public_url in the host config, or Berth does not know the proxy "
+        "was opened at is not public_url in the settings, or Berth does not know the proxy "
         "before it (trusted_proxies)."
     )
     return error(403, message, code="cross_site")

@@ -1090,7 +1090,7 @@ export function backupPage(context) {
     h("p", null, "An import replaces everything Berth has of these. Berth asks before it changes or removes anything."),
     parts,
     h("h2", null, "Settings"),
-    h("p", null, "One file with what is on the Settings page. It holds no keys, and not what is only in the host config."),
+    h("p", null, "One file with what is on the Settings page. It holds no keys, and not what is only in the host config. An import that changes how Berth is reached is on trial for 5 minutes."),
     h(
       "p",
       null,

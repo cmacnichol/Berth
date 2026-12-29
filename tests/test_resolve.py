@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from conftest import Files, reasons
 
+from berth.entries import Entries
 from berth.host_config import LlamaServerEngine
 from berth.model_files import FileProblem, ModelFolders
 from berth.problems import ConfigError
@@ -447,6 +448,10 @@ def test_an_empty_file_is_an_empty_start_and_a_missing_one_is_not(files: Files) 
     files.store = {"version": 1}
     checked = files.check()
     assert not checked.names and not checked.problems
+    files.store_path.unlink()
+    assert not check(files.config_path).problems  # a new Berth
+    Entries(check(files.config_path), lambda *_: None).take_over()
+    assert not check(files.config_path).problems
     files.store_path.unlink()
     with pytest.raises(ConfigError, match="workloads.json: not found in data_dir"):
         check(files.config_path)

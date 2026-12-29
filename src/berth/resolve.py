@@ -315,6 +315,9 @@ def check(config_path: Path) -> Checked:
     """Raises ConfigError when Berth could not start with these files at all."""
     data = with_programs(read_yaml(config_path))
     stored = _stored_settings(data)
+    new = stored is None
+    if stored is None:
+        stored = settings.not_set_up(data)
     if stored is None:
         config = checked_config(data, config_path.name)
         bad: dict[str, str] = {}
@@ -355,7 +358,9 @@ def check(config_path: Path) -> Checked:
     keys = KeyStore.read(config.data_dir / KEYS)
     errors = _key_file_problems(config, config_path.name, keys)
     try:
-        file = read_workloads_file(config.data_dir / FILE_NAME)
+        path = config.data_dir / FILE_NAME
+        # A new Berth has none. Later a missing one is a mistake: it holds all the workloads.
+        file = WorkloadsFile(version=1) if new and not path.exists() else read_workloads_file(path)
     except ConfigError as error:
         raise ConfigError([*errors, *error.problems]) from None
     if errors:
@@ -377,11 +382,17 @@ def check(config_path: Path) -> Checked:
     return checked
 
 
-def _stored_settings(data: Mapping[str, Any]) -> settings.Stored | None:
+def data_folder(data: Mapping[str, Any]) -> Path | None:
+    """The one that a host config names, if it can be one."""
     folder = data.get("data_dir")
-    if not isinstance(folder, str) or not Path(folder).is_absolute():
+    usable = isinstance(folder, str) and Path(folder).is_absolute()
+    return Path(folder) if usable else None
+
+
+def _stored_settings(data: Mapping[str, Any]) -> settings.Stored | None:
+    if (folder := data_folder(data)) is None:
         return None  # which the host config's own check says
-    return settings.read(Path(folder) / settings.FILE_NAME)
+    return settings.read(folder / settings.FILE_NAME)
 
 
 def budget_problems(config: HostConfig) -> list[str]:
