@@ -551,6 +551,31 @@ async def test_memory_that_a_killed_engine_does_not_give_back_is_noticed(
 
 
 @run_async
+async def test_nobody_who_stops_an_engine_goes_on_before_its_memory_was_looked_for(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else another load starts meanwhile, and its memory looks like what is missing."""
+    will_not_stop(monkeypatch, 20 * GB, footprint=None)
+    lived = []
+
+    def slow(process: psutil.Process) -> int:
+        time.sleep(0.5)
+        lived.append(process.is_running())
+        return 40 * GB
+
+    monkeypatch.setattr(processes_module, "_footprint_with_children", slow)
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        await instance.start()
+        calls = [asyncio.create_task(instance.stop()) for _ in range(2)]
+        await asyncio.wait(calls, return_when=asyncio.FIRST_COMPLETED)
+        assert launcher.not_given_back() == 40 * GB
+        await asyncio.gather(*calls)
+        assert lived == [True]  # it was measured once, and before the kill
+        assert launcher.not_given_back() == 40 * GB
+
+
+@run_async
 async def test_an_engine_that_stops_when_asked_is_not_looked_at(
     host: Host, monkeypatch: pytest.MonkeyPatch
 ) -> None:

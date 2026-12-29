@@ -264,9 +264,8 @@ class OneModelInstance:
         self._load = load
         self._port: int | None = None
         self._process: asyncio.subprocess.Process | None = None
-        self._stop_by: float | None = None
-        """When the process is killed, once it has been asked to stop."""
-        self._killed = False
+        self._stopping: asyncio.Task[None] | None = None
+        """Of this process, from when it is first asked to stop."""
         self._start_called = False
         self._stop_asked = False
         self._ended: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
@@ -336,23 +335,24 @@ class OneModelInstance:
             self._end(None)
 
     async def _stop_process(self) -> None:
-        """It has its time to stop only once, however often this is called."""
+        """All who call this wait for the same stop, until its memory has been looked for. It goes
+        on when one of them is cancelled, so the process has its time to stop only once."""
+        if self._stopping is None:
+            self._stopping = asyncio.create_task(self._stop_and_look())
+        await asyncio.shield(self._stopping)
+
+    async def _stop_and_look(self) -> None:
         assert self._process is not None and self._watcher is not None
         self._signal(force=False)
-        now = asyncio.get_running_loop().time
-        if self._stop_by is None:
-            needed = self._engine.stop_timeout_s(self._load.profile)
-            self._stop_by = now() + max(STOP_TIMEOUT_S, needed or 0)
-        done, _ = await asyncio.wait({self._watcher}, timeout=max(0, self._stop_by - now()))
+        needed = self._engine.stop_timeout_s(self._load.profile)
+        done, _ = await asyncio.wait({self._watcher}, timeout=max(STOP_TIMEOUT_S, needed or 0))
         if done:
             return
+        log.warning("the engine of %s did not stop and is killed", self._load.alias)
         before = None
-        if not self._killed:
-            self._killed = True
-            log.warning("the engine of %s did not stop and is killed", self._load.alias)
-            with suppress(psutil.Error):
-                process = psutil.Process(self._process.pid)
-                before = await asyncio.to_thread(before_a_kill, [process])
+        with suppress(psutil.Error):
+            process = psutil.Process(self._process.pid)
+            before = await asyncio.to_thread(before_a_kill, [process])
         self._signal(force=True)
         await asyncio.wait({self._watcher})
         if before is not None:
@@ -452,7 +452,7 @@ class OneModelInstance:
         log.debug("engine instance of %s started, process %d", load.alias, process.pid)
         # Nothing is awaited before the process is on file, so that a crash can hardly come between.
         self._process = process
-        self._stop_by, self._killed = None, False
+        self._stopping = None
         self._changing_process = False
         started = None
         try:
