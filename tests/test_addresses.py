@@ -9,6 +9,7 @@ from dataclasses import replace
 from typing import Any
 from urllib.parse import urlencode
 
+import aiohttp
 import pytest
 from aiohttp import web
 from conftest import FAKE_PROGRAM, Files, reasons
@@ -63,11 +64,19 @@ async def answers(port: int) -> bool:
     return True
 
 
-async def until_over(berth: Berth, port: int = 0) -> Any:
+async def until_over(berth: Berth, port: int = 0, *, may_be_closed: bool = False) -> Any:
+    """`may_be_closed` is for going back to another address on the same port. The system does not
+    give both at once, so for a moment nothing listens there."""
     async with asyncio.timeout(10):
-        while (now := (await ask(berth, "GET", "settings", port=port))[1])["on_trial"]:
+        while True:
+            try:
+                now = (await ask(berth, "GET", "settings", port=port))[1]
+                if not now["on_trial"]:
+                    return now
+            except aiohttp.ClientConnectionError:
+                if not may_be_closed:
+                    raise
             await asyncio.sleep(0.02)
-    return now
 
 
 @run_async
@@ -125,7 +134,7 @@ async def test_a_wider_address_on_the_same_port_ends_no_answer(
         assert (await berth.call("GET", "/v1/models"))[0] == 200
         if kept_there:
             assert await sign_in(berth, berth.port) == 200
-        after = await until_over(berth)
+        after = await until_over(berth, may_be_closed=not kept_there)
         host = "0.0.0.0" if kept_there else "127.0.0.1"
         assert after["settings"]["listen"] == f"{host}:{berth.port}"
         assert (await berth.call("GET", "/v1/models"))[0] == 200
