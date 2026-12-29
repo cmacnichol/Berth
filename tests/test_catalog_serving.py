@@ -589,7 +589,7 @@ async def test_the_management_api_shows_the_catalogs_models(
             "suggested_engines": [],
             "incompatible_engines": ["basalt"],
             "engine_by_default": dict.fromkeys(
-                ("chat", "embeddings", "rerank", "images"),
+                ("chat", "embeddings", "rerank", "images", "video"),
                 {"engine": "llama", "engine_from": "host"},
             ),
             "dependencies": {

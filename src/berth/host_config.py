@@ -27,6 +27,7 @@ from berth import basalt, llama_server, mlx_serve, omlx_options, splash
 from berth.problems import ConfigError, Problem, from_validation
 from berth.profile import (
     ALL_SETTINGS,
+    MEDIA_TASKS,
     PROMPT_CACHES,
     TEXT_TASKS,
     ContextLimits,
@@ -225,10 +226,10 @@ def _prompt_cache(value: Any) -> Any:
 
 def _mlx_serve_tasks(value: Any) -> tuple[Task, ...]:
     text = (["chat", "embeddings"], ["embeddings", "chat"], ["chat"], ["embeddings"])
-    if value not in (*text, ["images"]):
+    if value not in (*text, ["images"], ["video"]):
         raise ValueError(
-            "must be chat, embeddings or both, or [images]. Images need an engine of their own, "
-            "with other settings, and mlx-serve has no rerank"
+            "must be chat, embeddings or both, or [images], or [video]. Images and video each need "
+            "an engine of their own, with other settings, and mlx-serve has no rerank"
         )
     return tuple(value)
 
@@ -527,7 +528,7 @@ class MlxServeEngine(OneModelEngine):
     """Options of `mlx-serve` for every load of this engine, from its support profile. An engine
     profile's come over them."""
     context_length: ContextLength | None = None
-    """One for images has none, and any other needs it."""
+    """One for images or video has none, and any other needs it."""
     tasks: Annotated[tuple[Task, ...], BeforeValidator(_mlx_serve_tasks)] = ("chat", "embeddings")
 
     support: ClassVar = mlx_serve.PROFILE
@@ -1010,6 +1011,7 @@ def budget_conflicts(config: HostConfig) -> list[tuple[str, str]]:
 _NOT_FOR: dict[Task, tuple[EngineSetting, ...]] = {
     "embeddings": ("drafting",),
     "images": ("context_length", "parallel", "drafting"),
+    "video": ("context_length", "parallel", "drafting"),
 }
 """Settings that would do nothing on an engine for this task alone."""
 
@@ -1021,10 +1023,10 @@ def _task_conflicts(engine: MlxServeEngine) -> list[tuple[str, str]]:
     task = "chat" if "chat" in engine.tasks else engine.tasks[0]
     if task != "chat" and "task" not in engine.settings:
         found.append(("settings", f"must contain task: without it nothing can ask for {task}"))
-    if task != "images" and engine.context_length is None:
+    if task not in MEDIA_TASKS and engine.context_length is None:
         found.append(("context_length", f"is required for an engine for {task}"))
-    if task == "images" and engine.context_length is not None:
-        found.append(("context_length", "is not for an engine for images, which has no context"))
+    if task in MEDIA_TASKS and engine.context_length is not None:
+        found.append(("context_length", f"is not for an engine for {task}, which has no context"))
     if useless := [name for name in engine.settings if name in _NOT_FOR.get(task, ())]:
         found.append(("settings", f"an engine for {task} has no {' and no '.join(useless)}"))
     return found

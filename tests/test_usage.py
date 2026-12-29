@@ -206,7 +206,7 @@ async def test_a_locked_file(
     path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(usage_file, "BUSY_S", 0.01)
-    monkeypatch.setattr(usage_module, "WRITE_EVERY_S", 0.01)
+    # Only the questions write here: a regular write could get in between the two locks.
     async with Usage(path, 400, Clock()) as usage:
         usage.count(ENDED)
         await total(usage)
@@ -219,8 +219,8 @@ async def test_a_locked_file(
             other.execute("COMMIT")
             other.execute("BEGIN EXCLUSIVE")  # and now it cannot
             usage.count(ENDED)
-            await asyncio.sleep(0.1)
-            assert (await ask(usage)).state == "not_written"
+            for _ in range(5):
+                assert (await ask(usage)).state == "not_written"
             assert await total(usage) == times(2)  # those in memory
             other.execute("COMMIT")
         assert (await ask(usage)).state == "ok"
