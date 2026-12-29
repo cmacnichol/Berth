@@ -221,6 +221,10 @@ class Launcher(Protocol):
         """What each multi-model engine last said about its memory, by the engine's name."""
         ...
 
+    def not_given_back(self) -> int:
+        """The bytes of killed engines that did not come back to the host since Berth started."""
+        ...
+
     def versions(self) -> Mapping[str, str]:
         """The version each engine gave last, by the engine's name. One that has not given any is
         not in it. It is only shown, so it is not in `EngineStatus` either."""

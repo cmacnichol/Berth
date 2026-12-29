@@ -134,6 +134,8 @@ class Measurements:
     """By multi-model engine."""
     host_total: int | None
     host_available: int | None
+    not_given_back: int
+    """See `berth.instance.Launcher`."""
 
     def of_engine(self, name: str) -> EngineMemory:
         return self.engines.get(name, EngineMemory())
@@ -429,7 +431,8 @@ class LoadRunner:
         except Exception as error:
             log.error("the host's memory cannot be measured: %s", where(error))
             total = available = None
-        return Measurements(loads, self._launcher.memory(), total, available)
+        missing = self._launcher.not_given_back()
+        return Measurements(loads, self._launcher.memory(), total, available, missing)
 
     async def measure_load(self, load_id: str) -> Measured | None:
         """The same for one load. None when it cannot be measured or is gone."""

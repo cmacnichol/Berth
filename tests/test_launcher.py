@@ -29,10 +29,11 @@ from berth.instance import EngineError, EngineInstance, Launcher
 from berth.launcher import OneModelLauncher
 from berth.load_runner import LoadRunner
 from berth.problems import ConfigError
-from berth.processes import FILE_NAME, Started, own_group
+from berth.processes import FILE_NAME, Started, own_group, stop_tree
 
 TESTS = Path(__file__).parent
 FAKE = TESTS / "fake_llama_server.py"
+GB = 1_000_000_000
 
 
 _GIVEN: set[int] = set()
@@ -501,6 +502,129 @@ async def test_an_engine_that_will_not_stop_is_killed(
         assert host.running() == []
 
 
+def will_not_stop(monkeypatch: pytest.MonkeyPatch, *available: int, footprint: int | None) -> None:
+    """Engines end only when they are killed. The host has the first of `available` before that,
+    and then one after the other. The last one stays."""
+
+    def stop(process: psutil.Process, *, force: bool) -> None:
+        if force:
+            stop_tree(process, force=True)
+
+    left = list(available)
+    for module in (launcher_module, processes_module):
+        monkeypatch.setattr(module, "STOP_TIMEOUT_S", 0.2)
+        monkeypatch.setattr(module, "stop_tree", stop)
+        monkeypatch.setattr(module, "GIVEN_BACK_S", 0.3)
+    monkeypatch.setattr(processes_module, "_footprint_with_children", lambda _: footprint)
+    monkeypatch.setattr(
+        processes_module, "host_memory", lambda: (128 * GB, left.pop(0) if left[1:] else left[0])
+    )
+
+
+@pytest.mark.parametrize(
+    ("available", "footprint", "missing"),
+    [
+        ((20 * GB, 22 * GB), 40 * GB, 38 * GB),
+        ((20 * GB, 20 * GB, 60 * GB), 40 * GB, 0),  # counted late
+        ((20 * GB, 45 * GB), 40 * GB, 0),  # others have taken some
+        ((20 * GB, 20 * GB), GB // 2, 0),  # too little to tell
+        ((20 * GB, 20 * GB), None, 0),  # not macOS
+    ],
+)
+@run_async
+async def test_memory_that_a_killed_engine_does_not_give_back_is_noticed(
+    host: Host,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    available: tuple[int, ...],
+    footprint: int | None,
+    missing: int,
+) -> None:
+    will_not_stop(monkeypatch, *available, footprint=footprint)
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        await instance.start()
+        await asyncio.gather(instance.stop(), instance.stop())  # counted once
+        assert host.running() == []
+        assert launcher.not_given_back() == missing
+    assert ("did not come back" in caplog.text) is (missing > 0)
+
+
+@run_async
+async def test_nobody_who_stops_an_engine_goes_on_before_its_memory_was_looked_for(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else another load starts meanwhile, and its memory looks like what is missing."""
+    will_not_stop(monkeypatch, 20 * GB, footprint=None)
+    lived = []
+
+    def slow(process: psutil.Process) -> int:
+        time.sleep(0.5)
+        lived.append(process.is_running())
+        return 40 * GB
+
+    monkeypatch.setattr(processes_module, "_footprint_with_children", slow)
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        await instance.start()
+        calls = [asyncio.create_task(instance.stop()) for _ in range(2)]
+        await asyncio.wait(calls, return_when=asyncio.FIRST_COMPLETED)
+        assert launcher.not_given_back() == 40 * GB
+        await asyncio.gather(*calls)
+        assert lived == [True]  # it was measured once, and before the kill
+        assert launcher.not_given_back() == 40 * GB
+
+
+@run_async
+async def test_an_engine_that_stops_when_asked_is_not_looked_at(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(processes_module, "_footprint_with_children", lambda _: 40 * GB)
+    monkeypatch.setattr(processes_module, "host_memory", lambda: (128 * GB, 20 * GB))
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        await instance.start()
+        await instance.stop()
+        assert launcher.not_given_back() == 0
+
+
+@run_async
+async def test_memory_that_an_engine_left_by_a_crash_does_not_give_back_is_noticed(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    will_not_stop(monkeypatch, 20 * GB, footprint=40 * GB)
+    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **own_group())
+    try:
+        host.file.write_text(json.dumps({"instances": [Started.of(left.pid)]}))
+        async with host.launcher() as launcher:
+            assert launcher.not_given_back() == 40 * GB
+    finally:
+        left.kill()
+        left.wait()
+
+
+@run_async
+async def test_an_engine_has_its_time_to_stop_only_once(
+    host: Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else a second call that stops it, such as when Berth ends, would start the time anew."""
+    will_not_stop(monkeypatch, 20 * GB, footprint=None)
+    monkeypatch.setattr(launcher_module, "STOP_TIMEOUT_S", 1.5)
+    async with host.launcher() as launcher:
+        instance = host.new(launcher)
+        await instance.start()
+        first = asyncio.create_task(instance.stop())
+        await asyncio.sleep(1)
+        first.cancel()
+        began = time.monotonic()
+        await instance.stop()
+        assert time.monotonic() - began < 1.2
+
+
+def test_macos_gives_every_engine_a_minute_to_stop() -> None:
+    assert (processes_module.STOP_TIMEOUT_S == 60) is (sys.platform == "darwin")
+
+
 @run_async
 async def test_after_a_crash_only_berths_own_processes_are_stopped(host: Host) -> None:
     # The same program with the same arguments, but not started by Berth.
@@ -618,10 +742,10 @@ async def test_a_second_berth_is_kept_out_while_the_first_cleans_up(
         host.file.write_text(json.dumps({"instances": [Started.of(left.pid)]}))
         cleaning, go_on = threading.Event(), threading.Event()
 
-        def slow(processes: list[psutil.Process]) -> None:
+        def slow(processes: list[psutil.Process]) -> int:
             cleaning.set()
             go_on.wait(10)
-            stop_all(processes)
+            return stop_all(processes)
 
         stop_all = processes_module._stop_all
         monkeypatch.setattr(processes_module, "_stop_all", slow)

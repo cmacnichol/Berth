@@ -112,6 +112,9 @@ class Engines:
     def memory(self) -> Mapping[str, EngineMemory]:
         return {name: engine.memory for name, engine in self._attached.items()}
 
+    def not_given_back(self) -> int:
+        return self._one_model.not_given_back()
+
     def versions(self) -> Mapping[str, str]:
         attached = {name: engine.version for name, engine in self._attached.items()}
         known = {name: version for name, version in attached.items() if version is not None}

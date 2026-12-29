@@ -52,7 +52,7 @@ from berth.loads import (
     UnknownName,
 )
 from berth.logs import REQUEST
-from berth.memory import above_gpu_limit
+from berth.memory import above_gpu_limit, not_given_back
 from berth.model_files import FileProblem, ModelFolders
 from berth.openid_connect import CALLBACK_PATH, FLOW_S, Provider, SignInFailed
 from berth.problems import ConfigError
@@ -416,6 +416,8 @@ class Management:
                     "gpu_limit_warning": above_gpu_limit(
                         gb_to_bytes(memory.budget_gb), self._gpu_limit, measured.host_total
                     ),
+                    "not_given_back_bytes": measured.not_given_back,
+                    "not_given_back_warning": not_given_back(measured.not_given_back),
                 },
                 "workloads": workloads,
                 "loads": [

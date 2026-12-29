@@ -241,6 +241,26 @@ async def test_state_without_a_reason_to_warn(
         assert (host["gpu_limit_bytes"], host["gpu_limit_warning"]) == (limit, None)
 
 
+@pytest.mark.parametrize("missing", [0, 38 * GB])
+@run_async
+async def test_state_has_the_memory_that_did_not_come_back(files: Files, missing: int) -> None:
+    async with door(files, FakeEngine(echo)) as berth:
+        berth.launcher.missing = missing
+        host = (await berth.state())["host_memory"]
+        assert host["not_given_back_bytes"] == missing
+        if missing:
+            assert "about 38 GB of its memory did not come back" in host["not_given_back_warning"]
+        else:
+            assert host["not_given_back_warning"] is None
+
+
+def test_the_state_page_shows_that_memory_did_not_come_back() -> None:
+    page = part("state.js", "function statePage(", "\n}\n")
+    assert "    notGivenBackNotice(state.host_memory),\n" in page
+    notice = part("state.js", "function notGivenBackNotice({", "\n}\n")
+    assert "if (warning === null) return null;" in notice and 'h("p", null, warning)' in notice
+
+
 def test_the_state_page_shows_the_same_text_as_a_notice() -> None:
     page = part("state.js", "function statePage(", "\n}\n")
     assert "    gpuLimitNotice(state.host_memory),\n" in page

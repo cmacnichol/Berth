@@ -40,6 +40,7 @@ export function statePage({ host, state, entries }, act, endReservation) {
     state.catalog && !state.catalog.answers && catalogNotice(state.catalog),
     state.engines.map(engineNotice),
     gpuLimitNotice(state.host_memory),
+    notGivenBackNotice(state.host_memory),
     state.memory.map((room) => quay(room, state)),
     state.memory_maxima.map(sharing),
     hostMemory(state.host_memory),
@@ -218,6 +219,12 @@ function engineNotice(engine) {
 function gpuLimitNotice({ gpu_limit_warning: warning }) {
   if (warning === null) return null;
   return h("section", { class: "notice attention" }, h("h2", null, "GPU limit"), h("p", null, warning));
+}
+
+// Only on a Mac, until Berth is started again.
+function notGivenBackNotice({ not_given_back_warning: warning }) {
+  if (warning === null) return null;
+  return h("section", { class: "notice attention" }, h("h2", null, "Memory did not come back"), h("p", null, warning));
 }
 
 const other = ({ model, measured_bytes: bytes }) =>
