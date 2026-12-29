@@ -10,21 +10,24 @@ management API and the UI".
 
 import asyncio
 import logging
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Protocol
 
 from berth import logs, settings
-from berth.host_config import Address, HostConfig, conflicts
+from berth.host_config import Address, HostConfig, OneModelEngine, conflicts
 from berth.inventory import FILE_NAME as INVENTORY
 from berth.inventory import Inventory, write_cache
 from berth.key_store import KeyStore
+from berth.loads import NotPossible
 from berth.resolve import (
     Checked,
     ResidentsDoNotFit,
     Resolved,
     Section,
     budget_problems,
+    no_program,
     resolve_file,
     switching,
     with_recorded_draft,
@@ -92,12 +95,20 @@ class CatalogSide(Protocol):
     async def change(self, config: HostConfig) -> None: ...
 
 
+class EnginesSide(Protocol):
+    """What has to be done around a change of the engines (`berth.load_runner`)."""
+
+    def close_engines(self, config: HostConfig) -> None: ...
+    def open_engines(self) -> None: ...
+
+
 class Entries:
     def __init__(
         self,
         checked: Checked,
         use: Callable[[Mapping[str, Resolved], Mapping[str, Sequence[str]], HostConfig], None],
         with_a_load: Callable[[], Collection[str]] = lambda: (),
+        engines: EnginesSide | None = None,
     ) -> None:
         """`use` is given the names to serve after each change, and the config with the settings to
         go by (`LoadRunner.set_names`). `with_a_load` gives those that have one now
@@ -109,6 +120,7 @@ class Entries:
         self.catalog: CatalogSide | None = None
         """With the catalog source, once Berth listens for the catalog."""
         self._use = use
+        self._engines = engines
         self._with_a_load = with_a_load
         self._offered = checked.inventory
         """The latest inventory. It is not in use while the resident models do not fit with it."""
@@ -331,14 +343,19 @@ class Entries:
                 if catalog is not None:
                     _prepare(catalog, after.config.hooks_listen)
                 try:
-                    await asyncio.to_thread(write, after)
+                    with self._closed_engines(after.config):
+                        await asyncio.to_thread(write, after)
+                        self._change_to(after)
+                except NotPossible as problem:
+                    if catalog is not None:
+                        catalog.drop()
+                    raise CannotServe([str(problem)]) from None
                 except OSError as error:
                     # Here, because nobody hears of it when the client has left.
                     log.error("not %s: %s cannot be written: %s", what, name, error.strerror)
                     if catalog is not None:
                         catalog.drop()
                     raise
-                self._change_to(after)
                 if catalog is not None:
                     await catalog.change(after.config)
                 await self._write_cache()
@@ -346,6 +363,20 @@ class Entries:
 
         # A client that leaves must not stop an edit between the file and what is served.
         await to_the_end(edit(), self._running)
+
+    @contextmanager
+    def _closed_engines(self, config: HostConfig) -> Iterator[None]:
+        """Around a change of the engines, so that nothing is loaded on one while Berth is about to
+        lose sight of it. Raises NotPossible when something is."""
+        if self._engines is None or config.engines == self.checked.config.engines:
+            yield
+            return
+        self._engines.close_engines(config)
+        try:
+            yield
+        except BaseException:
+            self._engines.open_engines()
+            raise
 
     def _compare(
         self,
@@ -392,6 +423,8 @@ class Entries:
             for name in with_a_load
             if now.from_catalog
             and (served := now.names.get(name)) is not None
+            and (engine := config.engines.get(served.engine)) is not None
+            and engine.type == now.config.engines[served.engine].type
             and file.workloads.get(name) == now.file.workloads.get(name)
             and file.model_defaults.get(served.alias) == now.file.model_defaults.get(served.alias)
         }
@@ -407,6 +440,7 @@ class Entries:
             leave_residents_out=now.residents_left_out,
             has_settings=now.has_settings or new is not None,
             kept_settings=new or now.kept_settings,
+            custom=now.custom,
             # A new default engine counts at once, also for what is loaded.
             stay=config.models.default_engine == now.config.models.default_engine,
         )
@@ -460,6 +494,11 @@ def _setting_problems(now: Checked, new: settings.Settings, keys: KeyStore) -> l
     start with them."""
     config = settings.after_a_restart(now.config, new)
     problems = budget_problems(config) + [f"{where}: {why}" for where, why in conflicts(config)]
+    for name, engine in new.engines.items():
+        # One that has lost its program can stay, or no other setting could be edited.
+        same = now.all_settings.engines.get(name) == engine
+        if isinstance(engine, OneModelEngine) and not config.engines[name].program and not same:
+            problems.append(f"engines.{name}.program: {no_program(engine)}")
     for folder in new.models.folders:
         # One that was there before may be on a disk that is not mounted now.
         if folder not in now.all_settings.models.folders and not folder.is_dir():

@@ -105,7 +105,7 @@ async def berth_with(files: Files, omlx: FakeOmlx) -> AsyncIterator[Door]:
         Usage(checked.config.data_dir / USAGE_FILE, checked.config.usage_keep_days) as usage,
         AsyncExitStack() as stack,
     ):
-        entries = Entries(checked, loads.set_names, loads.names_with_a_load)
+        entries = Entries(checked, loads.set_names, loads.names_with_a_load, loads)
         if catalog is not None:
             catalog.watch(entries.use_inventory)
         app = FrontDoor(entries, loads, keys, session, catalog, usage).app()

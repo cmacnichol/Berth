@@ -90,6 +90,8 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
 - **Register a model**: choose `mistral-small-24b-q4.gguf`, then create a workload for it.
 - **An edit that affects others**: set the memory size of `search-embeddings` to 20 GB. Berth asks first, because `deep-think` would become unavailable.
 - **An edit by someone else**: open one workload in two tabs, save it in the first and then in the second.
+- **Engines**: under Engines, add one of type `llama-server` with the program `llama-server-new` and free ports, such as 18280-18285. Give it ports of another engine first: Berth refuses that and says why. Change an option of `llama-server` while `coding` is busy: its requests go on, and the next ones get a new load. The address of `omlx` cannot be changed while it has a model.
+- **Custom options**: `mlx-serve-images` and the workload `deep-think` have one from the file on the host. The pages show its name, that it comes from there, and that Berth does not support it.
 - **Export and import**: export, delete a workload, import the file.
 
 ## With a catalog

@@ -68,6 +68,7 @@ export function served(one) {
     one.drafting && `draft ${one.draft}`,
     sized(one),
     Object.keys(one.options).length > 0 && `with ${Object.entries(one.options).map(([name, value]) => (value === false ? `${name} off` : name)).join(", ")}`,
+    one.custom_options.length > 0 && `custom options from the host: ${one.custom_options.join(", ")}`,
     one.resident ? "resident" : `unloads after ${duration(one.idle_unload_s)} idle`,
   ]
     .filter(Boolean)

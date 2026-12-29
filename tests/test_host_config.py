@@ -104,7 +104,7 @@ def test_all_client_facing_settings(files: Files) -> None:
         ("models.default_engine.gguf", "gone", "gguf: there is no engine gone in engines"),
         ("models.default_engine.gguf", "omlx", "gguf: engine omlx does not serve gguf"),
         ("models.default_engine", {"onnx": "llama"}, "default_engine.onnx: input should be 'gguf'"),
-        ("engines", {}, "engines: dictionary should have at least 1 item"),
+        ("engines", {}, "engines: is required, with one engine or more"),
         ("engines.llama.type", None, "engines.llama: type is required"),
         (
             "engines.llama.type",

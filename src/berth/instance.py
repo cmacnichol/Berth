@@ -9,6 +9,7 @@ from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
+from berth.host_config import HostConfig
 from berth.profile import GivenOptions, PromptCache, exactly
 from berth.resolve import Resolved
 
@@ -209,6 +210,11 @@ class Launcher(Protocol):
         for room in the engine with this name. What `in_use` does not give for an engine needs no
         profile there any more.
         """
+        ...
+
+    def change(self, config: HostConfig) -> Mapping[str, EngineStatus]:
+        """Use the engines of this config from now on, and give what is known of each multi-model
+        engine that Berth begins to watch with it. What is loaded goes on. After `watch`."""
         ...
 
     def memory(self) -> Mapping[str, EngineMemory]:

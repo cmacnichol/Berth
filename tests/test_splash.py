@@ -334,7 +334,7 @@ def test_a_model_for_splash_only(files: Files, catalog: FakeCatalog, has_engine:
     files.store["model_defaults"] = {}
     files.cache_inventory(catalog)
     said = reasons(files.check())
-    wanted = "lists it for splash only, for which the host config has no engine"
+    wanted = "lists it for splash only, for which the settings have no engine"
     assert (wanted in said) is not has_engine
 
 

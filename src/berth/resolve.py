@@ -14,7 +14,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal, get_args
 
-from berth import settings, splash
+from berth import custom_options, settings, splash
+from berth.custom_options import CustomOptions, overlay
 from berth.host_config import (
     Engine,
     HostConfig,
@@ -24,6 +25,7 @@ from berth.host_config import (
     budget_conflicts,
     checked_config,
     read_yaml,
+    with_programs,
 )
 from berth.inventory import (
     DRAFT,
@@ -113,6 +115,9 @@ class Resolved:
     draft_format: ModelFormat | None = None
     """What the draft is when the engine wants another kind than the model's `format`."""
     engine_from: EngineFrom = "host"
+    custom_options: tuple[str, ...] = ()
+    """The names of those options of the profile that are from the custom options file. Their values
+    are not to be shown."""
     next_engine: str | None = None
     """Where the catalog's suggestions now send this name, when it has a load on another engine and
     stays there until that is unloaded."""
@@ -255,6 +260,10 @@ class Checked:
     still from there."""
     kept_settings: settings.Settings | None = None
     """As they are kept. Some of them count in `config` only after a restart."""
+    custom: CustomOptions = field(default_factory=CustomOptions)
+    """From the custom options file, as it was at the start."""
+    custom_notes: Sequence[Problem] = ()
+    """What the custom options replace, and those that are for nothing. Only `check` gives them."""
     not_used: Sequence[Problem] = ()
     """Settings in the host config that say something else than settings.json, which counts."""
 
@@ -304,7 +313,7 @@ _CATALOG = "catalog"
 
 def check(config_path: Path) -> Checked:
     """Raises ConfigError when Berth could not start with these files at all."""
-    data = read_yaml(config_path)
+    data = with_programs(read_yaml(config_path))
     stored = _stored_settings(data)
     if stored is None:
         config = checked_config(data, config_path.name)
@@ -316,6 +325,9 @@ def check(config_path: Path) -> Checked:
         config, bad = settings.without_the_bad(config, stored)
         if not settings.budget_is_bad(bad) and (wrong := budget_problems(config)):
             bad["memory.budget_gb"] = "; ".join(wrong)
+    custom = CustomOptions()
+    if (path := config.custom_options_file) is not None:
+        custom = custom_options.read(path, read_yaml(path))
 
     def resolved(inventory: Inventory | None = None) -> Checked:
         checked = resolve_file(
@@ -327,7 +339,10 @@ def check(config_path: Path) -> Checked:
             bad_settings=bad,
             leave_residents_out=stored is not None,
             has_settings=stored is not None and not stored.missing,
+            kept_settings=settings.of(config, stored),
+            custom=custom,
         )
+        checked.custom_notes = _custom_notes(checked, custom_file)
         if stored is not None:
             checked.not_used = settings.no_longer_used(
                 data, stored, config_path.name, config.data_dir / INVENTORY
@@ -336,6 +351,7 @@ def check(config_path: Path) -> Checked:
         checked.keys = keys
         return checked
 
+    custom_file = config.custom_options_file.name if config.custom_options_file else ""
     keys = KeyStore.read(config.data_dir / KEYS)
     errors = _key_file_problems(config, config_path.name, keys)
     try:
@@ -389,6 +405,7 @@ def resolve_file(
     has_settings: bool = False,
     kept_settings: settings.Settings | None = None,
     stay: bool = True,
+    custom: CustomOptions | None = None,
 ) -> Checked:
     """Raises ResidentsDoNotFit, or with `leave_residents_out` refuses the names of those that do
     not fit together, so that Berth can start and the others are served.
@@ -409,11 +426,10 @@ def resolve_file(
         bad_settings=bad_settings,
         has_settings=has_settings,
         kept_settings=kept_settings or settings.of(config),
+        custom=custom or CustomOptions(),
     )
     checked.problems += checked.setting_problems()
-    checked.problems += _host_problems(
-        config, config_name, settings.FILE_NAME if has_settings else config_name
-    )
+    checked.problems += _host_problems(checked, settings.FILE_NAME if has_settings else config_name)
     if (why := settings.stops_loads(config, bad_settings)) is None:
         _resolve_names(checked, keep, stay)
     else:
@@ -459,7 +475,43 @@ def _key_file_problems(config: HostConfig, file: str, keys: KeyStore) -> list[Pr
     return problems
 
 
-def _host_problems(config: HostConfig, file: str, settings_file: str) -> list[Problem]:
+def _custom_notes(checked: Checked, file: str) -> list[Problem]:
+    """Names of options only: a value may be a key."""
+    known = {
+        "engines": checked.config.engines,
+        "models": checked.models,
+        "workloads": checked.file.workloads,
+    }
+    notes = [
+        Problem(place(file, section, name), "there is no such name in Berth, so it does nothing")
+        for section, names in known.items()
+        for name in getattr(checked.custom, section)
+        if name not in names
+    ]
+    default = ModelDefault()
+    for name, served in checked.names.items():
+        workload = checked.file.workloads.get(name)
+        engine = checked.config.engines[served.engine]
+        given = {
+            *((workload.profile.options if workload else None) or {}),
+            *(checked.file.model_defaults.get(served.alias, default).profile.options or {}),
+            *(getattr(engine, "options", None) or {}),
+        }
+        if served.custom_options:
+            over = [one for one in served.custom_options if one in given]
+            replaced = f", which replace what Berth has for {', '.join(over)}" if over else ""
+            notes.append(
+                Problem(
+                    place(file),
+                    f"{name} is given the custom options {', '.join(served.custom_options)}"
+                    f"{replaced}. Berth does not support what comes of them",
+                )
+            )
+    return notes
+
+
+def _host_problems(checked: Checked, settings_file: str) -> list[Problem]:
+    config = checked.config
     problems = []
     folders = config.models.folders if config.models.source == "local" else []
     for index, folder in enumerate(folders):
@@ -467,14 +519,19 @@ def _host_problems(config: HostConfig, file: str, settings_file: str) -> list[Pr
             where = place(settings_file, "models", "folders", index)
             problems.append(Problem(where, "there is no folder at this path"))
     for name, engine in config.engines.items():
-        if isinstance(engine, OneModelEngine) and shutil.which(engine.program_path) is None:
-            problems.append(
-                Problem(
-                    place(file, "engines", name, engine.program_setting),
-                    "its program was not found",
-                )
-            )
+        if not isinstance(engine, OneModelEngine):
+            continue
+        where = place(settings_file, "engines", name, engine.program_setting)
+        if not engine.program:
+            kept = checked.all_settings.engines[name]
+            problems.append(Problem(where, no_program(kept)))
+        elif shutil.which(engine.program_path) is None:
+            problems.append(Problem(where, "its program was not found"))
     return problems
+
+
+def no_program(engine: settings.StoredEngine) -> str:
+    return f"the host config has no program {engine.program} for {engine.type}, in programs"
 
 
 def _resolve_names(checked: Checked, keep: Mapping[str, Resolved], stay: bool) -> None:
@@ -548,6 +605,8 @@ class _Resolver:
     def __init__(self, checked: Checked, stay: bool) -> None:
         self._stay = stay
         self._config = checked.config
+        self._custom = checked.custom
+        self._kept = checked.all_settings.engines
         self._file = checked.file
         self._models = checked.models
         self._from_catalog = checked.from_catalog
@@ -598,6 +657,8 @@ class _Resolver:
             next_engine = engine_name
             engine_name, engine_from = loaded.engine, loaded.engine_from
         engine = self._config.engines[engine_name]
+        if isinstance(engine, OneModelEngine) and not engine.program:
+            raise _CannotServe(f"engine {engine_name}: {no_program(self._kept[engine_name])}")
         effective, reasons = resolve_profile(
             layers,
             engine=engine_name,
@@ -612,10 +673,17 @@ class _Resolver:
             raise _CannotServe(*engine.explain(reasons))
         if reasons := engine.profile_problems(effective):
             raise _CannotServe(*engine.explain(reasons))
+        custom = overlay(
+            effective.options,
+            self._custom.of(engine_name, alias, name if name in self._file.workloads else None),
+            engine.support.opposites if engine.support else (),
+        )
+        effective = replace(effective, options=custom.options)
         try:
             if isinstance(model, CatalogModel):
                 served = _of_the_catalog(name, model, engine_name, engine, effective)
-                return replace(served, engine_from=engine_from, next_engine=next_engine), []
+                more = {"engine_from": engine_from, "next_engine": next_engine}
+                return replace(served, custom_options=custom.custom, **more), []
             draft = _choose_draft(model, effective)
         except _CannotServe as error:
             raise _CannotServe(*engine.explain(list(error.reasons))) from None
@@ -638,6 +706,7 @@ class _Resolver:
             format=model.format,
             draft_format=engine.draft_format(model.format),
             engine_from=engine_from,
+            custom_options=custom.custom,
         )
         return resolved, missing
 
@@ -709,7 +778,7 @@ def _choose_engine(
         name, chosen = _engine_for(config, model, task)
     engine = config.engines.get(name)
     if engine is None:
-        raise _CannotServe(f"there is no engine {name} in the host config")
+        raise _CannotServe(f"there is no engine {name} that can be used")
     if model.format not in engine.formats:
         raise _CannotServe(f"engine {name} does not serve {model.format}")
     return name, chosen
@@ -741,7 +810,7 @@ def _engine_for(
         runnable = (set(ENGINE_TYPES) - ONLY_WHERE_CONFIGURED) | configured
         if model.engines and not set(model.engines) & runnable:
             why = (
-                "for which the host config has no engine"
+                "for which the settings have no engine"
                 if set(model.engines) & ONLY_WHERE_CONFIGURED
                 else "which Berth cannot run"
             )

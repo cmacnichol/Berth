@@ -8,7 +8,7 @@ import re
 from collections.abc import Callable, Container, Hashable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, Literal, Self
+from typing import Annotated, Any, ClassVar, Literal, Self, get_args
 from urllib.parse import urlsplit
 
 import yaml
@@ -18,6 +18,7 @@ from pydantic import (
     Field,
     PlainSerializer,
     StringConstraints,
+    TypeAdapter,
     ValidationError,
     model_validator,
 )
@@ -68,6 +69,9 @@ class PortRange:
 
     def __contains__(self, port: int) -> bool:
         return self.first <= port <= self.last
+
+    def __str__(self) -> str:
+        return f"{self.first}-{self.last}"
 
 
 def _text(value: Any) -> str:
@@ -173,32 +177,35 @@ def _engine_options(
     return options
 
 
-def _llama_server_program(value: Any) -> tuple[str, ...]:
-    return llama_server.read_program(_text(value))
+OneModelType = Literal["llama-server", "mlx-serve", "basalt", "splash"]
+_READ_PROGRAM: dict[OneModelType, Callable[[str], tuple[str, ...]]] = {
+    "llama-server": llama_server.read_program,
+    "mlx-serve": mlx_serve.read_program,
+    "basalt": basalt.read_program,
+    "splash": splash.read_program,
+}
+
+
+def _program_of(engine_type: OneModelType) -> BeforeValidator:
+    """A tuple, which no YAML or JSON gives, is one that was read already. It is empty for an
+    engine whose program the host config does not have."""
+
+    def read(value: Any) -> tuple[str, ...]:
+        return value if isinstance(value, tuple) else _READ_PROGRAM[engine_type](_text(value))
+
+    return BeforeValidator(read)
 
 
 def _llama_server_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
     return _engine_options(llama_server.PROFILE, llama_server.PROFILE.problem, options)
 
 
-def _mlx_serve_program(value: Any) -> tuple[str, ...]:
-    return mlx_serve.read_program(_text(value))
-
-
 def _mlx_serve_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
     return _engine_options(mlx_serve.PROFILE, mlx_serve.PROFILE.problem, options)
 
 
-def _basalt_program(value: Any) -> tuple[str, ...]:
-    return basalt.read_program(_text(value))
-
-
 def _basalt_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
     return _engine_options(basalt.PROFILE, basalt.option_problem, options)
-
-
-def _splash_program(value: Any) -> tuple[str, ...]:
-    return splash.read_program(_text(value))
 
 
 def _splash_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
@@ -303,6 +310,7 @@ class _EngineBase(Strict):
     yet: it takes any option but those on its blocked list."""
     blocked_options_from: ClassVar[MadeFrom]
     known_settings: ClassVar[tuple[EngineSetting, ...]]
+    known_formats: ClassVar[tuple[ModelFormat, ...]] = ("gguf", "mlx")
     parallel_is_load_setting: ClassVar[bool] = False
     """Whether the engine is given the parallel requests when it loads a model. Otherwise only Berth
     applies the limit, and names that differ in it share one load."""
@@ -370,7 +378,7 @@ class _EngineBase(Strict):
 class OneModelEngine(_EngineBase):
     """What every one-model engine has: Berth starts one engine instance per load."""
 
-    ports: Annotated[PortRange, BeforeValidator(_port_range)]
+    ports: Annotated[PortRange, BeforeValidator(_port_range), PlainSerializer(str)]
     context_length: ContextLength
     start_timeout_s: Seconds = 300
 
@@ -382,8 +390,15 @@ class OneModelEngine(_EngineBase):
 
     @property
     def program_path(self) -> str:
-        """The program Berth starts."""
-        return self.program[0]
+        """The program Berth starts. Empty when the host config has none by the name that the
+        engine gives."""
+        return self.program[0] if self.program else ""
+
+    @property
+    def started_with(self) -> Hashable:
+        """What else than its options an engine instance is started with. A load that has another is
+        another load."""
+        return self.program
 
     @property
     def listen_host(self) -> str:
@@ -395,7 +410,8 @@ class OneModelEngine(_EngineBase):
         return ContextLimits(self.context_length.default, self.context_length.max)
 
     def load_options(self, profile: EffectiveProfile) -> Hashable:
-        return exactly(self.support.load_options(self.options, dict(profile.options)))
+        options = exactly(self.support.load_options(self.options, dict(profile.options)))
+        return options, self.started_with
 
     def stop_timeout_s(self, profile: EffectiveProfile) -> float | None:
         """How long an instance may take to stop before it is killed, when it needs longer than
@@ -410,7 +426,7 @@ class OneModelEngine(_EngineBase):
 
 class LlamaServerEngine(OneModelEngine):
     type: Literal["llama-server"]
-    program: Annotated[tuple[str, ...], BeforeValidator(_llama_server_program)]
+    program: Annotated[tuple[str, ...], _program_of("llama-server")]
     options: Annotated[Options, AfterValidator(_llama_server_options)] = None
     """Options of `llama-server` for every load of this engine, from its support profile. An engine
     profile's come over them."""
@@ -446,8 +462,9 @@ class MlxServeEngine(OneModelEngine):
     """Berth runs one process per model, not the one that serves a folder of them."""
 
     type: Literal["mlx-serve"]
+    known_formats: ClassVar = ("mlx",)
     formats: Annotated[list[Literal["mlx"]], Field(min_length=1)]
-    program: Annotated[tuple[str, ...], BeforeValidator(_mlx_serve_program)]
+    program: Annotated[tuple[str, ...], _program_of("mlx-serve")]
     options: Annotated[Options, AfterValidator(_mlx_serve_options)] = None
     """Options of `mlx-serve` for every load of this engine, from its support profile. An engine
     profile's come over them."""
@@ -490,8 +507,9 @@ class BasaltEngine(OneModelEngine):
     """Basalt, for chat with MLX models. It has no setting for a context length."""
 
     type: Literal["basalt"]
+    known_formats: ClassVar = ("mlx",)
     formats: Annotated[list[Literal["mlx"]], Field(min_length=1)]
-    program: Annotated[tuple[str, ...], BeforeValidator(_basalt_program)]
+    program: Annotated[tuple[str, ...], _program_of("basalt")]
     options: Annotated[Options, AfterValidator(_basalt_options)] = None
     """Options of `basalt serve` for every load of this engine, from its support profile. An engine
     profile's come over them. The limit of the prompt cache has to be among them."""
@@ -549,7 +567,7 @@ class SplashEngine(OneModelEngine):
     """Berth runs one process per model, for chat, and always with a draft."""
 
     type: Literal["splash"]
-    program: Annotated[tuple[str, ...], BeforeValidator(_splash_program)]
+    program: Annotated[tuple[str, ...], _program_of("splash")]
     options: Annotated[Options, AfterValidator(_splash_options)] = None
     """Options of Splash for every load of this engine, from its support profile."""
     overhead_gb: Annotated[float, Field(ge=0)] = 2
@@ -578,6 +596,10 @@ class SplashEngine(OneModelEngine):
     @property
     def default_prompt_cache(self) -> PromptCache:
         return self.prompt_cache
+
+    @property
+    def started_with(self) -> Hashable:
+        return self.program, self.prompt_cache_gb, self.prompt_cache_daily_writes_gb
 
     def stop_timeout_s(self, profile: EffectiveProfile) -> float | None:
         kept = profile.prompt_cache == "persistent"
@@ -620,16 +642,12 @@ class SplashEngine(OneModelEngine):
         return "mlx"
 
 
-class OmlxEngine(_EngineBase):
-    """A multi-model engine: the service manager keeps its one instance running."""
+class StoredOmlx(_EngineBase):
+    """A multi-model engine: the service manager keeps its one instance running. Its key is not
+    among the settings that Berth keeps: `berth.key_store` has it."""
 
     type: Literal["omlx"]
     endpoint: Annotated[str, BeforeValidator(_loopback_origin)]
-    admin_key_file: AbsolutePath | None = None
-    admin_key_env: Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")] | None = (
-        None
-    )
-    """The name of an environment variable that holds the key, never the key itself."""
     memory_pool_gb: Gigabytes | None = None
     """The part of the budget kept for this engine, whether or not it is full."""
     memory_max_gb: Gigabytes | None = None
@@ -645,12 +663,6 @@ class OmlxEngine(_EngineBase):
         if name not in ("context_length", "gpu_layers", "prompt_cache")
     )
     tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
-
-    @model_validator(mode="after")
-    def _one_key(self) -> Self:
-        if self.admin_key_file is not None and self.admin_key_env is not None:
-            raise ValueError("give admin_key_file or admin_key_env, not both")
-        return self
 
     @model_validator(mode="after")
     def _pool_or_maximum(self) -> Self:
@@ -680,12 +692,79 @@ class OmlxEngine(_EngineBase):
         return None
 
 
+class OmlxEngine(StoredOmlx):
+    admin_key_file: AbsolutePath | None = None
+    admin_key_env: Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")] | None = (
+        None
+    )
+    """The name of an environment variable that holds the key, never the key itself."""
+
+    @model_validator(mode="after")
+    def _one_key(self) -> Self:
+        if self.admin_key_file is not None and self.admin_key_env is not None:
+            raise ValueError("give admin_key_file or admin_key_env, not both")
+        return self
+
+
 LogLevel = Literal["info", "debug"]
 
 Engine = Annotated[
     LlamaServerEngine | MlxServeEngine | BasaltEngine | SplashEngine | OmlxEngine,
     Field(discriminator="type"),
 ]
+
+
+# An engine as Berth keeps it: with the name of a program in the host config, in place of the
+# program. Whoever has the admin key can so start no other one.
+
+
+class StoredLlamaServer(LlamaServerEngine):
+    program: EngineName
+
+
+class StoredMlxServe(MlxServeEngine):
+    program: EngineName
+
+
+class StoredBasalt(BasaltEngine):
+    program: EngineName
+
+
+class StoredSplash(SplashEngine):
+    program: EngineName
+
+
+StoredEngine = Annotated[
+    StoredLlamaServer | StoredMlxServe | StoredBasalt | StoredSplash | StoredOmlx,
+    Field(discriminator="type"),
+]
+STORED_ENGINES: dict[str, type[_EngineBase]] = {
+    "llama-server": StoredLlamaServer,
+    "mlx-serve": StoredMlxServe,
+    "omlx": StoredOmlx,
+    "basalt": StoredBasalt,
+    "splash": StoredSplash,
+}
+"""By type."""
+
+
+class Program(Strict):
+    """A program on this host that engines may be started with, by a name."""
+
+    type: OneModelType
+    program: str
+
+    @property
+    def words(self) -> tuple[str, ...]:
+        return _READ_PROGRAM[self.type](self.program)
+
+    @model_validator(mode="after")
+    def _can_be_read(self) -> Self:
+        try:
+            _ = self.words
+        except ValueError as problem:
+            raise ValueError(f"program {problem}") from None
+        return self
 
 
 class HostConfig(Strict):
@@ -706,7 +785,10 @@ class HostConfig(Strict):
     model_list: ModelList = ModelList()
     models: Models
     catalog: Catalog = Catalog()
-    engines: Annotated[dict[EngineName, Engine], Field(min_length=1)]
+    programs: dict[EngineName, Program] = {}
+    """With those of the `engines` in this file, by the engine's name: `with_programs`."""
+    custom_options_file: AbsolutePath | None = None
+    engines: dict[EngineName, Engine] = {}
 
 
 # --- Reading ---
@@ -729,7 +811,7 @@ class _Loader(yaml.SafeLoader):
 
 def read_host_config(path: Path) -> HostConfig:
     """Read and check the host config, or raise ConfigError with every problem found."""
-    return checked_config(read_yaml(path), path.name)
+    return checked_config(with_programs(read_yaml(path)), path.name)
 
 
 def read_yaml(path: Path) -> dict[str, Any]:
@@ -756,6 +838,29 @@ def read_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+def with_programs(data: dict[str, Any]) -> dict[str, Any]:
+    """The host config's data, with the program of each engine there among its `programs`. So a
+    host config from before Berth kept the engines goes on giving their programs. One that cannot
+    be used is left out: while the engines there count, their own check says it."""
+    engines, given = data.get("engines"), data.get("programs", {})
+    if not isinstance(engines, dict) or not isinstance(given, dict):
+        return data
+    found = {}
+    for name, engine in engines.items():
+        if not isinstance(engine, dict) or engine.get("type") not in get_args(OneModelType):
+            continue
+        one = {"type": engine["type"], "program": engine.get("program")}
+        try:
+            _PROGRAMS.validate_python({name: one})
+        except ValidationError:
+            continue
+        found[name] = one
+    return {**data, "programs": {**found, **given}} if found else data
+
+
+_PROGRAMS = TypeAdapter(dict[EngineName, Program])
+
+
 def checked_config(data: dict[str, Any], file: str, kept: Container[str] = ()) -> HostConfig:
     """Raises ConfigError with every problem found. The settings in `kept` are not from this file,
     and whether they go with the others is not looked at: `conflicts` and `budget_conflicts`."""
@@ -768,6 +873,17 @@ def checked_config(data: dict[str, Any], file: str, kept: Container[str] = ()) -
         for where, reason in conflicts(config)
         if where.partition(".")[0] not in kept
     ]
+    if "engines" not in kept and not config.engines:
+        problems.append(Problem(f"{file}: engines", "is required, with one engine or more"))
+    if "engines" not in kept:
+        # Berth keeps the name, and would then start the other one.
+        problems += [
+            Problem(f"{file}: programs.{name}", "is another program than that of engine " + name)
+            for name, engine in config.engines.items()
+            if isinstance(engine, OneModelEngine)
+            and (given := config.programs.get(name)) is not None
+            and (given.type != engine.type or given.words != engine.program)
+        ]
     if "memory" not in kept:
         problems += [Problem(f"{file}: {where}", why) for where, why in budget_conflicts(config)]
     if problems:

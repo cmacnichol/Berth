@@ -126,7 +126,7 @@ def test_a_model_for_types_that_berth_cannot_run(
 ) -> None:
     small.engines, small.suggested = ["basalt", "lm-studio", "basalt"], ["basalt"]
     assert why_not(files, catalog) == [
-        "no engine: the catalog lists it for basalt, lm-studio only, for which the host config has "
+        "no engine: the catalog lists it for basalt, lm-studio only, for which the settings have "
         "no engine"
     ]
     checked = files.check()
@@ -136,7 +136,7 @@ def test_a_model_for_types_that_berth_cannot_run(
     small.engines = ["splash"]
     [why] = why_not(files, catalog)
     assert why.startswith(
-        "no engine: the catalog lists it for splash only, for which the host config has no "
+        "no engine: the catalog lists it for splash only, for which the settings have no "
         "engine. Splash runs only"
     )
     files.store["workloads"]["chat"]["engine"] = "omlx"  # the user knows better

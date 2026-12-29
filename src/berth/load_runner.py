@@ -168,6 +168,7 @@ class LoadRunner:
         self.counts_since = datetime.now(UTC)
         """When the count of requests in `state` began at 0."""
         self._first_names = names, rejected
+        self._engines = config.engines
         self._launcher = launcher
         self._catalog = catalog
         self._doubts = doubts or Doubts()
@@ -244,6 +245,18 @@ class LoadRunner:
         """Use these names for new requests, and the settings in `config` when they have changed.
         Raises ValueError when the residents do not fit."""
         self._loads.set_names(names, rejected, self._now(), config)
+        if config is not None and config.engines != self._engines:
+            self._engines = config.engines
+            for engine, status in self._launcher.change(config).items():
+                self._loads.engine_is(engine, status, (), self._now(), at_start=True)
+        self._step()
+
+    def close_engines(self, config: HostConfig) -> None:
+        """See `Loads.close_engines`. Follow it with `set_names` or `open_engines`."""
+        self._loads.close_engines(config)
+
+    def open_engines(self) -> None:
+        self._loads.open_engines()
         self._step()
 
     @asynccontextmanager

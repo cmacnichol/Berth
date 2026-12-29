@@ -17,7 +17,7 @@ from enum import StrEnum
 from typing import Literal
 
 from berth.events import Event, Events, called
-from berth.host_config import HostConfig
+from berth.host_config import Engine, HostConfig
 from berth.instance import EngineStatus, profile_key
 from berth.memory import (
     HostMemory,
@@ -286,6 +286,9 @@ class Group:
     """What the next load is given."""
     share: SharedLoad
     names: list[str] = field(default_factory=list)
+    whole: Hashable = None
+    """What it shares with the groups that it would be one with if its engine could give each
+    request settings of its own. A change of the engine makes another one."""
     parallel: int = 1
     idle_unload_s: float = 0
     never_fits: str | None = None
@@ -632,11 +635,16 @@ class Loads:
     def __init__(
         self, config: HostConfig, new_id: Callable[[], str] = lambda: uuid.uuid4().hex
     ) -> None:
-        self._engines = config.engines
-        self._use_settings(config)
-        multi_model = [name for name in config.engines if name in {*self._rooms, *self._maxima}]
-        self._status = {name: EngineStatus() for name in multi_model}
+        self._engines: dict[str, Engine] = {}
+        """Also those that were removed, as they were last: they may still have loads."""
+        self._status: dict[str, EngineStatus] = {}
         """By multi-model engine, which are the ones with a pool or a maximum."""
+        self._in_trouble: set[str] = set()
+        """The multi-model engines whose trouble is an event, so that its end is one too."""
+        self._removed: frozenset[str] = frozenset()
+        self._shut_engines: frozenset[str] = frozenset()
+        """Nothing is started on these: see `close_engines`."""
+        self._use_settings(config)
         self._host: HostMemory | None = None
         """As last measured. None when it has to be measured before anything is decided by it."""
         self._measured_at = 0.0
@@ -660,16 +668,26 @@ class Loads:
         self._actions: list[Action] = []
         self._requests: Counter[tuple[str, str]] = Counter()
         self._events = Events()
-        self._in_trouble: set[str] = set()
-        """The multi-model engines whose trouble is an event, so that its end is one too."""
         self._reservation: Reservation | None = None
 
     def _use_settings(self, config: HostConfig) -> None:
-        """Those that can change while Berth runs. The engines stay the same."""
+        """Those that can change while Berth runs."""
+        self._engines = {**self._engines, **config.engines}
+        self._removed = frozenset(self._engines.keys() - config.engines.keys())
+        self._shut_engines = frozenset()
         self._rooms = memory_rooms(config)
         self._maxima = memory_maxima(config)
         """By multi-model engine without a pool. Its loads are in the room of the other engines."""
-        self._limits = memory_limits(config)
+        # What is still loaded on an engine that was removed takes room of the budget.
+        self._limits = [
+            replace(limit, engines=frozenset(self._engines) - self._rooms.keys())
+            if limit.engine is None
+            else limit
+            for limit in memory_limits(config)
+        ]
+        multi_model = [name for name in config.engines if name in {*self._rooms, *self._maxima}]
+        self._status = {name: self._status.get(name, EngineStatus()) for name in multi_model}
+        self._in_trouble &= self._status.keys()
         self._hold_s = config.hold_s
         # A request never waits longer than the hold, so at or above it nothing is ever drained.
         self._drain_after_s = config.drain_after_s if config.drain_after_s < config.hold_s else None
@@ -693,7 +711,8 @@ class Loads:
 
         Raises ValueError, and changes nothing, when the resident loads do not fit together.
         """
-        whole = self._whole(names)
+        engines = self._engines if config is None else config.engines
+        whole = self._whole(names, engines)
         for limit in self._limits if config is None else memory_limits(config):
             here = [
                 share for share in whole.values() if names[share.names[0]].engine in limit.engines
@@ -702,6 +721,7 @@ class Loads:
                 raise ValueError(problem)
         if config is not None:
             before = self._drain_after_s
+            self._refuse_for_another_type(config)
             self._use_settings(config)
             after = self._drain_after_s
             if before is not None and (after is None or after > before):
@@ -711,11 +731,53 @@ class Loads:
         self._refused = {name: list(reasons) for name, reasons in rejected.items()}
         self._set_groups(now, edited=True)
 
-    def _whole(self, names: Mapping[str, Resolved]) -> dict[Hashable, SharedLoad]:
+    def _refuse_for_another_type(self, config: HostConfig) -> None:
+        """The requests that wait for a load on an engine that is now of another type: what they
+        were given is not for that. It has none in memory (`close_engines`)."""
+        for group in self._groups.values():
+            name = group.spec.engine
+            new, old = config.engines.get(name), self._engines[name]
+            if new is not None and new.type != old.type and not group.in_memory:
+                self._refuse_queue(group, Rejected(f"engine {name} was replaced by another one"))
+                group.commands.clear()
+
+    def close_engines(self, config: HostConfig) -> None:
+        """Before Berth takes these engines into use: start nothing more on those that become
+        another program, until `set_names` or `open_engines`. Their loads would be lost: Berth could
+        not reach them any more. Raises NotPossible, and closes none, when one has a load in memory.
+
+        A one-model engine that is changed or removed is none of them. Its instances are Berth's own
+        and go on until they are idle.
+        """
+        others = set()
+        for name, old in self._engines.items():
+            new = config.engines.get(name)
+            address = getattr(old, "endpoint", None)
+            moved = name in self._status and getattr(new, "endpoint", None) != address
+            if moved or (new is not None and new.type != old.type):
+                others.add(name)
+        used = {
+            load.given.engine for load in self._loads.values() if load.phase not in NOT_IN_MEMORY
+        }
+        if here := sorted(others & used):
+            raise NotPossible(
+                f"engine {', '.join(here)} has a model in memory: unload its models before you "
+                "change its type or address, or remove an oMLX"
+            )
+        self._shut_engines = frozenset(others)
+
+    def open_engines(self) -> None:
+        """The change was not made."""
+        self._shut_engines = frozenset()
+
+    def _whole(
+        self, names: Mapping[str, Resolved], engines: Mapping[str, Engine] | None = None
+    ) -> dict[Hashable, SharedLoad]:
         """The loads that these names share as long as each request can have its own settings."""
+        engines = engines or self._engines
         shares: dict[Hashable, SharedLoad] = {}
         for name, resolved in names.items():
-            key = self._whole_key(resolved)
+            key = resolved.load_key(engines[resolved.engine])
             shares.setdefault(key, SharedLoad()).add(name, resolved.size, resolved.profile.resident)
         return shares
 
@@ -809,6 +871,8 @@ class Loads:
             reasons = loads_that_never_fit(here, limit.capacity, limit.note) | reasons
         for key, group in self._groups.items():
             group.never_fits = reasons.get(key)
+            if group.spec.engine in self._removed:
+                group.never_fits = f"engine {group.spec.engine} was removed"
             group.kept_out = None if group.names else self._why_kept_out(group.spec)
 
     def _regroup(self, now: float) -> None:
@@ -831,8 +895,7 @@ class Loads:
         since its engine can give requests their own settings again, or cannot any more."""
         if group.names:
             return group
-        whole = self._whole_key(group.spec)
-        heirs = [one for one in self._names.values() if self._whole_key(one.spec) == whole]
+        heirs = [one for one in self._names.values() if one.whole == group.whole]
         return next((one for one in heirs if one.share.resident), next(iter(heirs), None))
 
     def _hand_over(self, group: Group, *, edited: bool) -> None:
@@ -872,6 +935,8 @@ class Loads:
         """What a request was given says which load it needs, and that changes only when its engine
         can give requests their own settings, or cannot any more. Its hold goes on."""
         for key, group in list(self._groups.items()):
+            if group.in_memory and group.whole != self._whole_key(group.spec):
+                continue  # its engine was changed since, and the load it has goes on for them
             for request in list(group.queue):
                 needs = self._key(request.given)
                 if needs == key:
@@ -894,6 +959,7 @@ class Loads:
         return Group(
             self._spec(given),
             request.group.share.part([request.name], False, given.size),
+            whole=self._whole_key(given),
             parallel=given.profile.parallel,
             idle_unload_s=given.profile.idle_unload_s,
         )
@@ -913,6 +979,7 @@ class Loads:
         was_resident = group.share.resident
         may_be_ready_now = group.refused and group.spec != spec
         group.spec, group.share, group.names = spec, share, share.names
+        group.whole = self._whole_key(spec)
         group.commands = {name: at for name, at in group.commands.items() if name in group.names}
         group.parallel = max(member.profile.parallel for member in members)
         idle_unload_s = max(member.profile.idle_unload_s for member in members)
@@ -1738,6 +1805,7 @@ class Loads:
             for load in self._loads.values()
             if load.phase is Phase.WAITING
             and self._room(load.given) == part
+            and load.given.engine not in self._shut_engines
             and _trouble(self._status_of(load)) is None
         ]
         for load in waiting:

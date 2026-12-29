@@ -43,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
         _print_problems([*of_keys, *checked.problems])
         return _serve(checked, arguments.config.name)
     _print_problems([*of_keys, *checked.problems])
-    for note in (*checked.not_used, *checked.notes):
+    for note in (*checked.not_used, *checked.custom_notes, *checked.notes):
         print(f"note: {note}")
     _print_gpu_limit(checked)
     _print_shared_budget(checked)

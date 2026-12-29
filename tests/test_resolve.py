@@ -57,9 +57,12 @@ def test_whether_parallel_is_a_load_setting_is_up_to_the_engine_type(files: File
         parallel_is_load_setting = False
 
     workload(files, parallel=2)
-    names = files.check().names
+    checked = files.check()
+    names, engine = checked.names, dict(checked.config.engines["llama"])
     for kind, share in ((LlamaServerEngine, False), (LimitedByBerth, True)):
-        keys = [names[name].load_key(kind.model_construct()) for name in ("coder", "coding")]
+        keys = [
+            names[name].load_key(kind.model_construct(**engine)) for name in ("coder", "coding")
+        ]
         assert (keys[0] == keys[1]) is share
 
 
@@ -101,18 +104,17 @@ def test_each_option_comes_from_the_workload_then_the_model(files: Files) -> Non
         *(("temp", 1), ("threads", 8)),
     )
     workload(files, options={})  # as if it was left out
-    names = files.check().names
-    assert names["coding"].load_key(LlamaServerEngine.model_construct()) == names["coder"].load_key(
-        LlamaServerEngine.model_construct()
-    )
+    checked = files.check()
+    names, engine = checked.names, checked.config.engines["llama"]
+    assert names["coding"].load_key(engine) == names["coder"].load_key(engine)
 
 
 def test_one_number_written_two_ways_is_one_load(files: Files) -> None:
     keys = []
     for value in (1, 1.0):
         workload(files, options={"temp": value})
-        load = files.check().names["coding"]
-        keys.append(load.load_key(LlamaServerEngine.model_construct()))
+        checked = files.check()
+        keys.append(checked.names["coding"].load_key(checked.config.engines["llama"]))
     assert keys[0] == keys[1]
 
 
@@ -150,7 +152,7 @@ def test_a_profiles_own_prompt_cache_counts(files: Files) -> None:
     ("change", "expected"),
     [
         ({"alias": "gone"}, "there is no registered model with the alias gone"),
-        ({"engine": "gone"}, "there is no engine gone in the host config"),
+        ({"engine": "gone"}, "there is no engine gone that can be used"),
         ({"engine": "omlx"}, "engine omlx does not serve gguf"),
         (
             {"profile": {"context_length": 32769}},

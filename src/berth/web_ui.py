@@ -13,7 +13,7 @@ _FILES = {
     **{
         f"/ui/{name}": (name, "text/javascript")
         for name in (
-            *("app.js", "api.js", "dom.js", "entries.js", "files.js", "keys.js"),
+            *("app.js", "api.js", "dom.js", "engines.js", "entries.js", "files.js", "keys.js"),
             *("measurements.js", "settings.js", "state.js", "words.js"),
         )
     },
