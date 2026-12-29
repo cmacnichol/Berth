@@ -37,6 +37,8 @@ from berth.inventory import (
     read_cache,
 )
 from berth.inventory import FILE_NAME as INVENTORY
+from berth.key_store import FILE_NAME as KEYS
+from berth.key_store import KeyStore
 from berth.memory import (
     SharedLoad,
     Size,
@@ -267,6 +269,9 @@ class Checked:
             return self.inventory.models if self.inventory is not None else {}
         return self.file.models
 
+    keys: KeyStore = field(default_factory=lambda: KeyStore(Path(KEYS)))
+    """Those that Berth keeps itself. Only `check` gives them."""
+
     @property
     def all_settings(self) -> settings.Settings:
         return self.kept_settings or settings.of(self.config)
@@ -327,9 +332,12 @@ def check(config_path: Path) -> Checked:
             checked.not_used = settings.no_longer_used(
                 data, stored, config_path.name, config.data_dir / INVENTORY
             )
+        checked.not_used = [*checked.not_used, *keys.not_used(config, config_path.name)]
+        checked.keys = keys
         return checked
 
-    errors = _key_file_problems(config, config_path.name)
+    keys = KeyStore.read(config.data_dir / KEYS)
+    errors = _key_file_problems(config, config_path.name, keys)
     try:
         file = read_workloads_file(config.data_dir / FILE_NAME)
     except ConfigError as error:
@@ -416,12 +424,12 @@ def resolve_file(
     return checked
 
 
-def _key_file_problems(config: HostConfig, file: str) -> list[Problem]:
-    """Only whether each key is there. The path or name is left out: it may be a pasted key."""
-    paths = {
-        ("keys", "inference_file"): config.keys.inference_file,
-        ("keys", "admin_file"): config.keys.admin_file,
-    }
+def _key_file_problems(config: HostConfig, file: str, keys: KeyStore) -> list[Problem]:
+    """Only whether each key that is not taken over yet is there. The path or name is left out: it
+    may be a pasted key."""
+    paths: dict[tuple[str, ...], Path] = {("keys", "admin_file"): config.keys.admin_file}
+    if config.keys.inference_file is not None:
+        paths["keys", "inference_file"] = config.keys.inference_file
     for name, engine in config.engines.items():
         if isinstance(engine, OmlxEngine) and engine.admin_key_file is not None:
             paths["engines", name, "admin_key_file"] = engine.admin_key_file
@@ -437,8 +445,11 @@ def _key_file_problems(config: HostConfig, file: str) -> list[Problem]:
         if isinstance(engine, OmlxEngine)
         and engine.admin_key_env is not None
         and engine.admin_key_env not in os.environ
+        and keys.takes_over("engines", name)
     ]
     for where, path in paths.items():
+        if where != ("keys", "admin_file") and not keys.takes_over(*where):
+            continue
         try:
             found = path.is_file()
         except OSError:

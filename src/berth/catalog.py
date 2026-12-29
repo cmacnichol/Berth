@@ -29,10 +29,10 @@ from berth.inventory import (
     read_answer,
     read_inventory,
 )
-from berth.keys import BadKey, KeyRing, is_key, key_in_file
+from berth.keys import KeyRing, is_key
 from berth.logs import where
 from berth.plain_text import LEFT_OUT, plain
-from berth.problems import ConfigError, Problem, place
+from berth.problems import ConfigError
 from berth.resolve import Resolved
 
 log = logging.getLogger(__name__)
@@ -118,14 +118,16 @@ class _RefusedForm(Answer):
 
 
 class Catalog:
-    """Use it with `async with`. `watch` starts to ask for the inventory.
-
-    Raises ConfigError when its token cannot be used. `file` is the host config's name.
-    """
+    """Use it with `async with`. `watch` starts to ask for the inventory."""
 
     def __init__(
-        self, config: CatalogConfig, session: aiohttp.ClientSession, keys: KeyRing, file: str
+        self,
+        config: CatalogConfig,
+        session: aiohttp.ClientSession,
+        keys: KeyRing,
+        token: Callable[[], str | None],
     ) -> None:
+        """`token` gives the one that counts now."""
         self._config = config
         self._session = session
         self._use: Callable[[Inventory], Awaitable[None]] | None = None
@@ -140,9 +142,7 @@ class Catalog:
         self._logged: dict[str, str] = {}
         """By hook: the problem that is in the log already."""
         self._keys = keys
-        self._token = ""
-        if (problem := self._read_token()) is not None:
-            raise ConfigError([Problem(place(file, "catalog", "token_file"), problem)])
+        self._token = token
 
     async def __aenter__(self) -> Self:
         return self
@@ -161,7 +161,11 @@ class Catalog:
         """Go by these settings from now on, and ask for the inventory with them."""
         if config != self._config:
             self._config = config
-            self._soon.set()
+            self.ask()
+
+    def ask(self) -> None:
+        """For the inventory, without waiting for its time."""
+        self._soon.set()
 
     # Inventory.
 
@@ -232,9 +236,10 @@ class Catalog:
     # The hooks the catalog calls, which are in `berth.hooks`.
 
     def is_calling(self, authorization: str | None) -> bool:
-        """Whether this `Authorization` header holds the token that is in the file now."""
-        self._keep_token_current()
-        return is_key(authorization, self._token) and not self._is_own_key(authorization)
+        """Whether this `Authorization` header holds the token."""
+        token = self._token()
+        own = [self._keys.allows(each, authorization) for each in ("inference", "admin")]
+        return token is not None and is_key(authorization, token) and not any(own)
 
     # Calls.
 
@@ -246,10 +251,11 @@ class Catalog:
         longest: int,
         body: Mapping[str, Any] | None = None,
     ) -> tuple[int, bytes]:
-        self._keep_token_current()
-        url = self._config.url
+        url, token = self._config.url, self._token()
         if url is None:
             raise NoAnswer("Berth has no address of the catalog that it can use")
+        if token is None:
+            raise NoAnswer("Berth has no token for the catalog")
         try:
             async with (
                 asyncio.timeout(limit_s),
@@ -257,7 +263,7 @@ class Catalog:
                     method,
                     url + path,
                     json=body,
-                    headers={"Authorization": f"Bearer {self._token}"},
+                    headers={"Authorization": f"Bearer {token}"},
                     allow_redirects=False,
                 ) as answer,
             ):
@@ -276,27 +282,6 @@ class Catalog:
         except (aiohttp.ClientError, ValueError):
             raise NoAnswer(NO_ANSWER) from None
 
-    def _keep_token_current(self) -> None:
-        problem = self._read_token()
-        if problem is None:
-            self._logged.pop("token", None)
-        elif self._logged.get("token") != problem:
-            self._logged["token"] = problem
-            log.warning("catalog.token_file: %s; Berth goes on with the token it had", problem)
-
-    def _read_token(self) -> str | None:
-        """Gives what is wrong, and then leaves the token as it was: the file may be being
-        replaced."""
-        assert self._config.token_file is not None  # which the check of the config requires
-        try:
-            self._token = token_in(self._config.token_file, self._keys)
-        except BadKey as problem:
-            return str(problem)
-        return None
-
-    def _is_own_key(self, authorization: str | None) -> bool:
-        return _is_own_key(self._keys, authorization)
-
     def _note(self, hook: str, problem: str | None) -> None:
         if problem is None:
             if self._logged.pop(hook, None) is not None:
@@ -305,18 +290,6 @@ class Catalog:
             self._logged[hook] = problem
             log.warning("%s: %s", hook, problem)
         self._problem = problem
-
-
-def token_in(path: Path, keys: KeyRing) -> str:
-    """The catalog's token. Raises BadKey."""
-    token = key_in_file(path)
-    if _is_own_key(keys, f"Bearer {token}"):
-        raise BadKey("this is also one of Berth's own keys; the catalog's token is another")
-    return token
-
-
-def _is_own_key(keys: KeyRing, authorization: str | None) -> bool:
-    return any([keys.allows(each, authorization) for each in ("inference", "admin")])
 
 
 def _read_prepare(status: int, data: bytes, aliases: Container[str]) -> Ready | Copying:

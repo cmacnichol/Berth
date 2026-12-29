@@ -38,16 +38,17 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as error:
         _print_problems(error.problems)
         return 1
+    of_keys = checked.keys.problems(checked.config)
     if arguments.command == "serve":
-        _print_problems(checked.problems)
+        _print_problems([*of_keys, *checked.problems])
         return _serve(checked, arguments.config.name)
-    _print_problems(checked.problems)
+    _print_problems([*of_keys, *checked.problems])
     for note in (*checked.not_used, *checked.notes):
         print(f"note: {note}")
     _print_gpu_limit(checked)
     _print_shared_budget(checked)
     _print_names(checked)
-    return 1 if checked.problems else 0
+    return 1 if checked.problems or of_keys else 0
 
 
 def _serve(checked: Checked, file: str) -> int:

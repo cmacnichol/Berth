@@ -16,7 +16,7 @@ from conftest import Files, reasons
 from fake_catalog import FakeCatalog
 from fake_omlx import ROLE, FakeOmlx
 from serving import run_async
-from test_front_door import CHAT, OPERATOR, USER, Answer, Door
+from test_front_door import CHAT, OPERATOR, USER, Answer, Door, set_key
 from test_hooks import RELEASED, refused, release
 from test_hooks import state as state_for_catalog
 from test_resolve import link
@@ -30,7 +30,6 @@ from berth.forward import new_engine_session, new_runner
 from berth.front_door import FrontDoor
 from berth.hooks import Hooks
 from berth.instance import EngineError
-from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
 from berth.omlx_options import (
     _FOR_A_REQUEST,
@@ -97,11 +96,11 @@ async def berth_with(files: Files, omlx: FakeOmlx) -> AsyncIterator[Door]:
     files.host["engines"]["omlx"]["endpoint"] = omlx.url
     checked = files.check()
     assert not checked.problems
-    keys = KeyRing(checked.config.keys, "berth.yml")
+    keys = checked.keys.take_over(checked.config, "berth.yml")
     async with (
         new_engine_session() as session,
-        catalog_of(checked.config, session, keys, "berth.yml") as catalog,
-        Engines(checked.config, session, "berth.yml") as engines,
+        catalog_of(checked.config, session, keys, checked.keys) as catalog,
+        Engines(checked.config, session, checked.keys) as engines,
         LoadRunner(checked.config, checked.names, checked.rejected, engines, catalog) as loads,
         Usage(checked.config.data_dir / USAGE_FILE, checked.config.usage_keep_days) as usage,
         AsyncExitStack() as stack,
@@ -1627,7 +1626,8 @@ async def test_nothing_is_loaded_during_a_rescan_whose_asker_has_left(
     async with omlx.running(), new_engine_session() as session:
         files.host["engines"]["omlx"]["endpoint"] = omlx.url
         checked = files.check()
-        async with Engines(checked.config, session, "berth.yml") as engines:
+        checked.keys.take_over(checked.config, "berth.yml")
+        async with Engines(checked.config, session, checked.keys) as engines:
             asker = asyncio.create_task(engines.look_for(checked.names["small"], False))
             await until(lambda: omlx.log == ["rescan"])
             asker.cancel()
@@ -1657,7 +1657,8 @@ async def test_a_start_that_comes_just_before_the_rescan(
     async with omlx.running(), new_engine_session() as session:
         files.host["engines"]["omlx"]["endpoint"] = omlx.url
         checked = files.check()
-        async with Engines(checked.config, session, "berth.yml") as engines, asyncio.timeout(5):
+        checked.keys.take_over(checked.config, "berth.yml")
+        async with Engines(checked.config, session, checked.keys) as engines, asyncio.timeout(5):
             await engines.look_for(checked.names["small"], False)
             with pytest.raises(EngineError, match="cannot list its models"):
                 await starts[0]
@@ -1894,7 +1895,7 @@ async def test_a_key_that_omlx_does_not_accept(files: Files, omlx: FakeOmlx) -> 
     async with both(files, omlx) as berth:
         await until_engine(berth, waits_for="engine omlx does not accept the key Berth has for it")
         waiting = asyncio.create_task(berth.chat("small"))
-        (files.root / "omlx.key").write_text("omlx-key")  # without a restart
+        await set_key(berth, "engines/omlx", "omlx-key")  # without a restart
         assert (await waiting).status == 200
 
 
@@ -1992,13 +1993,11 @@ async def test_berth_serve_with_omlx(files: Files, omlx: FakeOmlx) -> None:
 
 
 @pytest.mark.parametrize("text", ["", "two words", "\u00e9"])
-@run_async
-async def test_a_key_file_without_a_usable_key(files: Files, omlx: FakeOmlx, text: str) -> None:
+def test_a_key_file_without_a_usable_key(files: Files, text: str) -> None:
     (files.root / "omlx.key").write_text(text, encoding="utf-8")
     checked = files.check()
-    async with new_engine_session() as session:
-        with pytest.raises(ConfigError, match="engines.omlx.admin_key_file: ") as caught:
-            Engines(checked.config, session, "berth.yml")
+    with pytest.raises(ConfigError, match="engines.omlx.admin_key_file: ") as caught:
+        checked.keys.take_over(checked.config, "berth.yml")
     assert not text or text not in str(caught.value)
 
 

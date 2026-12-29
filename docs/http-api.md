@@ -2,7 +2,7 @@
 
 What Berth answers on the `listen` address of the host config. The reasons are in [design.md](design.md), "How Berth answers". The hooks the catalog calls are on an address of their own, `hooks_listen`, with their own token and none of the paths below ([hook-contract.md](hook-contract.md)).
 
-Every request needs `Authorization: Bearer <key>`, or for the management API a browser session (see "Browser sessions"). There are two kinds of key, and neither opens the other's part ([configuration.md](configuration.md), "Key files").
+Every request needs `Authorization: Bearer <key>`, or for the management API a browser session (see "Browser sessions"). There are two kinds of key, and neither opens the other's part ([configuration.md](configuration.md), "Keys that Berth keeps" and "Key files").
 
 ## With an inference key
 
@@ -354,7 +354,7 @@ A row has `start`, the columns named in `by`, and the numbers. A column that is 
 
 | Column | Value |
 |---|---|
-| `client` | The name beside its key ([configuration.md](configuration.md), "Key files"), or `unnamed` |
+| `client` | The name of its key ([configuration.md](configuration.md), "Keys that Berth keeps"), or `unnamed` |
 | `requested_model` | What the client asked for: a workload or an alias |
 | `alias`, `revision`, `engine` | Of the load that got the request. Without one, what the name stood for when the request ended, and `null` for a name that stood for nothing. `revision` is also `null` with the local model source |
 | `task` | That of the endpoint, also when the model is for another one |
@@ -441,6 +441,46 @@ Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, an
 
 The errors are those of [Edits](#edits), with these differences: `stale_version` has the current ones in `settings`, `confirm_needed` has only `unavailable`, and `cannot_be_served` means that the settings do not fit together or this host, with the reasons: [configuration.md](configuration.md#settings-that-berth-keeps) lists them. This `version` is not that of the entries. State has it as `settings_version`.
 
+### Keys
+
+What each key is for, and what Berth refuses, is in [configuration.md](configuration.md#keys-that-berth-keeps). **No answer holds a key**, and none can be asked for. The admin key is not here.
+
+| Endpoint | Body | What it does |
+|---|---|---|
+| `GET keys` | | Which keys there are |
+| `POST keys/inference` | `{"key": "<key>", "client": "story-app"}` | Adds an inference key. `client` can be left out |
+| `PUT keys/inference/{id}` | `{"key": "<key>", "client": "story-app"}` | Replaces the key, which gets a new `id`. Without `key`, only the name changes. `client` is required, and `null` for none |
+| `DELETE keys/inference/{id}` | | Removes it. Running requests go on |
+| `PUT keys/catalog`, `DELETE keys/catalog` | `{"key": "<token>"}` | Sets or removes the catalog's token |
+| `PUT keys/engines/{name}`, `DELETE keys/engines/{name}` | `{"key": "<key>"}` | The same for the key of an oMLX, by the name of the engine |
+
+All of them answer as `GET keys` does:
+
+```json
+{
+  "version": "0b6c1d52e9f7a834",
+  "inference": [
+    { "id": "3f9a0c1be25d7846", "client": "story-app", "set_at": "2026-12-28T18:04:11+00:00" }
+  ],
+  "catalog": null,
+  "engines": { "omlx": { "set_at": "2026-12-28T18:04:11+00:00" } },
+  "problems": []
+}
+```
+
+`set_at` is when Berth was given the key, or took it over. `catalog` and each engine are `null` without a key. `engines` has every `omlx` engine, and any other name for which there is still a key. `id` is random and has nothing to do with the key. `problems` says why `keys.json` cannot be used, or that the catalog's token is missing.
+
+Each edit needs `?version=` from the last answer. State has it as `keys_version`, and it is not that of the entries or settings. An edit is written to disk before it counts, and counts at once. The errors:
+
+| Status | `code` | When |
+|---|---|---|
+| `400` | `version_required` | Without `?version=` |
+| `400` | `invalid_entry` | The body is not as above, or the name of the client is not allowed. With `reasons` |
+| `400` | `invalid_key` | The key cannot be used. With `reasons` |
+| `404` | `key_not_found` | No such key, or no such `omlx` engine |
+| `409` | `stale_version` | A key was changed since. The current ones are in `keys` |
+| `500` | `not_saved` | The file cannot be written. Nothing has changed |
+
 ### The web UI
 
 `GET /` is the web UI, and its files are under `/ui/`. They need no key, because they hold nothing about the host: the page asks for the admin key, signs in with it once, and gets all it shows from the management API. Berth sends them with headers that let the page load nothing from elsewhere and let no other page put it in a frame. With `ui` off they do not exist.
@@ -454,7 +494,7 @@ For the web UI. They do not exist when `ui` is off.
 | `POST session` | With the admin key as in any request: sets the cookie `berth_session`, good for the management API for 12 hours |
 | `DELETE session` | Ends it |
 
-- A session also ends when its key is taken out of the key file, and when Berth restarts.
+- A session also ends when its admin key is taken out of the key file, and when Berth restarts.
 - Signing in, and any request with a session that is not a `GET`, must come from Berth's own page: the browser's `Origin` has to be the address the UI is opened at. Otherwise it gets `403` with `code: cross_site`. Requests with a key are not checked for this, because another page cannot send one.
 - That address is `public_url`. Without one, it is the request's `Host` over `http`, or what `X-Forwarded-Host` and `X-Forwarded-Proto` say when the request comes from one of `trusted_proxies`. No other forwarded header is read. The cookie is marked `Secure` when the address is `https`.
 

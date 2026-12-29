@@ -147,8 +147,8 @@ def test_catalog_source_needs_its_settings(files: Files) -> None:
     files.host["models"] = {"source": "catalog"}
     message = errors(files)
     assert "catalog.url: is required" in message
-    assert "catalog.token_file: is required" in message
     assert "hooks_listen: is required" in message
+    assert "token" not in message  # it can be set on the Keys page
 
 
 def test_catalog_source_parses(files: Files, catalog: FakeCatalog) -> None:

@@ -16,7 +16,7 @@ from fake_catalog import TOKEN, FakeCatalog
 from fake_engine import FakeEngine
 from serving import run_async
 from test_catalog_serving import again, edit, start, until_cached
-from test_front_door import CHAT, OPERATOR, USER, Answer, Door, door, echo, stream
+from test_front_door import CHAT, OPERATOR, USER, Answer, Door, door, echo, set_key, stream
 
 from berth import doubts as doubts_module
 from berth import entries as entries_module
@@ -745,18 +745,17 @@ async def test_a_new_token_counts_at_once_and_the_old_one_no_longer(
             port = berth.hooks_port
             return (await berth.call("GET", "/v1/state", headers=headers, port=port)).status
 
-        file = files.root / "hook.token"
-        file.write_text("another-token\n")
+        assert (await set_key(berth, "catalog", "another-token")).status == 200
         assert [await status(TOKEN), await status("another-token")] == [401, 200]
-        file.write_text("")  # it is being replaced
-        assert [await status("another-token"), await status("")] == [200, 401]
-        file.unlink()
+        for own in ("admin-key", "inference-key"):
+            assert (await set_key(berth, "catalog", own)).status == 400
+            assert [await status(own), await status("another-token")] == [401, 200]
+        # And the other way round: the operator's file is given the token.
+        (files.root / "admin.key").write_text("admin-key\nanother-token\n")
+        assert await status("another-token") == 401
+        (files.root / "admin.key").write_text("admin-key\n")
         assert await status("another-token") == 200
-        file.write_text("admin-key")
-        assert [await status("admin-key"), await status("another-token")] == [401, 200]
-        # And the other way round: Berth is given the token as a key of its own.
-        file.write_text("another-token")
-        (files.root / "inference.keys").write_text("inference-key\nanother-token\n")
+        assert (await set_key(berth, "catalog", None)).status == 200
         assert await status("another-token") == 401
 
 

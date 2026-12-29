@@ -231,7 +231,7 @@ EngineName = Annotated[
 
 
 class Keys(Strict):
-    inference_file: AbsolutePath
+    inference_file: AbsolutePath | None = None
     admin_file: AbsolutePath
 
     @model_validator(mode="after")
@@ -766,17 +766,13 @@ def checked_config(data: dict[str, Any], file: str, kept: Container[str] = ()) -
     problems = [
         Problem(f"{file}: {where}", reason)
         for where, reason in conflicts(config)
-        if where == TOKEN_FILE or where.partition(".")[0] not in kept
+        if where.partition(".")[0] not in kept
     ]
     if "memory" not in kept:
         problems += [Problem(f"{file}: {where}", why) for where, why in budget_conflicts(config)]
     if problems:
         raise ConfigError(problems)
     return config
-
-
-TOKEN_FILE = "catalog.token_file"
-"""The one setting for the catalog that is only in the host config."""
 
 
 def conflicts(config: HostConfig) -> list[tuple[str, str]]:
@@ -787,7 +783,6 @@ def conflicts(config: HostConfig) -> list[tuple[str, str]]:
     if config.models.source == "catalog":
         needed = {
             "catalog.url": config.catalog.url,
-            TOKEN_FILE: config.catalog.token_file,
             "hooks_listen": config.hooks_listen,
         }
         found += [

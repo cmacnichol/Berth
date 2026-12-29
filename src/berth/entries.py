@@ -10,18 +10,15 @@ management API and the UI".
 
 import asyncio
 import logging
-from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
-from typing import Any, Protocol
+from typing import Protocol
 
 from berth import logs, settings
-from berth.catalog import token_in
-from berth.host_config import TOKEN_FILE, Address, HostConfig, conflicts
+from berth.host_config import Address, HostConfig, conflicts
 from berth.inventory import FILE_NAME as INVENTORY
 from berth.inventory import Inventory, write_cache
-from berth.keys import BadKey, KeyRing
-from berth.problems import ConfigError
+from berth.key_store import KeyStore
 from berth.resolve import (
     Checked,
     ResidentsDoNotFit,
@@ -32,6 +29,7 @@ from berth.resolve import (
     switching,
     with_recorded_draft,
 )
+from berth.tasks import to_the_end
 from berth.workloads_file import (
     FILE_NAME,
     ModelDefault,
@@ -116,6 +114,7 @@ class Entries:
         """The latest inventory. It is not in use while the resident models do not fit with it."""
         self._cached = checked.inventory
         """The one on disk."""
+        self.keys = checked.keys
         self._path = checked.config.data_dir / FILE_NAME
         self._cache = checked.config.data_dir / INVENTORY
         self._one_at_a_time = asyncio.Lock()
@@ -186,14 +185,16 @@ class Entries:
     def problems(self) -> list[str]:
         """What is wrong on this host, and not with one entry."""
         found = [str(one) for one in self.checked.host_problems()] + self.trouble
+        found += [str(one) for one in self.keys.problems(self.checked.config)]
         if self.catalog is not None and self.catalog.problem is not None:
             found.append(self.catalog.problem)
         return found
 
     def take_over(self) -> None:
-        """At the first start: the settings of the host config are Berth's own from now on, and so
-        is the inventory that an earlier Berth kept elsewhere."""
+        """At the first start: the settings and keys of the host config are Berth's own from now
+        on, and so is the inventory that an earlier Berth kept elsewhere."""
         now = self.checked
+        self.keys.write_taken()
         if now.inventory is not None and not self._cache.exists():
             try:
                 write_cache(self._cache, now.inventory)
@@ -251,7 +252,7 @@ class Entries:
                     return
                 await self._look_again()
 
-        await _to_the_end(change(), self._running)
+        await to_the_end(change(), self._running)
 
     def revisions_with_a_path(self, alias: str) -> set[str]:
         """Of this alias's files, in every inventory Berth could still load from: the one in use,
@@ -342,7 +343,7 @@ class Entries:
                 log.info("%s", what)
 
         # A client that leaves must not stop an edit between the file and what is served.
-        await _to_the_end(edit(), self._running)
+        await to_the_end(edit(), self._running)
 
     def _compare(
         self,
@@ -353,7 +354,7 @@ class Entries:
         """What is served now, looked at again so that the edit is not blamed for a file that has
         gone meanwhile, and what would be."""
         now = self.checked
-        if new is not None and (wrong := _setting_problems(now, new)):
+        if new is not None and (wrong := _setting_problems(now, new, self.keys)):
             raise CannotServe(wrong)
         # An edit may be what makes the latest inventory usable. Any other goes on with the last.
         inventories = [self._offered]
@@ -452,26 +453,19 @@ def _prepare(catalog: CatalogSide, address: Address | None) -> None:
         raise CannotServe([why]) from None
 
 
-def _setting_problems(now: Checked, new: settings.Settings) -> list[str]:
+def _setting_problems(now: Checked, new: settings.Settings, keys: KeyStore) -> list[str]:
     """What is wrong with settings that are each fine. After a restart too, Berth has to be able to
     start with them."""
     config = settings.after_a_restart(now.config, new)
-    problems = budget_problems(config) + [
-        f"{now.config_name}: {where}: {why}" if where == TOKEN_FILE else f"{where}: {why}"
-        for where, why in conflicts(config)
-    ]
+    problems = budget_problems(config) + [f"{where}: {why}" for where, why in conflicts(config)]
     for folder in new.models.folders:
         # One that was there before may be on a disk that is not mounted now.
         if folder not in now.all_settings.models.folders and not folder.is_dir():
             problems.append(f"models.folders: there is no folder at {folder}")
-    token: Path | None = config.catalog.token_file
-    if config.models.source == "catalog" and not now.from_catalog and token is not None:
-        try:
-            token_in(token, KeyRing(config.keys, now.config_name))
-        except BadKey as problem:
-            problems.append(f"{now.config_name}: catalog.token_file: {problem}")
-        except ConfigError as problem:
-            problems += [str(one) for one in problem.problems]
+    # One that has the catalog as its source already can be without it, and has to be editable.
+    without = config.models.source == "catalog" and not now.from_catalog
+    if without and keys.catalog_token is None:
+        problems.append("there is no token for the catalog: set it on the Keys page first")
     return problems
 
 
@@ -488,16 +482,3 @@ def _newly_unavailable(before: Checked, after: Checked) -> dict[str, list[str]]:
         if name in after.rejected or (reasons and not before.reasons(section, name)):
             found[name] = reasons
     return found
-
-
-async def _to_the_end(work: Coroutine[Any, Any, None], running: set[asyncio.Task[None]]) -> None:
-    task = asyncio.create_task(work)
-    running.add(task)
-
-    def done(task: asyncio.Task[None]) -> None:
-        running.discard(task)
-        if not task.cancelled():
-            task.exception()  # seen, also when nobody waits for it any more
-
-    task.add_done_callback(done)
-    await asyncio.shield(task)

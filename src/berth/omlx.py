@@ -35,7 +35,6 @@ from berth.instance import (
     OtherModel,
     profile_key,
 )
-from berth.keys import BadKey, key_in_file, one_key
 from berth.logs import where
 from berth.omlx_drafts import (
     OFF,
@@ -56,7 +55,6 @@ from berth.omlx_options import (
 )
 from berth.omlx_profiles import NoProfile, OwnProfiles, Profiles, name_for
 from berth.omlx_settings import SettingsBefore
-from berth.problems import ConfigError, Problem, place
 from berth.profile import GivenOptions, Task
 from berth.resolve import Resolved
 from berth.units import gb_to_bytes
@@ -156,10 +154,11 @@ class Omlx:
         name: str,
         engine: OmlxEngine,
         session: aiohttp.ClientSession,
-        file: str,
+        key: Callable[[], str | None],
         before: SettingsBefore,
         own: OwnProfiles,
     ) -> None:
+        """`key` gives the one that counts now."""
         self.name = name
         self.before = before
         self._own = own
@@ -241,15 +240,12 @@ class Omlx:
         self._settings_problems: list[str] = []
         self._model_problems: list[str] = []
         self._logged: set[str] = set()
-        self._key: str | None = None
-        self._key_problem = self._read_key()
-        if self._key_problem is not None:
-            setting = "admin_key_env" if engine.admin_key_env is not None else "admin_key_file"
-            raise ConfigError([Problem(place(file, "engines", name, setting), self._key_problem)])
+        self._key = key
 
     @property
     def headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._key}"} if self._key is not None else {}
+        key = self._key()
+        return {"Authorization": f"Bearer {key}"} if key is not None else {}
 
     def new_instance(self, load: Resolved) -> "OmlxModel":
         return OmlxModel(self, load)
@@ -344,7 +340,6 @@ class Omlx:
         """Whether something was unloaded, so that another look is worth it."""
         before = set(self._models)
         asked = _now()
-        self._key_problem = self._read_key()
         try:
             here, guard_from, used = await self._in_memory()
             if self._settings_read is None or asked >= self._settings_read + SETTINGS_EVERY_S:
@@ -457,9 +452,7 @@ class Omlx:
 
     def _problems(self, here: Sequence[_InMemory], guard_from: int | None) -> tuple[str, ...]:
         """What the operator should change in oMLX. No numbers that move: each is logged once."""
-        found = [self._key_problem] if self._key_problem is not None else []
-        found += self._settings_problems
-        found += self._model_problems
+        found = [*self._settings_problems, *self._model_problems]
         found += [
             f"a profile that Berth keeps was applied to {model} in oMLX, so its settings act on "
             "all names of the model, and oMLX has cleared others that were saved for it, such as "
@@ -1067,6 +1060,8 @@ class Omlx:
         except (aiohttp.ClientError, TimeoutError):
             raise _NoAnswer(f"engine {self.name} does not answer") from None
         if status in (401, 403):
+            if self._key() is None:
+                raise _Away(f"engine {self.name} asks for a key, and Berth has none for it")
             raise _Away(f"engine {self.name} does not accept the key Berth has for it")
         if status != 200:
             return status, None
@@ -1077,17 +1072,6 @@ class Omlx:
 
     def _unclear(self) -> _NoAnswer:
         return _NoAnswer(f"engine {self.name} gives an answer that Berth does not understand")
-
-    def _read_key(self) -> str | None:
-        """Gives what is wrong, and then leaves the key as it was: a file may be being replaced."""
-        try:
-            if self._engine.admin_key_env is not None:
-                self._key = one_key(os.environ.get(self._engine.admin_key_env, ""))
-            elif self._engine.admin_key_file is not None:
-                self._key = key_in_file(self._engine.admin_key_file)
-        except BadKey as problem:
-            return str(problem)
-        return None
 
 
 def _files(load: Resolved) -> Hashable:

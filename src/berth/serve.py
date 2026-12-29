@@ -30,6 +30,7 @@ from berth.forward import new_engine_session, new_runner
 from berth.front_door import FrontDoor
 from berth.hooks import CatalogSide, Hooks
 from berth.host_config import Address, HostConfig
+from berth.key_store import KeyStore
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
 from berth.open_files import raise_limit
@@ -79,15 +80,15 @@ async def run(
     log.info("Berth %s starts, with log level %s", __version__, config.log_level)
     for problem in checked.not_used:
         log.warning("%s", problem)
-    keys = KeyRing(config.keys, file)
+    keys = checked.keys.take_over(config, file)
     doubts = Doubts.read(config.data_dir / DOUBTS) if checked.from_catalog else None
     # The address is taken first: when it is in use, no resident model is loaded in vain.
     with _taken(config.listen, file) as address:
         async with (
             contextlib.AsyncExitStack() as to_the_end,
             new_engine_session() as session,
-            Engines(config, session, file) as engines,
-            catalog_of(config, session, keys, file) as catalog,
+            Engines(config, session, checked.keys) as engines,
+            catalog_of(config, session, keys, checked.keys) as catalog,
             LoadRunner(config, checked.names, checked.rejected, engines, catalog, doubts) as loads,
             contextlib.AsyncExitStack() as hooks_open,
         ):
@@ -126,12 +127,12 @@ async def run(
 
 
 def catalog_of(
-    config: HostConfig, session: aiohttp.ClientSession, keys: KeyRing, file: str
+    config: HostConfig, session: aiohttp.ClientSession, keys: KeyRing, store: KeyStore
 ) -> contextlib.AbstractAsyncContextManager[Catalog | None]:
     """The catalog with the catalog source. With the local one Berth never talks to one."""
     if config.models.source != "catalog":
         return contextlib.nullcontext()
-    return Catalog(config.catalog, session, keys, file)
+    return Catalog(config.catalog, session, keys, lambda: store.catalog_token)
 
 
 def _taken(listen: Address, file: str) -> socket.socket:
