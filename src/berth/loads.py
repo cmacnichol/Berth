@@ -40,6 +40,8 @@ SETTLE_S = 1.0
 """How long after its place was given a request is sure to have reached the engine."""
 MEASURE_EVERY_S = 2.0
 """How often the host's memory is measured while a load waits for it."""
+COUNTED_AFTER_S = 2.0
+"""How long after a model is gone the system may not count all of its memory as free yet."""
 
 # --- Why a request gets no answer. The text is for the client. ---
 
@@ -653,6 +655,10 @@ class Loads:
         self._measuring = False
         self._measured_too_early = False
         """A model has come or gone since the measurement that is under way was asked for."""
+        self._just_freed = False
+        """A model has gone since the last `decide`."""
+        self._counted_from = 0.0
+        """From when on a measurement has all the memory of the models that are gone."""
         self._host_room = _HostRoom()
         self._first_phase = Phase.PREPARING if config.models.source == "catalog" else Phase.WAITING
         self._new_id = new_id
@@ -1224,7 +1230,7 @@ class Loads:
         """The instance did not start, and nothing of it is left."""
         if load.phase is Phase.LOADING:
             self._look_again(load.given.engine)
-            self._memory_changed()
+            self._memory_changed(freed=True)
         del self._loads[load.id]
         load.group.load = None
         load.group.commands.clear()
@@ -1240,7 +1246,7 @@ class Loads:
         del load.took[Phase.LOADING]
         load.needs_empty = True
         (self._heir(load.group) or load.group).wanted_since = load.wanted_since
-        self._memory_changed()
+        self._memory_changed(freed=True)
         return None
 
     def exited(self, load: Load, reason: str, now: float) -> None:
@@ -1252,9 +1258,10 @@ class Loads:
     def stopped(self, load: Load) -> None:
         """The instance is gone and its memory is free."""
         del self._loads[load.id]
-        self._memory_changed()
+        self._memory_changed(freed=True)
 
-    def _memory_changed(self) -> None:
+    def _memory_changed(self, *, freed: bool = False) -> None:
+        self._just_freed = self._just_freed or freed
         self._host = None
         self._measured_too_early = self._measuring
 
@@ -1485,6 +1492,9 @@ class Loads:
     def decide(self, now: float, at: datetime) -> list[Action]:
         """Everything to do now. Call it after each event and at `next_time`. `at` is the time of
         day, which is only reported: of what has failed or happened, in that event or in this."""
+        if self._just_freed:
+            self._just_freed = False
+            self._counted_from = now + COUNTED_AFTER_S
         self._expire_reservation(now)
         for group in self._groups.values():
             self._expire_holds(group, now)
@@ -2063,11 +2073,15 @@ class Loads:
     def _idle_for_host(self, load: Load, gone: Collection[Load]) -> list[Load] | None:
         """The idle loads, of any engine, to unload beside those in `gone` so that the host has
         enough free memory for this load. It is then kept for it. None when the host has too little,
-        and unloading idle ones is not enough or not due yet: it may pass by itself."""
+        and unloading idle ones is not enough or not due yet: it may pass by itself.
+
+        Just after a model is gone the system may count too little as free. A load that fits by that
+        starts, but nothing is unloaded because of it, and what is kept for a load stays kept."""
         room = self._host_room
         left = room.available + sum(self._gives_back(one) for one in gone)
         chosen: list[Load] = []
-        if load.size > left and load.group.overdue:
+        too_early = self._measured_at < self._counted_from
+        if load.size > left and load.group.overdue and not too_early:
             idle = [
                 one
                 for one in sorted(self._loads.values(), key=lambda one: one.last_used)
@@ -2085,11 +2099,15 @@ class Loads:
             if load.claims_memory == "paused":
                 load.claims_memory = "yes"
             return chosen
-        load.claims_memory = "no"
         load.short_of_memory = (
             f"the host has too little free memory: the model needs {show_gb(load.size)}, and "
             f"{show_gb(max(0, int(left)))} is free for it"
         )
+        if too_early:
+            if load.claims_memory == "paused":
+                self._claim_again(load)
+            return None
+        load.claims_memory = "no"
         if not load.told_short:
             load.told_short = True
             self._actions.append(Short(load, load.short_of_memory))

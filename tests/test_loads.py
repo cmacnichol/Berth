@@ -76,6 +76,8 @@ class Host:
         """What the host has. None: the system does not say."""
         self.others_gb = 0.0
         """What other programs take."""
+        self.late_gb = 0.0
+        """What is free by now, and what the system does not count as free yet."""
         self.takes_gb: dict[str, float] = {}
         """What a load really takes once loaded, by alias. Its size when it is not in here."""
         self.says_what_loads_take = True
@@ -192,6 +194,8 @@ class Host:
                     engines[load.engine] = engines.get(load.engine, 0) + has[load.id]
         total = None if self.memory_gb is None else round(self.memory_gb * GB)
         free = None if total is None else total - round(self.others_gb * GB) - sum(has.values())
+        if free is not None:
+            free -= round(self.late_gb * GB)
         said = (has, engines) if self.says_what_loads_take else ({}, {})
         self.loads.measured(HostMemory(total, free, *said), self.now)
         self.decide()
@@ -2459,8 +2463,64 @@ def test_a_load_loses_the_memory_that_was_freed_for_it_when_others_have_taken_it
     berth.wait(30)
     berth.others_gb = 7  # another program
     berth.settle()
+    berth.wait(2)  # until then it may only be counted late
     berth.serve("s")
     assert berth.log == ["start g", "stop g", "start s"]
+
+
+def freed_late() -> tuple[Host, Request]:
+    """`a` is gone for `c`, and the system does not count its memory as free yet."""
+    berth = on(32, model("a", 10), model("b", 10), model("c", 15), model("s", 6))
+    berth.serve("a")
+    berth.serve("b")
+    waiting = berth.ask("c")
+    berth.wait(30)
+    assert berth.log == ["start a", "start b", "stop a"]
+    berth.late_gb = 10
+    berth.settle()
+    return berth, waiting
+
+
+def test_memory_that_is_counted_as_free_late_costs_no_other_idle_model() -> None:
+    berth, waiting = freed_late()
+    berth.wait(1.9)
+    berth.decide()
+    assert berth.log == ["start a", "start b", "stop a"]
+    berth.late_gb = 0
+    berth.wait(0.1)
+    berth.settle()
+    assert berth.log == ["start a", "start b", "stop a", "start c"]
+    assert waiting in berth.placed
+
+
+def test_memory_that_is_counted_as_free_late_is_still_kept_for_the_load() -> None:
+    berth, _ = freed_late()
+    berth.late_gb = 4  # by this, `s` would fit and `c` would not
+    berth.loads.measured(HostMemory(32 * GB, 18 * GB - 4 * GB), berth.now)
+    berth.ask("s")
+    assert berth.log == ["start a", "start b", "stop a"]
+
+
+def test_another_idle_model_goes_when_the_memory_does_not_come_back() -> None:
+    berth, waiting = freed_late()
+    berth.wait(2)
+    berth.settle()
+    assert berth.log == ["start a", "start b", "stop a", "stop b", "start c"]
+    assert waiting in berth.placed
+
+
+def test_a_shortage_just_after_a_model_is_gone_is_told_only_when_it_lasts() -> None:
+    berth = on(14, model("a", 6), model("b", 7))
+    berth.serve("a")
+    berth.loads.unload(berth.load("a").id)
+    berth.decide()
+    berth.late_gb = 6
+    berth.settle()
+    berth.ask("b")
+    assert "6 GB is free" in berth.load("b").waits_for
+    assert berth.short == []
+    berth.wait(2)
+    assert len(berth.short) == 1
 
 
 def test_a_load_keeps_no_free_memory_while_its_engine_does_not_answer() -> None:
@@ -2596,6 +2656,8 @@ def test_a_busy_model_is_drained_for_the_budget_before_an_idle_one_goes_for_free
     assert berth.load("a").draining == "room"
     assert berth.log == ["start p", "start a"]
     berth.finish(busy)
+    berth.settle()
+    berth.wait(2)
     berth.settle()
     assert berth.log[2:] == ["stop a", "stop p", "start b"]
 

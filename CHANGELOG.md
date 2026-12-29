@@ -25,7 +25,7 @@ Berth is for one host that runs local models. Clients ask for a model by name on
 - One memory budget for all engines. oMLX has a fixed part of it, or shares it up to a maximum.
 - When room is needed, the idle model that was used longest ago goes first. A busy one gets no new requests after 30 s and goes when its answers are done. **A resident model and one with a request in flight are never unloaded for room.**
 - An idle model is unloaded after 15 minutes, or as you set it for the workload.
-- With `memory.keep_free_gb`, a load also waits while the host itself has too little free memory, whatever the budget says.
+- With `memory.keep_free_gb`, a load also waits while the host itself has too little free memory, whatever the budget says. Just after a model is unloaded, Berth gives the system 2 s to count its memory as free before it unloads another one.
 - On a Mac, Berth warns when the budget is above what the GPU may use.
 - On a Mac, an engine gets 60 s to stop before Berth kills it. When its memory does not come back after a kill, the log and the State page say so ([Do not kill an engine on macOS](docs/configuration.md#do-not-kill-an-engine-on-macos)).
 
