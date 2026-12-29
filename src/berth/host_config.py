@@ -19,6 +19,7 @@ from pydantic import (
     PlainSerializer,
     StringConstraints,
     ValidationError,
+    field_validator,
     model_validator,
 )
 
@@ -572,6 +573,12 @@ class SplashEngine(OneModelEngine):
     model_name: ClassVar[str | None] = splash.MODEL_NAME
     default_drafting: ClassVar[bool] = True
     reads_from_disk: ClassVar[bool] = True
+
+    @field_validator("settings")
+    @classmethod
+    def _drafting_is_allowed(cls, settings: list[str]) -> list[str]:
+        """Listed or not: every name here drafts, and its draft is written into a saved entry."""
+        return settings if "drafting" in settings else [*settings, "drafting"]
 
     @model_validator(mode="after")
     def _context_exists(self) -> Self:

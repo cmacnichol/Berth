@@ -651,7 +651,7 @@ splash:
   prompt_cache: persistent   # the default; keeps prompts and replies unencrypted on disk
 ```
 
-- **`drafting` is on by default** for every name on this engine, and `drafting: false` is refused. Each name needs a draft: the model's only one, or the one `draft` names. `settings` has to list `drafting` only where an entry gives `drafting` or `draft`. Berth always names the draft and counts its size.
+- **`drafting` is on by default** for every name on this engine, and `drafting: false` is refused. Each name needs a draft: the model's only one, or the one `draft` names. `settings` need not list `drafting`: this engine always allows `drafting` and `draft`. Berth always names the draft and counts its size.
 - **The draft is a folder**, also for a GGUF model.
 - A `gguf` model reads pictures when it has a projector. An `mlx` model has its own part for them.
 - `parallel` is 1 to 64, and `context_length.max` at most 1048576. A context above what the model's family takes fails the start.

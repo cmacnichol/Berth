@@ -739,6 +739,26 @@ async def test_the_management_api_knows_what_it_can_do(files: Files, engines: Fa
         assert HOME_NAME not in json.dumps(host)
 
 
+@run_async
+async def test_an_entry_is_saved_when_the_engine_does_not_list_drafting(
+    files: Files, engines: FakeOmlx
+) -> None:
+    add_engine(files, settings=[one for one in SETTINGS if one != "drafting"])
+    async with engines.running(), berth_with(files, engines) as berth:
+        for path, body in (
+            ("workloads/chat", b'{"alias":"small","profile":{}}'),
+            ("model-defaults/small", b'{"engine":"fast","profile":{}}'),
+        ):
+            version = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data["version"]
+            saved = await berth.call(
+                "PUT", f"/api/v1/{path}?version={version}&confirm=true", body, OPERATOR
+            )
+            assert saved.status == 200, saved.data
+        entries = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
+        assert entries["workloads"]["chat"]["profile"]["draft"] == "small-draft"
+        assert entries["model_defaults"]["small"]["profile"]["draft"] == "small-draft"
+
+
 # --- The prompt cache ---
 
 
