@@ -261,6 +261,19 @@ class Omlx:
         ]
         return self._status
 
+    def use(self, engine: OmlxEngine) -> None:
+        """Its settings have changed, but not its address."""
+        self._engine = engine
+        self.start_timeout_s = engine.start_timeout_s
+        self.check_settings_soon()  # what is compared with the memory it may take
+
+    def leave(self) -> None:
+        """Berth does not use it any more: nothing is reported or unloaded from this moment. Follow
+        it with `close`."""
+        self._changed = lambda *_: None
+        for task in self._watching:
+            task.cancel()
+
     async def close(self) -> None:
         tasks: list[asyncio.Task[Any]] = [*self._watching]
         if self._mending is not None:

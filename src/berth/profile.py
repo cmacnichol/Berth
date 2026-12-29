@@ -30,7 +30,7 @@ EngineSetting = Literal[
     "prompt_cache",
     "options",
 ]
-"""What an engine's `settings` list in the host config may name. `drafting` also allows `draft`."""
+"""What an engine's `settings` list may name. `drafting` also allows `draft`."""
 
 # Starts with a letter or digit so that it can never read as a command option, and has no
 # comma because `llama-server --alias` splits its value at commas.
@@ -180,7 +180,7 @@ def resolve_profile(
     """The profile that applies, taking each setting from the first layer that has it, and of
     `options` each option. `option_problem` says why the engine is not given an option. Of a group
     in `opposites`, the first layer that switches one on decides, and no layer may switch on two.
-    An option that is false stays, so that it can undo one that the engine has in the host config.
+    An option that is false stays, so that it can undo one that the engine has.
     `prompt_cache` is the engine's, which applies when no layer has the setting.
 
     Returns None and the reasons when the engine cannot be given the result.

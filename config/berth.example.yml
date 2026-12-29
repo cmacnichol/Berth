@@ -20,7 +20,7 @@ keys:                            # one key per line
 
 # Berth takes hold_s, drain_after_s, memory, log_level, model_list, models, hooks_listen, catalog.url and
 # catalog.inventory_poll_s over at its first start. After that they are changed on the Settings page of the web UI,
-# and what is here is not used any more.
+# and what is here is not used any more. The same goes for the engines, on the Engines page, but for their programs.
 hold_s: 120                      # how long a request waits before 503 with Retry-After
 drain_after_s: 30                # how long it waits for room before a busy model gets no new requests
 
@@ -52,7 +52,15 @@ catalog:                         # used only with source: catalog
   token_file: /usr/local/etc/berth/catalog.token   # the one token both directions use; not one of Berth's keys
   inventory_poll_s: 30
 
-engines:
+# Programs that an engine can be started with, by a name of your choice, beside those of the engines below.
+# The Engines page of the web UI offers these names. Another program can only be added here.
+# programs:
+#   llama-server-new: { type: llama-server, program: /opt/llama.cpp-new/bin/llama-server }
+
+# Engine options that Berth does not offer. NOT SUPPORTED BY BERTH: docs/configuration.md, "Custom options"
+# custom_options_file: /usr/local/etc/berth/custom-options.yml
+
+engines:                         # taken over at the first start. The program of each stays in use from here
   omlx:                          # a name of your choice; workloads refer to it
     type: omlx                   # multi-model: one instance, kept running by the service manager
     endpoint: http://127.0.0.1:8001   # Berth must be its only client: it unloads what others load

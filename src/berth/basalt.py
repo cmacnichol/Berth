@@ -10,13 +10,12 @@ from pathlib import Path
 
 from berth.command_template import added_options, split_command
 from berth.profile import EffectiveProfile, Option
-from berth.support import SupportOption, SupportProfile
+from berth.support import SupportOption, SupportProfile, mib
 from berth.versions import MadeFrom
 
 LISTEN_HOST = "127.0.0.1"
 CACHE = "prompt-cache-mb"
 """The limit of the prompt cache, which Berth counts for each load. An engine has to give one."""
-_MIB = 1024 * 1024  # what Basalt means by MB
 
 # As the first argument, each makes the program do something else. Berth gives `serve` itself.
 _SUBCOMMANDS = ("serve", "chat", "app", "models", "list", "compose", "launch", "cluster", "bench")
@@ -31,7 +30,7 @@ _FILES = "Berth decides which files the engine loads, and counts their memory"
 _DRAFTS = "drafting with Basalt is not supported"
 _BERTHS = "Berth sets it"
 
-# The options that can be set, for the engine as a whole in the host config and for a model in its
+# The options that can be set, for the engine as a whole and for a model in its
 # engine profile. An option of `basalt serve` that is not here cannot be set until it is added, so
 # this list and the reasons below have to be looked at again with each version of it.
 PROFILE = SupportProfile(
@@ -118,7 +117,7 @@ def prompt_cache_bytes(
     engine_options: Mapping[str, Option] | None, profile: EffectiveProfile
 ) -> int:
     """What the prompt cache of one engine instance may take."""
-    return int(options_of(engine_options, profile)[CACHE]) * _MIB
+    return mib(options_of(engine_options, profile).get(CACHE, 0))
 
 
 def build_command(

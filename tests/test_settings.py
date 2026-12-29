@@ -17,7 +17,7 @@ from test_management import Manager, code
 from berth import settings
 from berth.cli import main
 from berth.entries import Entries
-from berth.host_config import ModelList
+from berth.host_config import ModelList, checked_config, with_programs
 from berth.inventory import Inventory
 from berth.problems import ConfigError
 from berth.settings import Settings
@@ -156,7 +156,14 @@ def of_the_host(files: Files) -> dict[str, Any]:
         "models": files.host["models"],
         "catalog": {name: catalog[name] for name in ("url", "inventory_poll_s") if name in catalog},
         "hooks_listen": files.host.get("hooks_listen"),
+        "engines": kept_engines(files),
     }
+
+
+def kept_engines(files: Files) -> Any:
+    """As Berth keeps those of the host config."""
+    config = checked_config(with_programs(files.host), "berth.yml")
+    return settings.of(config).model_dump(mode="json")["engines"]
 
 
 def test_a_file_from_before_a_setting_was_kept_takes_it_from_the_host_config(files: Files) -> None:
@@ -289,7 +296,8 @@ async def save(berth: Any, body: Any, version: str | None = None, more: str = ""
     now = await shown(berth)
     version = version or now["version"]
     if isinstance(body, dict):
-        body = {"models": now["settings"]["models"], **body}
+        kept = {name: now["settings"][name] for name in ("models", "engines")}
+        body = {**kept, **body}
     return await Manager(berth).call("PUT", f"settings?version={version}{more}", body)
 
 
@@ -303,6 +311,7 @@ async def test_an_edit_counts_at_once_and_after_a_restart(files: Files, quiet: N
         new["models"] = before["settings"]["models"]
         new["catalog"] = {"url": None, "inventory_poll_s": 5}
         new["hooks_listen"] = "127.0.0.1:8767"
+        new["engines"] = before["settings"]["engines"]
         answer = await save(berth, new)
         assert (answer.status, answer.data["settings"]) == (200, new)
         assert answer.data["problems"] == []
@@ -377,7 +386,7 @@ async def test_a_stale_edit_gets_the_settings_as_they_are(files: Files) -> None:
         answer = await save(berth, {"memory": {"budget_gb": 0.03}}, old)
         assert code(answer) == (409, "stale_version")
         assert answer.data["settings"] == await shown(berth)
-        whole = {"memory": {"budget_gb": 1}, "models": {}}
+        whole = {"memory": {"budget_gb": 1}, "models": {}, "engines": {}}
         answer = await Manager(berth).call("PUT", "settings", whole)
         assert code(answer) == (400, "version_required")
 
@@ -538,4 +547,5 @@ async def test_settings_need_the_admin_key(files: Files) -> None:
 
 def test_the_defaults_are_those_of_the_host_config(files: Files) -> None:
     config = files.check().config
-    assert settings.of(config) == Settings(memory=config.memory, models=config.models)
+    given = settings.of(config)
+    assert given == Settings(memory=config.memory, models=config.models, engines=given.engines)

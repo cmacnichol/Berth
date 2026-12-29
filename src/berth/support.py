@@ -1,7 +1,7 @@
 """Support profiles: which options of an engine type can be set, and what values each takes.
 
 A support profile is Berth's, in its code, one for each engine type. It is not an engine profile,
-which is a model's load settings. An engine in the host config and an engine profile can both give
+which is a model's load settings. An engine and an engine profile can both give
 the options that the support profile has, by name, and no others.
 
 Pure: nothing here reads a file or starts anything.
@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from berth.profile import GivenOptions, Option
+from berth.units import MIB
 from berth.versions import MadeFrom
 
 Kind = Literal[
@@ -34,6 +35,14 @@ _SIZE = re.compile(r"([0-9]{1,9})(KB|MB|GB)?")
 LARGEST_WHOLE = 2**31 - 1
 """The maximum of a whole number that states none: engines read most into 32 bits, and take a larger
 one for another number, or do not start."""
+
+
+def mib(value: Option) -> int:
+    """The bytes of an option that counts in MiB. 0 for what is no such number: only a custom option
+    can have that, and what it does is not known."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0 < value < 1e12:
+        return 0
+    return int(value * MIB)
 
 
 def _shown(number: float) -> str:
@@ -144,7 +153,7 @@ class SupportProfile:
     """What an operator has to know before choosing an engine of this type, or nothing."""
     opposites: tuple[tuple[str, ...], ...] = ()
     """Groups of options of which an engine is given one at most. The most specific place that
-    gives one of a group decides: the workload, then the model default, then the host config."""
+    gives one of a group decides: the workload, then the model default, then the engine."""
 
     def option(self, name: str) -> SupportOption | None:
         return next((one for one in self.options if one.name == name), None)

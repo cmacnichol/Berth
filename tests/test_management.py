@@ -173,6 +173,7 @@ async def test_what_the_entries_show(files: Files) -> None:
                 "resident": False,
                 "prompt_cache": None,
                 "options": {},
+                "custom_options": [],
                 "size_bytes": 3_000_000,
                 "size_stated": True,
             },

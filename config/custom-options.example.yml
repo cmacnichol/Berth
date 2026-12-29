@@ -1,0 +1,26 @@
+# Example of the custom options file: engine options that Berth does not offer.
+#
+# CUSTOM OPTIONS ARE NOT SUPPORTED BY BERTH. Nothing here is checked but its form. An option can keep
+# a model from loading, make Berth count too little memory, or open the engine to others. Some
+# engines have options that let whoever can send a request run commands on this host.
+#
+# Copy it to the host, where only its administrators can write it, and name it in the host config:
+#   custom_options_file: /usr/local/etc/berth/custom-options.yml
+# Berth reads it at the start. `berth check` lists what it adds and what it overrides.
+# All about it: docs/configuration.md, "Custom options".
+#
+# Names are the long ones, without "--". A value is text, a number, true (an option without a value)
+# or false (leave the option out). Berth never shows a value, but on a command line everybody with an
+# account on this host can see it: put no key here.
+
+engines:                         # for every load of an engine, by its name on the Engines page
+  llama-server:
+    threads-http: 4
+
+models:                          # for a model, by its alias. Wins over the engine's
+  example-model-q4:
+    override-kv: "tokenizer.ggml.add_bos_token=bool:false"
+
+workloads:                       # for a workload, by its name. Wins over both
+  example-workload:
+    verbose-prompt: false

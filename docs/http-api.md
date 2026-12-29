@@ -78,7 +78,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 
 | Endpoint | What it does |
 |---|---|
-| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, and each engine's name, formats, allowed settings, `tasks` it can be used for, context length limits and `support_options`: for an engine type with a support profile, each option that can be set, with its `name`, `kind` (`flag`, `whole number`, `number`, `choice`, `size`, `true or false`, `text`, `JSON object` or `JSON list`; with `choices`, a `whole number` or `number` takes only those), `choices`, `minimum`, `maximum`, `when_left_out` and `help`, and `null` for any other. An engine type with something to know before choosing it, as `splash`, also has `support_notes`, a text. An engine with the setting `prompt_cache`, as `splash`, has its value in `prompt_cache`. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
+| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, `engine_types`, what each type of engine can be given (its `kind`, `formats`, `tasks`, `settings`, the `profile_settings` a model may be allowed, `support_options` and `support_notes`), and each engine's name, formats, allowed settings, `tasks` it can be used for, context length limits and `support_options`: for an engine type with a support profile, each option that can be set, with its `name`, `kind` (`flag`, `whole number`, `number`, `choice`, `size`, `true or false`, `text`, `JSON object` or `JSON list`; with `choices`, a `whole number` or `number` takes only those), `choices`, `minimum`, `maximum`, `when_left_out` and `help`, and `null` for any other. An engine type with something to know before choosing it, as `splash`, also has `support_notes`, a text. An engine with the setting `prompt_cache`, as `splash`, has its value in `prompt_cache`. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
 | `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons, and when it failed (`failed_at`). The last `events`, and `measurements`, `reservation`, `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads` | Loads a model without a request: [below](#loading-a-model-without-a-request) |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
@@ -386,7 +386,7 @@ Not counted: `GET /v1/models`, a request without a valid key, one whose body or 
 | Field | Of | Value |
 |---|---|---|
 | `reasons` | All three | Why the entry cannot be served, empty when it can. The entry is kept |
-| `served` | Models, workloads | What a request gets, with every default filled in, and the memory it counts for. `engine_from` says what chose `engine`: `workload`, `model_default`, `catalog` (the user's suggestion there) or `host` (`default_engine`). `next_engine` is the engine a changed suggestion sends the name to once its load is gone, else `null`. `options` has the engine options. `prompt_cache` is what `splash` keeps of prompts on disk, else `null`. `size_stated` says whether that is `memory_gb` or an estimate. `null` when the name cannot be served |
+| `served` | Models, workloads | What a request gets, with every default filled in, and the memory it counts for. `engine_from` says what chose `engine`: `workload`, `model_default`, `catalog` (the user's suggestion there) or `host` (`default_engine`). `next_engine` is the engine a changed suggestion sends the name to once its load is gone, else `null`. `options` has the engine options, and `custom_options` the names of those from the [custom options](configuration.md#custom-options) file, which are not in `options`. `prompt_cache` is what `splash` keeps of prompts on disk, else `null`. `size_stated` says whether that is `memory_gb` or an estimate. `null` when the name cannot be served |
 | `engine_by_default` | Models | For each task, the `engine` and `engine_from` a request gets when neither the workload nor the model default names an engine, or `null` when there is none, as when the type of `default_engine` is in `incompatible_engines` |
 | `switches_with` | Workloads | Workloads that need the same model with other load settings, or under another alias, on a multi-model engine, so that each request would switch it |
 
@@ -430,14 +430,32 @@ Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, an
       "default_engine": { "gguf": "llama-server", "mlx": "omlx" }
     },
     "catalog": { "url": null, "inventory_poll_s": 30 },
-    "hooks_listen": null
+    "hooks_listen": null,
+    "engines": {
+      "llama-server": {
+        "type": "llama-server",
+        "program": "llama-server",
+        "ports": "9100-9119",
+        "formats": ["gguf"],
+        "overhead_factor": 1.2,
+        "overhead_gb": 0,
+        "options": { "cache-ram": 4096 },
+        "settings": ["task", "context_length", "parallel", "options"],
+        "context_length": { "default": 16384, "max": 131072 },
+        "start_timeout_s": 300
+      }
+    }
   },
+  "programs": [{ "name": "llama-server", "type": "llama-server", "found": true }],
+  "custom_options": { "engines": { "llama-server": ["threads-http"] }, "models": {}, "workloads": {} },
   "after_restart": [],
   "problems": []
 }
 ```
 
-`PUT settings?version=<version>` replaces all of them, and answers as `GET settings` does. The body is `settings` as above, or an export. `memory.budget_gb` and `models` are required, and what else is left out gets its default, which for `catalog.url` and `hooks_listen` is none. It is written to disk before it counts, and counts without a restart, but for `models.source`.
+`programs` are those of the host config that an engine's `program` can name, and `found` says whether the program is there now. **No answer has the path of one**, and another program cannot be given. `custom_options` has the names of the options from the [custom options](configuration.md#custom-options) file, which Berth does not support, by engine, model and workload. No answer has their values. Neither can be changed here, and `PUT settings` does not take them. What each setting of an engine means is in [configuration.md](configuration.md#engines).
+
+`PUT settings?version=<version>` replaces all of them, the engines too: an engine that is left out is removed. It answers as `GET settings` does. The body is `settings` as above, or an export. `memory.budget_gb`, `models` and `engines` are required, and what else is left out gets its default, which for `catalog.url` and `hooks_listen` is none. It is written to disk before it counts, and counts without a restart, but for `models.source`.
 
 The errors are those of [Edits](#edits), with these differences: `stale_version` has the current ones in `settings`, `confirm_needed` has only `unavailable`, and `cannot_be_served` means that the settings do not fit together or this host, with the reasons: [configuration.md](configuration.md#settings-that-berth-keeps) lists them. This `version` is not that of the entries. State has it as `settings_version`.
 

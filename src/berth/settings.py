@@ -11,22 +11,28 @@ Reading and writing it touches this one file and nothing else.
 import hashlib
 import json
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field, TypeAdapter, ValidationError
 
 from berth.host_config import (
     CatalogSettings,
+    Engine,
+    EngineName,
     HooksAddress,
     HostConfig,
     LogLevel,
     Memory,
     ModelList,
     Models,
+    OmlxEngine,
+    OneModelEngine,
+    Program,
     Seconds,
+    StoredEngine,
     conflicts,
 )
 from berth.problems import ConfigError, Problem, from_validation, place
@@ -52,14 +58,20 @@ class Settings(Strict):
     models: Models
     catalog: CatalogSettings = CatalogSettings()
     hooks_listen: HooksAddress | None = None
+    engines: dict[EngineName, StoredEngine]
 
 
 NAMES = tuple(name for name in Settings.model_fields if name != "version")
-_LATER = ("models", "catalog", "hooks_listen")
+_LATER = ("models", "catalog", "hooks_listen", "engines")
 """What a file from before Berth kept these does not have. They are then taken over from the host
 config, as everything is without a file."""
 _BY_PART = ("models", "catalog")
-"""The groups of which the good settings are used when another one is bad."""
+"""The groups of which the good settings are used when another one is bad. Of the engines, each
+whole one is."""
+_ENGINE: TypeAdapter[Engine] = TypeAdapter(Engine)
+_STORED: TypeAdapter[StoredEngine] = TypeAdapter(StoredEngine)
+_KEY_SETTINGS = ("admin_key_file", "admin_key_env")
+"""Of an oMLX in the host config. They say where the key is until it is taken over."""
 
 
 @dataclass(frozen=True)
@@ -114,7 +126,7 @@ def read(path: Path) -> Stored | None:
         return Stored({}, {"": "is not of a form that this Berth knows"})
     missing = tuple(name for name in _LATER if name not in data)
     try:
-        Settings.model_validate({"models": {}, **data})
+        Settings.model_validate({"models": {}, "engines": {}, **data})
         bad = {}
     except ValidationError as error:
         found = from_validation(FILE_NAME, error)
@@ -129,6 +141,9 @@ def read(path: Path) -> Stored | None:
             continue
         if usable(name):
             values[name] = data[name]
+        elif name == "engines" and isinstance(data[name], dict):
+            wrong = {_engine_at(where, data[name]) for where in bad}
+            values[name] = {one: v for one, v in data[name].items() if one not in wrong}
         elif name in _BY_PART and isinstance(data[name], dict):
             known = (Models if name == "models" else CatalogSettings).model_fields
             values[name] = {
@@ -139,8 +154,15 @@ def read(path: Path) -> Stored | None:
     return Stored(values, bad, missing)
 
 
+def _engine_at(where: str, names: Iterable[str]) -> str | None:
+    """The engine that a place is in. A name can hold a dot, so the longest that fits is it."""
+    here = [name for name in names if _within(where, f"engines.{name}")]
+    return max(here, key=len, default=None)
+
+
 def in_place_of(host: Mapping[str, Any], stored: Stored) -> dict[str, Any]:
-    """The host config's data with the stored settings, and none of its own for them."""
+    """The host config's data with the stored settings, and none of its own for them. The host
+    config still has the programs of the engines (`berth.host_config.with_programs`)."""
     own = {name: v for name, v in host.items() if name not in NAMES or name in stored.missing}
     data = {**own, "memory": _NO_BUDGET, **stored.values}
     if "models" not in stored.missing:
@@ -152,13 +174,66 @@ def in_place_of(host: Mapping[str, Any], stored: Stored) -> dict[str, Any]:
             rest = {k: v for k, v in given.items() if k not in CatalogSettings.model_fields}
             given = {**rest, **stored.values.get("catalog", {})}
         data["catalog"] = given
+    if "engines" not in stored.missing:
+        before, programs = host.get("engines"), host.get("programs")
+        before = before if isinstance(before, Mapping) else {}
+        programs = programs if isinstance(programs, Mapping) else {}
+        engines = {}
+        for name, engine in stored.values.get("engines", {}).items():
+            if engine["type"] == "omlx":
+                old = before.get(name)
+                same = isinstance(old, Mapping) and old.get("type") == "omlx"
+                keys = {k: old[k] for k in _KEY_SETTINGS if k in old} if same else {}
+                engines[name] = {**engine, **keys}
+                continue
+            program = programs.get(engine["program"])
+            fits = isinstance(program, Mapping) and program.get("type") == engine["type"]
+            engines[name] = {**engine, "program": program["program"] if fits else ()}
+        data["engines"] = engines
     return data
+
+
+def _engine_with(kept: StoredEngine, name: str, config: HostConfig) -> Engine:
+    """The engine as it is used. Without its program when the host config has none by that name."""
+    data = kept.model_dump(mode="json")
+    if isinstance(kept, OneModelEngine):
+        program = config.programs.get(kept.program)
+        data["program"] = program.words if program and program.type == kept.type else ()
+    elif isinstance(now := config.engines.get(name), OmlxEngine):
+        data |= {k: v for k, v in now.model_dump(mode="json").items() if k in _KEY_SETTINGS}
+    return _ENGINE.validate_python(data)
+
+
+def _kept_form(name: str, engine: Engine, programs: Mapping[str, Program]) -> StoredEngine:
+    """An engine of the host config as Berth keeps it."""
+    data = engine.model_dump(mode="json", exclude=set(_KEY_SETTINGS))
+    if isinstance(engine, OneModelEngine):
+        fits = [
+            one
+            for one, program in programs.items()
+            if program.type == engine.type and program.words == engine.program
+        ]
+        # `with_programs` has one by the name of each engine there.
+        data["program"] = name if name in fits or not fits else fits[0]
+    return _STORED.validate_python(data)
 
 
 def without_the_bad(config: HostConfig, stored: Stored) -> tuple[HostConfig, dict[str, str]]:
     """The config without the stored settings that do not go with the rest of it, and why, with
     those that were bad already."""
     bad = dict(stored.bad)
+    if "engines" not in stored.missing:
+        # One at a time: without it, another one may have no conflict any more.
+        while found := [
+            (engine, where, reason)
+            for where, reason in conflicts(config)
+            if where.startswith("engines.")
+            and (engine := _engine_at(where, config.engines)) is not None
+        ]:
+            engine, where, reason = found[0]
+            bad[where] = reason
+            left = {name: one for name, one in config.engines.items() if name != engine}
+            config = config.model_copy(update={"engines": left})
     models, catalog, hooks = config.models, config.catalog, config.hooks_listen
     for where, reason in conflicts(config):
         # One that is missing because it was bad has its reason already.
@@ -181,8 +256,10 @@ def no_longer_used(
 ) -> list[Problem]:
     """The settings of the host config that say something else than the stored ones: somebody may
     have changed them there and wonder why nothing happens."""
-    given = _flat({n: host[n] for n in NAMES if n in host and n not in stored.missing})
-    kept = _flat(stored.values)
+    given = _flat(
+        {n: host[n] for n in NAMES if n in host and n not in stored.missing and n != "engines"}
+    )
+    kept = _flat({name: value for name, value in stored.values.items() if name != "engines"})
     default = _flat(
         {
             name: written(one.default) if isinstance(one.default, Strict) else one.default
@@ -196,6 +273,8 @@ def no_longer_used(
     if cache is not None and _plain("", cache) != _plain("", str(inventory)):
         why = f"is not used any more: Berth keeps the inventory in {inventory.name} in the data "
         moved = [Problem(place(file, "catalog.inventory_cache"), f"{why}folder. Take it out here")]
+    if "engines" not in stored.missing:
+        moved += _engines_no_longer_used(host, stored, file)
     return moved + [
         Problem(
             place(file, name),
@@ -206,6 +285,35 @@ def no_longer_used(
         if not any(_within(where, name) for where in stored.bad)
         and _plain(name, value) != _plain(name, kept.get(name, default.get(name)))
     ]
+
+
+def _engines_no_longer_used(
+    host: Mapping[str, Any], stored: Stored, file: str
+) -> Iterator[Problem]:
+    """Those of the host config that Berth keeps otherwise, or not at all."""
+    engines, kept = host.get("engines"), stored.values.get("engines", {})
+    for name, engine in engines.items() if isinstance(engines, Mapping) else ():
+        if any(_within(where, f"engines.{name}") for where in stored.bad):
+            continue
+        try:
+            given = _ENGINE.validate_python(engine)
+            before = _kept_form(name, given, {})
+            same = (
+                name in kept
+                and _STORED.validate_python(
+                    {**kept[name], **({"program": name} if "program" in kept[name] else {})}
+                )
+                == before
+            )
+        except ValidationError:
+            same = False
+        if not same:
+            yield Problem(
+                place(file, "engines", name),
+                "is not used any more, but for its program: Berth keeps the engines in "
+                f"{FILE_NAME}. Change them on the Engines page of the web UI. Before you take this "
+                "out here, give its program in programs",
+            )
 
 
 def _plain(name: str, value: Any) -> Any:
@@ -228,10 +336,19 @@ def _flat(data: Mapping[str, Any]) -> dict[str, Any]:
     return flat
 
 
-def of(config: HostConfig) -> Settings:
+def of(config: HostConfig, stored: Stored | None = None) -> Settings:
+    """The settings that the config has. With `stored`, each engine keeps the name of its program,
+    also one that the host config does not have."""
     values = {name: getattr(config, name) for name in NAMES}
     catalog = {name: getattr(config.catalog, name) for name in CatalogSettings.model_fields}
-    return Settings(**values | {"catalog": CatalogSettings(**catalog)})
+    kept = stored.values.get("engines", {}) if stored is not None else {}
+    engines = {
+        name: _STORED.validate_python(kept[name])
+        if name in kept
+        else _kept_form(name, engine, config.programs)
+        for name, engine in config.engines.items()
+    }
+    return Settings(**values | {"catalog": CatalogSettings(**catalog), "engines": engines})
 
 
 def after_a_restart(config: HostConfig, settings: Settings) -> HostConfig:
@@ -239,6 +356,9 @@ def after_a_restart(config: HostConfig, settings: Settings) -> HostConfig:
     values = {name: getattr(settings, name) for name in NAMES}
     catalog = {name: getattr(settings.catalog, name) for name in CatalogSettings.model_fields}
     values["catalog"] = config.catalog.model_copy(update=catalog)
+    values["engines"] = {
+        name: _engine_with(engine, name, config) for name, engine in settings.engines.items()
+    }
     return config.model_copy(update=values)
 
 

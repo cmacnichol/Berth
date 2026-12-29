@@ -6,7 +6,7 @@ What Berth reads: the **host config**, a YAML file installed with the host, and 
 
 | Command | What it does | Exit code |
 |---|---|---|
-| `berth check --config <path>` | Checks the host config, `workloads.json` and, when they are there, `settings.json` and `keys.json`, prints each problem, a note when the memory budget is above [the GPU limit of macOS](#the-gpu-limit-of-macos), then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
+| `berth check --config <path>` | Checks the host config, `workloads.json` and, when they are there, `settings.json`, `keys.json` and the [custom options](#custom-options) file, prints each problem, a note when the memory budget is above [the GPU limit of macOS](#the-gpu-limit-of-macos), then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
 | `berth serve --config <path>` | Makes the same checks, reads the key files, then listens and serves until it is asked to stop. What it answers is in [http-api.md](http-api.md) | `0` after a stop, `1` when it cannot start |
 | `berth --version` | Prints the version | `0` |
 
@@ -14,7 +14,7 @@ What Berth reads: the **host config**, a YAML file installed with the host, and 
 
 There are two kinds of problem:
 
-- **Berth cannot start**: a file that cannot be read or does not follow this page, a missing file with the admin key, or, before the first start, another missing key file or key variable, or resident models that do not fit together. For `berth serve` also a key file without a usable key, a `listen` address in use, or another Berth on the same `data_dir`.
+- **Berth cannot start**: a file that cannot be read or does not follow this page, the [custom options](#custom-options) file among them, a missing file with the admin key, or, before the first start, another missing key file or key variable, or resident models that do not fit together. For `berth serve` also a key file without a usable key, a `listen` address in use, or another Berth on the same `data_dir`.
 - **A name cannot be served**: the reason is shown and every other name still works. Examples are an unknown alias, a missing model file, a setting the engine does not allow, or a model that can never fit. A model folder or engine program that is not there is reported the same way.
 
 A mistake in `settings.json` or `keys.json` is of the second kind, so that the web UI can be opened to repair it: see [Settings that Berth keeps](#settings-that-berth-keeps) and [Keys that Berth keeps](#keys-that-berth-keeps).
@@ -157,7 +157,7 @@ Delete the folder of the build before once you no longer want to go back to it.
 2. Stop the service.
 3. Only if it refused a file: put back the one you kept, with `sudo cp -p`. With `workloads.json`, every edit since the update is lost, so [export](#backup) first. A Berth from before 2026-12-27 refuses `usage_keep_days` in the host config: there it is enough to take that line out.
 4. Only if the former build is from before 2026-12-27 and `inference_file` has [names of clients](#key-files): take `client=<name>` out of each line and leave the key. Such a Berth does not start with a name, and says which line is not a key. Step 1 does not find this, because `berth check` does not read the key files.
-5. Only if the former build is from before 2026-12-28: it does not know `settings.json` and goes by the host config. Write the values of the web UI's Settings page there, in the [form they have in the host config](#settings-that-berth-keeps). With the catalog source, give `catalog.inventory_cache` too: the path of `inventory.json` in `data_dir`.
+5. Only if the former build is from before 2026-12-28: it does not know `settings.json` and goes by the host config. Write the values of the web UI's Settings and Engines pages there, in the [form they have in the host config](#settings-that-berth-keeps), and take `programs` and `custom_options_file` out. A build of that day that has the Settings page and no Engines page needs only the engines there. With the catalog source, give `catalog.inventory_cache` too: the path of `inventory.json` in `data_dir`.
 6. Only if the former build is from before `keys.json`: it goes by the key files of the host config, so **a key that you took back on the web UI's Keys page works again**. Bring the files up to date first: take such keys out, and put in the ones you added. Berth cannot give you those, because it keeps no inference key and shows none.
 7. Switch the link to the former build, and start the service.
 
@@ -185,12 +185,12 @@ Berth needs an account of its own, without a login and without administrator rig
 
 Registered models, model defaults and workloads have their only record in Berth. An **export** has them all: "Export entries" on the web UI's Backup page, or `GET export` of the [management API](http-api.md). It holds no key and no model file. `workloads.json` in `data_dir` has the same content. Berth replaces that file in one step, so a copy of it is whole at any time, and a scheduled backup can take it without a key.
 
-The Settings page has an export of its own, "Export settings" on the same page or `GET settings/export`. It has the [settings that Berth keeps](#settings-that-berth-keeps) and no key. `settings.json` in `data_dir` is the same, and a copy of it is whole at any time too.
+The Settings page has an export of its own, "Export settings" on the same page or `GET settings/export`. It has the [settings that Berth keeps](#settings-that-berth-keeps), the engines among them, and no key and no path of a program. `settings.json` in `data_dir` is the same, and a copy of it is whole at any time too.
 
 What else to keep:
 
 - **`inventory.json`** in `data_dir`, with the catalog source, needs no backup: Berth asks the catalog for it again.
-- **The host config and the service definition**, wherever the host is set up from.
+- **The host config and the service definition**, wherever the host is set up from. The host config has the [programs](#programs) of the engines. With it the [custom options](#custom-options) file, if there is one.
 - **The keys**, in a store for secrets and not beside the rest. Or make new ones after a loss, and give them to the clients. `keys.json` in `data_dir` has the catalog's token and oMLX's keys in clear, and a digest of each inference key, with which Berth accepts the clients again after it is put back. It is in no export, so leave it out of a backup that others can read.
 - **`omlx-settings.json` and `omlx-profiles.json`** in `data_dir`, if they are there. They are of use only with the same oMLX.
 - **`usage.sqlite3`** in `data_dir`, the [usage totals](http-api.md#usage-totals). Nothing else has them. It holds the names of clients, and no key and nothing of a request or answer. While Berth runs, do not copy the file itself: Berth may be writing it. Have SQLite make the copy, which is whole at any time. It lacks what Berth has not written yet, 10 s at most:
@@ -215,7 +215,7 @@ The export of the settings becomes `settings.json` in the same way. Without it, 
 
 **Or into a Berth that runs**, started with an empty `workloads.json`: import the files on the Backup page, or with `POST import` and `PUT settings`.
 
-Both give the same entries. They name engines and paths, so the host config needs engines with the same names, and the model files have to be where they were. An entry that cannot be served is kept, and shown with the reason.
+Both give the same entries. They name engines and paths, so there have to be engines with the same names, and the model files have to be where they were. An entry that cannot be served is kept, and shown with the reason.
 
 ## The log
 
@@ -301,17 +301,19 @@ The files of oMLX and its log line for a `422` were seen with a real one. The re
 | `catalog.token_file` | None | A file with the token of the hooks and nothing else, at the first start. [Berth keeps the token](#keys-that-berth-keeps). See "The catalog source" |
 | `catalog.inventory_cache` | None | Not used any more: the last inventory is `inventory.json` in `data_dir`. While that is not there, Berth reads the file at this path once, so leave it in for the first start of a Berth that was updated |
 | `catalog.inventory_poll_s` | `30` | [Berth keeps it](#settings-that-berth-keeps). How often Berth asks for the inventory. Above 0 |
-| `engines` | Required | One or more engines, each under a name of your choice: letters, digits, `.`, `_`, `-` |
+| `engines` | None | [Berth keeps them](#settings-that-berth-keeps). The engines at the first start, each under a name of your choice: letters, digits, `.`, `_`, `-`. At least one is required then. **The program of each stays in use from here**, see [Programs](#programs) |
+| `programs` | None | The programs that an engine may be started with: [Programs](#programs) |
+| `custom_options_file` | None | Absolute path of a file with engine options that Berth does not offer, and **does not support**: [Custom options](#custom-options) |
 
 No two of the listen addresses, engine ports, engine endpoints and the catalog's URL may use the same port.
 
 ### Settings that Berth keeps
 
-Berth keeps these settings itself, in `settings.json` in `data_dir`: `memory.budget_gb`, `memory.keep_free_gb`, `hold_s`, `drain_after_s`, `log_level`, [`model_list`](#the-model-list), `models.source`, `models.folders`, `models.default_engine`, `catalog.url`, `catalog.inventory_poll_s` and `hooks_listen`. **The first `berth serve` takes them over from the host config. From then on only `settings.json` counts**, and they are changed on the web UI's Settings page or through the [management API](http-api.md#settings).
+Berth keeps these settings itself, in `settings.json` in `data_dir`: `memory.budget_gb`, `memory.keep_free_gb`, `hold_s`, `drain_after_s`, `log_level`, [`model_list`](#the-model-list), `models.source`, `models.folders`, `models.default_engine`, `catalog.url`, `catalog.inventory_poll_s`, `hooks_listen` and [`engines`](#engines), without their programs. **The first `berth serve` takes them over from the host config. From then on only `settings.json` counts**, and they are changed on the web UI's Settings page, the engines on its Engines page, or through the [management API](http-api.md#settings).
 
 The keys are not among the settings: see [Keys that Berth keeps](#keys-that-berth-keeps).
 
-The others may stay in the host config or be taken out of it. An older Berth needs them there. When one there says something else, `berth check` prints a note and `berth serve` logs a warning that it is not used any more. `berth check` writes nothing, so before the first start it goes by the host config. A `settings.json` that a Berth without some of these settings has written gets those from the host config at the next start.
+They may stay in the host config or be taken out of it, but for the [programs](#programs) of the engines. An older Berth needs them there. When one there says something else, `berth check` prints a note and `berth serve` logs a warning that it is not used any more. `berth check` writes nothing, so before the first start it goes by the host config. A `settings.json` that a Berth without some of these settings has written gets those from the host config at the next start.
 
 A change counts without a restart, but for `models.source`:
 
@@ -324,12 +326,14 @@ A change counts without a restart, but for `models.source`:
 | `log_level`, `model_list` | At once |
 | `models.folders`, `models.default_engine` | At once. A name whose files or engine change gets another load at its next request, and the old one goes once it is idle |
 | `catalog.url`, `catalog.inventory_poll_s` | At once: Berth asks for the inventory with them |
+| An engine | For new loads. A model that is loaded stays as it is until it is idle, and no request on it is ended. The next request for its name gets a load with the new settings |
+| An engine that is removed | At once: nothing new is loaded on it. Running requests finish, and its models are unloaded when they are idle |
 | `hooks_listen` | At once. Berth takes the new address before it leaves the old one. Change it in the catalog's agent too. Until then the catalog gets no answer and changes no file |
 | `models.source` | **After a restart.** The Settings page says so until then. What the source in use needs, such as its folders, stays in use when the change leaves it out |
 
-A change is refused when the memory pools or maxima of the engines, or the resident models, do not fit the new budget. So is one with which the next start would have a mistake: a new model folder that is not there, a default engine that does not exist or does not serve the format, a port that is in use or that another setting has, or the catalog source without its address, `hooks_listen` or its token. When other names could not be served any more, Berth asks first.
+A change is refused when the memory pools or maxima of the engines, or the resident models, do not fit the new budget. So is a change of an engine's type or of an oMLX's address, and the removal of an oMLX, while it has a model in memory: unload its models first. An engine that is a default engine cannot be removed: choose another one before. And so is a change with which the next start would have a mistake: a new model folder that is not there, a default engine that does not exist or does not serve the format, a port that is in use or that another setting has, or the catalog source without its address, `hooks_listen` or its token. When other names could not be served any more, Berth asks first.
 
-**A mistake in the file does not stop Berth.** It can only come from editing the file by hand, from damage, or from a change of the engines in the host config. Berth starts, shows the reason on the Settings and State pages, and `berth check` fails:
+**A mistake in the file does not stop Berth.** It can only come from editing the file by hand, from damage, or from a change of the programs in the host config. Berth starts, shows the reason on the Settings and State pages, and `berth check` fails:
 
 | What is wrong | What Berth does |
 |---|---|
@@ -340,7 +344,9 @@ A change is refused when the memory pools or maxima of the engines, or the resid
 | `catalog.url` | Goes on with the last inventory, as when the catalog does not answer |
 | `catalog.inventory_poll_s` | Uses the default |
 | `hooks_listen` | Does not listen for the catalog, which then changes no file |
-| The budget is too small for the memory pools or maxima in the host config | The same |
+| An engine | Goes on without it. Names that need it are unavailable. **The next save on the Settings or Engines page leaves it out for good**: add it again there, or repair the file first |
+| An engine whose program the host config does not have | Shows the engine, and names that need it are unavailable until the program is there again |
+| The budget is too small for the memory pools or maxima | Loads nothing |
 | The resident models do not fit together | Those are unavailable. The others are served |
 
 Saving the Settings page repairs it without a restart, unless it changes the source of the models.
@@ -363,7 +369,7 @@ Two settings say which names clients see in [`GET /v1/models`](http-api.md#with-
 The keys of clients, the catalog's token and the key of each oMLX are Berth's own, in `keys.json` in `data_dir`. They are set, replaced and removed on the web UI's **Keys** page, or with the [management API](http-api.md#keys). A change counts at once, without a restart. The admin key is not among them: it stays in `keys.admin_file` and can be changed only there.
 
 - **Never shown again.** The page and the API say that there is a key, since when, and which client an inference key belongs to. No answer, export or log line holds a key. Of an inference key Berth keeps only a digest; the keys that it sends itself it has to keep as they are.
-- **Taken over once.** At its first start Berth takes the keys from `keys.inference_file`, `catalog.token_file` and `admin_key_file` or `admin_key_env` of each oMLX. From then on it does not read these, and says at each start which of them the host config still names. **Taking a key out of such a file no longer takes it back**: remove it on the Keys page. Once Berth has started, take the settings out of the host config and delete the files, but for a token file that the catalog's agent reads itself. An oMLX that is added to the host config later has its key taken over at the next start.
+- **Taken over once.** At its first start Berth takes the keys from `keys.inference_file`, `catalog.token_file` and `admin_key_file` or `admin_key_env` of each oMLX. From then on it does not read these, and says at each start which of them the host config still names. **Taking a key out of such a file no longer takes it back**: remove it on the Keys page. Once Berth has started, take the settings out of the host config and delete the files, but for a token file that the catalog's agent reads itself. The key of an oMLX that is added on the Engines page is set on the Keys page.
 - **None of them has to be in the host config.** A new Berth can start with the admin key alone, and be given the others on the page. Until then no client can use it.
 - **What is refused**: anything that is not one run of visible ASCII characters without spaces, an inference key that is also the admin key, the catalog's token or there already, and a token that is one of Berth's own keys.
 - **A file that Berth cannot use** does not stop it. No key in it counts then, and none of the host config either, because one of them may have been removed since. Berth says so at the start, and on the State and Keys pages. Give it each key again there; the first one replaces the file.
@@ -414,6 +420,8 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 
 ### Engines
 
+Berth [keeps the engines itself](#settings-that-berth-keeps). In the host config they are for the first start; afterwards they are added, changed and removed on the web UI's Engines page. The settings are the same in both, but for `program` and the two for the key of oMLX.
+
 | Setting | Engine type | Default | Value |
 |---|---|---|---|
 | `type` | All | Required | `llama-server`, `mlx-serve`, `basalt` or `splash` (one-model engines), or `omlx` (a multi-model engine) |
@@ -422,7 +430,7 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 | `overhead_gb` | All | `0`, on `splash` `2` | Memory a load takes whatever its size, in GB. 0 or more. See "Memory" |
 | `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`, `basalt` no `context_length`, `drafting` or `gpu_layers`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images has no `context_length` and `parallel` either |
 | `tasks` | `mlx-serve` | `[chat, embeddings]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`. Images need an engine of their own: see "An `mlx-serve` engine for images". `mlx-serve` has no rerank |
-| `program` | `llama-server`, `mlx-serve`, `basalt`, `splash` | Required | The program, such as `/usr/local/bin/llama-server`, without options or a command. A path with a space needs quotes of its own: `program: '"/opt/my engines/llama-server"'` |
+| `program` | `llama-server`, `mlx-serve`, `basalt`, `splash` | Required | The program, such as `/usr/local/bin/llama-server`, without options or a command. A path with a space needs quotes of its own: `program: '"/opt/my engines/llama-server"'`. On the Engines page it is a name from [Programs](#programs), and no path |
 | `options` | `llama-server`, `mlx-serve`, `basalt`, `splash` | None. `basalt` has to give `prompt-cache-mb` | Options of the engine for every load of it, from its support profile, below |
 | `prompt_cache` | `splash` | `persistent` | What is kept of prompts on disk: `persistent`, `session` or `off`. **`persistent` keeps prompts and replies unencrypted.** See "The prompt cache of Splash" |
 | `prompt_cache_gb` | `splash` | `34.359738368`, which is 32 GiB | The most one engine instance keeps there, in GB. 0.001 or more |
@@ -435,6 +443,20 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 | `admin_key_env` | `omlx` | None | In place of the file: the **name** of an environment variable that holds the key. Without a key on the Keys page Berth sends none |
 | `memory_pool_gb` | `omlx` | This or `memory_max_gb` | The part of the budget reserved for it. The pools together may not be above the budget |
 | `memory_max_gb` | `omlx` | This or `memory_pool_gb` | The most it may take of the budget it shares with the other engines. Not above what the pools of others leave of the budget. See "Sharing the budget with oMLX" |
+
+### Programs
+
+Which program an engine starts is decided on the host, and nowhere else. The host config has a list of programs, each with a name and the engine type it is for. The Engines page offers those names and shows no path, and nobody can start another program from there, also not with the admin key.
+
+```yaml
+programs:
+  llama-server-new: { type: llama-server, program: /opt/llama.cpp-new/bin/llama-server }
+```
+
+- **The program of each engine in the host config's `engines` is in the list too**, under the engine's name. So an existing host config needs no `programs`.
+- **Before you take an engine out of the host config, give its program in `programs`** under the same name. Without it Berth cannot start the engine any more, and `berth check` says so.
+- `type` is a one-model engine type, and only an engine of that type can use the program. `program` has the form it has for an engine.
+- A change counts after a restart. To try another version of an engine, add its program and an engine that uses it.
 
 ### Setting up oMLX
 
@@ -691,7 +713,7 @@ Splash keeps what it has computed from prompts, so that the next turn of a conve
 
 > **With `prompt_cache: persistent`, the default, prompts and replies are stored on the host's disk unencrypted.** Whoever can read the folder can turn what is in it back into text: the service account and the administrators of the host.
 
-**To turn it off**, give the engine `prompt_cache: off` in the host config, restart Berth, and delete the folder `splash-prompt-cache` in `data_dir`. Berth does not delete it, and Splash removes old caches from it only while it keeps a persistent one. Berth warns in its log at each start while the folder has something and no engine is `persistent`.
+**To turn it off**, set the engine's prompt cache to `off` on the Engines page, wait until its models are unloaded, and delete the folder `splash-prompt-cache` in `data_dir`. Berth does not delete it, and Splash removes old caches from it only while it keeps a persistent one. Berth warns in its log at each start while the folder has something and no engine is `persistent`.
 
 | `prompt_cache` | What Berth gives Splash | What it keeps |
 |---|---|---|
@@ -800,7 +822,7 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 
 ### Engine options
 
-`options` in a profile gives the engine its own options. Each engine type takes those of its support profile and no others ("The `llama-server` support profile", "The `mlx-serve` support profile", "The Basalt support profile", "The Splash support profile", "Engine options on oMLX"). The other one-model engines get them on their command line. On oMLX they are the settings it saves for a model. The engine's `settings` in the host config have to list `options`.
+`options` in a profile gives the engine its own options. Each engine type takes those of its support profile and no others ("The `llama-server` support profile", "The `mlx-serve` support profile", "The Basalt support profile", "The Splash support profile", "Engine options on oMLX"). The other one-model engines get them on their command line. On oMLX they are the settings it saves for a model. The engine's `settings` have to list `options`.
 
 ```json
 { "alias": "coder", "profile": { "options": { "cache-ram": 2048, "ctx-checkpoints": 4, "swa-full": true } } }
@@ -813,8 +835,38 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 - **Each option by itself** comes from the workload, else from the model default. The two groups are joined.
 - They are load settings: two names with other options are two loads. What only writes the same differently makes no second load: `4` and `4.0`, and on a command line also `false` for what nothing gives, the engine's own value, and a value the engine takes anyway. On oMLX some options are no load settings: "Engine options on oMLX".
 - On `llama-server`, `cache-ram` counts towards the size of a chat load, and on Basalt `prompt-cache-mb` towards every load. No other option changes the size Berth counts, `prefix-cache-mem` of `mlx-serve` included. State `memory_gb` when one takes much memory.
+- **An option that is not in the list** can only come from the [custom options](#custom-options) file on the host, which Berth does not support.
 - An oMLX of another version than the support profile's may not have an option, or not take a value: that is found when the model loads, and the load fails.
 - The support profiles were made from one version of each engine, and a newer one can have options that belong on them. The State page shows that version beside the one that runs, under "Versions".
+
+#### Custom options
+
+> **Berth does not support custom options.** A model that does not load, takes more memory than Berth counts, or answers wrongly because of one is not a mistake in Berth. Take the option out before you report a problem.
+
+The support profiles have the options that Berth knows and has checked. For others there is a file on the host, named by `custom_options_file` in the host config. [config/custom-options.example.yml](../config/custom-options.example.yml) is one to copy:
+
+```yaml
+engines:                 # for every load of an engine
+  llama-server:
+    threads-http: 4
+models:                  # for a model, by its alias. Wins over the engine's
+  coder:
+    override-kv: "tokenizer.ggml.add_bos_token=bool:false"
+workloads:               # for a workload. Wins over both
+  story-writer:
+    verbose-prompt: false
+```
+
+- **Only somebody with access to the host can write it.** Berth reads it at the start, never writes it, and neither the web UI nor the API can change it. Give it to an administrator, and let Berth's account only read it. **Whoever can write it can have Berth's account do anything**, because no option is refused.
+- **It wins** over the same option in the web UI, in an engine and in a profile, and over the options that exclude it.
+- **Even over what Berth sets itself**, such as the address, the port or the context length. Berth does not promise to work then: with another address or port the load fails.
+- **Some options let whoever can send a request run commands or read files on the host**, such as those for built-in tools of an engine. Read what an option does first.
+- A name is the long one, without `--`. A value is text, a number, `true` for an option without a value, or `false`, which leaves the option out. An option cannot be given twice.
+- **On oMLX they are settings of the model** in oMLX's API, with `-` for `_`. There `false` is saved as `false`. oMLX refuses a setting that it does not know, and then the load fails.
+- They are load settings: a workload with some of its own gets a load of its own.
+- Berth does not count their memory, but for `cache-ram` on `llama-server` and `prompt-cache-mb` on Basalt. State `memory_gb` when one takes much. For embeddings and rerank on `llama-server`, `cache-ram` stays 0.
+- **The web UI shows the names** at the engine, model or workload, and that they come from this file. The values are never shown, logged or answered. But put no key in it: everybody with an account on the host can see the command line of a program.
+- **`berth check`** checks the form of the file and lists what it adds and overrides. A name of an engine, model or workload that Berth does not have is a note. A file that is missing or has a mistake in its form stops the start.
 
 #### Engine options on oMLX
 

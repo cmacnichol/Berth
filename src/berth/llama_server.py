@@ -10,7 +10,7 @@ from pathlib import Path
 
 from berth.command_template import added_options, split_command
 from berth.profile import EffectiveProfile, Option
-from berth.support import SupportOption, SupportProfile
+from berth.support import SupportOption, SupportProfile, mib
 from berth.versions import MadeFrom
 
 LISTEN_HOST = "127.0.0.1"
@@ -68,7 +68,7 @@ def _choice(name: str, when_left_out: str, help: str, *choices: str) -> SupportO
     return SupportOption(name, "choice", when_left_out, help, choices=choices)
 
 
-# The options that can be set, for the engine as a whole in the host config and for a model in its
+# The options that can be set, for the engine as a whole and for a model in its
 # engine profile. An option of llama-server that is not here cannot be set until it is added, so
 # this list and the reasons below have to be looked at again with each version of it.
 PROFILE = SupportProfile(
@@ -251,7 +251,6 @@ PROFILE = SupportProfile(
 )
 
 _TASK_OPTIONS = {"chat": (), "embeddings": ("--embeddings",), "rerank": ("--rerank",)}
-_MIB = 1024 * 1024
 
 
 def read_program(text: str) -> tuple[str, ...]:
@@ -268,7 +267,7 @@ def read_program(text: str) -> tuple[str, ...]:
     return words
 
 
-def _cache_ram_mib(profile: EffectiveProfile, engine_options: Mapping[str, Option] | None) -> int:
+def _cache_ram(profile: EffectiveProfile, engine_options: Mapping[str, Option] | None) -> Option:
     """The limit that one engine instance is given. Only chat has a prompt cache.
 
     The model's option comes over the engine's, and false leaves both out."""
@@ -276,14 +275,14 @@ def _cache_ram_mib(profile: EffectiveProfile, engine_options: Mapping[str, Optio
         # They never read the cache, but fill it before llama.cpp's commit 2639a3b4e (2026-10-15).
         return 0
     given = PROFILE.merge(engine_options, dict(profile.options))
-    return int(given.get("cache-ram", DEFAULT_CACHE_RAM_MIB))
+    return given.get("cache-ram", DEFAULT_CACHE_RAM_MIB)
 
 
 def prompt_cache_bytes(
     profile: EffectiveProfile, engine_options: Mapping[str, Option] | None = None
 ) -> int:
     """What the prompt cache of one engine instance may take."""
-    return _cache_ram_mib(profile, engine_options) * _MIB
+    return mib(_cache_ram(profile, engine_options))
 
 
 def build_command(
@@ -322,7 +321,7 @@ def build_command(
     # llama-server divides --ctx-size evenly among its --parallel slots.
     command += ["--ctx-size", str(profile.context_length * profile.parallel)]
     command += ["--parallel", str(profile.parallel)]
-    command += ["--cache-ram", str(_cache_ram_mib(profile, engine_options))]
+    command += added_options([("cache-ram", _cache_ram(profile, engine_options))])
     # The engine's options that the model does not give. What Berth adds below comes over them.
     merged = PROFILE.merge(engine_options, own)
     command += added({k: v for k, v in merged.items() if k not in own})

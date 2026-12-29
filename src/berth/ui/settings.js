@@ -25,12 +25,12 @@ const LISTED = [
 const SOURCES = { local: "Local: models that are registered here", catalog: "Catalog: the models it lists" };
 
 const CATALOG = [
-  ["catalog.url", "Address of the catalog", "The loopback URL, with the port, where the catalog's agent answers on this host. Berth sends the catalog's token there. The file with the token is set in the host config.", {}],
+  ["catalog.url", "Address of the catalog", "The loopback URL, with the port, where the catalog's agent answers on this host. Berth sends the catalog's token there. The token is on the Keys page.", {}],
   ["hooks_listen", "Address for the catalog's calls", "A loopback address and port, such as 127.0.0.1:8767, where the catalog reads what Berth uses and asks for a release. Change it in the catalog's agent too.", {}],
   ["catalog.inventory_poll_s", "Time between inventories", "Seconds until Berth asks the catalog again which models there are.", { type: "number", step: "any", min: 0, required: true }],
 ];
 
-const flat = ({ memory, model_list: listed, models, catalog, ...rest }) => ({
+const flat = ({ memory, model_list: listed, models, catalog, engines, ...rest }) => ({
   ...rest,
   "models.source": models.source,
   "models.folders": models.folders.join("\n"),
@@ -43,7 +43,7 @@ const flat = ({ memory, model_list: listed, models, catalog, ...rest }) => ({
   "model_list.hide_unservable": listed.hide_unservable,
 });
 
-function given(form, formats) {
+function given(form, formats, engines) {
   const text = (name) => form.elements[name].value.trim();
   const hidden = (name) => form.elements[name].value === "true";
   const number = (name) => (form.elements[name].value.trim() === "" ? null : Number(form.elements[name].value));
@@ -65,6 +65,7 @@ function given(form, formats) {
     },
     catalog: { url: text("catalog.url") || null, inventory_poll_s: number("catalog.inventory_poll_s") },
     hooks_listen: text("hooks_listen") || null,
+    engines, // they have a page of their own
   };
 }
 
@@ -101,7 +102,7 @@ export function settingsPage(context) {
     event?.preventDefault();
     show(trouble);
     try {
-      const saved = await edit("PUT", "settings", { version: opened.version, body: given(form, formats), yes: "Save anyway" });
+      const saved = await edit("PUT", "settings", { version: opened.version, body: given(form, formats, opened.settings.engines), yes: "Save anyway" });
       if (saved) {
         const later = saved.after_restart.length > 0;
         context.settingsSaved(saved, `Saved the settings. They count from now on${later ? ", but for the source of the models" : ""}.`);
@@ -161,10 +162,10 @@ export function settingsPage(context) {
   return [
     h("h1", { tabindex: "-1" }, "Settings"),
     opened.problems.length > 0 &&
-      h("div", { class: "notice bad" }, h("p", null, "These settings cannot be used. Save this page to replace them:"), list(opened.problems)),
+      h("div", { class: "notice bad" }, h("p", null, "These settings cannot be used. Saving this page replaces them, and leaves out an engine that is named here:"), list(opened.problems)),
     opened.after_restart.length > 0 &&
       h("div", { class: "notice attention" }, h("p", null, `The source of the models changes when Berth is restarted. Until then Berth uses the ${running} source.`)),
-    h("p", null, "A change counts at once, unless its setting says otherwise. All other settings are in the host config."),
+    h("p", null, "A change counts at once, unless its setting says otherwise. The engines and the keys have pages of their own. All other settings are in the host config."),
     form,
   ];
 }

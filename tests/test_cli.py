@@ -58,7 +58,7 @@ def test_both_commands_report_the_same_problems(
     monkeypatch.setattr("berth.cli.serve", lambda checked, file: None)
     files.store["workloads"]["coding"]["engine"] = "gone"
     assert main([command, "--config", str(files.write())]) == (1 if command == "check" else 0)
-    problem = "error: workloads.json: workloads.coding: there is no engine gone in the host config"
+    problem = "error: workloads.json: workloads.coding: there is no engine gone that can be used"
     assert problem in capsys.readouterr().err
 
     files.host["hold_s"] = 0

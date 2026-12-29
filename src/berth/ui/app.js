@@ -3,6 +3,7 @@
 import { call, whenSignedOut } from "./api.js";
 import { ask, copied, h, refreshed, show } from "./dom.js";
 import { backupPage, modelPage, modelsPage, workloadPage, workloadsPage } from "./entries.js";
+import { enginePage, enginesPage } from "./engines.js";
 import { measurementsPage } from "./measurements.js";
 import { keysPage } from "./keys.js";
 import { settingsPage } from "./settings.js";
@@ -94,7 +95,7 @@ function page() {
   } catch {
     entry = "";
   }
-  const pages = { workloads: [workloadsPage, workloadPage], models: [modelsPage, modelPage] };
+  const pages = { workloads: [workloadsPage, workloadPage], models: [modelsPage, modelPage], engines: [enginesPage, enginePage] };
   if (Object.hasOwn(pages, name)) {
     const [all, one] = pages[name];
     if (action === "new") return { name, draw: () => one(context, null, entry) };

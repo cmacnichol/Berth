@@ -2,11 +2,13 @@
 registered models, model defaults and workloads. Every part needs the admin key, which
 `berth.front_door` checks. What each endpoint takes and answers: docs/http-api.md.
 
-No answer holds an engine command, an engine address, a key or the path of a key file. Paths of
-model files are never answered to an inference key. Outside this module only the state hook has any.
+No answer holds an engine command, the path of a program, the value of a custom option, a key or the
+path of a key file. The address of a multi-model engine is only among the settings. Paths of model
+files are never answered to an inference key. Outside this module only the state hook has any.
 """
 
 import asyncio
+import shutil
 import socket
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
@@ -30,6 +32,7 @@ from berth.entries import (
     Stale,
 )
 from berth.events import Event
+from berth.host_config import STORED_ENGINES
 from berth.instance import Measured, PromptCacheState
 from berth.inventory import CatalogModel
 from berth.key_store import KeyRefused, NoSuchKey, StaleKeys
@@ -240,6 +243,7 @@ class Management:
                 "berth_version": __version__,
                 "model_source": config.models.source,
                 "engines": engines,
+                "engine_types": _engine_types(),
                 "default_engine": config.models.default_engine,
                 "setting_defaults": {
                     "task": DEFAULT_TASK,
@@ -629,6 +633,17 @@ class Management:
             "settings": now,
             "after_restart": [*settings.waits_for_a_restart(checked.config, checked.all_settings)],
             "problems": [str(one) for one in checked.setting_problems()],
+            # Never the paths, and of a custom option never the value: it may be a key.
+            "programs": [
+                {"name": name, "type": one.type, "found": shutil.which(one.words[0]) is not None}
+                for name, one in checked.config.programs.items()
+            ],
+            "custom_options": {
+                section: {
+                    name: sorted(given) for name, given in getattr(checked.custom, section).items()
+                }
+                for section in type(checked.custom).model_fields
+            },
         }
 
     async def _show_settings(self, request: web.Request) -> web.Response:
@@ -804,6 +819,24 @@ class Management:
             return error(400, sentence(str(problem)), code="invalid_folder")
 
 
+def _engine_types() -> dict[str, dict[str, Any]]:
+    """What a form for an engine has to know of each type."""
+    return {
+        name: {
+            "kind": form.kind,
+            "formats": form.known_formats,
+            "tasks": None if "tasks" in form.model_fields else form.tasks,  # type: ignore[attr-defined]
+            "profile_settings": form.known_settings,
+            "settings": [one for one in form.model_fields if one != "type"],
+            "support_options": [asdict(one) for one in form.support.options]
+            if form.support
+            else [],
+            "support_notes": form.support.notes if form.support else "",
+        }
+        for name, form in STORED_ENGINES.items()
+    }
+
+
 def cross_site() -> web.Response:
     message = (
         "The request does not come from Berth's own page. When this is that page, the address it "
@@ -906,7 +939,10 @@ def _served(resolved: Resolved | None) -> dict[str, Any] | None:
         "idle_unload_s": profile.idle_unload_s,
         "resident": profile.resident,
         "prompt_cache": profile.prompt_cache,
-        "options": dict(profile.options),
+        "options": {
+            name: value for name, value in profile.options if name not in resolved.custom_options
+        },
+        "custom_options": resolved.custom_options,
         "size_bytes": resolved.size.size,
         "size_stated": resolved.size.stated,
     }
