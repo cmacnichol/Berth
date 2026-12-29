@@ -23,6 +23,7 @@ import psutil
 from berth.basalt_program import BasaltPrograms
 from berth.host_config import (
     BasaltEngine,
+    Engine,
     HostConfig,
     LlamaServerEngine,
     MlxServeEngine,
@@ -117,7 +118,7 @@ class Program(Protocol):
 
 
 class Programs(Protocol):
-    """One engine type, for all engines of that type in the host config."""
+    """One engine type, for all engines of that type."""
 
     def new(self, engine: Any, load: Resolved) -> Program: ...
 
@@ -138,7 +139,8 @@ class OneModelLauncher:
         }
         self.data_dir = config.data_dir
         self.file = InstanceFile(config.data_dir)
-        self._engines = config.engines
+        self._engines: dict[str, Engine] = dict(config.engines)
+        """Also those that were removed: one may be about to start."""
         self._ports: set[int] = set()
         self._instances: set[OneModelInstance] = set()
         self._versions: dict[str, str] = {}
@@ -177,6 +179,16 @@ class OneModelLauncher:
         self, changed: EngineChanged, waiting: LoadsWait, in_use: InUse
     ) -> Mapping[str, EngineStatus]:
         return {}  # a one-model engine has no process of its own to watch
+
+    def change(self, config: HostConfig) -> Mapping[str, EngineStatus]:
+        """For the instances that are started from now on."""
+        for name, engine in self._engines.items():
+            new = config.engines.get(name)
+            if getattr(new, "program", None) != getattr(engine, "program", None):
+                self._versions.pop(name, None)
+        self._engines = {**self._engines, **config.engines}
+        _look_for_left_cache(config.engines, self.data_dir)
+        return {}
 
     def memory(self) -> Mapping[str, EngineMemory]:
         return {}

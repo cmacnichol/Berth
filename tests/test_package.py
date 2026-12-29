@@ -26,6 +26,7 @@ ROOT = Path(__file__).parent.parent
 CONFIG = ROOT / "config"
 EXAMPLES = {
     "berth.example.yml",
+    "berth.first-start.example.yml",
     "berth.launchd.example.plist",
     "berth.systemd.example.service",
 }

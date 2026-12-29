@@ -166,14 +166,14 @@ export const field = (id, label, control, hint) =>
   );
 
 // An option of a support profile, with what may be written for it.
-function spelled(option) {
+export function spelled(option) {
   if (option.kind === "flag") return option.name;
   if (option.kind === "true or false") return `${option.name} = ${option.kind}`;
   return `${option.name} = ${option.choices.length ? option.choices.join(" or ") : `a ${option.kind}`}`;
 }
 
 // Engine options as text, one on each line. Text that would be read as something else is quoted.
-function optionLines(options) {
+export function optionLines(options) {
   const written = (value) => {
     if (typeof value !== "string") return String(value);
     const same = optionValue(value) === value && value.trim() === value && !/[\r\n]/.test(value);
@@ -200,7 +200,7 @@ function optionValue(text) {
 }
 
 // Also takes what a command line has: `--cache-ram 4096`.
-function asOptions(text) {
+export function asOptions(text) {
   const options = new Map();
   for (const line of text.split("\n").map((one) => one.trim()).filter(Boolean)) {
     const [, given, separator, value] = /^(?:--)?([^\s=]+)(\s*=\s*|\s+)?(.*)$/.exec(line) ?? [];
@@ -391,7 +391,7 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
       (format ? `Only engines that serve ${format} are listed.` : "Choose a model first.") +
         (engine?.support_notes ? ` ${engine.support_notes}` : "") +
         (engine?.prompt_cache === "persistent"
-          ? " It keeps prompts and replies unencrypted on disk. To turn that off, set prompt_cache: off for the engine in the host config."
+          ? " It keeps prompts and replies unencrypted on disk. To turn that off, set the engine's prompt cache to off on the Engines page."
           : ""),
     ),
     Object.keys(SETTINGS)
@@ -1092,7 +1092,7 @@ export function backupPage(context) {
     h("p", null, "An import replaces everything Berth has of these. Berth asks before it changes or removes anything."),
     parts,
     h("h2", null, "Settings"),
-    h("p", null, "One file with what is on the Settings page. It holds no keys, and not what is in the host config."),
+    h("p", null, "One file with what is on the Settings page. It holds no keys, and not what is only in the host config. An import that changes how Berth is reached is on trial for 5 minutes."),
     h(
       "p",
       null,

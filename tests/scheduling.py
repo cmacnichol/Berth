@@ -260,6 +260,8 @@ class FakeLauncher:
         self.engines: dict[str, EngineStatus] = {}
         """What is known of the multi-model engines at the start."""
         self.known_versions: dict[str, str] = {}
+        self.changed_to: list[HostConfig] = []
+        """The configs with other engines, as they came."""
         self.others: Others = {}
         self.look_inside_s = 0.0
         """How long they take to say what they have."""
@@ -282,6 +284,10 @@ class FakeLauncher:
     ) -> dict[str, EngineStatus]:
         self.changed, self.waiting, self.in_use = changed, waiting, in_use
         return dict(self.engines)
+
+    def change(self, config: HostConfig) -> dict[str, EngineStatus]:
+        self.changed_to.append(config)
+        return {}
 
     def memory(self) -> dict[str, EngineMemory]:
         return {}

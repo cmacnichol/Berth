@@ -3,6 +3,7 @@
 import { call, whenSignedOut } from "./api.js";
 import { ask, copied, h, refreshed, show } from "./dom.js";
 import { backupPage, modelPage, modelsPage, workloadPage, workloadsPage } from "./entries.js";
+import { enginePage, enginesPage } from "./engines.js";
 import { measurementsPage } from "./measurements.js";
 import { keysPage } from "./keys.js";
 import { settingsPage } from "./settings.js";
@@ -94,7 +95,7 @@ function page() {
   } catch {
     entry = "";
   }
-  const pages = { workloads: [workloadsPage, workloadPage], models: [modelsPage, modelPage] };
+  const pages = { workloads: [workloadsPage, workloadPage], models: [modelsPage, modelPage], engines: [enginesPage, enginePage] };
   if (Object.hasOwn(pages, name)) {
     const [all, one] = pages[name];
     if (action === "new") return { name, draw: () => one(context, null, entry) };
@@ -194,7 +195,8 @@ async function refresh() {
       entriesFrom = listed;
     }
     let settings = store.settings;
-    if (state.settings_version !== settings?.version) settings = await call("GET", "settings");
+    // The end of a trial of new addresses need not change the version.
+    if (state.settings_version !== settings?.version || settings.on_trial) settings = await call("GET", "settings");
     let keys = store.keys;
     if (state.keys_version !== keys?.version) keys = await call("GET", "keys");
     if (mine !== running) return; // a later one is under way
@@ -204,6 +206,7 @@ async function refresh() {
     store.entries = entries;
     at("connection").hidden = true;
     signedIn(true);
+    showTrial(settings.on_trial, settings.settings);
     draw();
   } catch (error) {
     if (mine !== running) return;
@@ -223,6 +226,41 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh();
 });
 
+// --- New addresses on trial ---
+
+let trialShown = "";
+// On every page, as the time runs out on every page. Drawn only when it changes, so that the
+// button keeps the focus.
+function showTrial(trial, settings) {
+  const from = JSON.stringify([trial, trial && settings.listen, trial && settings.public_url]);
+  if (from === trialShown) return;
+  trialShown = from;
+  at("trial").hidden = !trial;
+  if (!trial) return show(at("trial"));
+  const where = settings.public_url ?? settings.listen;
+  show(
+    at("trial"),
+    h("p", null, `On trial until ${clock(trial.until)}: ${trial.settings.join(", ")}. Then Berth goes back to how it was reached before.`),
+    settings.ui
+      ? [
+          h("p", null, `To keep the change, open Berth at ${where} and sign in, or choose Keep there.`),
+          h("p", { class: "actions" }, h("button", { type: "button", id: "keep-addresses", class: "main", onclick: keepAddresses }, "Keep")),
+        ]
+      : h("p", null, "To keep the web UI off, send POST /api/v1/settings/addresses/keep with the admin key."),
+  );
+}
+
+async function keepAddresses() {
+  try {
+    store.settings = await call("POST", "settings/addresses/keep");
+    say("Kept. Berth is reached this way from now on.");
+  } catch (error) {
+    const here = error.code === "not_reached_by_them";
+    say(here ? "This page is not open at the new address, so it does not show that it works. Open Berth there." : error.message, "bad");
+  }
+  refresh();
+}
+
 // --- Signing in and out ---
 
 function signedIn(yes) {
@@ -238,6 +276,7 @@ at("sign-out").addEventListener("click", async () => {
   }
   Object.assign(store, nothing());
   show(at("main"));
+  showTrial(null);
   say("");
   shown = at("host").textContent = "";
   document.title = "Berth";
@@ -314,8 +353,9 @@ function whyNot(error) {
       h(
         "p",
         null,
-        "Open this page at the address that public_url gives in the host config. If this is that " +
-          "address, public_url or trusted_proxies there is wrong.",
+        "Open this page at the public URL of the settings. If this is that address, the public URL " +
+          "or the trusted proxies are wrong. The command berth settings on the host shows them, " +
+          "and can reset them.",
       ),
     );
   }

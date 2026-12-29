@@ -17,11 +17,11 @@ from collections.abc import Callable, Iterator
 from types import FrameType
 
 import aiohttp
-from aiohttp import web
 
-from berth import __version__
+from berth import __version__, settings
 from berth.addresses import take
 from berth.catalog import Catalog
+from berth.client_side import ClientSide
 from berth.doubts import FILE_NAME as DOUBTS
 from berth.doubts import Doubts
 from berth.engines import Engines
@@ -78,12 +78,13 @@ async def run(
 ) -> None:
     config = checked.config
     log.info("Berth %s starts, with log level %s", __version__, config.log_level)
-    for problem in checked.not_used:
+    for problem in (*checked.not_used, *checked.custom_notes):
         log.warning("%s", problem)
     keys = checked.keys.take_over(config, file)
     doubts = Doubts.read(config.data_dir / DOUBTS) if checked.from_catalog else None
     # The address is taken first: when it is in use, no resident model is loaded in vain.
-    with _taken(config.listen, file) as address:
+    listen_of = settings.FILE_NAME if checked.has_settings else file
+    with _taken(config.listen, listen_of) as address:
         async with (
             contextlib.AsyncExitStack() as to_the_end,
             new_engine_session() as session,
@@ -97,7 +98,7 @@ async def run(
             usage = await to_the_end.enter_async_context(
                 Usage(config.data_dir / USAGE, config.usage_keep_days)
             )
-            entries = Entries(checked, loads.set_names, loads.names_with_a_load)
+            entries = Entries(checked, loads.set_names, loads.names_with_a_load, loads)
             entries.take_over()
             if catalog is not None:
                 catalog.watch(entries.use_inventory)
@@ -108,15 +109,15 @@ async def run(
             runner = new_runner(door.app(), shutdown_timeout=CUT_OFF_S)
             await runner.setup()
             try:
-                site = web.SockSite(runner, address)
-                await site.start()
-                log.info("listening on %s port %d", config.listen.host, config.listen.port)
+                clients = ClientSide(runner, address, config, door.sessions)
+                await clients.start(entries.leave_new_addresses)
+                entries.clients = clients
                 listening()
                 await stop.asked.wait()
 
                 log.info("stopping")
                 await hooks_open.aclose()
-                await site.stop()
+                await clients.stop()
                 loads.refuse_waiting()
                 await door.finish(FINISH_S, stop.hurry)
                 await door.cut_off(CUT_OFF_S)
@@ -140,6 +141,8 @@ def _taken(listen: Address, file: str) -> socket.socket:
         return take(listen)
     except OSError as error:
         reason = f"Berth cannot listen there: {error.strerror}"
+        if file == settings.FILE_NAME:
+            reason += ". `berth settings --reset-addresses` makes it listen on this computer only"
         raise ConfigError([Problem(place(file, "listen"), reason)]) from None
 
 

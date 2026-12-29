@@ -369,7 +369,7 @@ def test_a_model_for_splash_only(files: Files, catalog: FakeCatalog, has_engine:
     files.store["model_defaults"] = {}
     files.cache_inventory(catalog)
     said = reasons(files.check())
-    wanted = "lists it for splash only, for which the host config has no engine"
+    wanted = "lists it for splash only, for which the settings have no engine"
     assert (wanted in said) is not has_engine
 
 
@@ -757,6 +757,31 @@ async def test_an_entry_is_saved_when_the_engine_does_not_list_drafting(
         entries = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
         assert entries["workloads"]["chat"]["profile"]["draft"] == "small-draft"
         assert entries["model_defaults"]["small"]["profile"]["draft"] == "small-draft"
+
+
+@run_async
+async def test_an_engine_that_is_saved_without_drafting_still_allows_it(
+    files: Files, engines: FakeOmlx
+) -> None:
+    add_engine(files)
+    async with engines.running(), berth_with(files, engines) as berth:
+        now = (await berth.call("GET", "/api/v1/settings", headers=OPERATOR)).data
+        kept = {name: now["settings"][name] for name in ("models", "engines")}
+        kept["engines"]["fast"]["settings"].remove("drafting")
+        body = json.dumps({**now["settings"], **kept}).encode()
+        saved = await berth.call(
+            "PUT", f"/api/v1/settings?version={now['version']}&confirm=true", body, OPERATOR
+        )
+        assert saved.status == 200, saved.data
+        assert "drafting" in saved.data["settings"]["engines"]["fast"]["settings"]
+        version = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data["version"]
+        entry = await berth.call(
+            "PUT",
+            f"/api/v1/workloads/chat?version={version}&confirm=true",
+            b'{"alias":"small","profile":{}}',
+            OPERATOR,
+        )
+        assert entry.status == 200, entry.data
 
 
 # --- The prompt cache ---

@@ -131,6 +131,11 @@ WORKLOADS: dict[str, dict[str, Any]] = {
     "moved": {"alias": "moved-13b-q4"},
     "old-chat": {"alias": "removed-7b-q4"},
 }
+CUSTOM_OPTIONS = {
+    "engines": {"mlx-serve-images": {"log-level": "debug"}},
+    "workloads": {"deep-think": {"an-unlisted-option": 1}},
+}
+"""What the custom options file has. The fake engines take any option."""
 BUSY = {"coding": (2, 8, True), "code-review": (1, 8, False), "chat": (2, 1, False)}
 """Workloads in use all the time: how many clients each has, the seconds an answer takes, and
 whether it is streamed. oMLX takes `OMLX_ANSWER_S` for each."""
@@ -268,6 +273,12 @@ def write_berths_files(root: Path, port: int, from_catalog: bool = False) -> Pat
             },
         },
     }
+    # For the Engines page: a program that no engine uses yet, and options from the host.
+    host["programs"] = {
+        "llama-server-new": {"type": "llama-server", "program": f"{engine} llama_server"}
+    }
+    host["custom_options_file"] = str(root / "custom.yml")
+    (root / "custom.yml").write_text(yaml.safe_dump(CUSTOM_OPTIONS), encoding="utf-8")
     store = entries(root)
     if from_catalog:
         store["models"] = {}

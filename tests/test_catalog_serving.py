@@ -198,7 +198,12 @@ async def test_a_file_the_catalog_was_replacing_is_not_loaded_after_a_restart(
         catalog.service_is_down = False
         catalog.answers.clear()
         coder.on_tier = True
-        assert (await berth.chat()).status == 200
+        # The hold is short for the refusals above, and a slow computer can need more than one.
+        for _ in range(20):
+            if (answer := await berth.chat()).status == 200:
+                break
+            assert answer.error == (503, "model_not_ready")
+        assert answer.status == 200
 
 
 @run_async

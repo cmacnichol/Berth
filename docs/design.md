@@ -68,7 +68,7 @@ flowchart TD
 | Ownership | Berth owns every engine it fronts: nothing else sends it requests or loads and unloads its models. llama-swap is not used behind it | One owner per process and one place that decides what is in memory. See "Engines that manage themselves" below |
 | Engines in the first release | `llama-server` (one process per model), built in step 1, and oMLX (load and unload through its API), built in step 3. `mlx-serve` (one process per model) was added on 2026-12-23. Splash (issue 111) and Basalt (issue 89) come in the release candidate `v1.0.0rc1` (owner, 2026-12-27). Both are built (one process per model) and have run with fake engines only. LM Studio will not be one (owner, 2026-12-25) | These two cover both engine kinds. The engines here cover GGUF and MLX, so LM Studio would add none that Berth cannot serve |
 | Which engine | Berth decides: the workload's engine, else the model's default in Berth, else an engine of a type the user suggested in the catalog, else the host config's default for the format. The rules are in "Which engine" below. A name whose engine is missing or cannot serve the format is rejected with the reason | Berth knows the engines, their settings and the memory. The catalog's knowledge of what an artifact works with is a hint in the inventory |
-| Engine type | An engine in the host config gives its `type`, by the names in the [hook contract](hook-contract.md), and the kind follows from it: `llama-server`, `mlx-serve` and `basalt` are one-model, `omlx` multi-model | The type decides the settings and the command options, and matches the catalog's `engines` hints. A separate `kind` could contradict it |
+| Engine type | An engine gives its `type`, by the names in the [hook contract](hook-contract.md), and the kind follows from it: `llama-server`, `mlx-serve` and `basalt` are one-model, `omlx` multi-model | The type decides the settings and the command options, and matches the catalog's `engines` hints. A separate `kind` could contradict it |
 | Inherited settings | A setting a model default gives is refused, not dropped or lowered, when the workload's engine does not allow it or has a lower maximum | A model would otherwise run with other settings than the ones shown |
 | Problems at start | A file Berth cannot read or understand, a missing key file, or resident models that do not fit together stop it. A name that cannot be served is rejected with the reason and the others are served | One bad workload, or one deleted model file, must not take the whole host down at the next restart |
 | Shared loads | A load is one artifact on one engine with one set of **load settings**: the settings the engine is given when it loads the model (task, context length, draft, GPU layers, engine options, and parallel requests on `llama-server`). On oMLX the engine options that it can use for each request, the **request settings**, are none ("Request settings on oMLX"). Names that agree on all three share one load. Idle unload time and the resident mark are not load settings: a shared load is resident if any of its names is, else it keeps the longest idle time. Where Berth itself applies the parallel limit, and for `memory_gb`, the highest value among the names counts. Names that differ in a load setting are separate loads and both count against memory | A workload and its alias should not load the model twice, and neither should two workloads that differ only in idle time |
@@ -78,7 +78,7 @@ flowchart TD
 | Request by alias | Uses the model's default engine and engine profile, set in Berth. A workload starts from them and overrides what it needs | An operator can try a model before a workload points to it |
 | Engine profile | Named settings from a fixed list per engine kind (task, context length, parallel requests, drafting on or off and which draft, GPU layers, idle unload time, resident, memory size), and options of the engine's own from its support profile (see "Engine options"). Berth validates every value when it is saved and again when it is used. The host config gives the program of an engine that Berth starts, and no command. The list and the arguments each setting becomes are in [configuration.md](configuration.md) | Nobody can send an executable command |
 | Task | An engine profile setting: `chat` (the default), `embeddings` or `rerank`, set in Berth. A request to an endpoint of another task gets `400` with the reason | `llama-server` needs a different start option for each (see "What `llama-server` does"), and the catalog's inventory does not say what a model is for |
-| Context length | What one request gets. Berth works out the total the engine needs from it and the parallel requests. Each engine that has the setting gives a default and a maximum in the host config, and a profile above the maximum is refused | Raising the parallel requests must not shrink anyone's context, and an engine left to choose may take the model's full length and far more memory than estimated |
+| Context length | What one request gets. Berth works out the total the engine needs from it and the parallel requests. Each engine that has the setting gives a default and a maximum, and a profile above the maximum is refused | Raising the parallel requests must not shrink anyone's context, and an engine left to choose may take the model's full length and far more memory than estimated |
 | Endpoints | Chat, completions and responses pass through; embeddings and rerank too. Anthropic's `/v1/messages` is not in the first release: the LLM gateway converts it. Chat normally comes through the LLM gateway; embeddings and rerank may come straight to Berth | Some gateways have no embeddings or rerank route |
 | The `model` field | Replaced in the request with the name the engine knows, and in the answer with the name the client asked for ("The model's name in an answer"); every other byte of both is forwarded as it is. The request's `Content-Type` is always `application/json`. `llama-server` is started with `--alias`, so that it does not report its file path as the model's name | An engine such as oMLX answers only to its own names for a model, and some clients treat another name in the answer than the one they sent as an error |
 | Keys | Inference keys and a separate admin key, checked from step 1. The admin key is read from a file, and Berth keeps the others itself ("Keys that Berth keeps"). The admin key guards the management API and UI on the client address. The catalog uses neither: it has its own token on the hook listener | Direct clients exist from the first release |
@@ -101,7 +101,7 @@ flowchart TD
 | State | Berth reports every workload with the artifact and draft it uses, models loaded and loading, instances, requests in flight and last request time per model. The catalog's agent reads it | The catalog's in-use guard and idle rule need it, and it has no other record of workloads |
 | Release | The catalog may ask Berth to unload one model, only as part of an action its user started. It also sends a release each time before it removes or replaces a model's files on the serving tier, automatic changes included, once it has read that nothing of that alias is loaded (the owner decided this on 2026-12-23). Refused while the model is loading, while a request is in flight and for a resident model | An update or removal should not wait for the idle unload. The second use is not meant to unload anything: after it, Berth does not fall back to the paths it kept for files that are about to change |
 | More than one host | One Berth per inference host, each owning its workloads. See "More than one inference host" | Choosing between hosts is the LLM gateway's job |
-| Listening | One address on the LAN for clients, the management API and the UI. The host is on an internal network, and browsers reach the UI through an internal reverse proxy that provides HTTPS. The LLM gateway and other model clients connect to Berth directly, so a long stream does not depend on the proxy's timeouts. The host config names the trusted proxy and the public URL, which the UI's session cookie and cross-site check need. A second listener on loopback for the catalog's calls (state, release). Engines listen on loopback only | One firewall rule; no client reaches an engine or a hook directly |
+| Listening | One address on the LAN for clients, the management API and the UI. The host is on an internal network, and browsers reach the UI through an internal reverse proxy that provides HTTPS. The LLM gateway and other model clients connect to Berth directly, so a long stream does not depend on the proxy's timeouts. The settings name the trusted proxy and the public URL, which the UI's session cookie and cross-site check need. A second listener on loopback for the catalog's calls (state, release). Engines listen on loopback only | One firewall rule; no client reaches an engine or a hook directly |
 | Platform | Built for macOS on Apple silicon, where the inference host is. It must also run on Linux and Windows against `llama-server` or a fake engine, for development and tests | The engines that matter are on the Mac; the work is not |
 | User interface | A small web UI over the management API. See "Workloads, the management API and the UI" | A standalone Berth needs a way to edit workloads other than a file |
 | Language | Python 3.12, `uv`, `ruff`, `pytest` | Same toolchain as the catalog; one host with a few streams does not need more |
@@ -172,15 +172,15 @@ Not measured: macOS, a cache that reaches 8 GiB, one with a draft, and embedding
 
 ### Engine options
 
-**Support profiles** (issue 145, decided by the owner on 2026-12-27, in place of what follows): each engine type gets a list in Berth's code of the options that can be set, with the values each takes, and only those can be set. Nothing is typed freehand, so the command template goes too. `mlx-serve` and `llama-server` have one since 2026-12-27 (`src/berth/support.py`, `src/berth/mlx_serve.py`, `src/berth/llama_server.py`): the engine gives its `program` and `options` in the host config, and a profile's `options` come from the same list. oMLX has one since the same day (issue 160, `src/berth/omlx_options.py`), for a model only, because Berth does not start it.
+**Support profiles** (issue 145, decided by the owner on 2026-12-27, in place of what follows): each engine type gets a list in Berth's code of the options that can be set, with the values each takes, and only those can be set. Nothing is typed freehand, so the command template goes too. `mlx-serve` and `llama-server` have one since 2026-12-27 (`src/berth/support.py`, `src/berth/mlx_serve.py`, `src/berth/llama_server.py`): the engine gives its `program` and `options`, and a profile's `options` come from the same list. oMLX has one since the same day (issue 160, `src/berth/omlx_options.py`), for a model only, because Berth does not start it.
 
 - **One list for the engine and for a model.** Two would have to be kept alike, and what one model may be given the whole engine may too.
 - **An option that the list does not have is refused with the reason**, also one that was accepted before. Nothing is dropped in silence.
-- **Not offered for `mlx-serve`**: the options that write prompts to disk, `log-level debug`, and adapters (`lora`, `glp`), which a profile could give before. Offering one later is a line in the list. A file on the host for other options (issue 145) is not built.
+- **Not offered for `mlx-serve`**: the options that write prompts to disk, `log-level debug`, and adapters (`lora`, `glp`), which a profile could give before. Offering one later is a line in the list. Other options can come from a file on the host, without support: "Engines that Berth keeps".
 - **Not offered for `llama-server`**: the options that write prompts to disk (`cache-disk`, `log-prompts-dir`, which were allowed before, and `slot-save-path`), adapters, and options that take free text or a file, such as `chat-template-file` and `tensor-split`. `chat-template-kwargs`, an object of JSON that Berth can check, is offered (owner, 2026-12-28). Of the rest the list has what concerns memory, speed, drafting, chat and sampling, not every option the engine has.
 - **Offered for oMLX**: the request settings, the list as before, and the load settings that switch something or give a plain limit. **Not offered**: what was blocked before, `lora-adapter`, which a profile could give before, and the 19 settings that tune `qwen35-ane-prefill`, an experimental way built on interfaces that Apple does not document. Its switch is offered.
 - **What Berth has written into oMLX is put back by name**, from `omlx-settings.json`, without asking the support profile. So a setting that is no longer offered goes back too.
-- **Options that exclude each other** are named in the support profile. One place may give one of them, and the most specific place decides: the workload, then the model default, then the host config. Not chosen: passing both to the engine, which takes the one Berth happens to write last.
+- **Options that exclude each other** are named in the support profile. One place may give one of them, and the most specific place decides: the workload, then the model default, then the engine. Not chosen: passing both to the engine, which takes the one Berth happens to write last.
 - **A load is told apart by what its engine is given**, not by how its options are written: numbers that are equal, `false` for what nothing gives, and on a command line the engine's own value or the engine's default make no second load. A default is the one read in the source, so a wrong one there lets two names share a load.
 - **Every whole number has a maximum**, 2147483647 unless a lower one is known: engines read most into 32 bits.
 
@@ -1447,9 +1447,9 @@ Rules that keep a hosts view cheap to add later:
 3. Workloads, model defaults and registered models can be exported and imported. This is also the backup.
 4. Every edit carries the version it was based on. A stale edit is refused and shown the newer version.
 
-**What the UI does**: shows loads, memory, requests in flight and rejected names with reasons; unloads or reloads a model; registers models (local source); edits workloads and model defaults. **What it does not do**: downloads, chat, logs ("The last events" says why those are none), charts, or anything in the host config but the settings that Berth keeps itself ("Settings that Berth keeps"). Engine commands and the addresses of engines are never shown or edited there. Keys are set and removed there and never shown, and the paths of key files are not either. The catalog's address and the one for its calls are, since 2026-12-28: they are loopback addresses, and the owner wants every setting in the UI (issue 145).
+**What the UI does**: shows loads, memory, requests in flight and rejected names with reasons; unloads or reloads a model; registers models (local source); edits workloads and model defaults. **What it does not do**: downloads, chat, logs ("The last events" says why those are none), charts, or anything in the host config but the settings that Berth keeps itself ("Settings that Berth keeps"). Engine commands and the paths of programs are never shown or edited there. The address of an oMLX is, since the engines are edited there: "Engines that Berth keeps". Keys are set and removed there and never shown, and the paths of key files are not either. The catalog's address and the one for its calls are, since 2026-12-28: they are loopback addresses, and the owner wants every setting in the UI (issue 145).
 
-**Security**: the management API and UI need the admin key. The browser session that signing in creates is protected against cross-site requests. The UI can be turned off in the host config.
+**Security**: the management API and UI need the admin key. The browser session that signing in creates is protected against cross-site requests. The UI can be turned off in the settings.
 
 **Files, with the local source**: Berth lists folder and file names and reads file sizes, inside the model folders in the host config and nowhere else, following no link out of them. It never opens a model file or changes one.
 
@@ -1514,11 +1514,11 @@ A **hosts view** could let one Berth's UI manage the others. It is not planned u
 
 ## Host config
 
-See [configuration.md](configuration.md) and [config/berth.example.yml](../config/berth.example.yml). The host config is installed with the host, and edited neither in Berth's UI nor through the catalog: it holds the listen address, the file with the admin key and each engine's type, endpoint or program and options, allowed settings and memory overhead.
+See [configuration.md](configuration.md) and [config/berth.example.yml](../config/berth.example.yml). The host config is installed with the host, and edited neither in Berth's UI nor through the catalog: it holds the data folder, the file with the admin key, the programs that engines may be started with and the custom options file. All else in it is for the first start.
 
 ## Settings that Berth keeps
 
-Issue 145 moves the settings of the host config into Berth, to be edited in the web UI, in parts. The first was built on 2026-12-28: the memory budget, the free memory to keep, the hold limit, the wait before draining and the log level, and the same day what the model list hides (issue 161). The second, also that day: the source of the models, the model folders, the default engines, and the catalog's address, poll time and `hooks_listen`. `src/berth/settings.py` has the file, `src/berth/entries.py` the edits. What each does is in [configuration.md](configuration.md), "Settings that Berth keeps". The third is the keys, in "Keys that Berth keeps" below. **Still in the host config**: the file with the admin key, engines, and the addresses for clients and browsers.
+Issue 145 moves the settings of the host config into Berth, to be edited in the web UI, in parts. The first was built on 2026-12-28: the memory budget, the free memory to keep, the hold limit, the wait before draining and the log level, and the same day what the model list hides (issue 161). The second, also that day: the source of the models, the model folders, the default engines, and the catalog's address, poll time and `hooks_listen`. `src/berth/settings.py` has the file, `src/berth/entries.py` the edits. What each does is in [configuration.md](configuration.md), "Settings that Berth keeps". The third is the keys, in "Keys that Berth keeps" below, and the fourth the engines, in "Engines that Berth keeps". The fifth and last is how clients and browsers reach Berth, with the start of a new Berth, in "How Berth is reached, and a new Berth" below. **What stays in the host config**: the data folder, the file with the admin key, the programs and the custom options file.
 
 The owner decided three things on 2026-12-28:
 
@@ -1549,7 +1549,38 @@ The rest follows from these, or from how entries work:
 | `hooks_listen` that is in use | At an edit it is refused, before anything is saved. At a start Berth goes on and tries again every 5 s. Until 2026-12-28 it did not start | No answer is safe for the files, and the models can answer. Trying again replaces the restart by the service manager |
 | A new `catalog.url` while a question is open | Its answer is not used | It is from the old address, and its paths may not be the new catalog's |
 | The last inventory | `inventory.json` in `data_dir`, and no setting. The file at the old path is read while there is none, and copied at the start | An update has to survive a catalog that is away. The old file is left where it is: Berth deletes nothing it was only given the path of |
-| Export and import | A file and buttons of their own, on the Backup page. No command for it: `settings.json` is the same file | Settings belong to one host, and entries may be taken to another |
+| Export and import | A file and buttons of their own, on the Backup page. `settings.json` is the same file, and `berth settings` prints it | Settings belong to one host, and entries may be taken to another |
+
+## How Berth is reached, and a new Berth
+
+The last part of issue 145, built on 2026-12-28. `src/berth/client_side.py` has the listeners and the trial. What each setting does is in [configuration.md](configuration.md), "A change of how Berth is reached".
+
+The owner decided two things on 2026-12-28:
+
+| Question | Choice | Not chosen |
+|---|---|---|
+| What Berth still reads from the host | A small host config: `data_dir`, the admin key's file, `programs` and the custom options file. Two of these are enough to start | No file at all, with options on the command line: every service definition would need a change |
+| A change that would lock everybody out | It counts at once, and is undone after 5 minutes unless somebody signs in with it | After a restart: the operator finds out only then, with nobody at the page |
+
+The rest follows from these:
+
+| Question | Choice | Why |
+|---|---|---|
+| What is in `settings.json` during the trial | The addresses from before, with the rest of the edit | A stop, a crash or a restart then goes back by itself |
+| What shows that a change works | A sign-in that arrived at the new address, from a page that the new settings allow | It is the very thing that could be lost. A request with a key shows nothing of the browser's way |
+| A page that is signed in already | A button there | Browsers send the cookie to every port of a host, so no sign-in is asked for at the new address |
+| The web UI turned off | Goes on until the change is confirmed with the admin key | Nobody can sign in to show that it works |
+| The new address includes the old one, on the same port | The old listener is closed first, and taken again if that fails | No system that was tried, Windows 11 and Linux, lets the same program listen at both. Connections that are open go on |
+| The old address is gone when Berth wants it back | It tries again every 5 s | The new one was not confirmed, so there is nothing better |
+| Ports during the trial | Neither the new nor the old address may be given to an engine | Berth may have to go back |
+| A new Berth | Listens on loopback only and serves nothing | Until it is set up, nobody else needs to reach it |
+| A bad `listen` in the file | Loopback too, and never the address of the host config | A mistake must not open Berth to more than was meant |
+| A bad `usage_keep_days` | Counts as 0 | Any other number could delete totals |
+| A missing `workloads.json` | An empty one is made while there is no `settings.json` either. Later it stops the start, as before | It holds all the workloads, so a missing one is a mistake once there were some |
+| The way back from the command line | The file from before the last change, or the first addresses. Only while Berth is stopped | Berth has the settings in memory, and its next save would undo a repair |
+| An import from before this part | Keeps the addresses that Berth has | The defaults would take it off the network |
+
+**Not tried**: an IPv6 address, and any of this through a real reverse proxy or on macOS.
 
 ## Keys that Berth keeps
 
@@ -1566,3 +1597,28 @@ The third part of issue 145, built on 2026-12-28: the inference keys, the catalo
 | The version of an edit | Made from the ids and names, apart from those of the entries and settings | It cannot be used to test a guess of a key |
 | Two of Berth's keys that are the same | An edit is refused. If the admin file is given an inference key or the token later, that key opens only the clients' part, or the hooks not at all | As before: a key in the wrong place must not give more access |
 | An edit that is based on an older version | Is refused, and the page shows the current keys. What was typed is gone | A key should not stay on a page that is left open |
+
+## Engines that Berth keeps
+
+The fourth part of issue 145, built on 2026-12-28: each engine with all its settings, in `settings.json` with the rest, and a page of its own. `src/berth/settings.py` keeps them, `src/berth/loads.py` changes the engines of the scheduler, without I/O, and `src/berth/custom_options.py` reads the custom options file. How it is used is in [configuration.md](configuration.md), "Engines", "Programs" and "Custom options".
+
+The owner decided:
+
+| Question | Choice | Not chosen |
+|---|---|---|
+| How an engine that is added in the UI gets its program (2026-12-28) | By a name from a list in the host config. No path is shown, and a new program takes an edit on the host | A path typed in the UI: whoever has the admin key could then start any program on the host. No new one-model engines in the UI |
+| When a change counts (issue 145) | For new loads. What is loaded stays until it is idle | At once: it would end answers |
+| Options that no support profile has (issue 145) | A file on the host, per engine, model and workload, that wins over the UI. Nothing in it is refused, and **Berth does not support it** | A field in the UI for them. A blocked list for the file: whoever writes it has the host already |
+
+The rest:
+
+| Question | Choice | Why |
+|---|---|---|
+| The programs of a host config that is there | Each is in the list under the name of its engine | An update needs no change of the host config |
+| Another type for an engine, another address for an oMLX, or taking an oMLX away | Only while it has no model in memory. An edit that would do it is refused, with the engine's name | Berth would lose sight of models that still take memory there. An engine instance that Berth started can be watched to its end |
+| A one-model engine that is removed while a model is loaded | It takes no new load. The scheduler keeps it, with its memory, until its last load is gone | No request is ended, and the memory stays counted |
+| The program, and the cache sizes of Splash | Count as load settings | A load with another program has to be told apart from the one in memory |
+| An engine that cannot be used at a start | Is left out, and the others serve. The next save leaves it out for good | One wrong engine should not stop every model. Keeping a form that nobody can read would block every later edit |
+| Custom options in the UI | Their names, and where they come from | A value may be a key. Somebody who looks at a model has to see why it does not do what its settings say |
+| A custom option that replaces what Berth sets | Is given to the engine in its place | The owner wants no exception. Berth then may not find the engine, and the load fails |
+| When the file is read | At the start | It belongs to the host config, which is read then too |

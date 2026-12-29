@@ -273,7 +273,7 @@ def test_a_model_of_the_catalog(files: Files, catalog: FakeCatalog) -> None:
     del files.host["engines"]["basalt"]
     files.cache_inventory(catalog)
     assert files.check().rejected["chat"] == [
-        "no engine: the catalog lists it for basalt only, for which the host config has no engine"
+        "no engine: the catalog lists it for basalt only, for which the settings have no engine"
     ]
 
 

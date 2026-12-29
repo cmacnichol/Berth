@@ -62,8 +62,8 @@ A request for a loaded model calls no hook, so a loaded model keeps answering wh
 
 Berth reads two files. Every setting, default and unit is in [docs/configuration.md](docs/configuration.md).
 
-- The **host config** (YAML) holds the listen address, the key files for the first start, the memory budget, the model folders, and each engine with how it is started and its allowed settings. Copy [config/berth.example.yml](config/berth.example.yml) to `config/berth.yml`, which Git ignores, and set real values there.
-- The **models and workloads file** (`workloads.json` in the data folder) holds the registered models, their defaults and the workloads. Start with `{ "version": 1 }`; while Berth runs, only Berth writes it.
+- The **host config** (YAML) holds the data folder, the file with the admin key and the programs of the engines. All else is set in the web UI, which a new Berth has at `127.0.0.1:8080`. Copy [config/berth.example.yml](config/berth.example.yml) to `config/berth.yml`, which Git ignores, and set real values there.
+- The **models and workloads file** (`workloads.json` in the data folder) holds the registered models, their defaults and the workloads. A new Berth makes an empty one; while Berth runs, only Berth writes it.
 
 Check both without starting anything:
 

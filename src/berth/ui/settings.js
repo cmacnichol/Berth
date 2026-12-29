@@ -1,7 +1,7 @@
 // The settings that Berth keeps itself.
 
 import { edit, field, problem, stalePanel } from "./entries.js";
-import { h, list, show } from "./dom.js";
+import { ask, h, list, show } from "./dom.js";
 
 const engineOf = (format) => `models.default_engine.${format}`;
 
@@ -25,13 +25,19 @@ const LISTED = [
 const SOURCES = { local: "Local: models that are registered here", catalog: "Catalog: the models it lists" };
 
 const CATALOG = [
-  ["catalog.url", "Address of the catalog", "The loopback URL, with the port, where the catalog's agent answers on this host. Berth sends the catalog's token there. The file with the token is set in the host config.", {}],
+  ["catalog.url", "Address of the catalog", "The loopback URL, with the port, where the catalog's agent answers on this host. Berth sends the catalog's token there. The token is on the Keys page.", {}],
   ["hooks_listen", "Address for the catalog's calls", "A loopback address and port, such as 127.0.0.1:8767, where the catalog reads what Berth uses and asks for a release. Change it in the catalog's agent too.", {}],
   ["catalog.inventory_poll_s", "Time between inventories", "Seconds until Berth asks the catalog again which models there are.", { type: "number", step: "any", min: 0, required: true }],
 ];
 
-const flat = ({ memory, model_list: listed, models, catalog, ...rest }) => ({
+const ADDRESSES = ["listen", "public_url", "trusted_proxies", "ui"];
+const UI = { true: "On", false: "Off: the management API alone" };
+
+const asLines = (text) => text.split("\n").map((one) => one.trim()).filter(Boolean);
+
+const flat = ({ memory, model_list: listed, models, catalog, engines, trusted_proxies: proxies, ...rest }) => ({
   ...rest,
+  trusted_proxies: proxies.join("\n"),
   "models.source": models.source,
   "models.folders": models.folders.join("\n"),
   ...Object.fromEntries(Object.entries(models.default_engine).map(([format, engine]) => [engineOf(format), engine])),
@@ -43,9 +49,9 @@ const flat = ({ memory, model_list: listed, models, catalog, ...rest }) => ({
   "model_list.hide_unservable": listed.hide_unservable,
 });
 
-function given(form, formats) {
+function given(form, formats, engines) {
   const text = (name) => form.elements[name].value.trim();
-  const hidden = (name) => form.elements[name].value === "true";
+  const isTrue = (name) => form.elements[name].value === "true";
   const number = (name) => (form.elements[name].value.trim() === "" ? null : Number(form.elements[name].value));
   return {
     memory: { budget_gb: number("memory.budget_gb"), keep_free_gb: number("memory.keep_free_gb") },
@@ -53,20 +59,54 @@ function given(form, formats) {
     drain_after_s: number("drain_after_s"),
     log_level: form.elements.log_level.value,
     model_list: {
-      hide_without_workload: hidden("model_list.hide_without_workload"),
-      hide_unservable: hidden("model_list.hide_unservable"),
+      hide_without_workload: isTrue("model_list.hide_without_workload"),
+      hide_unservable: isTrue("model_list.hide_unservable"),
     },
     models: {
       source: form.elements["models.source"].value,
-      folders: text("models.folders").split("\n").map((one) => one.trim()).filter(Boolean),
+      folders: asLines(text("models.folders")),
       default_engine: Object.fromEntries(
         formats.map((format) => [format, form.elements[engineOf(format)].value]).filter(([, engine]) => engine),
       ),
     },
     catalog: { url: text("catalog.url") || null, inventory_poll_s: number("catalog.inventory_poll_s") },
     hooks_listen: text("hooks_listen") || null,
+    usage_keep_days: number("usage_keep_days"),
+    listen: text("listen"),
+    public_url: text("public_url") || null,
+    trusted_proxies: asLines(text("trusted_proxies")),
+    ui: isTrue("ui"),
+    engines, // they have a page of their own
   };
 }
+
+const LATER = {
+  "models.source": "The source of the models",
+  usage_keep_days: "How long the usage totals are kept",
+};
+const later = (names) => names.map((name) => LATER[name] ?? name).join(" and ");
+
+// A new address can close this very page, so nobody makes one by accident.
+const sureOf = (before, after) =>
+  ask({
+    title: "Change how Berth is reached?",
+    body: h(
+      "div",
+      null,
+      h(
+        "ul",
+        null,
+        ADDRESSES.filter((name) => String(before[name]) !== String(after[name])).map((name) =>
+          h("li", null, `${name}: ${String(after[name] ?? "") || "none"}`),
+        ),
+      ),
+      after.ui
+        ? h("p", null, "The change counts at once. Then sign in with it within 5 minutes. If nobody does, Berth goes back to how it is reached now.")
+        : h("p", null, "Confirm it within 5 minutes with the admin key and a request to the management API: POST /api/v1/settings/addresses/keep. Without that, Berth goes back to how it is reached now. Only the API can turn the web UI on again, or a command on the host."),
+    ),
+    yes: "Change it",
+    danger: true,
+  });
 
 export function settingsPage(context) {
   let opened = context.store.settings;
@@ -100,11 +140,13 @@ export function settingsPage(context) {
   const send = async (event) => {
     event?.preventDefault();
     show(trouble);
+    const body = given(form, formats, opened.settings.engines);
+    if (ADDRESSES.some((name) => String(body[name]) !== String(opened.settings[name])) && !(await sureOf(opened.settings, body))) return;
     try {
-      const saved = await edit("PUT", "settings", { version: opened.version, body: given(form, formats), yes: "Save anyway" });
+      const saved = await edit("PUT", "settings", { version: opened.version, body, yes: "Save anyway" });
       if (saved) {
-        const later = saved.after_restart.length > 0;
-        context.settingsSaved(saved, `Saved the settings. They count from now on${later ? ", but for the source of the models" : ""}.`);
+        const waits = saved.after_restart;
+        context.settingsSaved(saved, waits.length ? `Saved the settings. ${later(waits)} changes when Berth is restarted, the rest now.` : "Saved the settings. They count from now on.");
       }
     } catch (error) {
       const stale = error.code === "stale_version";
@@ -152,6 +194,19 @@ export function settingsPage(context) {
       LISTED.map(([name, label, hint]) =>
         field(name, label, choice(name, { false: "Listed", true: "Hidden" }), hint),
       ),
+      h("h2", null, "Usage totals"),
+      field("usage_keep_days", "Days to keep them", control("usage_keep_days", { step: 1, max: 36500, required: true }), "Older totals are deleted. With 0, Berth keeps none and leaves the file as it is. A change counts after Berth is restarted."),
+      h("h2", null, "How Berth is reached"),
+      h("p", { class: "hint" }, "A change here is on trial for 5 minutes. It stays when somebody signs in with it, and is undone when nobody does."),
+      field("listen", "Address and port", line("listen", { required: true }), "Where Berth listens for clients and browsers. 127.0.0.1:8080 is this computer only, and 0.0.0.0:8080 every network it is in. Clients with the old address have to change it."),
+      field("public_url", "Public URL", line("public_url", {}), "The address that browsers open this page at, when a reverse proxy is before Berth, with https before the name. With it, no other address can sign in. Left empty, Berth goes by what the browser says."),
+      field(
+        "trusted_proxies",
+        "Trusted proxies",
+        h("textarea", { id: "trusted_proxies", name: "trusted_proxies", rows: 2, spellcheck: "false", autocapitalize: "off", autocomplete: "off", "aria-describedby": "trusted_proxies-hint" }, values.trusted_proxies),
+        "One address or network in each line. Berth believes these proxies when they say how the browser reached them.",
+      ),
+      field("ui", "Web UI", choice("ui", UI), "Without it there are no pages and nobody can sign in. The management API goes on with the admin key."),
       h("h2", null, "Log"),
       field("log_level", "Log level", choice("log_level", LEVELS), "What Berth writes to its log. No level has a prompt, an answer or a key."),
     ),
@@ -161,10 +216,10 @@ export function settingsPage(context) {
   return [
     h("h1", { tabindex: "-1" }, "Settings"),
     opened.problems.length > 0 &&
-      h("div", { class: "notice bad" }, h("p", null, "These settings cannot be used. Save this page to replace them:"), list(opened.problems)),
+      h("div", { class: "notice bad" }, h("p", null, "These settings cannot be used. Saving this page replaces them, and leaves out an engine that is named here:"), list(opened.problems)),
     opened.after_restart.length > 0 &&
-      h("div", { class: "notice attention" }, h("p", null, `The source of the models changes when Berth is restarted. Until then Berth uses the ${running} source.`)),
-    h("p", null, "A change counts at once, unless its setting says otherwise. All other settings are in the host config."),
+      h("div", { class: "notice attention" }, h("p", null, `${later(opened.after_restart)} changes when Berth is restarted.${opened.after_restart.includes("models.source") ? ` Until then Berth uses the ${running} source.` : ""}`)),
+    h("p", null, "A change counts at once, unless its setting says otherwise. The engines and the keys have pages of their own. The programs that engines start from and the file of the admin key are in the host config."),
     form,
   ];
 }

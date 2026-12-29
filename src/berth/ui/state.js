@@ -260,7 +260,7 @@ function quay(room, state) {
         { class: "attention" },
         room.engine === null
           ? moreThanBudget(state.memory_maxima)
-          : `That is more than its pool. Raise memory_pool_gb in the host config, or have ${room.engine} keep less in its caches.`,
+          : `That is more than its pool. Raise its memory pool on the Engines page, or have ${room.engine} keep less in its caches.`,
       ),
     h("div", { class: "water", "aria-hidden": "true" }, hulls), // The rows below say the same.
   );

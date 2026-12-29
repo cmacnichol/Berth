@@ -37,9 +37,10 @@ from berth.management import ROOT, Management, cross_site
 from berth.model_field import BadRequestBody, ModelField, find_model
 from berth.profile import Task
 from berth.sessions import Sessions
+from berth.settings import Addresses
 from berth.speed import SpeedMeter
 from berth.usage import Ended, Outcome, Usage
-from berth.web_ui import pages
+from berth.web_ui import Page, pages
 
 log = logging.getLogger(__name__)
 
@@ -100,14 +101,14 @@ class FrontDoor:
         self._keys = keys
         self._session = session
         config = entries.checked.config
-        self._sessions = Sessions(config, keys) if config.ui else None
+        self.sessions = Sessions(Addresses.of(config), keys)
         self._speeds = SpeedMeter(entries, loads, session)
         self._usage = usage or Usage()
         self._management = Management(
-            entries, loads, self._speeds, self._sessions, catalog, self._usage
+            entries, loads, self._speeds, self.sessions, catalog, self._usage
         ).routes()
         self._operator = {handler for _, _, handler in self._management}
-        self._pages = {path: page.show for path, page in pages().items()} if config.ui else {}
+        self._pages = {path: self._page(page) for path, page in pages().items()}
         self._handlers: set[asyncio.Task[Any]] = set()
         """One for each request that is not answered yet."""
         self._cut_off: set[asyncio.Task[Any]] = set()
@@ -244,14 +245,23 @@ class FrontDoor:
             _because(reason),
         )
 
+    def _page(self, page: Page) -> Handler:
+        async def show(request: web.Request) -> web.StreamResponse:
+            if not self.sessions.ui:
+                raise web.HTTPNotFound
+            return await page.show(request)
+
+        return show
+
     def _refuse(self, request: web.Request) -> web.Response | None:
         """The answer to a request without the key or session its endpoint needs. For the others,
         the note about the request gets the name of the client."""
-        if request.match_info.handler in self._pages.values():
+        a_page = request.match_info.handler in self._pages.values()
+        if a_page and self.sessions.ui:
             return None
         authorization = request.headers.get("Authorization")
         access: tuple[Access, ...] = ("inference",)
-        if request.match_info.http_exception is not None:
+        if request.match_info.http_exception is not None or a_page:
             access = ("inference", "admin")  # No such endpoint, which either key may be told.
         elif request.match_info.handler in self._operator:
             access = ("admin",)
@@ -263,12 +273,11 @@ class FrontDoor:
             return None
         if (
             "admin" in access
-            and self._sessions is not None
             # One that gives a key gets what the key opens. A proxy may add a header of its own.
             and not (authorization or "").lower().startswith("bearer")
-            and self._sessions.allows(request)
+            and self.sessions.allows(request)
         ):
-            if request.method in _READING or self._sessions.from_own_page(request):
+            if request.method in _READING or self.sessions.from_own_page(request):
                 return None
             return cross_site()
         message = "A valid key is needed: Authorization: Bearer <key>."

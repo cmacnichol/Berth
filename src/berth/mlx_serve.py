@@ -25,7 +25,7 @@ _OTHERS = "it would let other programs or computers reach the engine without Ber
 _TWO_HOSTS = "Berth counts and stops what runs on this host only"
 _ADAPTERS = "the model would not answer as the one that is registered"
 
-# The options that can be set, for the engine as a whole in the host config and for a model in its
+# The options that can be set, for the engine as a whole and for a model in its
 # engine profile. An option of mlx-serve that is not here cannot be set until it is added, so this
 # list and the reasons below have to be looked at again with each version of it.
 PROFILE = SupportProfile(

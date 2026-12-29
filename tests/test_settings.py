@@ -17,9 +17,8 @@ from test_management import Manager, code
 from berth import settings
 from berth.cli import main
 from berth.entries import Entries
-from berth.host_config import ModelList
+from berth.host_config import ModelList, checked_config, with_programs
 from berth.inventory import Inventory
-from berth.problems import ConfigError
 from berth.settings import Settings
 
 GOOD: dict[str, Any] = {
@@ -74,8 +73,7 @@ def test_with_the_file_the_host_config_does_not_count(files: Files) -> None:
 
 def test_the_host_config_may_leave_them_out_once_they_are_kept(files: Files) -> None:
     del files.host["memory"]
-    with pytest.raises(ConfigError, match="memory: is required"):
-        files.check()
+    assert "settings.json: memory.budget_gb: is not set yet" in reasons(files.check())
     keep(files)
     assert not files.check().problems
 
@@ -156,7 +154,19 @@ def of_the_host(files: Files) -> dict[str, Any]:
         "models": files.host["models"],
         "catalog": {name: catalog[name] for name in ("url", "inventory_poll_s") if name in catalog},
         "hooks_listen": files.host.get("hooks_listen"),
+        "engines": kept_engines(files),
+        "usage_keep_days": files.host.get("usage_keep_days", 400),
+        "listen": files.host["listen"],
+        "trusted_proxies": files.host.get("trusted_proxies", []),
+        "public_url": files.host.get("public_url"),
+        "ui": files.host.get("ui", True),
     }
+
+
+def kept_engines(files: Files) -> Any:
+    """As Berth keeps those of the host config."""
+    config = checked_config(with_programs(files.host), "berth.yml")
+    return settings.of(config).model_dump(mode="json")["engines"]
 
 
 def test_a_file_from_before_a_setting_was_kept_takes_it_from_the_host_config(files: Files) -> None:
@@ -289,7 +299,8 @@ async def save(berth: Any, body: Any, version: str | None = None, more: str = ""
     now = await shown(berth)
     version = version or now["version"]
     if isinstance(body, dict):
-        body = {"models": now["settings"]["models"], **body}
+        kept = {name: now["settings"][name] for name in ("models", "engines")}
+        body = {**kept, **body}
     return await Manager(berth).call("PUT", f"settings?version={version}{more}", body)
 
 
@@ -303,6 +314,8 @@ async def test_an_edit_counts_at_once_and_after_a_restart(files: Files, quiet: N
         new["models"] = before["settings"]["models"]
         new["catalog"] = {"url": None, "inventory_poll_s": 5}
         new["hooks_listen"] = "127.0.0.1:8767"
+        for name in ("engines", "usage_keep_days", *settings.ADDRESSES):
+            new[name] = before["settings"][name]
         answer = await save(berth, new)
         assert (answer.status, answer.data["settings"]) == (200, new)
         assert answer.data["problems"] == []
@@ -322,7 +335,7 @@ async def test_an_edit_counts_at_once_and_after_a_restart(files: Files, quiet: N
     [
         ({"memory": {"budget_gb": 0}}, 400, "memory.budget_gb"),
         ({"memory": {"budget_gb": 0.01}, "hold_s": 0}, 400, "hold_s"),
-        ({"memory": {"budget_gb": 0.01}, "listen": "0.0.0.0:80"}, 400, "listen"),
+        ({"memory": {"budget_gb": 0.01}, "listen": "berth.example.lan:80"}, 400, "listen"),
         ({}, 400, "memory: is required"),
         ({"memory": {"budget_gb": 0.003}}, 422, "memory pools add up to"),
         ({**SMALL, "models": {"folders": []}}, 422, "models.folders: is required"),
@@ -377,7 +390,7 @@ async def test_a_stale_edit_gets_the_settings_as_they_are(files: Files) -> None:
         answer = await save(berth, {"memory": {"budget_gb": 0.03}}, old)
         assert code(answer) == (409, "stale_version")
         assert answer.data["settings"] == await shown(berth)
-        whole = {"memory": {"budget_gb": 1}, "models": {}}
+        whole = {"memory": {"budget_gb": 1}, "models": {}, "engines": {}}
         answer = await Manager(berth).call("PUT", "settings", whole)
         assert code(answer) == (400, "version_required")
 
@@ -538,4 +551,5 @@ async def test_settings_need_the_admin_key(files: Files) -> None:
 
 def test_the_defaults_are_those_of_the_host_config(files: Files) -> None:
     config = files.check().config
-    assert settings.of(config) == Settings(memory=config.memory, models=config.models)
+    given = settings.of(config)
+    assert given == Settings(memory=config.memory, models=config.models, engines=given.engines)

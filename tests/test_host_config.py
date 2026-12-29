@@ -8,19 +8,20 @@ from conftest import Files
 from fake_catalog import FakeCatalog
 
 from berth import omlx_options
-from berth.host_config import Engine, HostConfig, read_host_config
+from berth.host_config import Engine, HostConfig, read_host_config, read_yaml
 from berth.launcher import STOP_TIMEOUT_S
 from berth.llama_server import PROFILE as LLAMA_SERVER
 from berth.memory import load_size
 from berth.problems import ConfigError
 from berth.resolve import check
 from berth.serve import CUT_OFF_S, FINISH_S
+from berth.settings import not_set_up
 from berth.splash import PERSISTENT_STOP_TIMEOUT_S
 from berth.units import gb_to_bytes
 from berth.workloads_file import Workload, WorkloadsFile
 
 REPOSITORY = Path(__file__).parent.parent
-EXAMPLE = REPOSITORY / "config" / "berth.example.yml"
+EXAMPLE = REPOSITORY / "config" / "berth.first-start.example.yml"
 
 
 def errors(files: Files) -> str:
@@ -76,7 +77,6 @@ def test_all_client_facing_settings(files: Files) -> None:
 @pytest.mark.parametrize(
     ("where", "value", "expected"),
     [
-        ("listen", None, "berth.yml: listen: is required"),
         ("listen", "berth.example.lan:8080", "listen: must be an IP address and a port"),
         ("listen", "127.0.0.1:70000", "listen: must be an IP address and a port"),
         ("listen", 8080, "listen: must be text"),
@@ -104,7 +104,7 @@ def test_all_client_facing_settings(files: Files) -> None:
         ("models.default_engine.gguf", "gone", "gguf: there is no engine gone in engines"),
         ("models.default_engine.gguf", "omlx", "gguf: engine omlx does not serve gguf"),
         ("models.default_engine", {"onnx": "llama"}, "default_engine.onnx: input should be 'gguf'"),
-        ("engines", {}, "engines: dictionary should have at least 1 item"),
+        ("engines", {}, "engines: is required, with one engine or more"),
         ("engines.llama.type", None, "engines.llama: type is required"),
         (
             "engines.llama.type",
@@ -321,3 +321,9 @@ def test_the_documented_workloads_file_is_valid(tmp_path: Path) -> None:
     )
     options = Workload.model_validate(json.loads(on_omlx)).profile.options
     assert options and not any(omlx_options.option_problem(*one) for one in options.items())
+
+
+def test_the_short_example_is_a_new_berth() -> None:
+    short = read_yaml(REPOSITORY / "config" / "berth.example.yml")
+    assert set(short) == {"data_dir", "keys", "programs"}
+    assert not_set_up(short) is not None

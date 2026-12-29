@@ -73,6 +73,14 @@ _Avoid_: "argument", "flag"
 The list, in Berth's code, of the options that can be set for one engine type, with the values each takes. Not an engine profile, which is a model's load settings.
 _Avoid_: "profile" alone
 
+**Custom option**:
+An engine option from the custom options file, which only somebody with access to the host can write. It is in no support profile and wins over what is set in Berth. Berth does not support custom options.
+_Avoid_: "engine option" alone for these; "advanced option"
+
+**Program**:
+What an engine instance is started from, such as `llama-server`, by a name that the host config gives it. An engine names one of these. Its path is never shown or edited in Berth.
+_Avoid_: "command"
+
 **Load setting**:
 A setting in an engine profile that the engine is given when it loads the model, such as context length. Two profiles that differ in one need separate loads. Idle unload time, the resident mark and request settings are not load settings.
 
@@ -152,8 +160,11 @@ One registered model, model default or workload: what an edit creates, changes o
 _Avoid_: "revision" for this version; a revision is the catalog's
 
 **Stored settings**:
-The settings of the inference host that Berth keeps itself and that are edited while it runs, such as the memory budget and the model source. They were taken over from the host config once. All of them together have one version, which is not that of the entries.
+The settings of the inference host that Berth keeps itself and that are edited while it runs, such as the memory budget, the model source, the engines and the address that clients use. An older host config's are taken over once. All of them together have one version, which is not that of the entries.
 _Avoid_: "host config" for these; "load setting", which is of an engine profile
+
+**Trial**:
+The 5 minutes after a change of how Berth is reached. The change stays when somebody signs in with it, and is undone when nobody does.
 
 **Management API**:
 The JSON endpoints that show state, load or unload a model and edit workloads, model defaults and registered models. They need the admin key. Berth's web UI uses nothing else.

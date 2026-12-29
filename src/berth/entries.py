@@ -10,21 +10,25 @@ management API and the UI".
 
 import asyncio
 import logging
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Protocol
 
 from berth import logs, settings
-from berth.host_config import Address, HostConfig, conflicts
+from berth.client_side import ClientSide
+from berth.host_config import Address, HostConfig, OneModelEngine, conflicts
 from berth.inventory import FILE_NAME as INVENTORY
 from berth.inventory import Inventory, write_cache
 from berth.key_store import KeyStore
+from berth.loads import NotPossible
 from berth.resolve import (
     Checked,
     ResidentsDoNotFit,
     Resolved,
     Section,
     budget_problems,
+    no_program,
     resolve_file,
     switching,
     with_recorded_draft,
@@ -92,12 +96,20 @@ class CatalogSide(Protocol):
     async def change(self, config: HostConfig) -> None: ...
 
 
+class EnginesSide(Protocol):
+    """What has to be done around a change of the engines (`berth.load_runner`)."""
+
+    def close_engines(self, config: HostConfig) -> None: ...
+    def open_engines(self) -> None: ...
+
+
 class Entries:
     def __init__(
         self,
         checked: Checked,
         use: Callable[[Mapping[str, Resolved], Mapping[str, Sequence[str]], HostConfig], None],
         with_a_load: Callable[[], Collection[str]] = lambda: (),
+        engines: EnginesSide | None = None,
     ) -> None:
         """`use` is given the names to serve after each change, and the config with the settings to
         go by (`LoadRunner.set_names`). `with_a_load` gives those that have one now
@@ -108,7 +120,10 @@ class Entries:
         """Why the entries could not be checked again. Berth goes on with what it had."""
         self.catalog: CatalogSide | None = None
         """With the catalog source, once Berth listens for the catalog."""
+        self.clients: ClientSide | None = None
+        """Once Berth listens for clients."""
         self._use = use
+        self._engines = engines
         self._with_a_load = with_a_load
         self._offered = checked.inventory
         """The latest inventory. It is not in use while the resident models do not fit with it."""
@@ -200,6 +215,11 @@ class Entries:
                 write_cache(self._cache, now.inventory)
             except OSError as error:
                 log.error("%s cannot be written: %s", INVENTORY, error.strerror)
+        if not self._path.exists():
+            try:
+                write_workloads_file(self._path, now.file)
+            except OSError as error:
+                log.error("%s cannot be written: %s", FILE_NAME, error.strerror)
         # Those that cannot be used are left in the file, for whoever repairs them.
         if now.has_settings or now.bad_settings:
             return
@@ -231,8 +251,46 @@ class Entries:
             review,
             "saved the settings",
             new=new,
-            write=lambda _: settings.write(path, new),
+            write=lambda _: settings.write(path, self._to_keep(new)),
         )
+
+    def _to_keep(self, new: settings.Settings) -> settings.Settings:
+        """With the addresses that are known to work, until the new ones are too."""
+        return new if self.clients is None else self.clients.kept.in_place(new)
+
+    async def keep_addresses(self, trial: int) -> None:
+        """The new addresses work. Raises OSError when they cannot be written."""
+
+        async def keep() -> None:
+            async with self._one_at_a_time:
+                if (clients := self._on_trial(trial)) is None:
+                    return
+                now = self.checked
+                path = now.config.data_dir / settings.FILE_NAME
+                try:
+                    await asyncio.to_thread(settings.write, path, now.all_settings)
+                except OSError as error:
+                    log.error("%s cannot be written: %s", path.name, error.strerror)
+                    raise
+                await clients.keep()
+
+        await to_the_end(keep(), self._running)
+
+    async def leave_new_addresses(self, trial: int) -> None:
+        """Nobody has shown that they work. The file still has those from before."""
+        async with self._one_at_a_time:
+            if (clients := self._on_trial(trial)) is None:
+                return
+            now, before = self.checked, clients.kept
+            kept = before.in_place(now.all_settings)
+            config = before.in_place(now.config)
+            self._change_to(replace(now, config=config, kept_settings=kept))
+            await clients.gone_back()
+
+    def _on_trial(self, trial: int) -> ClientSide | None:
+        clients = self.clients
+        ours = clients is not None and clients.until is not None and clients.trial == trial
+        return clients if ours else None
 
     async def refresh(self) -> None:
         """Look at the model files again: they may have come, changed or gone."""
@@ -320,6 +378,8 @@ class Entries:
 
         name = FILE_NAME if new is None else settings.FILE_NAME
         catalog = self.catalog if new is not None else None
+        clients = self.clients if new is not None else None
+        addresses = settings.Addresses.of(new) if new is not None else None
 
         async def edit() -> None:
             async with self._one_at_a_time:
@@ -330,15 +390,28 @@ class Entries:
                 review(before, after)
                 if catalog is not None:
                     _prepare(catalog, after.config.hooks_listen)
+                if clients is not None and addresses is not None:
+                    try:
+                        await clients.prepare(addresses)
+                    except OSError as error:
+                        if catalog is not None:
+                            catalog.drop()
+                        why = f"listen: Berth cannot listen there: {error.strerror}"
+                        raise CannotServe([why]) from None
                 try:
-                    await asyncio.to_thread(write, after)
+                    with self._closed_engines(after.config):
+                        await asyncio.to_thread(write, after)
+                        self._change_to(after)
+                except NotPossible as problem:
+                    await _drop(catalog, clients)
+                    raise CannotServe([str(problem)]) from None
                 except OSError as error:
                     # Here, because nobody hears of it when the client has left.
                     log.error("not %s: %s cannot be written: %s", what, name, error.strerror)
-                    if catalog is not None:
-                        catalog.drop()
+                    await _drop(catalog, clients)
                     raise
-                self._change_to(after)
+                if clients is not None and addresses is not None:
+                    await clients.change(addresses)
                 if catalog is not None:
                     await catalog.change(after.config)
                 await self._write_cache()
@@ -346,6 +419,20 @@ class Entries:
 
         # A client that leaves must not stop an edit between the file and what is served.
         await to_the_end(edit(), self._running)
+
+    @contextmanager
+    def _closed_engines(self, config: HostConfig) -> Iterator[None]:
+        """Around a change of the engines, so that nothing is loaded on one while Berth is about to
+        lose sight of it. Raises NotPossible when something is."""
+        if self._engines is None or config.engines == self.checked.config.engines:
+            yield
+            return
+        self._engines.close_engines(config)
+        try:
+            yield
+        except BaseException:
+            self._engines.open_engines()
+            raise
 
     def _compare(
         self,
@@ -356,7 +443,8 @@ class Entries:
         """What is served now, looked at again so that the edit is not blamed for a file that has
         gone meanwhile, and what would be."""
         now = self.checked
-        if new is not None and (wrong := _setting_problems(now, new, self.keys)):
+        kept = self.clients.kept if self.clients is not None else None
+        if new is not None and (wrong := _setting_problems(now, new, self.keys, kept)):
             raise CannotServe(wrong)
         # An edit may be what makes the latest inventory usable. Any other goes on with the last.
         inventories = [self._offered]
@@ -392,6 +480,8 @@ class Entries:
             for name in with_a_load
             if now.from_catalog
             and (served := now.names.get(name)) is not None
+            and (engine := config.engines.get(served.engine)) is not None
+            and engine.type == now.config.engines[served.engine].type
             and file.workloads.get(name) == now.file.workloads.get(name)
             and file.model_defaults.get(served.alias) == now.file.model_defaults.get(served.alias)
         }
@@ -407,6 +497,7 @@ class Entries:
             leave_residents_out=now.residents_left_out,
             has_settings=now.has_settings or new is not None,
             kept_settings=new or now.kept_settings,
+            custom=now.custom,
             # A new default engine counts at once, also for what is loaded.
             stay=config.models.default_engine == now.config.models.default_engine,
         )
@@ -455,11 +546,35 @@ def _prepare(catalog: CatalogSide, address: Address | None) -> None:
         raise CannotServe([why]) from None
 
 
-def _setting_problems(now: Checked, new: settings.Settings, keys: KeyStore) -> list[str]:
+async def _drop(catalog: CatalogSide | None, clients: ClientSide | None) -> None:
+    if catalog is not None:
+        catalog.drop()
+    if clients is not None:
+        await clients.drop()
+
+
+def _setting_problems(
+    now: Checked,
+    new: settings.Settings,
+    keys: KeyStore,
+    kept: settings.Addresses | None,
+) -> list[str]:
     """What is wrong with settings that are each fine. After a restart too, Berth has to be able to
     start with them."""
     config = settings.after_a_restart(now.config, new)
     problems = budget_problems(config) + [f"{where}: {why}" for where, why in conflicts(config)]
+    if kept is not None and kept.listen != config.listen and not problems:
+        # Berth may have to go back there.
+        problems += [
+            f"{where}: {why}, at its address from before the change. It can use that once the new "
+            "address is kept"
+            for where, why in conflicts(kept.in_place(config))
+        ]
+    for name, engine in new.engines.items():
+        # One that has lost its program can stay, or no other setting could be edited.
+        same = now.all_settings.engines.get(name) == engine
+        if isinstance(engine, OneModelEngine) and not config.engines[name].program and not same:
+            problems.append(f"engines.{name}.program: {no_program(engine)}")
     for folder in new.models.folders:
         # One that was there before may be on a disk that is not mounted now.
         if folder not in now.all_settings.models.folders and not folder.is_dir():

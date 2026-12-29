@@ -93,11 +93,11 @@ class Berth:
         return (await self.call("GET", "/api/v1/state", headers=OPERATOR))[1]["loads"]
 
     @asynccontextmanager
-    async def running(self) -> AsyncIterator[asyncio.Task[None]]:
+    async def running(self, with_problems: bool = False) -> AsyncIterator[asyncio.Task[None]]:
         """Inside this process."""
         listening = asyncio.Event()
         checked = self.files.check()
-        assert not checked.problems or checked.from_catalog
+        assert with_problems or not checked.problems or checked.from_catalog
         task = asyncio.create_task(run(checked, "berth.yml", self.stop, listening.set))
         async with new_engine_session() as self.session:
             waiting = asyncio.create_task(listening.wait())
