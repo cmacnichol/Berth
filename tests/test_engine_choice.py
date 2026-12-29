@@ -148,7 +148,7 @@ RULED_OUT = [
     ("quick", "mlx-serve", ["omlx"]),
     ("omlx", "omlx", ["mlx-serve"]),
 ]
-"""The host's default for MLX, its type, which the user set to Does not work, and what the catalog
+"""The host's default for MLX, its type, which the user set to Denied, and what the catalog
 still lists. In the last two, another engine of the host is of a listed type."""
 
 
@@ -163,8 +163,8 @@ def test_a_default_engine_that_the_user_ruled_out_is_not_used(
         assert chosen(files, catalog) == (default, "host")
     small.ruled_out = ["basalt", kind]
     assert why_not(files, catalog) == [
-        f"no engine: the default engine for mlx is {default}, and its type {kind} is set to Does "
-        "not work for this model in the catalog"
+        f"no engine: the default engine for mlx is {default}, and its type {kind} is set to "
+        "Denied for this model in the catalog"
     ]
     checked = files.check()
     assert "small" not in checked.names

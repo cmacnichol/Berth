@@ -118,14 +118,16 @@ function open() {
 
 function draw() {
   if (!store.entries || !store.state) return;
+  const { host, berth_version: version } = store.host;
+  // Also over a form, which is not drawn again: Berth may have been updated meanwhile.
+  at("host").textContent = `on ${host}`;
+  at("version").textContent = version;
   const current = page();
   // A form is drawn once: what the user has typed must not go.
   const from = current.live ? JSON.stringify(store) : location.hash;
   if (from === shown) return;
   (shown ? refreshed : show)(at("main"), current.draw());
   shown = from;
-  const host = store.host.host;
-  at("host").textContent = `on ${host}`;
   document.title = `${at("main").querySelector("h1")?.textContent ?? "Berth"} - Berth on ${host}`;
   for (const link of at("nav").children) {
     const here = link.getAttribute("href") === `#/${current.name}`;
@@ -285,7 +287,7 @@ at("sign-out").addEventListener("click", async () => {
   show(at("main"));
   showTrial(null);
   say("");
-  shown = at("host").textContent = "";
+  shown = at("host").textContent = at("version").textContent = "";
   document.title = "Berth";
   signedIn(false);
   askForKey();

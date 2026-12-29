@@ -772,17 +772,6 @@ export function modelsPage(context) {
                 { class: "actions" },
                 loadButton(context, alias, one, `m-${alias}`),
                 measureButton(context, alias, one, `m-${alias}`),
-                h("a", { id: `edit-${alias}`, class: "button", href: editing("models", alias), "aria-label": `${catalog ? "Model default of" : "Edit"} ${alias}` }, catalog ? "Model default" : "Edit"),
-                h(
-                  "a",
-                  {
-                    id: `use-${alias}`,
-                    class: "button",
-                    href: `#/workloads/new/${encodeURIComponent(alias)}`,
-                    "aria-label": `New workload for ${alias}`,
-                  },
-                  "New workload",
-                ),
                 !catalog && deleteButton(alias, () =>
                   remove(
                     context,
@@ -827,6 +816,19 @@ export function modelsPage(context) {
     ],
   ];
 }
+
+// On the page of one model, at its top.
+const modelHeading = (alias) =>
+  h(
+    "div",
+    { class: "heading" },
+    h("h1", { tabindex: "-1" }, alias),
+    h(
+      "a",
+      { class: "button", href: `#/workloads/new/${encodeURIComponent(alias)}`, "aria-label": `New workload for ${alias}` },
+      "New workload",
+    ),
+  );
 
 export function modelPage(context, alias) {
   const { entries } = context.store;
@@ -960,7 +962,7 @@ export function modelPage(context, alias) {
   };
 
   return [
-    h("h1", { tabindex: "-1" }, alias === null ? "Register a model" : alias),
+    alias === null ? h("h1", { tabindex: "-1" }, "Register a model") : modelHeading(alias),
     one && now(one),
     form({
       context,
@@ -992,7 +994,7 @@ export function modelPage(context, alias) {
 function catalogModelPage(context, alias, one) {
   const drafts = Object.entries(one.drafts);
   return [
-    h("h1", { tabindex: "-1" }, alias),
+    modelHeading(alias),
     now(one),
     filesOf(one),
     h("p", { class: "hint" }, `${one.format}, revision ${one.revision}`),
@@ -1004,7 +1006,7 @@ function catalogModelPage(context, alias, one) {
         : "The catalog does not say which engines it works with.",
       one.suggested_engines.length > 0 && ` Suggested there: ${one.suggested_engines.join(", ")}.`,
       one.incompatible_engines.length > 0 &&
-        ` Set to Does not work there: ${one.incompatible_engines.join(", ")}.`,
+        ` Set to Denied there: ${one.incompatible_engines.join(", ")}.`,
     ),
     ...Object.entries(one.dependencies).map(([role, needed]) =>
       h("p", { class: "hint" }, `Always loaded with ${needed.alias} (${role}).`),
@@ -1024,7 +1026,7 @@ function draftInWords([name, draft]) {
   const ruledOut = draft.incompatible_engines;
   const about = [
     draft.engines.join(", "),
-    ruledOut.length > 0 && `set to Does not work: ${ruledOut.join(", ")}`,
+    ruledOut.length > 0 && `set to Denied: ${ruledOut.join(", ")}`,
   ].filter(Boolean);
   return about.length ? `${name} (${about.join("; ")})` : name;
 }

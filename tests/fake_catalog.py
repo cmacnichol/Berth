@@ -29,7 +29,7 @@ class Artifact:
     suggested: list[str] | None = field(default_factory=list)
     """None is an older catalog, which does not send it."""
     ruled_out: list[str] | None = field(default_factory=list)
-    """The types the user set to Does not work, for a draft too. None is an older catalog, as
+    """The types the user set to Denied, for a draft too. None is an older catalog, as
     ModelHarbor is until its issue 322 is built."""
     needs: list[tuple[str, str]] = field(default_factory=list)
     """The role and alias of what it always needs."""
