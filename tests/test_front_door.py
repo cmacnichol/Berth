@@ -28,6 +28,7 @@ from berth.front_door import INFERENCE_PATHS, FrontDoor
 from berth.hooks import Hooks
 from berth.instance import EngineError, Measured
 from berth.load_runner import LoadRunner
+from berth.profile import TEXT_TASKS
 from berth.resolve import Resolved
 from berth.serve import catalog_of
 from berth.usage import Usage
@@ -37,8 +38,9 @@ CHAT = "/v1/chat/completions"
 STATE = "/api/v1/state"
 USER = {"Authorization": "Bearer inference-key"}
 OPERATOR = {"Authorization": "Bearer admin-key"}
-# Those for images need an engine for that: tests/test_mlx_serve_images.py.
-TEXT_PATHS = {path: task for path, task in INFERENCE_PATHS.items() if task != "images"}
+# Those for images and video need an engine for that: tests/test_mlx_serve_images.py and
+# tests/test_mlx_serve_video.py.
+TEXT_PATHS = {path: task for path, task in INFERENCE_PATHS.items() if task in TEXT_TASKS}
 
 
 @dataclass

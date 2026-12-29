@@ -140,6 +140,20 @@ engines:                         # taken over at the first start. The program of
   #   settings: [task, idle_unload_s, resident, memory_gb, options]
   #   start_timeout_s: 300
 
+  # Remove the first "# " of each line below to make video with sound with mlx-serve, also an entry of
+  # its own. A workload or model default has to name it and set task: video.
+  # mlx-serve-video:
+  #   type: mlx-serve
+  #   tasks: [video]               # chat and embeddings when left out
+  #   program: /usr/local/bin/mlx-serve   # an engine for video has no context_length
+  #   options:
+  #     log-level: warn
+  #   ports: 9200-9209
+  #   formats: [mlx]
+  #   overhead_factor: 1           # long or large videos need a memory_gb for the model: docs/configuration.md
+  #   settings: [task, idle_unload_s, resident, memory_gb, options]
+  #   start_timeout_s: 300
+
   # Remove the first "# " of each line below to serve MLX models with Basalt, for chat only. A
   # workload or model default has to name it, or the user suggests its type in the catalog.
   # basalt:

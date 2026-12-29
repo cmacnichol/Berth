@@ -19,7 +19,7 @@ from typing import Any, Literal, Self, cast, get_args
 
 from berth.answer_facts import Tokens
 from berth.logs import where
-from berth.profile import Task
+from berth.profile import MEDIA_TASKS, Task
 from berth.usage_file import AMOUNTS, LABELS, Rows, Step, Unusable, UsageFile, cut
 
 log = logging.getLogger(__name__)
@@ -62,7 +62,7 @@ class Ended:
 def _amounts(ended: Ended) -> list[float]:
     """In the order of AMOUNTS."""
     placed = ended.wait_s is not None
-    with_tokens = placed and ended.task != "images"
+    with_tokens = placed and ended.task not in MEDIA_TASKS
     tokens = (ended.tokens if with_tokens else None) or Tokens(0, 0, 0)
     first = ended.time_to_first_token_s
     return [

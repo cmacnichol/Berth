@@ -15,6 +15,7 @@ Every request needs `Authorization: Bearer <key>`, or for the management API a b
 | `POST /v1/rerank` | `rerank` |
 | `POST /v1/images/generations` | `images` |
 | `POST /v1/images/edits` | `images` |
+| `POST /v1/video/generations` | `video` |
 | `GET /v1/models` | |
 
 The `model` field names a workload or an alias. Berth replaces it with the name the engine knows and passes the rest of the request on as it is. No status is sent before the engine answers.
@@ -34,7 +35,7 @@ Every answer from an engine, an error too, has the header `Berth-Alias` with the
 | Field | Value |
 |---|---|
 | `kind` | `workload` or `alias` |
-| `task` | `chat`, `embeddings`, `rerank` or `images`; `null` when the name cannot be served |
+| `task` | `chat`, `embeddings`, `rerank`, `images` or `video`; `null` when the name cannot be served |
 | `ready` | Whether the name can be served. When it is `false`, a request gets the reason |
 | `load` | `unloaded`, `preparing` (the catalog makes its files ready), `waiting` (for room in memory), `loading`, `loaded`, `unknown` or `unloading`. `unknown` means that Berth had loaded the model in an engine that it cannot use now, so it cannot tell whether the model is still in memory. Requests wait up to the hold limit |
 
@@ -53,7 +54,7 @@ An `id` that the engine does not have gets its `404`. Berth has no endpoint to r
 
 ### Images
 
-Berth passes requests and answers on, so what a request may ask is up to the engine. `mlx-serve` is the only one that makes images. The table is what its source says (26.12.6), and was not seen in a run.
+Berth passes requests and answers on, so what a request may ask is up to the engine. `mlx-serve` makes images. The table is what the source of `mlx-serve` says (26.12.6). Making, editing and streaming a picture have run; the rest was not seen in a run.
 
 | | OpenAI | `mlx-serve` |
 |---|---|---|
@@ -71,6 +72,33 @@ Berth passes requests and answers on, so what a request may ask is up to the eng
 **The edits endpoint takes a multipart form only**, as OpenAI's does. Berth reads the part `model`, replaces its value and passes on every other byte. It takes forms as the usual clients write them, and refuses any that the engine might read differently, for example with text before the first part.
 
 **Berth refuses requests that name adapter files**, because the engine would open any file on the host that a client names. In JSON these are `lora_path` and `lora_paths`, at any depth; in a form also `lora_scale` and `lora_scales`. A prompt may contain the words.
+
+### Video
+
+`mlx-serve` makes video. This is its own endpoint and not OpenAI's: there is no job to ask about later, no `/v1/videos` and no MP4. Berth passes the request on, `model` aside, and the answer as it comes. The facts are of LTX-2.5 on `mlx-serve` 26.12.6.
+
+| | |
+|---|---|
+| Request | JSON with `model` and `prompt`. **Give `width`, `height` and `num_frames` too**: without them a video is 384x256 with 9 frames, a third of a second. It always has 24 frames a second |
+| More fields | `seed`, `first_frame_image` and `last_frame_image` (base64), `decoder` (`conv` or `diffusion`), `pipeline` (`one_stage`, `two_stage`, `two_stage_hq`), `audio` and others. `steps` does nothing with `one_stage`: LTX-2.5 then always takes 8 |
+| Changed without an error | Each side is rounded down to a multiple of 32, and the number of frames to a multiple of 8 plus 1. A `first_frame_image` that cannot be read is left out *(read in the source)* |
+| Refused with `400` | No `prompt`, more than 768 MiB of raw pictures, and for the two-stage pipelines a side that 64 does not divide |
+| Answer | One JSON object, with `frames`, `width`, `height`, `fps`, the pictures as base64 of raw RGB in `data` (`format: rgb8`), and the sound in `audio_data` as 16-bit PCM with its `audio_sample_rate` and `audio_channels`. **The client makes the file**, for example with `ffmpeg` |
+| `stream: true` | Events with the `type` `progress`, `complete` (the whole answer, in one event) or `error` |
+
+**The answer is large**: 153 MB for 4 seconds at 768x512, and up to about 1.1 GB. Berth does not hold it in memory.
+
+On a Mac with an M5 Max and 128 GB, with the 8-bit model loaded:
+
+| Video | Time | Most memory | Answer |
+|---|---|---|---|
+| 768x512, 1 second | 13 s | 43 GB | 39 MB |
+| 768x512, 4 seconds | 39 s | 48 GB | 153 MB |
+| 1280x704, 4 seconds | 95 s | 62 GB | 350 MB |
+| 1920x1088, 2 seconds | 122 s | 65 GB | 410 MB |
+| 1280x704, 10 seconds | 325 s | 96 GB | 870 MB |
+
+A client that leaves ends the work within seconds, and its place in Berth is free at once. Requests that name adapter files are refused as for images.
 
 ## With the admin key: the management API
 
@@ -153,7 +181,7 @@ A phase the load has not been in is `null`, the current one has the time so far,
 | `stopped` | `true` when the request was stopped by hand |
 | `measurement` | `true` for a [measurement](#measuring-how-fast-a-name-answers), which is Berth's own request and has no client. Its `id` is the measurement's |
 
-Only output counts for `last_output_s`: the status, pings, comments, progress and empty chunks do not. An answer that is not streamed has no output until it is complete, and one for images never has any, streamed or not, because all that comes before the picture is progress. Berth does not know beforehand whether an answer will be streamed, so `null` does not say which it is. A client that reads slowly holds the output back too, and `last_output_s` then goes on.
+Only output counts for `last_output_s`: the status, pings, comments, progress and empty chunks do not. An answer that is not streamed has no output until it is complete, and one for images or video never has any, streamed or not, because all that comes before the result is progress. Berth does not know beforehand whether an answer will be streamed, so `null` does not say which it is. A client that reads slowly holds the output back too, and `last_output_s` then goes on.
 
 The list has no text of a request or an answer, no address and no key.
 
@@ -237,7 +265,7 @@ What was asked for is over when the load is `loading`, when `cancel` takes it ba
 `POST requests/<id>/stop` ends one request of `running_requests`. It needs no body. The answer is `202` with the request as it is in state, now `stopped`. It does not wait for the engine.
 
 - **What the client gets**: when nothing of an answer was sent yet, a `400` with `code: request_stopped`. Otherwise Berth cuts the connection, so that the answer does not look complete. A stream that has sent only its status or pings counts as begun, and so does an answer of oMLX that takes over 2 s.
-- **What the engine and the place do** is the same as when a client leaves. A stream with output, and a request for images, free the place at once. For any other the place stays taken until the engine is done, and state shows the request with `stopped` and `client_left`.
+- **What the engine and the place do** is the same as when a client leaves. A stream with output, and a request for images or video, free the place at once. For any other the place stays taken until the engine is done, and state shows the request with `stopped` and `client_left`.
 - Other requests of the load, the queue and the model are left alone. An unload or reload that waited for this request goes on.
 - A measurement can be stopped in this way too. It then ends without a result.
 
@@ -258,7 +286,7 @@ What was asked for is over when the load is `loading`, when `cancel` takes it ba
 | Status | `code` | When |
 |---|---|---|
 | `400` | `invalid_body` | The body has the wrong form. `reasons` lists what is wrong |
-| `400` | `wrong_task` | The name is for embeddings, rerank or images |
+| `400` | `wrong_task` | The name is for embeddings, rerank, images or video |
 | `404` | `measurement_not_found` | For `cancel`: no measurement with this id is running |
 | `409` | `already_measuring` | Another one is running. There is one at a time |
 | `409` | `not_possible` | The context length of the name is below 2,048 tokens |
@@ -363,7 +391,7 @@ A row has `start`, the columns named in `by`, and the numbers. A column that is 
 | `answered`, `failed`, `refused`, `left` | Requests by how they ended: the next table |
 | `placed` | Requests that got a place in a load |
 | `input_tokens`, `cached_tokens`, `output_tokens` | Tokens, as the engines count them. The cached ones are part of the input. An answer that a client left or that failed counts with what it had said by then |
-| `tokens_unknown` | Requests with a place whose answer gave no counts, however they ended. Images have no tokens and are not in it |
+| `tokens_unknown` | Requests with a place whose answer gave no counts, however they ended. Images and video have no tokens and are not in it |
 | `wait_s` | Sum over the `placed` requests, from the arrival to the place, loading included. So the average wait is `wait_s / placed` |
 | `time_to_first_token_s`, `time_to_first_token_requests` | Sum over the streamed answers that had output, from the place to the first of it, and how many these are. What counts as output is the same as for `last_output_s` |
 | `total_s` | Sum over the `answered` requests, from the arrival to the end. So the average time is `total_s / answered` |
@@ -547,7 +575,7 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 | Status | `code` | When |
 |---|---|---|
 | `400` | None | The body is not a JSON object with one `model` name, or cannot be decompressed. On the edits endpoint: it is not a form with one part `model` that Berth can read for certain |
-| `400` | None | A request for images names adapter files |
+| `400` | None | A request for images or video names adapter files |
 | `400` | `wrong_task` | The model is for another task than the endpoint |
 | `400` | `no_such_endpoint` | The model's engine does not have the endpoint: Basalt has no `/v1/completions`. Nothing is loaded |
 | `400` | `request_stopped` | The user stopped this request by hand, before any of its answer was sent. Nothing is wrong with the request |
