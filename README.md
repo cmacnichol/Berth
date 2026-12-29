@@ -62,7 +62,7 @@ A request for a loaded model calls no hook, so a loaded model keeps answering wh
 
 Berth reads two files. Every setting, default and unit is in [docs/configuration.md](docs/configuration.md).
 
-- The **host config** (YAML) holds the listen address, key files, the memory budget, the model folders, and each engine with how it is started and its allowed settings. Copy [config/berth.example.yml](config/berth.example.yml) to `config/berth.yml`, which Git ignores, and set real values there.
+- The **host config** (YAML) holds the listen address, the key files for the first start, the memory budget, the model folders, and each engine with how it is started and its allowed settings. Copy [config/berth.example.yml](config/berth.example.yml) to `config/berth.yml`, which Git ignores, and set real values there.
 - The **models and workloads file** (`workloads.json` in the data folder) holds the registered models, their defaults and the workloads. Start with `{ "version": 1 }`; while Berth runs, only Berth writes it.
 
 Check both without starting anything:
@@ -77,7 +77,7 @@ uv run berth check --config config/berth.yml
 uv run berth serve --config config/berth.yml
 ```
 
-Point an OpenAI-compatible client at `http://<listen address>/v1`, with a key from the inference key file and a workload's name as the model. Ctrl-C lets running answers end, then stops the engines. The endpoints and errors, and the management API with the admin key, are in [docs/http-api.md](docs/http-api.md); [docs/smoke-test.md](docs/smoke-test.md) is a complete example with one local model.
+Point an OpenAI-compatible client at `http://<listen address>/v1`, with an inference key and a workload's name as the model. Ctrl-C lets running answers end, then stops the engines. The endpoints and errors, and the management API with the admin key, are in [docs/http-api.md](docs/http-api.md); [docs/smoke-test.md](docs/smoke-test.md) is a complete example with one local model.
 
 To install Berth on a host without this repository, run it as a service, update it and back it up, see [docs/configuration.md](docs/configuration.md), "Installing, updating and going back".
 

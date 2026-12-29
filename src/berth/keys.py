@@ -1,6 +1,6 @@
-"""Berth's own keys: one file for inference and one for the operator, read again when they change.
-Only a digest of each is kept, and with an inference key the name of its client. `one_key` is for
-the keys Berth sends: an engine's and the catalog's.
+"""Who may ask Berth: the file with the admin key, read again when it changes, and the keys of
+clients that `berth.key_store` has. Only a digest of each is kept. `clients_in` reads a file with
+the keys of clients, and `one_key` is for the keys Berth sends: an engine's and the catalog's.
 
 No message holds a key, anything else from a line or the path of a key file.
 """
@@ -12,7 +12,7 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, Protocol
 
 from berth.host_config import Keys
 from berth.problems import ConfigError, Problem, place
@@ -20,7 +20,7 @@ from berth.problems import ConfigError, Problem, place
 log = logging.getLogger(__name__)
 
 RECHECK_S = 1.0
-"""The files are read again at most this often, when a request needs a key."""
+"""The admin file is read again at most this often, when a request needs its key."""
 
 Access = Literal["inference", "admin"]
 
@@ -30,7 +30,7 @@ UNNAMED = "unnamed"
 _CLIENT = "client="
 _NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
 
-_IN_BOTH = "this key is also in inference_file; an inference key may not give operator access"
+_IN_BOTH = "this key is also an inference key, which may not give operator access"
 _NO_KEY = "is not a key: it holds a space or a special character"
 _NO_CLIENT = f"holds more than a key: only {_CLIENT}<name> may follow, after a space"
 _NO_NAME = (
@@ -48,13 +48,11 @@ class _Holder(NamedTuple):
 
 
 class _KeyFile:
-    def __init__(self, path: Path, setting: str, *, names_clients: bool = False) -> None:
-        self.setting = setting
+    def __init__(self, path: Path) -> None:
         self.keys: dict[bytes, _Holder] = {}
         """By digest."""
         self.problems: list[str] = ["has not been read"]
         self._path = path
-        self._names_clients = names_clients
         self._seen: bytes | None = None
 
     def read(self) -> None:
@@ -68,26 +66,37 @@ class _KeyFile:
         seen = _digest(data)
         if seen != self._seen:
             self._seen = seen
-            self.keys, self.problems = _parse(data, self._names_clients)
+            self.keys, self.problems = _parse(data, names_clients=False)
+
+
+class Clients(Protocol):
+    """The inference keys (`berth.key_store`)."""
+
+    @property
+    def clients(self) -> Mapping[bytes, str]:
+        """The name of the client by the digest of its key."""
+        ...
 
 
 class KeyRing:
-    """Raises ConfigError when a file holds no key, a line that is wrong, or the other's key. Later
-    such a line is only ignored and logged."""
+    """Who may ask. Raises ConfigError when the file with the admin key holds no key, a line that is
+    wrong, or an inference key. Later such a line is only ignored and logged."""
 
     def __init__(
-        self, config: Keys, file: str, clock: Callable[[], float] = time.monotonic
+        self,
+        config: Keys,
+        file: str,
+        inference: Clients,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._inference = _KeyFile(config.inference_file, "inference_file", names_clients=True)
-        self._admin = _KeyFile(config.admin_file, "admin_file")
+        self._inference = inference
+        self._admin = _KeyFile(config.admin_file)
         self._clock = clock
         self._read_at = 0.0
         self._problems = self._read()
         if self._problems:
-            raise ConfigError(
-                Problem(place(file, "keys", setting), problem)
-                for setting, problem in self._problems
-            )
+            where = place(file, "keys", "admin_file")
+            raise ConfigError(Problem(where, problem) for problem in self._problems)
 
     def allows(self, access: Access, authorization: str | None) -> bool:
         """Whether this `Authorization` header holds a key for `access`. One never gives both."""
@@ -99,10 +108,8 @@ class KeyRing:
     def client(self, authorization: str | None) -> str | None:
         """The name of the client whose inference key this `Authorization` header holds, `UNNAMED`
         for a key without one. None when it holds no inference key."""
-        self._keep_current()
         given = _given(authorization)
-        holder = None if given is None else _holder(given, self._inference.keys)
-        return None if holder is None else holder.client
+        return None if given is None else _holder(given, self._inference.clients)
 
     def admin_key(self, authorization: str | None) -> bytes | None:
         """The digest of the admin key in this header, for `is_admin` to ask about later."""
@@ -110,32 +117,31 @@ class KeyRing:
 
     def is_admin(self, digest: bytes) -> bool:
         """Whether this is still an admin key."""
+        admin = self.is_in_admin_file(digest)
+        return _holder(digest, self._inference.clients) is None and admin
+
+    def is_in_admin_file(self, digest: bytes) -> bool:
+        """Also when it is an inference key too, and so gives no operator access."""
         self._keep_current()
-        inference = _holder(digest, self._inference.keys)
-        admin = _holder(digest, self._admin.keys)
-        return admin is not None and inference is None
+        return _holder(digest, self._admin.keys) is not None
 
     def _keep_current(self) -> None:
         if self._clock() - self._read_at >= RECHECK_S:
             problems = self._read()
-            for setting, problem in problems:
-                if (setting, problem) not in self._problems:
-                    log.error("keys.%s: %s", setting, problem)
+            for problem in problems:
+                if problem not in self._problems:
+                    log.error("keys.admin_file: %s", problem)
             self._problems = problems
 
-    def _read(self) -> list[tuple[str, str]]:
-        """Gives what is wrong now, by setting."""
+    def _read(self) -> list[str]:
+        """Gives what is wrong now."""
         self._read_at = self._clock()
-        problems = []
-        for file in (self._inference, self._admin):
-            file.read()
-            problems += [(file.setting, problem) for problem in file.problems]
-        problems += [
-            (self._admin.setting, f"line {holder.line}: {_IN_BOTH}")
+        self._admin.read()
+        return self._admin.problems + [
+            f"line {holder.line}: {_IN_BOTH}"
             for key, holder in self._admin.keys.items()
-            if key in self._inference.keys
+            if key in self._inference.clients
         ]
-        return problems
 
 
 class BadKey(Exception):
@@ -164,6 +170,28 @@ def key_in_file(path: Path) -> str:
         return one_key(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError):
         raise BadKey("its key file cannot be read") from None
+
+
+def clients_in(path: Path) -> tuple[dict[bytes, str], list[str]]:
+    """The client by the digest of its key, from a file with the keys of clients, and what is wrong
+    with it."""
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        return {}, [f"the file cannot be read: {error.strerror}"]
+    keys, problems = _parse(data, names_clients=True)
+    return {digest: holder.client for digest, holder in keys.items()}, problems
+
+
+def client_name(text: str) -> str:
+    """Raises ValueError."""
+    if not _NAME.fullmatch(text) or text == UNNAMED:
+        raise ValueError(f"must be 1 to 40 letters, digits, '-', '_' and '.', but not '{UNNAMED}'")
+    return text
+
+
+def digest_of(key: str) -> bytes:
+    return _digest(key.encode())
 
 
 def _is_key(text: str) -> bool:
@@ -240,7 +268,7 @@ def _digest(data: bytes) -> bytes:
     return hashlib.sha256(data).digest()
 
 
-def _holder(given: bytes, keys: Mapping[bytes, _Holder]) -> _Holder | None:
+def _holder[T](given: bytes, keys: Mapping[bytes, T]) -> T | None:
     """Takes the same time whichever key matches, or none."""
     found = None
     for key, holder in keys.items():

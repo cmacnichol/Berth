@@ -328,7 +328,7 @@ async def test_an_edit_counts_at_once_and_after_a_restart(files: Files, quiet: N
         ({**SMALL, "models": {"folders": []}}, 422, "models.folders: is required"),
         ({**SMALL, "models": {"folders": ["models"]}}, 400, "models.folders[0]"),
         ({**SMALL, "models": {"folders": [GONE]}}, 422, "there is no folder at"),
-        ({**SMALL, "models": {"source": "catalog"}}, 422, "berth.yml: catalog.token_file"),
+        ({**SMALL, "models": {"source": "catalog"}}, 422, "there is no token for the catalog"),
         ({**SMALL, "models": {"source": "catalog"}}, 422, "hooks_listen: is required"),
         ({**SMALL, "hooks_listen": "127.0.0.1:9105"}, 422, "engines.llama.ports also uses"),
         ({**SMALL, "hooks_listen": "192.0.2.20:80"}, 400, "must be a loopback address"),
@@ -504,7 +504,7 @@ async def test_an_inventory_that_waited_for_a_new_address_is_not_used(
 
 
 @run_async
-async def test_a_token_that_would_stop_the_next_start_is_refused(
+async def test_the_catalog_as_the_source_needs_its_token_first(
     files: Files, catalog: FakeCatalog
 ) -> None:
     new = of_the_host(files)
@@ -512,14 +512,18 @@ async def test_a_token_that_would_stop_the_next_start_is_refused(
         "folders": [str(files.models)],
         "default_engine": files.host["models"]["default_engine"],
     }
+    (files.root / "hook.token").write_text("two words")  # which stops no start: it is not needed
     async with door(files, FakeEngine(echo)) as berth:
-        for token, why in (("two words", "one key"), ("admin-key", "Berth's own keys")):
-            (files.root / "hook.token").write_text(token)
-            answer = await save(berth, {**SMALL, **new})
-            assert code(answer) == (422, "cannot_be_served")
-            assert why in answer.data["reasons"][0]
-            assert token not in str(answer.data)
-        (files.root / "hook.token").write_text("hook-token")
+        answer = await save(berth, {**SMALL, **new})
+        assert code(answer) == (422, "cannot_be_served")
+        assert answer.data["reasons"] == [
+            "there is no token for the catalog: set it on the Keys page first"
+        ]
+        version = (await Manager(berth).call("GET", "keys")).data["version"]
+        body = {"key": "hook-token"}
+        assert (
+            await Manager(berth).call("PUT", f"keys/catalog?version={version}", body)
+        ).status == 200
         answer = await save(berth, {**SMALL, **new})
         assert (answer.status, answer.data["after_restart"]) == (200, ["models.source"])
 

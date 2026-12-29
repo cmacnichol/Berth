@@ -641,4 +641,4 @@ def test_only_its_own_files_are_opened(files: Files) -> None:
     checked = check(path)
     recording = False
     assert not checked.problems
-    assert opened == ["berth.yml", "settings.json", "workloads.json"]
+    assert opened == ["berth.yml", "settings.json", "keys.json", "workloads.json"]

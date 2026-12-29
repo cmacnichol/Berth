@@ -8,13 +8,15 @@ public_url: https://berth.example.lan   # where browsers open the UI, through th
 trusted_proxies: [192.0.2.30]    # whose forwarded headers Berth believes
 hooks_listen: 127.0.0.1:8767     # where the catalog reads state and asks for a release; catalog source only
 
-keys:                            # one key per line, read again when a file changes
+keys:                            # one key per line
+  # Berth takes the keys of inference_file, catalog.token_file and admin_key_file over at its first start.
+  # After that they are changed on the Keys page of the web UI, and these files are not read any more.
   # In inference_file the name of the client may follow its key, for the log and the totals:
   #   <key> client=story-app
-  # Berth does not start with a mistake in a line. While it runs, it ignores that line and logs it.
+  # Berth does not start with a mistake in a line.
   # A Berth from before 2026-12-27 does not start with names: take them out before going back to one.
   inference_file: /usr/local/etc/berth/inference.keys
-  admin_file: /usr/local/etc/berth/admin.key   # without names
+  admin_file: /usr/local/etc/berth/admin.key   # without names. Stays in use, and is read again when it changes
 
 # Berth takes hold_s, drain_after_s, memory, log_level, model_list, models, hooks_listen, catalog.url and
 # catalog.inventory_poll_s over at its first start. After that they are changed on the Settings page of the web UI,

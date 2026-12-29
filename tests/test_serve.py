@@ -163,8 +163,9 @@ async def test_from_a_cold_start_to_a_clean_stop(berth: Berth) -> None:
             assert berth.engine.engines() == []
 
             # A new key works without a restart.
-            (berth.files.root / "inference.keys").write_text("inference-key\nsecond-key\n")
-            await asyncio.sleep(1.1)
+            version = (await berth.call("GET", "/api/v1/keys", headers=OPERATOR))[1]["version"]
+            path = f"/api/v1/keys/inference?version={version}"
+            assert (await berth.call("POST", path, {"key": "second-key"}, OPERATOR))[0] == 200
             new = {"Authorization": "Bearer second-key"}
             assert (await berth.call("GET", "/v1/models", headers=new))[0] == 200
 

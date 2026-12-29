@@ -201,6 +201,8 @@ input[readonly] { background: none; border-color: transparent; padding-left: 0; 
 .with-button input { min-width: 0; }
 .draft { display: grid; gap: 0.75rem; justify-items: start; padding-left: 1rem; border-left: 3px solid var(--line); }
 .draft .field { width: 100%; }
+.key { margin-top: 1.5rem; }
+.key .fields { margin-top: 0.75rem; }
 form > .actions { margin-top: 1.5rem; }
 .second { margin-top: 3rem; border-top: 1px solid var(--line); }
 

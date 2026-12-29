@@ -151,7 +151,7 @@ state() { curl -s "$B/api/v1/state" -H @"$T/admin.header" | python3 -c 'import j
 | 6.6 The logs | Search for `$MARK` in Berth's log, in the catalog's agent's, in the gateway's, and in those of the engines that write one | Nothing. The marker was in every prompt, also in those that failed |
 | 6.7 The gateway's records | In the list of requests on the gateway's pages, and in its database, look at the pilot's key: `SELECT count(*), count(recording_key) FROM agent_messages WHERE agent_name = '<the pilot's key>'` | The second number is 0. A search for the marker would find nothing either way, because the records are encrypted |
 | 6.8 Autofix | The gateway's log after 3.4 | It says that Autofix was skipped for this key |
-| 6.9 Names in the log | Berth's log at `debug`, only if the key file has [names of clients](configuration.md#key-files). Turn `debug` off again | Requests over the gateway have the gateway's name, and the direct ones the other |
+| 6.9 Names in the log | Berth's log at `debug`, only if the keys have [names of clients](configuration.md#keys-that-berth-keeps). Turn `debug` off again | Requests over the gateway have the gateway's name, and the direct ones the other |
 
 ## 7. A stopped request and a reserved host
 
@@ -172,7 +172,7 @@ In this order. After each step the one before it can still be taken back.
 2. **Turn the provider off** for the pilot's key, delete that key, then delete the provider.
 3. **Look at the other keys**: each has the providers and routes it had before.
 4. **Berth's entries**: delete the four workloads, or import the export from "Set up". An import replaces every entry, so export again first if somebody else has edited since.
-5. **Berth's keys**: remove the gateway's line from the key file. It counts within a second.
+5. **Berth's keys**: remove the gateway's key on the web UI's Keys page. It counts at once.
 6. **oMLX**, if it took part: back to the address it had, with its direct clients. Take it out of Berth's host config first, because Berth unloads what others load there.
 7. **Berth itself**, only if the pilot failed because of it: [configuration.md](configuration.md), "Go back".
 8. **On the client**: `rm -r "$T"`. It holds the keys.

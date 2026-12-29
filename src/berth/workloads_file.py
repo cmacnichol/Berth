@@ -134,10 +134,17 @@ def write_workloads_file(path: Path, file: WorkloadsFile) -> None:
     replace_file(path, json.dumps(written(file), indent=2) + "\n")
 
 
-def replace_file(path: Path, text: str) -> None:
-    """Replaces the file in one step, so that a crash leaves the old one or the new one."""
+def replace_file(path: Path, text: str, *, private: bool = False) -> None:
+    """Replaces the file in one step, so that a crash leaves the old one or the new one. Only
+    Berth's account can read a `private` one. On Windows that is up to the folder."""
     new = path.with_name(path.name + ".new")
-    with new.open("w", encoding="utf-8", newline="\n") as out:
+    if private:
+        new.unlink(missing_ok=True)  # one that a crash has left keeps the rights it has
+
+    def opened(name: str, flags: int) -> int:
+        return os.open(name, flags, 0o600 if private else 0o666)
+
+    with open(new, "w", encoding="utf-8", newline="\n", opener=opened) as out:
         out.write(text)
         out.flush()
         os.fsync(out.fileno())

@@ -318,10 +318,10 @@ async def listening(started: subprocess.Popen[bytes], port: int, log: Path) -> N
 class BerthsUser:
     """Does through Berth's management API what a person does on its pages."""
 
-    def __init__(self, port: int, keys: Keys, key_file: Path) -> None:
+    def __init__(self, port: int, keys: Keys) -> None:
         self._api = f"http://127.0.0.1:{port}/api/v1/"
         self._headers = {"Authorization": f"Bearer {keys.admin}"}
-        self._new_key, self._key_file = keys.new, key_file
+        self._new_key = keys.new
 
     async def _call(
         self, session: aiohttp.ClientSession, method: str, path: str, body: object = None
@@ -353,8 +353,10 @@ class BerthsUser:
         await self._call(session, "DELETE", "reservation")
 
     async def accept_the_new_key(self) -> None:
-        with self._key_file.open("a", encoding="utf-8") as file:
-            file.write(self._new_key + "\n")
+        async with aiohttp.ClientSession() as session:
+            version = (await self._call(session, "GET", "keys"))["version"]
+            path = f"keys/inference?version={version}"
+            await self._call(session, "POST", path, {"key": self._new_key})
 
 
 # --- The clients ---
@@ -705,7 +707,7 @@ async def trial(options: argparse.Namespace, groups: dict[str, list[Case]], root
     notes.mkdir()
     through_berth = [case for case in cases if case.behind == BERTH]
     config = write_berths_files(root, ports[BERTH], keys, through_berth, notes)
-    user = BerthsUser(ports[BERTH], keys, root / "inference.key")
+    user = BerthsUser(ports[BERTH], keys)
     engine = Path(__file__).with_name("gateway_engine.py")
     logs = {name: options.out / f"{name}.log" for name in ports}
     with (
