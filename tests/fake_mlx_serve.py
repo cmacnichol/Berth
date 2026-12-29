@@ -215,7 +215,7 @@ class Handler(BaseHTTPRequestHandler):
         """It works on the request until the end, also when the client has left. The real one
         cancels it, but only after some seconds while it reads the prompt."""
         POSTS.append(self.path)
-        if self.path.startswith("/v1/images/"):
+        if self.path.startswith(("/v1/images/", "/v1/video/")):
             IMAGES.change(1)
             try:
                 self.make_image()
@@ -299,10 +299,13 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(400, {"error": {"message": refused, "type": "invalid_request_error"}})
             return
         picture = base64.b64encode(f"from {os.getpid()}".encode()).decode()
-        data = [{"b64_json": picture}]
+        done: dict[str, object] = {"created": 0, "data": [{"b64_json": picture}]}
+        if self.path == "/v1/video/generations":
+            size = {"frames": 1, "height": 1, "width": 1, "fps": 24, "format": "rgb8"}
+            done = {**size, "data": picture, "audio_format": "pcm_s16le", "audio_data": picture}
         if not request.get("stream"):
             time.sleep(request.get("wait", 0))
-            self.answer(200, {"created": 0, "data": data})
+            self.answer(200, done)
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -310,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
         progress = {"type": "progress", "stage": "denoise", "step": 1, "total": 1}
         self.wfile.write(b": keepalive\n\n" + event(progress))
         time.sleep(request.get("wait", 0))
-        self.wfile.write(event({"type": "complete", "data": data}))
+        self.wfile.write(event({"type": "complete", "data": done["data"]}))
 
     def answer(self, status: int, data: object) -> None:
         body = json.dumps(data).encode()

@@ -1125,7 +1125,7 @@ What Berth makes of it:
 - **A `HOME` of its own**, one folder in Berth's data folder for all its instances. The account's own `~/.mlx-serve` could otherwise change the context, load a draft or a plugin, or send requests to a cloud provider. Berth makes the folder when it is missing and never empties it: with the options the template allows the engine keeps nothing there that it needs again, and Berth deletes no files that it did not write. Not chosen: a new folder for each start, which a crash would leave behind.
 - **A list of variables it gets**, where `llama-server` gets all but its own. Their names have no common prefix, and a program that lacks one fails where it is seen, while an option set by accident does not show.
 - **`--no-plugins` is always passed** too, and `--no-drafter` with every load that has no draft. A draft that nobody asked for would be a second model in memory. Berth's estimate counts every file in the model's folder, also those of such a draft.
-- **Chat, embeddings or images.** For images see "Images on `mlx-serve`". Rerank is refused with the reason, also when a workload inherits it.
+- **Chat, embeddings, images or video.** See "Images on `mlx-serve`" and "Video on `mlx-serve`". Rerank is refused with the reason, also when a workload inherits it.
 - **`drafting` is for a draft model only** (issue 58). MTP and PLD stay as the engine's and the profile's options set them: they load no second model, so there is nothing to count or to choose.
 - **A load fails when the engine does not use its draft**, as on the other engines, and never becomes a load without one. Berth asks once the engine is ready. A Gemma assistant that is loaded but left to each request to ask for counts as not used: it would take memory and make nothing faster. Not chosen: to serve such a load all the same, because the engine names a draft. Nor to put `enable_drafter` into the requests, of which Berth changes only the model's name.
 - **One engine for chat and embeddings** (issue 57). `tasks` has both unless the host config says otherwise, because they need the same settings. Not chosen: chat alone unless given, as before. Each host would have to change its config for what the other engine types do without. One of the two can still be given, such as an engine for embeddings alone with a smaller `overhead_gb`.
@@ -1141,7 +1141,16 @@ What Berth makes of it:
 
 ### Images on `mlx-serve`
 
-**Decided by the owner on 2026-12-23, and built (issues 70, 71 and 72). It has run with a fake engine only.** Still to do are a trial by hand (issue 69) and a check with a real engine (issue 73); both are in [mlx-serve-images-check.md](mlx-serve-images-check.md).
+**Decided by the owner on 2026-12-23, and built (issues 70, 71 and 72).** It ran with a real 26.12.6 on macOS on 2026-12-29, with FLUX.2 klein 4B and Qwen-Image-2.1 Turbo, both 8-bit, registered in Berth, and `w8a8` on:
+
+| Seen through Berth | FLUX.2 klein | Qwen-Image Turbo |
+|---|---|---|
+| First 1024x1024 picture, with loading | 4.9 s | 12.2 s |
+| The next one | 3.6 s | 7.2 s |
+| A picture changed through the edits endpoint | 7.4 s | Not tried |
+| In memory after a picture | 17 GB, later 8 | 23 GB |
+
+A stream gave `progress` events and one `complete`. Of two requests at once, one waited in Berth. When a client left, streamed or not, the place was free at once and the next picture took half a second longer. The engine gave its version, a request naming adapter files was refused, and no words of a prompt were in Berth's log. Other small models ran on the host for part of that time. Not run: the rest of [mlx-serve-images-check.md](mlx-serve-images-check.md) (issues 69 and 73), such as the most memory a picture takes, the largest sizes, the idle unload, a chat model beside it, and the catalog's models.
 
 `mlx-serve` is the first engine for the task `images`: making pictures, from text or by changing a picture the client sends. The facts were read in the source and documentation of 26.12.6 on 2026-12-23, and those about the size, variations, previews and refusals for memory on 2026-12-27:
 
@@ -1180,6 +1189,18 @@ What Berth makes of it:
 | OpenAI's edit endpoint | The form is passed on. Berth replaces the part `model` and refuses the parts that name adapters. Not chosen: turning it into JSON | The engine does that already |
 | Which forms | Only those that can be read in one way: nothing before the first part or after the last, the boundary nowhere else, and in each part one `Content-Disposition` with the name first and in quotes. Not chosen: a general form parser | The engine takes the boundary at any place and the first `name=` it finds. Where the two read a form differently, a part that Berth has not seen could name a file. The official `openai` client's forms pass (tried with 3.76.1) |
 | Web UI | It sets up workloads for images and makes none | It uses the management API only |
+
+### Video on `mlx-serve`
+
+Built on 2026-12-28, on the pattern of images, and run with LTX-2.5 on macOS: [2026-12-28-mlx-serve-video.md](research/2026-12-28-mlx-serve-video.md) has what was measured.
+
+| Question | Choice | Why |
+|---|---|---|
+| Which engine | `mlx-serve`. Not chosen: Rapid-MLX ([issue 194](https://github.com/cmacnichol/Berth/issues/194)), which answers with a job and keeps the file | One request that stays open fits what Berth does already: holding, one budget, a place that is free when the client leaves. It loads a model by its folder, so the catalog's work. Jobs would need a second endpoint, a table and a rule for when a model is idle |
+| Task | One of its own, `video`, on an engine of its own | It needs far more memory than images |
+| The answer | Passed on as it comes, and never held. Berth reads only its short lines, to see an error. Not chosen: reading it as every other answer is | It has no name of a model to replace. Reading 900 MB took 8 s and stopped every other request for up to 4 s, and Berth held all of it in memory |
+| An MP4, or OpenAI's `/v1/videos` | Neither. A client that needs them needs a program between | Berth does not change what the engine answers, and stores no answer |
+| A request that leaves, adapters, one at a time | As for images | The engine does the same |
 
 ## What Splash does
 

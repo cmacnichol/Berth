@@ -6,7 +6,7 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Berth serves GGUF models with `llama-server`, and MLX models with oMLX, `mlx-serve` or Basalt.** It can also run Splash, with the few model families Splash runs. Basalt and Splash are for chat only. Models and workloads are edited while it runs, in a small web UI or through the management API behind it. On macOS, which it is made for, it has run with these engines side by side, with models registered in Berth and with models from a catalog. On Windows and Linux it has run with `llama-server`. **Making images with `mlx-serve` has only been tested with a stand-in.** There is no release yet: 1.0 is being prepared, and [CHANGELOG.md](CHANGELOG.md) says what it does and what has not been checked with a real engine. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
+**Berth serves GGUF models with `llama-server`, and MLX models with oMLX, `mlx-serve` or Basalt.** It can also run Splash, with the few model families Splash runs. Basalt and Splash are for chat only. Models and workloads are edited while it runs, in a small web UI or through the management API behind it. On macOS, which it is made for, it has run with these engines side by side, with models registered in Berth and with models from a catalog. On Windows and Linux it has run with `llama-server`. Images and video with `mlx-serve` have run on macOS with three models. There is no release yet: 1.0 is being prepared, and [CHANGELOG.md](CHANGELOG.md) says what it does and what has not been checked with a real engine. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|
@@ -118,7 +118,7 @@ Berth is meant for a network you trust. How to report a problem, in public, is i
 | [docs/smoke-test.md](docs/smoke-test.md) | Checking a real model by hand |
 | [docs/omlx-check.md](docs/omlx-check.md) | Checking a real oMLX by hand |
 | [docs/mlx-serve-check.md](docs/mlx-serve-check.md) | Checking a real `mlx-serve` by hand, alone and beside the other engines |
-| [docs/mlx-serve-images-check.md](docs/mlx-serve-images-check.md) | Trying image models on `mlx-serve` by hand, then with Berth. Not run yet |
+| [docs/mlx-serve-images-check.md](docs/mlx-serve-images-check.md) | Trying image models on `mlx-serve` by hand, then with Berth. Only a shorter run has been made |
 | [docs/gateway-pilot.md](docs/gateway-pilot.md) | The pilot: one chat model through the LLM gateway, and the way back. Not run yet |
 | [docs/demo.md](docs/demo.md) | Trying the web UI with made-up models and fake engines |
 | [docs/design.md](docs/design.md) | Every decision and why |
