@@ -2,8 +2,8 @@
 admin key the management API, which is in `berth.management`. `berth.serve` listens and stops.
 
 Every error has the shape OpenAI clients expect. Request bodies are never logged, and of a request
-only its `model` field is read. One for images is also refused when it names adapter files. Each
-request to an inference endpoint is counted once, when it ends: `_count`.
+only its `model` field is read. One for images or video is also refused when it names adapter
+files. Each request to an inference endpoint is counted once, when it ends: `_count`.
 """
 
 import asyncio
@@ -15,7 +15,7 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from berth.answer_facts import AnswerFacts, Timings
+from berth.answer_facts import VIDEO_PATH, AnswerFacts, Timings
 from berth.answers import INVALID, SERVER, STOPPED, error, refusal, sentence, stopped
 from berth.catalog import Catalog
 from berth.entries import Entries
@@ -35,7 +35,7 @@ from berth.loads import Phase, RequestRefused, UnknownName
 from berth.logs import CODE, REQUEST, RequestNote, from_client, short, where
 from berth.management import ROOT, Management, cross_site
 from berth.model_field import BadRequestBody, ModelField, find_model
-from berth.profile import Task
+from berth.profile import MEDIA_TASKS, Task
 from berth.sessions import Sessions
 from berth.settings import Addresses
 from berth.speed import SpeedMeter
@@ -57,6 +57,7 @@ INFERENCE_PATHS: dict[str, Task] = {
     "/v1/rerank": "rerank",
     "/v1/images/generations": "images",
     EDITS_PATH: "images",
+    VIDEO_PATH: "video",
 }
 MODELS_PATH = "/v1/models"
 
@@ -351,7 +352,7 @@ class FrontDoor:
                 content_type = ",".join(request.headers.getall("Content-Type", []))
                 model = find_model_part(body, content_type)
             else:
-                model = find_model(body, adapters=task != "images")
+                model = find_model(body, adapters=task not in MEDIA_TASKS)
         except BadRequestBody as problem:
             note.reason = str(problem)
             return error(400, sentence(str(problem)), INVALID)
@@ -396,13 +397,13 @@ class FrontDoor:
                     place.alias,
                     place.engine,
                 )
-                # The engine does not count images among its requests, and stops by itself when the
+                # The engine does not count these among its requests, and stops by itself when the
                 # client leaves.
-                place.free_at_once = task == "images"
+                place.free_at_once = task in MEDIA_TASKS
 
                 def output_came() -> None:
                     place.free_at_once = True
-                    if task != "images":  # what comes before a picture is only progress
+                    if task not in MEDIA_TASKS:  # what comes before a picture is only progress
                         place.output_came()
                         if call.first_output_at is None:
                             call.first_output_at = note.seconds
