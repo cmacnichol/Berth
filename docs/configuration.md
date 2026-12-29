@@ -719,7 +719,7 @@ The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which B
 
 A `splash` engine runs [Splash](https://github.com/incoai/splash), for chat. It needs a Mac with an Apple M3 or newer and macOS 26.4 or later. Berth starts one process for each loaded model. What a real 1.9.2 did behind Berth is in [design.md](design.md), "The support profiles with real engines".
 
-**Splash is not a general engine.** It runs only the model families it has code for, and every model decodes with a DFlash2 draft trained for its family. A quantised copy of a draft, a draft of another kind or no draft is refused. In 1.9.2:
+**Splash is not a general engine.** It runs only the model families it has code for, and every model decodes with a DFlash2 draft trained for its family. A quantised copy of a draft, a draft of another kind or no draft is refused. In 1.9.3:
 
 | Family | Its draft |
 |---|---|
@@ -731,6 +731,7 @@ A `splash` engine runs [Splash](https://github.com/incoai/splash), for chat. It 
 | Flint | `incoai/Flint-DFlash2` |
 | Inkling-2-Mini | `incoai/Inkling-2-Mini-DFlash2` |
 | Muse-Glimmer-1.5-30B | `meta-models/Muse-Glimmer-1.5-30B-assistant` |
+| Mistral 5 Nano (`NemoChonk-Nano-95B-A7B`), from Splash 1.9.3 | `tlwu/NemoChonk-Nano-95B-A7B-DFlash2` |
 
 ```yaml
 splash:
@@ -745,7 +746,7 @@ splash:
   prompt_cache: persistent   # the default; keeps prompts and replies unencrypted on disk
 ```
 
-- `settings` must list `drafting`, and every name on this engine needs `drafting: true` with a draft. Berth always names the draft and counts its size.
+- **`drafting` is on by default** for every name on this engine, and `drafting: false` is refused. Each name needs a draft: the model's only one, or the one `draft` names. `settings` need not list `drafting`: this engine always allows `drafting` and `draft`. Berth always names the draft and counts its size.
 - **The draft is a folder**, also for a GGUF model.
 - A `gguf` model reads pictures when it has a projector. An `mlx` model has its own part for them.
 - `parallel` is 1 to 64, and `context_length.max` at most 1048576. A context above what the model's family takes fails the start.
@@ -774,7 +775,7 @@ splash:
 | `strict-thinking` | `auto`, `on`, `off`, as text: `"on"` in YAML | `off` | Keeps an answer from ending while the model still thinks |
 | `max-image-pixels` | 65536 to 4194304 | 4194304 | Pixels a picture is scaled down to |
 
-The names, values and defaults were read from `splash serve --help` of 1.9.2. Each was given to 1.9.2 with a Qwen4 model. Which of them a model family ignores was not tried.
+The names, values and defaults were read from `splash serve --help` of 1.9.3, in its source. Each was given to a real 1.9.2 with a Qwen4 model; 1.9.3 has not run behind Berth. Which of them a model family ignores was not tried.
 
 Berth gives these itself, so none of them is a setting: `serve`, `--host 127.0.0.1`, `--port`, `--model berth/model` (the name Berth sends Splash), `--model-dir`, `--draft-model`, `--mmproj`, `--offline`, `--no-webui`, `--allowed-origin '*'` (Berth passes a client's `Origin` on, and Splash would refuse the request; only a request with the key gets an answer), `--max-context`, `--max-concurrent-requests`, `--max-memory`, `--idle-release off` and those of the prompt cache, below.
 
@@ -782,7 +783,7 @@ Each engine instance gets a random key in `SPLASH_API_KEY`. It also gets `SPLASH
 
 #### The prompt cache of Splash
 
-Splash keeps what it has computed from prompts, so that the next turn of a conversation does not read its whole prompt again. **By default Berth has it keep this on disk, also after the model is unloaded** (owner's decision). It ran with a real Splash 1.9.2 on 2026-12-29: [design.md](design.md), "Splash 1.9.2 behind Berth". The 14 days, the disk that is nearly full, the daily limit and `cache_salt` were only read.
+Splash keeps what it has computed from prompts, so that the next turn of a conversation does not read its whole prompt again. **By default Berth has it keep this on disk, also after the model is unloaded** (owner's decision). It ran with a real Splash 1.9.2 on 2026-12-29: [design.md](design.md), "Splash 1.9.2 behind Berth". The 14 days, the disk that is nearly full, the daily limit and `cache_salt` were only read. **Splash 1.9.3 encrypts this cache**, by its release notes, not tried: what is said here about it being unencrypted is of 1.9.2. The key is in Splash's `HOME`, which is `splash-home` in `data_dir`, so whoever can read all of `data_dir`, or a backup of it, has the key too. At its first start 1.9.3 deletes the unencrypted cache of an earlier version.
 
 > **With `prompt_cache: persistent`, the default, prompts and replies are stored on the host's disk unencrypted.** Whoever can read the folder can turn what is in it back into text: the service account and the administrators of the host.
 
@@ -884,7 +885,7 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 | `task` | `chat` | `chat`, `embeddings`, `rerank`, `images` or `video`. On `mlx-serve` only those in the engine's `tasks`, which can never have `rerank`, and `images` and `video` nowhere else |
 | `context_length` | The engine's | Tokens one request gets, prompt and answer together. For embeddings on `mlx-serve`, tokens each input gets. Up to the engine's maximum. One-model engines only, not on Basalt and not for images or video |
 | `parallel` | `1` | Requests at once, 1 to 256. Not for images and video, which are made one at a time |
-| `drafting` | `false` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX", for `mlx-serve` "The `mlx-serve` support profile" |
+| `drafting` | `false`, on `splash` `true` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX", for `mlx-serve` "The `mlx-serve` support profile" |
 | `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts that work with the engine count for that ([hook-contract.md](hook-contract.md), "Which draft"). Allowed where `drafting` is |
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |
 | `idle_unload_s` | `900` | 1 or more. For never, use `resident` |

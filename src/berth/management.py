@@ -242,6 +242,7 @@ class Management:
                     if engine.default_prompt_cache is not None
                     else {}
                 ),
+                **({"drafting": True} if engine.default_drafting else {}),
                 **(
                     {"support_notes": engine.support.notes}
                     if engine.support is not None and engine.support.notes

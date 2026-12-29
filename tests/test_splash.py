@@ -29,8 +29,8 @@ from berth import splash_program
 from berth.host_config import SplashEngine, read_host_config
 from berth.instance import EngineError
 from berth.problems import ConfigError
-from berth.profile import EffectiveProfile
-from berth.resolve import with_files
+from berth.profile import EffectiveProfile, EngineProfile
+from berth.resolve import named_draft, with_files, with_recorded_draft
 from berth.splash import (
     MODEL_NAME,
     PERSISTENT_STOP_TIMEOUT_S,
@@ -41,6 +41,7 @@ from berth.splash import (
 )
 from berth.splash_program import CACHE_NAME, HOME_NAME, KEY_VARIABLE
 from berth.units import gb_to_bytes
+from berth.workloads_file import ModelDefault, Workload
 
 FAKE = Path(__file__).parent / "fake_splash.py"
 SETTINGS = [
@@ -69,7 +70,7 @@ def add_engine(files: Files, how: str = "well", ports: int = 3, **changes: Any) 
     files.add_file("small-draft/model.safetensors", 500)
     if "small" in files.store["models"]:  # none with the catalog source
         files.store["models"]["small"]["drafts"] = {"small-draft": files.path("small-draft")}
-    files.store["model_defaults"]["small"] = {"engine": "fast", "profile": {"drafting": True}}
+    files.store["model_defaults"]["small"] = {"engine": "fast", "profile": {}}
     return engine
 
 
@@ -218,7 +219,6 @@ def test_the_engine_in_the_example_is_valid(tmp_path: Path) -> None:
     ("changes", "expected"),
     [
         ({"settings": ["gpu_layers", "drafting"]}, "this engine type has no gpu_layers"),
-        ({"settings": ["task", "parallel"]}, "engines.fast.settings: must contain drafting"),
         ({"context_length": {}}, "context_length.default: is required"),
         ({"program": "splash serve --api-key hunter2"}, "fast.program: must be the program alone"),
         ({"command": "splash serve --api-key hunter2"}, "fast.command"),
@@ -255,16 +255,51 @@ def test_what_a_profile_may_not_ask(files: Files, setting: dict[str, Any], expec
     assert "chat" not in checked.names
 
 
-def test_a_profile_that_leaves_drafting_off_is_refused(files: Files) -> None:
+@pytest.mark.parametrize("settings", [SETTINGS, ["task", "parallel"]])
+def test_drafting_is_on_without_being_asked_for(files: Files, settings: list[str]) -> None:
+    add_engine(files, settings=settings)
+    served = files.check().names["chat"]
+    assert served.profile.drafting
+    assert served.draft is not None and served.draft.alias == "small-draft"
+
+
+def test_a_name_has_to_say_which_of_several_drafts(files: Files) -> None:
     add_engine(files)
-    del files.store["model_defaults"]["small"]["profile"]
-    assert "Splash always drafts" in reasons(files.check())
+    files.store["models"]["small"]["drafts"]["other"] = files.path("small-draft")
+    assert "the model has several drafts" in reasons(files.check())
+    files.store["workloads"]["chat"]["profile"] = {"draft": "other"}
+    files.store["model_defaults"]["small"]["profile"] = {"draft": "small-draft"}
+    served = files.check().names["chat"]
+    assert served.draft is not None and served.draft.alias == "other"
+
+
+def test_a_name_without_a_draft_is_refused(files: Files) -> None:
+    add_engine(files)
+    del files.store["models"]["small"]["drafts"]
+    assert "the model has no draft" in reasons(files.check())
+
+
+def test_the_only_draft_is_written_into_a_saved_entry(files: Files) -> None:
+    add_engine(files)
+    checked = files.check()
+    for entry in (Workload(alias="small"), ModelDefault(engine="fast")):
+        assert with_recorded_draft(checked, "small", entry).profile.draft == "small-draft"
+        off = entry.model_copy(update={"profile": EngineProfile(drafting=False)})
+        assert with_recorded_draft(checked, "small", off).profile.draft is None
+
+
+def test_the_named_draft_of_a_name_that_cannot_be_served(files: Files) -> None:
+    add_engine(files)
+    files.store["workloads"]["chat"]["profile"] = {"parallel": 65, "draft": "small-draft"}
+    checked = files.check()
+    assert "chat" not in checked.names
+    assert named_draft(checked, checked.file.workloads["chat"]) == "small-draft"
 
 
 def test_both_formats_take_a_folder_as_the_draft(files: Files) -> None:
     add_engine(files)
     files.store["models"]["coder"]["drafts"] = {"coder-draft": files.path("small-draft")}
-    files.store["model_defaults"]["coder"] = {"engine": "fast", "profile": {"drafting": True}}
+    files.store["model_defaults"]["coder"] = {"engine": "fast"}
     checked = files.check()
     assert not checked.problems
     coding, chat = checked.names["coding"], checked.names["chat"]
@@ -697,10 +732,56 @@ async def test_the_management_api_knows_what_it_can_do(files: Files, engines: Fa
             "tasks": ["chat"],
             "context_length": {"default": 4096, "max": 32768},
             "prompt_cache": "persistent",
+            "drafting": True,
             "support_options": json.loads(json.dumps([asdict(one) for one in PROFILE.options])),
             "support_notes": PROFILE.notes,
         }
         assert HOME_NAME not in json.dumps(host)
+
+
+@run_async
+async def test_an_entry_is_saved_when_the_engine_does_not_list_drafting(
+    files: Files, engines: FakeOmlx
+) -> None:
+    add_engine(files, settings=[one for one in SETTINGS if one != "drafting"])
+    async with engines.running(), berth_with(files, engines) as berth:
+        for path, body in (
+            ("workloads/chat", b'{"alias":"small","profile":{}}'),
+            ("model-defaults/small", b'{"engine":"fast","profile":{}}'),
+        ):
+            version = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data["version"]
+            saved = await berth.call(
+                "PUT", f"/api/v1/{path}?version={version}&confirm=true", body, OPERATOR
+            )
+            assert saved.status == 200, saved.data
+        entries = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
+        assert entries["workloads"]["chat"]["profile"]["draft"] == "small-draft"
+        assert entries["model_defaults"]["small"]["profile"]["draft"] == "small-draft"
+
+
+@run_async
+async def test_an_engine_that_is_saved_without_drafting_still_allows_it(
+    files: Files, engines: FakeOmlx
+) -> None:
+    add_engine(files)
+    async with engines.running(), berth_with(files, engines) as berth:
+        now = (await berth.call("GET", "/api/v1/settings", headers=OPERATOR)).data
+        kept = {name: now["settings"][name] for name in ("models", "engines")}
+        kept["engines"]["fast"]["settings"].remove("drafting")
+        body = json.dumps({**now["settings"], **kept}).encode()
+        saved = await berth.call(
+            "PUT", f"/api/v1/settings?version={now['version']}&confirm=true", body, OPERATOR
+        )
+        assert saved.status == 200, saved.data
+        assert "drafting" in saved.data["settings"]["engines"]["fast"]["settings"]
+        version = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data["version"]
+        entry = await berth.call(
+            "PUT",
+            f"/api/v1/workloads/chat?version={version}&confirm=true",
+            b'{"alias":"small","profile":{}}',
+            OPERATOR,
+        )
+        assert entry.status == 200, entry.data
 
 
 # --- The prompt cache ---

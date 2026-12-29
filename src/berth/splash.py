@@ -1,8 +1,8 @@
 """The `splash serve` command line, and its support profile: the options that can be set.
 
-Names, values and defaults are those of `splash serve --help` of Splash 1.9.2, read there. What was
-seen with a real Splash is in docs/design.md, "What Splash does". Pure: nothing here starts a
-process.
+Names, values and defaults are those of `splash serve --help` of Splash 1.9.3, read in its
+source. What was seen with a real Splash is in docs/design.md, "What Splash does". Pure: nothing
+here starts a process.
 """
 
 from collections.abc import Mapping, Sequence
@@ -50,8 +50,9 @@ FAMILIES = (
     ("Flint", "incoai/Flint-DFlash2"),
     ("Inkling-2-Mini", "incoai/Inkling-2-Mini-DFlash2"),
     ("Muse-Glimmer-1.5-30B", "meta-models/Muse-Glimmer-1.5-30B-assistant"),
+    ("Mistral 5 Nano (NemoChonk-Nano-95B-A7B)", "tlwu/NemoChonk-Nano-95B-A7B-DFlash2"),
 )
-"""The model families that Splash 1.9.2 runs, each with its DFlash2 draft."""
+"""The model families that Splash 1.9.3 runs, each with its DFlash2 draft."""
 
 NOTES = (
     "Splash runs only these model families, for chat, each with the DFlash2 draft of its own: "
@@ -176,7 +177,7 @@ _OPTIONS = (
 
 PROFILE = SupportProfile(
     engine="splash",
-    made_from=MadeFrom(commit="9b9c018", date="2026-12-27", version="1.9.2"),
+    made_from=MadeFrom(commit="0f6074d", date="2026-12-28", version="1.9.3"),
     options=_OPTIONS,
     notes=NOTES,
     opposites=(("reasoning-effort", "default-reasoning-effort"),),

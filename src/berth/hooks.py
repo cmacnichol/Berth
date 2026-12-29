@@ -279,7 +279,7 @@ def _workloads(checked: Checked) -> list[dict[str, Any]]:
         if served is not None:
             draft = served.draft.alias if served.draft is not None else None
         else:
-            draft = named_draft(checked.file, workload)
+            draft = named_draft(checked, workload)
         workloads.append(
             {
                 "name": name,

@@ -178,12 +178,13 @@ def resolve_profile(
     option_problem: Callable[[str, Option], str | None] = lambda name, value: None,
     opposites: Sequence[Sequence[str]] = (),
     prompt_cache: PromptCache | None = None,
+    drafting: bool = False,
 ) -> tuple[EffectiveProfile | None, list[str]]:
     """The profile that applies, taking each setting from the first layer that has it, and of
     `options` each option. `option_problem` says why the engine is not given an option. Of a group
     in `opposites`, the first layer that switches one on decides, and no layer may switch on two.
     An option that is false stays, so that it can undo one that the engine has.
-    `prompt_cache` is the engine's, which applies when no layer has the setting.
+    `prompt_cache` and `drafting` are the engine's, which apply when no layer has the setting.
 
     Returns None and the reasons when the engine cannot be given the result.
     """
@@ -246,7 +247,7 @@ def resolve_profile(
             task=task,
             context_length=length,
             parallel=values.get("parallel", DEFAULT_PARALLEL),
-            drafting=values.get("drafting", False),
+            drafting=values.get("drafting", drafting),
             draft=values.get("draft"),
             gpu_layers=values.get("gpu_layers"),
             idle_unload_s=values.get("idle_unload_s", DEFAULT_IDLE_UNLOAD_S),
