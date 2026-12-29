@@ -22,6 +22,7 @@ from berth.host_config import (
     ModelFormat,
     OmlxEngine,
     OneModelEngine,
+    OpenIdConnect,
     budget_conflicts,
     checked_config,
     read_yaml,
@@ -40,7 +41,7 @@ from berth.inventory import (
 )
 from berth.inventory import FILE_NAME as INVENTORY
 from berth.key_store import FILE_NAME as KEYS
-from berth.key_store import KeyStore
+from berth.key_store import SIGN_IN_SECRET, KeyStore
 from berth.memory import (
     SharedLoad,
     Size,
@@ -285,6 +286,11 @@ class Checked:
     def all_settings(self) -> settings.Settings:
         return self.kept_settings or settings.of(self.config)
 
+    @property
+    def sign_in(self) -> OpenIdConnect | None:
+        """The provider that counts: the host config's, or else the one that Berth keeps."""
+        return self.config.openid_connect or self.all_settings.openid_connect
+
     def place(self, section: Section, name: str) -> str:
         file = _CATALOG if self.from_catalog and section == "models" else FILE_NAME
         return place(file, section, name)
@@ -452,7 +458,7 @@ def resolve_file(
 
 
 def _key_file_problems(config: HostConfig, file: str, keys: KeyStore) -> list[Problem]:
-    """Only whether each key that is not taken over yet is there. The path or name is left out: it
+    """Only whether each key file that still counts is there. The path or name is left out: it
     may be a pasted key."""
     paths: dict[tuple[str, ...], Path] = {("keys", "admin_file"): config.keys.admin_file}
     if config.keys.inference_file is not None:
@@ -462,6 +468,8 @@ def _key_file_problems(config: HostConfig, file: str, keys: KeyStore) -> list[Pr
             paths["engines", name, "admin_key_file"] = engine.admin_key_file
     if config.models.source == "catalog" and config.catalog.token_file is not None:
         paths["catalog", "token_file"] = config.catalog.token_file
+    if config.openid_connect is not None and config.openid_connect.client_secret_file is not None:
+        paths[SIGN_IN_SECRET] = config.openid_connect.client_secret_file
 
     problems = [
         Problem(
@@ -475,7 +483,8 @@ def _key_file_problems(config: HostConfig, file: str, keys: KeyStore) -> list[Pr
         and keys.takes_over("engines", name)
     ]
     for where, path in paths.items():
-        if where != ("keys", "admin_file") and not keys.takes_over(*where):
+        always = where in (("keys", "admin_file"), SIGN_IN_SECRET)
+        if not always and not keys.takes_over(*where):
             continue
         try:
             found = path.is_file()

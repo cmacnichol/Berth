@@ -166,7 +166,7 @@ class Management:
         self._catalog = catalog
         self._usage = usage
         self._provider = Provider(
-            lambda: entries.checked.config.openid_connect, lambda: entries.keys.sign_in_secret
+            lambda: entries.checked.sign_in, lambda: entries.keys.sign_in_secret
         )
         self._gpu_limit = gpu_limit()
         """As it was when Berth started."""
@@ -353,7 +353,7 @@ class Management:
     def _signs_in_with(self) -> tuple[object, ...]:
         """A session from the provider ends when any of this changes."""
         entries = self._entries
-        return entries.checked.config.openid_connect, entries.keys.sign_in_secret
+        return entries.checked.sign_in, entries.keys.sign_in_secret
 
     async def _sign_out(self, request: web.Request) -> web.Response:
         if not self._sessions.ui:
@@ -721,9 +721,14 @@ class Management:
         now = checked.all_settings.model_dump(mode="json", exclude={"version"})
         if settings.has_no_budget(checked.config, checked.bad_settings):
             now["memory"] = None
+        provider = None
+        if (given := checked.config.openid_connect) is not None:
+            provider = given.model_dump(mode="json", exclude={"client_secret_file"})
         return {
             "version": self._entries.settings_version,
             "settings": now,
+            # What the host config has goes before the same in `settings`. Without the path.
+            "from_host_config": {"openid_connect": provider},
             "after_restart": [*settings.waits_for_a_restart(checked.config, checked.all_settings)],
             "on_trial": client_side.shown(self._entries.clients),
             "problems": [str(one) for one in checked.setting_problems()],
@@ -791,7 +796,8 @@ class Management:
     # Keys. No answer has one.
 
     def _all_keys(self) -> dict[str, Any]:
-        return self._entries.keys.shown(self._entries.checked.config)
+        checked = self._entries.checked
+        return self._entries.keys.shown(checked.config, checked.sign_in)
 
     async def _show_keys(self, request: web.Request) -> web.Response:
         return web.json_response(self._all_keys())

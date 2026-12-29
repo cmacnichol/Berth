@@ -484,11 +484,14 @@ Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, an
   },
   "programs": [{ "name": "llama-server", "type": "llama-server", "found": true }],
   "custom_options": { "engines": { "llama-server": ["threads-http"] }, "models": {}, "workloads": {} },
+  "from_host_config": { "openid_connect": null },
   "after_restart": [],
   "on_trial": null,
   "problems": []
 }
 ```
+
+`from_host_config` has the `openid_connect` of the host config, without the path of the secret's file, or `null`. **It goes before the one in `settings`**, which is what Berth keeps. That one can still be changed and does not count meanwhile ([configuration.md](configuration.md#openid-connect-in-the-host-config)).
 
 `programs` are those of the host config that an engine's `program` can name, and `found` says whether the program is there now. **No answer has the path of one**, and another program cannot be given. `custom_options` has the names of the options from the [custom options](configuration.md#custom-options) file, which Berth does not support, by engine, model and workload. No answer has their values. Neither can be changed here, and `PUT settings` does not take them. What each setting of an engine means is in [configuration.md](configuration.md#engines).
 
@@ -529,9 +532,12 @@ All of them answer as `GET keys` does:
   "catalog": null,
   "engines": { "omlx": { "set_at": "2026-12-28T18:04:11+00:00" } },
   "openid_connect": null,
+  "from_host_config": [],
   "problems": []
 }
 ```
+
+`from_host_config` has `openid_connect` when the host config names a file with the client secret. That secret goes before the one kept here, which `openid_connect` is about.
 
 `set_at` is when Berth was given the key, or took it over. `catalog` and each engine are `null` without a key. `engines` has every `omlx` engine, and any other name for which there is still a key. `id` is random and has nothing to do with the key. `problems` says why `keys.json` cannot be used, or that the catalog's token is missing.
 

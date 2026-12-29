@@ -96,6 +96,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2026-12-29 | `openid_connect` in the host config goes before the web UI and is not taken over any more, with the client secret from `client_secret_file` (owner). Tests with a fake provider. [configuration.md](configuration.md), "OpenID Connect in the host config" |
 | 2026-12-29 | An optional converter, `berth videos`, gives clients such as Open WebUI an MP4 through OpenAI's `/v1/videos`: [videos.md](videos.md). A program of its own; Berth itself is unchanged. Why: [design.md](design.md), "The converter for videos" |
 | 2026-12-29 | Corrected: a measurement of free memory just after a model is gone no longer costs a second idle model (issue 186). For 2 s it unloads nothing more. Tests with the scheduler alone; how late macOS counts the memory has not been measured. [design.md](design.md), "Free memory" |
 | 2026-12-29 | On macOS an engine gets 60 s to stop before Berth kills it, and memory that does not come back after a kill is said in state and the log (issue 187). `ExitTimeOut` in the launchd example is 150: **an installed service needs the change too**. Tests with a fake engine on Windows. Not checked: whether memory really stays taken with an engine that Berth starts, and the check with a real one. [design.md](design.md), "Engine instances" |

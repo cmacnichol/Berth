@@ -322,6 +322,12 @@ class OpenIdConnect(Strict):
     ] = ["openid", "profile"]
 
 
+class HostOpenIdConnect(OpenIdConnect):
+    """The same in the host config, where the secret can come from a file."""
+
+    client_secret_file: AbsolutePath | None = None
+
+
 class CatalogSettings(Strict):
     url: Annotated[str, BeforeValidator(_loopback_origin)] | None = None
     inventory_poll_s: Seconds = 30
@@ -840,7 +846,8 @@ class Program(Strict):
 class HostConfig(Strict):
     listen: ListenAddress = FIRST_LISTEN
     public_url: PublicUrl | None = None
-    openid_connect: OpenIdConnect | None = None
+    openid_connect: HostOpenIdConnect | None = None
+    """Only what this file has. It is not taken over, and counts before the one that Berth keeps."""
     trusted_proxies: list[Network] = []
     hooks_listen: HooksAddress | None = None
     keys: Keys

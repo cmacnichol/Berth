@@ -2,6 +2,11 @@
 
 What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT.md) defines the terms. The reasons are in [docs/design.md](docs/design.md), and every change by date is in [docs/plan.md](docs/plan.md), "What changed".
 
+## Unreleased
+
+- **OpenID Connect can be set up in the host config alone**, for example by a script: `openid_connect` there now goes before the web UI at every start, and the new `client_secret_file` names a file with the client secret ([OpenID Connect in the host config](docs/configuration.md#openid-connect-in-the-host-config), with [examples](docs/configuration.md#openid-connect-examples) for Keycloak, Authentik and a Docker secret). **Look at your host config before you update**: an `openid_connect` that was left in it after the first start counts again. Take it out to go on with what is set in the web UI.
+- **Before you go back to 1.0.0rc2**, take `client_secret_file` out of the host config, or it does not start, and set the client secret on the Keys page. While `settings.json` has an `openid_connect`, also `null`, that build ignores the one in the host config: set the provider on the Settings page.
+
 ## 1.0.0rc2 (2026-12-29)
 
 The candidate for 1.0, the first release, and the first version with a tag. It runs in a pilot with one real client first, and 1.0.0 follows when that has passed.

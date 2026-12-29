@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if arguments.command == "settings":
         return _show_settings(checked)
-    of_keys = checked.keys.problems(checked.config)
+    of_keys = checked.keys.problems(checked.config, checked.sign_in)
     if arguments.command == "serve":
         _print_problems([*of_keys, *checked.problems])
         return _serve(checked, arguments.config.name)
