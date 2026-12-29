@@ -413,7 +413,7 @@ Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, an
 
 ### Settings
 
-`GET settings` has the `settings` that count now, their `version`, and `problems`: why some in `settings.json` cannot be used. `memory` is `null` when that leaves no budget. What each means is in [configuration.md](configuration.md#settings-that-berth-keeps).
+`GET settings` has the `settings` that count now, their `version`, and `problems`: why some in `settings.json` cannot be used. `memory` is `null` when that leaves no budget. `after_restart` lists the settings that are kept and count only after a restart: `models.source`, until Berth is restarted, or nothing. The source in use is `model_source` of `GET host`. What each means is in [configuration.md](configuration.md#settings-that-berth-keeps).
 
 ```json
 {
@@ -423,15 +423,23 @@ Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, an
     "hold_s": 120,
     "drain_after_s": 30,
     "log_level": "info",
-    "model_list": { "hide_without_workload": false, "hide_unservable": false }
+    "model_list": { "hide_without_workload": false, "hide_unservable": false },
+    "models": {
+      "source": "local",
+      "folders": ["/opt/models"],
+      "default_engine": { "gguf": "llama-server", "mlx": "omlx" }
+    },
+    "catalog": { "url": null, "inventory_poll_s": 30 },
+    "hooks_listen": null
   },
+  "after_restart": [],
   "problems": []
 }
 ```
 
-`PUT settings?version=<version>` replaces all of them, and answers as `GET settings` does. The body is `settings` as above, or an export. `memory.budget_gb` is required, and what else is left out gets its default. It is written to disk before it counts, and counts without a restart.
+`PUT settings?version=<version>` replaces all of them, and answers as `GET settings` does. The body is `settings` as above, or an export. `memory.budget_gb` and `models` are required, and what else is left out gets its default, which for `catalog.url` and `hooks_listen` is none. It is written to disk before it counts, and counts without a restart, but for `models.source`.
 
-The errors are those of [Edits](#edits), with these differences: `stale_version` has the current ones in `settings`, `confirm_needed` has only `unavailable`, and `cannot_be_served` means that the memory pools or maxima of the engines or the resident models do not fit the budget. This `version` is not that of the entries. State has it as `settings_version`.
+The errors are those of [Edits](#edits), with these differences: `stale_version` has the current ones in `settings`, `confirm_needed` has only `unavailable`, and `cannot_be_served` means that the settings do not fit together or this host, with the reasons: [configuration.md](configuration.md#settings-that-berth-keeps) lists them. This `version` is not that of the entries. State has it as `settings_version`.
 
 ### The web UI
 

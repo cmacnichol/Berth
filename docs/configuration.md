@@ -157,7 +157,7 @@ Delete the folder of the build before once you no longer want to go back to it.
 2. Stop the service.
 3. Only if it refused a file: put back the one you kept, with `sudo cp -p`. With `workloads.json`, every edit since the update is lost, so [export](#backup) first. A Berth from before 2026-12-27 refuses `usage_keep_days` in the host config: there it is enough to take that line out.
 4. Only if the former build is from before 2026-12-27 and `inference_file` has [names of clients](#key-files): take `client=<name>` out of each line and leave the key. Such a Berth does not start with a name, and says which line is not a key. Step 1 does not find this, because `berth check` does not read the key files.
-5. Only if the former build is from before 2026-12-28: it does not know `settings.json` and goes by the host config. Write the values of the web UI's Settings page there, in the [form they have in the host config](#settings-that-berth-keeps).
+5. Only if the former build is from before 2026-12-28: it does not know `settings.json` and goes by the host config. Write the values of the web UI's Settings page there, in the [form they have in the host config](#settings-that-berth-keeps). With the catalog source, give `catalog.inventory_cache` too: the path of `inventory.json` in `data_dir`.
 6. Switch the link to the former build, and start the service.
 
 Leave `usage.sqlite3` where it is. A Berth from before 2026-12-27 does not know it, and the usage totals go on after the next update, without the time in between. A later one that finds a file with a newer layout than its own leaves it alone, says so in the log, and keeps its totals in memory only.
@@ -176,7 +176,6 @@ Berth needs an account of its own, without a login and without administrator rig
 | Host config | The administrator | Read, **not write**: it names the programs that Berth runs |
 | Key files, oMLX's key and the catalog's token | The administrator | Read, not write. No other account needs to read them, except the catalog's agent its token |
 | `data_dir` | Berth | Everything. No other account needs any access |
-| `catalog.inventory_cache` | Berth | Write, also in its folder, because Berth replaces the file |
 | Model files | You, or the catalog | Read. Berth itself opens none, but the engine instances do |
 | Engine programs | The administrator | Run, not write |
 | The log | The service manager's journal, or on macOS the file in the service definition | Nothing with a journal. On macOS, write that file |
@@ -189,6 +188,7 @@ The Settings page has an export of its own, "Export settings" on the same page o
 
 What else to keep:
 
+- **`inventory.json`** in `data_dir`, with the catalog source, needs no backup: Berth asks the catalog for it again.
 - **The host config and the service definition**, wherever the host is set up from.
 - **The keys**, in a store for secrets and not beside the rest. Or make new ones after a loss, and give them to the clients.
 - **`omlx-settings.json` and `omlx-profiles.json`** in `data_dir`, if they are there. They are of use only with the same oMLX.
@@ -281,35 +281,37 @@ The files of oMLX and its log line for a `422` were seen with a real one. The re
 | `listen` | Required | IP address and port for clients, the management API and the UI. Quote IPv6: `"[::1]:8080"` |
 | `public_url` | None | Where browsers open the UI: `http` or `https`, a host and nothing after it. When given, signing in works only at this address ([http-api.md](http-api.md), "Browser sessions"). Set it when a reverse proxy provides HTTPS |
 | `trusted_proxies` | None | List of IP addresses or networks whose `X-Forwarded-Host` and `X-Forwarded-Proto` Berth believes. They count only without a `public_url` |
-| `hooks_listen` | None | Loopback address and port for the catalog's calls, state and release. Required with `source: catalog`, and not used without it |
+| `hooks_listen` | None | [Berth keeps it](#settings-that-berth-keeps). Loopback address and port for the catalog's calls, state and release. Required with `source: catalog`, and not used without it |
 | `keys.inference_file`, `keys.admin_file` | Required | Two different files, see "Key files". They must exist; `berth check` does not read them |
 | `hold_s` | `120` | How long a request waits before `503`. Above 0. [Berth keeps it](#settings-that-berth-keeps) |
 | `drain_after_s` | `30` | [Berth keeps it](#settings-that-berth-keeps). How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
 | `memory.budget_gb` | Required before the first start | [Berth keeps it](#settings-that-berth-keeps). What loaded models may use together on all engines, pools included. Above 0. On a Mac see "The GPU limit of macOS" |
 | `memory.keep_free_gb` | None | [Berth keeps it](#settings-that-berth-keeps). How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
-| `data_dir` | Required | The folder that holds `workloads.json` and `settings.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` and, with a persistent prompt cache, `splash-prompt-cache`, which holds prompts and replies ("The prompt cache of Splash"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"); do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
+| `data_dir` | Required | The folder that holds `workloads.json` and `settings.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `inventory.json`, the catalog's last list of models, and `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` and, with a persistent prompt cache, `splash-prompt-cache`, which holds prompts and replies ("The prompt cache of Splash"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"); do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
 | `usage_keep_days` | `400` | How many days the [usage totals](http-api.md#usage-totals) are kept, in `usage.sqlite3` in `data_dir`. `0` turns them off: Berth then neither reads nor writes the file, and does not delete it. At most 36,500 |
 | `log_level` | `info` | `info` or `debug`, see [The log](#the-log). [Berth keeps it](#settings-that-berth-keeps) |
 | `model_list.hide_without_workload`, `model_list.hide_unservable` | `false` | What clients do not see in the list of models: [The model list](#the-model-list). [Berth keeps them](#settings-that-berth-keeps) |
-| `models.source` | `local` | `local` or `catalog`, see "The catalog source" |
-| `models.folders` | None | The only folders Berth looks for model files in. Required with `source: local` |
-| `models.default_engine` | None | An engine name for each format: `gguf`, `mlx`. Used when neither the workload nor the model default names an engine and, with the catalog source, the user has suggested none of this host's there ([design.md](design.md), "Which engine") |
-| `catalog.url` | Required | Loopback URL of the catalog's agent. The `catalog` section is needed only with `source: catalog` |
-| `catalog.token_file` | Required | A file with the token of the hooks and nothing else, see "The catalog source" |
-| `catalog.inventory_cache` | Required | Where Berth keeps the last inventory. A file of its own, in a folder that exists |
-| `catalog.inventory_poll_s` | `30` | How often Berth asks for the inventory. Above 0 |
+| `models.source` | `local` | [Berth keeps it](#settings-that-berth-keeps). `local` or `catalog`, see "The catalog source" |
+| `models.folders` | None | [Berth keeps it](#settings-that-berth-keeps). The only folders Berth looks for model files in. Required with `source: local` |
+| `models.default_engine` | None | [Berth keeps it](#settings-that-berth-keeps). An engine name for each format: `gguf`, `mlx`. Used when neither the workload nor the model default names an engine and, with the catalog source, the user has suggested none of this host's there ([design.md](design.md), "Which engine") |
+| `catalog.url` | None | [Berth keeps it](#settings-that-berth-keeps). Loopback URL of the catalog's agent. Required with `source: catalog` |
+| `catalog.token_file` | None | Required with `source: catalog`. A file with the token of the hooks and nothing else, see "The catalog source" |
+| `catalog.inventory_cache` | None | Not used any more: the last inventory is `inventory.json` in `data_dir`. While that is not there, Berth reads the file at this path once, so leave it in for the first start of a Berth that was updated |
+| `catalog.inventory_poll_s` | `30` | [Berth keeps it](#settings-that-berth-keeps). How often Berth asks for the inventory. Above 0 |
 | `engines` | Required | One or more engines, each under a name of your choice: letters, digits, `.`, `_`, `-` |
 
 No two of the listen addresses, engine ports, engine endpoints and the catalog's URL may use the same port.
 
 ### Settings that Berth keeps
 
-Berth keeps these settings itself, in `settings.json` in `data_dir`: `memory.budget_gb`, `memory.keep_free_gb`, `hold_s`, `drain_after_s`, `log_level` and [`model_list`](#the-model-list). **The first `berth serve` takes them over from the host config. From then on only `settings.json` counts**, and they are changed on the web UI's Settings page or through the [management API](http-api.md#settings).
+Berth keeps these settings itself, in `settings.json` in `data_dir`: `memory.budget_gb`, `memory.keep_free_gb`, `hold_s`, `drain_after_s`, `log_level`, [`model_list`](#the-model-list), `models.source`, `models.folders`, `models.default_engine`, `catalog.url`, `catalog.inventory_poll_s` and `hooks_listen`. **The first `berth serve` takes them over from the host config. From then on only `settings.json` counts**, and they are changed on the web UI's Settings page or through the [management API](http-api.md#settings).
 
-They may stay in the host config or be taken out of it. When one there says something else, `berth check` prints a note and `berth serve` logs a warning that it is not used any more. `berth check` writes nothing, so before the first start it goes by the host config.
+`catalog.token_file` stays a setting of the host config.
 
-A change counts at once, without a restart:
+The others may stay in the host config or be taken out of it. An older Berth needs them there. When one there says something else, `berth check` prints a note and `berth serve` logs a warning that it is not used any more. `berth check` writes nothing, so before the first start it goes by the host config. A `settings.json` that a Berth without some of these settings has written gets those from the host config at the next start.
+
+A change counts without a restart, but for `models.source`:
 
 | Setting | From when |
 |---|---|
@@ -318,8 +320,12 @@ A change counts at once, without a restart:
 | `hold_s` | For requests that arrive after it |
 | `drain_after_s` | At once, also for requests that wait |
 | `log_level`, `model_list` | At once |
+| `models.folders`, `models.default_engine` | At once. A name whose files or engine change gets another load at its next request, and the old one goes once it is idle |
+| `catalog.url`, `catalog.inventory_poll_s` | At once: Berth asks for the inventory with them |
+| `hooks_listen` | At once. Berth takes the new address before it leaves the old one. Change it in the catalog's agent too. Until then the catalog gets no answer and changes no file |
+| `models.source` | **After a restart.** The Settings page says so until then. What the source in use needs, such as its folders, stays in use when the change leaves it out |
 
-A change is refused when the memory pools or maxima of the engines, or the resident models, do not fit the new budget. When other names could not be served any more, Berth asks first.
+A change is refused when the memory pools or maxima of the engines, or the resident models, do not fit the new budget. So is one with which the next start would have a mistake: a new model folder that is not there, a default engine that does not exist or does not serve the format, a port that is in use or that another setting has, or the catalog source without its address, `hooks_listen` or a usable `catalog.token_file`. When other names could not be served any more, Berth asks first.
 
 **A mistake in the file does not stop Berth.** It can only come from editing the file by hand, from damage, or from a change of the engines in the host config. Berth starts, shows the reason on the Settings and State pages, and `berth check` fails:
 
@@ -327,10 +333,17 @@ A change is refused when the memory pools or maxima of the engines, or the resid
 |---|---|
 | `hold_s`, `drain_after_s`, `log_level` or `model_list` | Uses the default. For `model_list` that is both of its settings |
 | A memory setting, or the file as a whole | Loads nothing, because it does not know what fits. Every name is unavailable |
+| `models.source`, or with the local source `models.folders` | Loads nothing, because it does not know which models there are |
+| An entry of `models.default_engine` | Goes on without it, or without all of them when the setting cannot be read. Names that need one are unavailable |
+| `catalog.url` | Goes on with the last inventory, as when the catalog does not answer |
+| `catalog.inventory_poll_s` | Uses the default |
+| `hooks_listen` | Does not listen for the catalog, which then changes no file |
 | The budget is too small for the memory pools or maxima in the host config | The same |
 | The resident models do not fit together | Those are unavailable. The others are served |
 
-Saving the Settings page repairs it without a restart.
+Saving the Settings page repairs it without a restart, unless it changes the source of the models.
+
+**A `hooks_listen` address that another program uses** does not stop Berth either. It says so in the log and on the State page, and tries again every 5 s.
 
 #### The model list
 
@@ -381,10 +394,10 @@ The message names the setting and the line, and nothing that is on the line. Whi
 
 With `source: catalog` the models come from the catalog's agent on this host. Berth asks it for the inventory at the start, every `inventory_poll_s` and after a prepare, and has it make a model's files ready before each load ([hook-contract.md](hook-contract.md)).
 
-- **The token** is the one the catalog's agent has for its hooks, and none of Berth's own keys. Berth reads the file for each question, in both directions, so a new token counts at once. Berth sends it only to `catalog.url`; a redirect is not followed. On `hooks_listen` it is the only thing that is accepted, and on `listen` it is not.
-- **The last usable inventory** is in `inventory_cache`, and Berth starts with it when the catalog is down. Delete it only to forget the catalog's models. Without it and without the catalog, no name can be served.
+- **The token** is the one the catalog's agent has for its hooks, and none of Berth's own keys. Berth reads the file for each question, in both directions, so a new token counts at once. Berth sends it only to `catalog.url`, which has to be a loopback address; a redirect is not followed. On `hooks_listen` it is the only thing that is accepted, and on `listen` it is not.
+- **The last usable inventory** is `inventory.json` in `data_dir`, and Berth starts with it when the catalog is down. Delete it only to forget the catalog's models. Without it and without the catalog, no name can be served.
 - **`models.folders`** is not used, and neither are the models in `workloads.json`. Both may stay for a change back.
-- **Changing the source** keeps every workload and model default. They are matched by alias: one whose alias the other source does not have is unavailable, with the reason, until it does or is pointed elsewhere. An alias that both have can stand for different models, so look through the workloads after a change. It takes a restart.
+- **Changing the source** keeps every workload and model default. They are matched by alias: one whose alias the other source does not have is unavailable, with the reason, until it does or is pointed elsewhere. An alias that both have can stand for different models, so look through the workloads after a change. It takes a restart. Set it on the Settings page; for the catalog, `catalog.token_file` has to be in the host config when Berth was started.
 - **`berth check`** uses the last inventory and asks the catalog nothing, so before the first `berth serve` it reports that there is none. A model of the catalog's that cannot be served is printed as a `note` and is no problem; a workload that points to it is one.
 - For oMLX, the catalog's MLX models have to be inside one of oMLX's model folders, by the same path: Berth compares the path from prepare with oMLX's as text and follows no link. With ModelHarbor these are two folders: `models/hf`, and `models/mlx-views` for the builds that oMLX would not find in it.
 

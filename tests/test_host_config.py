@@ -146,7 +146,8 @@ def test_every_problem_is_reported_at_once(files: Files) -> None:
 def test_catalog_source_needs_its_settings(files: Files) -> None:
     files.host["models"] = {"source": "catalog"}
     message = errors(files)
-    assert "catalog: is required" in message
+    assert "catalog.url: is required" in message
+    assert "catalog.token_file: is required" in message
     assert "hooks_listen: is required" in message
 
 

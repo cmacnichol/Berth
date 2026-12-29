@@ -20,6 +20,7 @@ import aiohttp
 from aiohttp import web
 
 from berth import __version__
+from berth.addresses import take
 from berth.catalog import Catalog
 from berth.doubts import FILE_NAME as DOUBTS
 from berth.doubts import Doubts
@@ -27,7 +28,7 @@ from berth.engines import Engines
 from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
 from berth.front_door import FrontDoor
-from berth.hooks import Hooks
+from berth.hooks import CatalogSide, Hooks
 from berth.host_config import Address, HostConfig
 from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
@@ -80,8 +81,8 @@ async def run(
         log.warning("%s", problem)
     keys = KeyRing(config.keys, file)
     doubts = Doubts.read(config.data_dir / DOUBTS) if checked.from_catalog else None
-    # The addresses are taken first: when one is in use, no resident model is loaded in vain.
-    with _take(config.listen, file, "listen") as address, _taken_for_hooks(config, file) as hooks:
+    # The address is taken first: when it is in use, no resident model is loaded in vain.
+    with _taken(config.listen, file) as address:
         async with (
             contextlib.AsyncExitStack() as to_the_end,
             new_engine_session() as session,
@@ -96,13 +97,12 @@ async def run(
                 Usage(config.data_dir / USAGE, config.usage_keep_days)
             )
             entries = Entries(checked, loads.set_names, loads.names_with_a_load)
-            entries.keep_settings()
+            entries.take_over()
             if catalog is not None:
                 catalog.watch(entries.use_inventory)
-                if hooks is not None:
-                    await hooks_open.enter_async_context(
-                        Hooks(entries, loads, catalog).listening(hooks)
-                    )
+                entries.catalog = await hooks_open.enter_async_context(
+                    CatalogSide(catalog, Hooks(entries, loads, catalog), config.hooks_listen)
+                )
             door = FrontDoor(entries, loads, keys, session, catalog, usage)
             runner = new_runner(door.app(), shutdown_timeout=CUT_OFF_S)
             await runner.setup()
@@ -129,36 +129,17 @@ def catalog_of(
     config: HostConfig, session: aiohttp.ClientSession, keys: KeyRing, file: str
 ) -> contextlib.AbstractAsyncContextManager[Catalog | None]:
     """The catalog with the catalog source. With the local one Berth never talks to one."""
-    if config.models.source != "catalog" or config.catalog is None:
+    if config.models.source != "catalog":
         return contextlib.nullcontext()
     return Catalog(config.catalog, session, keys, file)
 
 
-def _taken_for_hooks(
-    config: HostConfig, file: str
-) -> contextlib.AbstractContextManager[socket.socket | None]:
-    """The address for the catalog's calls. With the local source nothing listens there."""
-    if config.models.source != "catalog" or config.hooks_listen is None:
-        return contextlib.nullcontext()
-    return _take(config.hooks_listen, file, "hooks_listen")
-
-
-def _take(listen: Address, file: str, setting: str) -> socket.socket:
-    family = socket.AF_INET6 if ":" in listen.host else socket.AF_INET
-    taken = socket.socket(family, socket.SOCK_STREAM)
+def _taken(listen: Address, file: str) -> socket.socket:
     try:
-        # On Windows the other option would let two programs use the port.
-        windows = sys.platform == "win32"
-        option = socket.SO_EXCLUSIVEADDRUSE if windows else socket.SO_REUSEADDR
-        taken.setsockopt(socket.SOL_SOCKET, option, 1)
-        if family == socket.AF_INET6:
-            taken.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-        taken.bind((listen.host, listen.port))
+        return take(listen)
     except OSError as error:
-        taken.close()
         reason = f"Berth cannot listen there: {error.strerror}"
-        raise ConfigError([Problem(place(file, setting), reason)]) from None
-    return taken
+        raise ConfigError([Problem(place(file, "listen"), reason)]) from None
 
 
 @contextlib.contextmanager
