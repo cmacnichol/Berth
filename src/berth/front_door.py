@@ -397,9 +397,9 @@ class FrontDoor:
                     place.alias,
                     place.engine,
                 )
-                # The engine does not count these among its requests, and stops by itself when the
+                # An engine that does not count these among its requests stops by itself when the
                 # client leaves.
-                place.free_at_once = task in MEDIA_TASKS
+                place.free_at_once = task in MEDIA_TASKS and not engine.counts_images
 
                 def output_came() -> None:
                     place.free_at_once = True

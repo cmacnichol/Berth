@@ -13,6 +13,7 @@ const TASKS = {
   images: "Images",
   video: "Video",
 };
+const tasksOf = (type) => (type === "rapid-mlx" ? { chat: TASKS.chat, images: TASKS.images } : TASKS);
 const CACHES = {
   persistent: "persistent: also after the model is unloaded",
   session: "session: while the model is loaded",
@@ -121,6 +122,7 @@ function fresh(type, { formats, profile_settings: settings }) {
   if (type === "omlx") engine.formats = ["mlx"];
   if (type === "basalt") engine.options = { "prompt-cache-mb": 2048 }; // it needs a limit
   if (type === "splash") engine.overhead_gb = 2;
+  if (type === "rapid-mlx") Object.assign(engine, { tasks: ["chat"], options: { "cache-memory-mb": 2048 } }); // it needs a limit
   return engine;
 }
 
@@ -294,7 +296,7 @@ export function enginePage(context, name) {
       has("ports") && field("f-ports", "Ports", text("ports", { required: true, placeholder: "9100-9119" }), "A range on this host for the engine instances, one port for each loaded model. No other engine may use it."),
       type.formats.length > 1 &&
         ticks("formats", "Model formats", type.formats.map((one) => [one, FORMATS[one]]), "Which models it can be given."),
-      has("tasks") && field("f-tasks", "Tasks", choice("tasks", TASKS, redraw), "Images and video each need an engine of their own."),
+      has("tasks") && field("f-tasks", "Tasks", choice("tasks", tasksOf(values.type), redraw), "Images and video each need an engine of their own."),
       needsContext(values) && [
         field("f-context_default", "Default context length", input("context_default", { min: 1, step: 1, required: true }), "Tokens for one request, when the workload and the model say nothing."),
         field("f-context_max", "Longest context length", input("context_max", { min: 1, step: 1, required: true }), "A workload or model that asks for more is not served."),

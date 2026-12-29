@@ -23,7 +23,7 @@ from pydantic import (
     model_validator,
 )
 
-from berth import basalt, llama_server, mlx_serve, omlx_options, splash
+from berth import basalt, llama_server, mlx_serve, omlx_options, rapid_mlx, splash
 from berth.problems import ConfigError, Problem, from_validation
 from berth.profile import (
     ALL_SETTINGS,
@@ -184,12 +184,13 @@ def _engine_options(
     return options
 
 
-OneModelType = Literal["llama-server", "mlx-serve", "basalt", "splash"]
+OneModelType = Literal["llama-server", "mlx-serve", "basalt", "splash", "rapid-mlx"]
 _READ_PROGRAM: dict[OneModelType, Callable[[str], tuple[str, ...]]] = {
     "llama-server": llama_server.read_program,
     "mlx-serve": mlx_serve.read_program,
     "basalt": basalt.read_program,
     "splash": splash.read_program,
+    "rapid-mlx": rapid_mlx.read_program,
 }
 
 
@@ -219,6 +220,10 @@ def _splash_options(options: dict[str, Option] | None) -> dict[str, Option] | No
     return _engine_options(splash.PROFILE, splash.PROFILE.problem, options)
 
 
+def _rapid_mlx_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
+    return _engine_options(rapid_mlx.PROFILE, rapid_mlx.option_problem, options)
+
+
 def _prompt_cache(value: Any) -> Any:
     """YAML reads a bare off as false."""
     return "off" if value is False else value
@@ -230,6 +235,15 @@ def _mlx_serve_tasks(value: Any) -> tuple[Task, ...]:
         raise ValueError(
             "must be chat, embeddings or both, or [images], or [video]. Images and video each need "
             "an engine of their own, with other settings, and mlx-serve has no rerank"
+        )
+    return tuple(value)
+
+
+def _rapid_mlx_tasks(value: Any) -> tuple[Task, ...]:
+    if value not in (["chat"], ["images"]):
+        raise ValueError(
+            "must be [chat] or [images]. Each needs an engine of its own, with other settings, and "
+            "Berth uses Rapid-MLX for nothing else"
         )
     return tuple(value)
 
@@ -381,6 +395,9 @@ class _EngineBase(Strict):
     that no engine gets."""
     paths_not_served: ClassVar[frozenset[str]] = frozenset()
     """Endpoints of Berth's that this engine does not have."""
+    counts_images: ClassVar[bool] = False
+    """Whether requests for images are among those it says it is working on. Otherwise it has to
+    stop by itself when the client leaves."""
 
     @property
     def default_prompt_cache(self) -> PromptCache | None:
@@ -701,6 +718,63 @@ class SplashEngine(OneModelEngine):
         return "mlx"
 
 
+class RapidMlxEngine(OneModelEngine):
+    """Berth runs one process per model, for chat or for images."""
+
+    type: Literal["rapid-mlx"]
+    known_formats: ClassVar = ("mlx",)
+    formats: Annotated[list[Literal["mlx"]], Field(min_length=1)]
+    program: Annotated[tuple[str, ...], _program_of("rapid-mlx")]
+    options: Annotated[Options, AfterValidator(_rapid_mlx_options)] = None
+    """Options of `rapid-mlx serve` for every load of this engine, from its support profile. An
+    engine profile's come over them. On one for chat, the limit of the prompt cache has to be among
+    them, and one for images has none."""
+    context_length: ContextLength | None = None
+    """One for images has none, and one for chat needs it."""
+    tasks: Annotated[tuple[Task, ...], BeforeValidator(_rapid_mlx_tasks)] = ("chat",)
+
+    support: ClassVar = rapid_mlx.PROFILE
+    blocked_options_from: ClassVar = rapid_mlx.PROFILE.made_from
+    known_settings: ClassVar = tuple(
+        name for name in ALL_SETTINGS if name not in ("drafting", "gpu_layers", "prompt_cache")
+    )
+    model_name: ClassVar[str | None] = rapid_mlx.MODEL_NAME
+    counts_images: ClassVar[bool] = True
+    """It makes a picture to the end, also when nobody waits for it any more."""
+
+    @model_validator(mode="after")
+    def _options_fit_the_task(self) -> Self:
+        if self.tasks == ("images",):
+            if self.options:
+                raise ValueError("options: an engine for images takes none")
+        elif rapid_mlx.CACHE not in (self.options or {}):
+            raise ValueError(
+                f"options: must give {rapid_mlx.CACHE}, the MiB that the prompt cache of one "
+                "engine instance may take, or 0 for none: Berth counts it for each load, and "
+                "without it Rapid-MLX takes a fifth of the host's memory"
+            )
+        return self
+
+    @property
+    def context(self) -> ContextLimits | None:
+        return super().context if self.context_length is not None else None
+
+    @property
+    def listen_host(self) -> str:
+        return rapid_mlx.LISTEN_HOST
+
+    def cache_bytes(self, profile: EffectiveProfile) -> int:
+        return rapid_mlx.prompt_cache_bytes(self.options, profile)
+
+    def option_problem(self, name: str, value: Option) -> str | None:
+        if self.tasks == ("images",):
+            return "cannot be given: an engine for images takes no options"
+        return rapid_mlx.option_problem(name, value)
+
+    def failure_note(self, output: str) -> str:
+        return rapid_mlx.failure_note(output)
+
+
 class StoredOmlx(_EngineBase):
     """A multi-model engine: the service manager keeps its one instance running. Its key is not
     among the settings that Berth keeps: `berth.key_store` has it."""
@@ -768,7 +842,7 @@ class OmlxEngine(StoredOmlx):
 LogLevel = Literal["info", "debug"]
 
 Engine = Annotated[
-    LlamaServerEngine | MlxServeEngine | BasaltEngine | SplashEngine | OmlxEngine,
+    LlamaServerEngine | MlxServeEngine | BasaltEngine | SplashEngine | RapidMlxEngine | OmlxEngine,
     Field(discriminator="type"),
 ]
 
@@ -793,8 +867,12 @@ class StoredSplash(SplashEngine):
     program: EngineName
 
 
+class StoredRapidMlx(RapidMlxEngine):
+    program: EngineName
+
+
 StoredEngine = Annotated[
-    StoredLlamaServer | StoredMlxServe | StoredBasalt | StoredSplash | StoredOmlx,
+    StoredLlamaServer | StoredMlxServe | StoredBasalt | StoredSplash | StoredRapidMlx | StoredOmlx,
     Field(discriminator="type"),
 ]
 STORED_ENGINES: dict[str, type[_EngineBase]] = {
@@ -803,6 +881,7 @@ STORED_ENGINES: dict[str, type[_EngineBase]] = {
     "omlx": StoredOmlx,
     "basalt": StoredBasalt,
     "splash": StoredSplash,
+    "rapid-mlx": StoredRapidMlx,
 }
 """By type."""
 
@@ -973,7 +1052,7 @@ def conflicts(config: HostConfig) -> list[tuple[str, str]]:
         elif model_format not in engine.formats:
             found.append((where, f"engine {name} does not serve {model_format}"))
     for name, engine in config.engines.items():
-        if isinstance(engine, MlxServeEngine):
+        if isinstance(engine, MlxServeEngine | RapidMlxEngine):
             found += [(f"engines.{name}.{at}", why) for at, why in _task_conflicts(engine)]
         if isinstance(engine, SplashEngine) and "drafting" not in engine.settings:
             why = "must contain drafting: Splash always drafts, and nothing else turns it on"
@@ -1016,7 +1095,7 @@ _NOT_FOR: dict[Task, tuple[EngineSetting, ...]] = {
 """Settings that would do nothing on an engine for this task alone."""
 
 
-def _task_conflicts(engine: MlxServeEngine) -> list[tuple[str, str]]:
+def _task_conflicts(engine: MlxServeEngine | RapidMlxEngine) -> list[tuple[str, str]]:
     """What the engine has and its task does not, or the other way round."""
     found = []
     # One for chat and embeddings is as one for chat.

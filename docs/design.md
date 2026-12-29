@@ -1377,6 +1377,52 @@ What Berth makes of it, decided by the owner on 2026-12-24 and with the support 
 | `/v1/completions` | Refused with `400` before a load | Basalt does not have it, so a client would wait for the load and then get `404` |
 | `Origin` | Not passed on to this engine. The other engines still get it | Basalt refuses a browser's |
 
+## What Rapid-MLX does
+
+[Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) is a one-model engine for MLX models, for chat and for images. Its support profile and command line are in [configuration.md](configuration.md), "The Rapid-MLX support profile". What it does for video, which Berth does not use, is in [the research note](research/2026-12-28-rapid-mlx.md). These were **read** in the source of 1.2.4 (commit 22473c7) or **seen** on 2026-12-28 on the inference host (macOS 27.2.1, an M5 Max with 128 GB), behind a Berth of its own on loopback.
+
+| Question | Answer | |
+|---|---|---|
+| Start | `rapid-mlx serve <model> --host 127.0.0.1 --port <port>` | Seen |
+| Which kind of model | By its **name**. It knows about 16 image models by their repository. With a path, a relative one too, any model is taken for one that writes text | Seen |
+| Where it finds a name | In the Hugging Face cache, `HF_HUB_CACHE`, at a commit of its own choice for the models it pins. A text model can also be a path | Seen |
+| Links in the cache | For an image model, a file has to be inside the model's own `models--…` folder in the end. A snapshot folder that is a link to somewhere else is refused as "not cached". For Wan video models such a link works | Seen |
+| Model name in a request | `--served-model-name`, for chat and images. For video its own name for the model | Seen |
+| Health | `GET /health/ready`: `503` until it can answer, without a key. `/health` says `200` earlier | `200` seen, the rest read |
+| Running requests | `activity.in_flight` in `GET /v1/models/residency`, for every kind of work | Seen |
+| Version | Only in the line `rapid_mlx_build_info` of `GET /metrics` | Seen |
+| Context | `--context-length` is for each request. More than the model has: it ends with a message | Read |
+| Prompt cache | In memory, by default a fifth of the host's. On disk too, unless `--disable-disk-caches` | Read |
+| A client that leaves | A chat answer stops, within 1 s when it is not streamed. A picture is made to the end | Chat seen, the picture read |
+| Tool calls | Found by the model's name or files. `--tool-call-parser` counts only with `--enable-auto-tool-choice` | A call seen, the option read |
+| Berth is killed | It keeps running. The next start of Berth ends it | Seen |
+| Key | `RAPID_MLX_API_KEY`, for all but the health check and the metrics | In use seen, the exceptions read |
+
+**Speed, one model.** Gemma 4 26B A4B (4-bit, 16 GB) through Berth, on Rapid-MLX and on `mlx-serve` 26.12.6, one short run each:
+
+| | Rapid-MLX | `mlx-serve` |
+|---|---|---|
+| Tokens a second, one request | 140 to 143 | 143 |
+| The same after a prompt of 8,779 tokens | 117 | 121 |
+| First token of that prompt | 3.2 s | 2.4 s |
+| Four requests at once, tokens a second together | 208 | 257 |
+| Load and one short answer, files read before | 5.5 s | 1.1 s |
+| Measured memory | 17.3 GB | 16.1 GB |
+
+So with this model it is not faster. Its own claims rest on models it knows by name and on drafting, which were not tried.
+
+**Pictures.** FLUX.2 klein 4B (8-bit) through Berth: 1.2 s at 512x512 and 3.9 s at 1024x1024, 4.1 s for the first with the load, and 6.1 GB of measured memory.
+
+What Berth makes of it:
+
+| Question | Choice | Why |
+|---|---|---|
+| Which model it is given | Its name and the cache, when the path is that of a snapshot in a cache. Else the path | Berth opens and makes no model files, so it cannot lay out a cache itself. Not chosen: starting the engine in a folder of models with `<owner>/<repo>` as the model, which it turned into a path in the trial |
+| Images | An engine of their own, and `in_flight` says when a place is free | It makes a picture to the end. A place that is free at once, as for `mlx-serve`, would let Berth unload it in the middle |
+| Prompt cache | The engine for chat has to limit it, and Berth counts the limit for each load | As for Basalt |
+| Drafting | No setting | It chooses drafts by the model's name and downloads them. Berth could not say whether one is used |
+| Embeddings and rerank | Not offered | Other engines have them, and here they need more packages |
+
 ## The support profiles with real engines
 
 Run on 2026-12-28 behind Berth on the inference host (macOS 27.2.1, an M5 Max with 128 GB), with a Berth of its own on loopback, built from `main` at 67da8e5: `llama-server` 1.2.0 (build 13368, `7b923e60a`), `mlx-serve` 26.12.6, oMLX 0.8.9, Splash 1.9.2 and Basalt 0.25.0. **For each engine: every option of its support profile was given to it** (all together and, where an option has choices, each choice), and an unknown option, a refused one and a wrong value were refused. The models were small ones, but Qwen4-35B-A3B for Splash. **The build was from before Splash's prompt cache (issue 170): Splash kept none on disk**, so the run says nothing about that cache.

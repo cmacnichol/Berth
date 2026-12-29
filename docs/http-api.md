@@ -49,12 +49,13 @@ A request to `/v1/responses` can continue an earlier answer by naming its `id` i
 | `mlx-serve` | Works for the last 256, until the model is unloaded |
 | `llama-server` | Refused by the engine. It keeps nothing, whatever `store` says |
 | Basalt | Not found in its source (0.25.0): assume it does not work |
+| Rapid-MLX | Not looked into: assume it does not work |
 
 An `id` that the engine does not have gets its `404`. Berth has no endpoint to read or delete a kept answer. All of this was read in the engines' source, and not run through Berth.
 
 ### Images
 
-Berth passes requests and answers on, so what a request may ask is up to the engine. `mlx-serve` makes images. The table is what the source of `mlx-serve` says (26.12.6). Making, editing and streaming a picture have run; the rest was not seen in a run.
+Berth passes requests and answers on, so what a request may ask is up to the engine. `mlx-serve` and Rapid-MLX make images. The table is what the source of `mlx-serve` says (26.12.6). Making, editing and streaming a picture have run; the rest was not seen in a run. Rapid-MLX (1.2.4) follows OpenAI's fields, answers with `b64_json` only, and adds `cancelled` to an answer.
 
 | | OpenAI | `mlx-serve` |
 |---|---|---|
@@ -228,7 +229,7 @@ A load has `measured` beside `size_bytes`: `null` when it is not known, else `by
 | Field | Value |
 |---|---|
 | `name` | The engine's name |
-| `version` | What the engine itself last gave as its version, in its own form, or `null` when that is not known. `llama-server`, `mlx-serve` and Basalt are asked each time they have loaded a model, and oMLX once a minute and when it answers again. It stays until another one is seen, also while no model is loaded, and is not kept when Berth restarts |
+| `version` | What the engine itself last gave as its version, in its own form, or `null` when that is not known. `llama-server`, `mlx-serve`, Basalt and Rapid-MLX are asked each time they have loaded a model, and oMLX once a minute and when it answers again. It stays until another one is seen, also while no model is loaded, and is not kept when Berth restarts |
 | `blocked_options_from` | The source of the engine that Berth's list of its options was made from, offered or blocked ([configuration.md](configuration.md), "Engine options"): `version`, or `null` when the source is not that of a version, `commit`, and the `date` it was read |
 
 `catalog` in state is `null` with the local model source. With the catalog:

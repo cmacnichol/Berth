@@ -154,6 +154,34 @@ engines:                         # taken over at the first start. The program of
   #   settings: [task, idle_unload_s, resident, memory_gb, options]
   #   start_timeout_s: 300
 
+  # Remove the first "# " of each line below to serve MLX models with Rapid-MLX. A workload or model
+  # default has to name it, or the user suggests its type in the catalog.
+  # rapid-mlx:
+  #   type: rapid-mlx              # one-model: Berth starts one instance per loaded model
+  #   program: /usr/local/bin/rapid-mlx   # the program alone: Berth gives serve, model, address, port and key
+  #   options:                     # only those Berth offers for Rapid-MLX: docs/configuration.md
+  #     cache-memory-mb: 2048      # required: MiB for the prompt cache, counted in each load. 0: none
+  #   ports: 9180-9189
+  #   formats: [mlx]
+  #   context_length: {default: 16384, max: 131072}
+  #   overhead_factor: 1.2         # a guess
+  #   overhead_gb: 4               # a guess
+  #   settings: [task, context_length, parallel, idle_unload_s, resident, memory_gb, options]
+  #   start_timeout_s: 300
+
+  # The same for its image models, which need an engine of their own, without options and context.
+  # An image model has to be in a Hugging Face cache: docs/configuration.md.
+  # rapid-mlx-images:
+  #   type: rapid-mlx
+  #   tasks: [images]              # chat when left out
+  #   program: /usr/local/bin/rapid-mlx
+  #   ports: 9190-9199
+  #   formats: [mlx]
+  #   overhead_factor: 1.2         # a guess
+  #   overhead_gb: 8               # a guess, for pictures of up to about 1024x1024
+  #   settings: [task, idle_unload_s, resident, memory_gb]
+  #   start_timeout_s: 300
+
   # Remove the first "# " of each line below to serve MLX models with Basalt, for chat only. A
   # workload or model default has to name it, or the user suggests its type in the catalog.
   # basalt:

@@ -6,7 +6,7 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 ## Status
 
-**Berth serves GGUF models with `llama-server`, and MLX models with oMLX, `mlx-serve` or Basalt.** It can also run Splash, with the few model families Splash runs. Basalt and Splash are for chat only. Models and workloads are edited while it runs, in a small web UI or through the management API behind it. On macOS, which it is made for, it has run with these engines side by side, with models registered in Berth and with models from a catalog. On Windows and Linux it has run with `llama-server`. Images and video with `mlx-serve` have run on macOS with three models. There is no release yet: 1.0 is being prepared, and [CHANGELOG.md](CHANGELOG.md) says what it does and what has not been checked with a real engine. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
+**Berth serves GGUF models with `llama-server`, and MLX models with oMLX, `mlx-serve`, Basalt or Rapid-MLX.** It can also run Splash, with the few model families Splash runs. Basalt and Splash are for chat only. Models and workloads are edited while it runs, in a small web UI or through the management API behind it. On macOS, which it is made for, it has run with these engines side by side, with models registered in Berth and with models from a catalog. On Windows and Linux it has run with `llama-server`. Images and video with `mlx-serve` have run on macOS with three models. There is no release yet: 1.0 is being prepared, and [CHANGELOG.md](CHANGELOG.md) says what it does and what has not been checked with a real engine. The repository also holds the design, the contract with the catalog, and research. The build order is in [docs/plan.md](docs/plan.md).
 
 | Step | What | State |
 |---|---|---|
@@ -21,7 +21,7 @@ Berth is a front door for the inference engines on one host. A client asks for a
 
 | Berth | Left to others |
 |---|---|
-| Starts one `llama-server`, `mlx-serve` or Basalt process per model and stops it | Downloading, copying, verifying and deleting model files (a catalog such as [ModelHarbor](https://github.com/cmacnichol/ModelHarbor)) |
+| Starts one `llama-server`, `mlx-serve`, Basalt or Rapid-MLX process per model and stops it | Downloading, copying, verifying and deleting model files (a catalog such as [ModelHarbor](https://github.com/cmacnichol/ModelHarbor)) |
 | Loads and unloads models inside a multi-model engine such as oMLX | Routing between hosts and cloud providers, client keys, spend limits (an LLM gateway) |
 | Holds a request while a model loads | Finding and choosing models to keep (you, or a catalog) |
 | Keeps the workloads: which model, engine and settings each client-facing name gets | Installing engines and defining how they are started (the host config) |

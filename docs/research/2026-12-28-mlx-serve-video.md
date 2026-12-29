@@ -1,6 +1,6 @@
 # Video with mlx-serve
 
-**Read in the source of 26.12.6 and the model cards on 2026-12-28, then run on macOS on 2026-12-29 with LTX-2.5 8-bit.** The question: can `mlx-serve`, which Berth already runs, be the engine for video, in place of [Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) ([issue 194](https://github.com/cmacnichol/Berth/issues/194)) or beside it?
+**Read in the source of 26.12.6 and the model cards on 2026-12-28, then run on macOS on 2026-12-29 with LTX-2.5 8-bit.** The question: can `mlx-serve`, which Berth already runs, be the engine for video, in place of Rapid-MLX ([its note](2026-12-28-rapid-mlx.md)) or beside it?
 
 **Yes, and with less work in Berth than Rapid-MLX**: a video is one request that stays open until the answer, as a picture is. Rapid-MLX answers at once with a job that the client asks about later.
 

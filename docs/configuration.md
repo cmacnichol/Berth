@@ -269,6 +269,8 @@ The files of oMLX and its log line for a `422` were seen with a real one. The re
 
 **Basalt** writes prompts and replies to disk by default, in its session log. Berth always turns that log off, keeps the prompt cache in memory, and offers no option that changes either. Basalt's own log, `.basalt/logs/app.log` in its home folder below `data_dir`, has what it prints: the lines that were looked at hold counts and sizes, which is no proof for all of them. Berth does not empty that file. Read in the source of 0.25.0, not seen with Berth. Whether Basalt keeps requests to `/v1/responses` anywhere was not looked into.
 
+**Rapid-MLX** keeps its prompt cache on disk by default. Berth always turns that off. A run of 1.2.4 for chat and images left only small files about its starts in its home folder below `data_dir`. Whether it keeps requests to `/v1/responses` anywhere was not looked into.
+
 **The files with `/v1/responses` on oMLX** are in the folder `response-state` inside its cache folder, which is `cache` under its `--base-path` unless it was given another.
 
 - **A client prevents them with `store: false` in each request.** Berth passes it on. It works for the memory of `mlx-serve` too. What the client gives up is in [http-api.md](http-api.md#continuing-a-response). Requests to `/v1/chat/completions` never get such a file.
@@ -487,19 +489,19 @@ Berth [keeps the engines itself](#settings-that-berth-keeps). In the host config
 
 | Setting | Engine type | Default | Value |
 |---|---|---|---|
-| `type` | All | Required | `llama-server`, `mlx-serve`, `basalt` or `splash` (one-model engines), or `omlx` (a multi-model engine) |
-| `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve` and `basalt` only `mlx` |
+| `type` | All | Required | `llama-server`, `mlx-serve`, `basalt`, `splash` or `rapid-mlx` (one-model engines), or `omlx` (a multi-model engine) |
+| `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve`, `basalt` and `rapid-mlx` only `mlx` |
 | `overhead_factor` | All | Required | Memory used for each byte of model file. 1 or more |
 | `overhead_gb` | All | `0`, on `splash` `2` | Memory a load takes whatever its size, in GB. 0 or more. See "Memory" |
-| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`, `basalt` no `context_length`, `drafting` or `gpu_layers`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images or video has no `context_length` and `parallel` either |
-| `tasks` | `mlx-serve` | `[chat, embeddings]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`, or `[video]`. Images and video each need an engine of their own: see "An `mlx-serve` engine for images" and the one for video after it. `mlx-serve` has no rerank. |
-| `program` | `llama-server`, `mlx-serve`, `basalt`, `splash` | Required | The program, such as `/usr/local/bin/llama-server`, without options or a command. A path with a space needs quotes of its own: `program: '"/opt/my engines/llama-server"'`. On the Engines page it is a name from [Programs](#programs), and no path |
-| `options` | `llama-server`, `mlx-serve`, `basalt`, `splash` | None. `basalt` has to give `prompt-cache-mb` | Options of the engine for every load of it, from its support profile, below |
+| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`, `basalt` no `context_length`, `drafting` or `gpu_layers`, `rapid-mlx` no `drafting` or `gpu_layers`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images or video has no `context_length` and `parallel` either |
+| `tasks` | `mlx-serve`, `rapid-mlx` | `[chat, embeddings]`, on `rapid-mlx` `[chat]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`, or `[video]`. Images and video each need an engine of their own: see "An `mlx-serve` engine for images" and the one for video after it. `mlx-serve` has no rerank. `rapid-mlx` takes `[chat]` or `[images]` |
+| `program` | `llama-server`, `mlx-serve`, `basalt`, `splash`, `rapid-mlx` | Required | The program, such as `/usr/local/bin/llama-server`, without options or a command. A path with a space needs quotes of its own: `program: '"/opt/my engines/llama-server"'`. On the Engines page it is a name from [Programs](#programs), and no path |
+| `options` | `llama-server`, `mlx-serve`, `basalt`, `splash`, `rapid-mlx` | None. `basalt` has to give `prompt-cache-mb`, and `rapid-mlx` for chat `cache-memory-mb` | Options of the engine for every load of it, from its support profile, below |
 | `prompt_cache` | `splash` | `persistent` | What is kept of prompts on disk: `persistent`, `session` or `off`. **`persistent` keeps prompts and replies unencrypted.** See "The prompt cache of Splash" |
 | `prompt_cache_gb` | `splash` | `34.359738368`, which is 32 GiB | The most one engine instance keeps there, in GB. 0.001 or more |
 | `prompt_cache_daily_writes_gb` | `splash` | No limit | The most one engine instance writes there a day, in GB. 0.001 or more |
 | `ports` | One-model | Required | Range for its engine instances, such as `9100-9119` |
-| `context_length.default`, `context_length.max` | `llama-server`, `mlx-serve` | Required | Tokens for one request. Not on an engine for images or video. `basalt` has no such setting |
+| `context_length.default`, `context_length.max` | `llama-server`, `mlx-serve`, `rapid-mlx` | Required | Tokens for one request. Not on an engine for images or video. `basalt` has no such setting |
 | `start_timeout_s` | All | `300` | How long a load may take. Above 0. May be longer than `hold_s` |
 | `endpoint` | `omlx` | Required | Loopback URL |
 | `admin_key_file` | `omlx` | None | A file with oMLX's main key and nothing else, at the first start. [Berth keeps the key](#keys-that-berth-keeps). Used for its admin endpoints and for every request forwarded to it |
@@ -835,6 +837,50 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 - A request's `Origin` header is not passed on, because Basalt refuses one that is not its own.
 - **A model that Basalt cannot load** can leave it running without one. The load then ends when `start_timeout_s` does, and the log has what Basalt printed.
 
+#### The Rapid-MLX support profile
+
+[Rapid-MLX](https://github.com/raullenchai/Rapid-MLX) is an engine for MLX models on Apple silicon. Berth uses it for chat, and with an engine of its own for images. It was written against the source of 1.2.4 and run with that version on macOS ([design.md](design.md), "What Rapid-MLX does"). As for `mlx-serve`, an engine names its `program`, and only the options of its support profile can be set.
+
+```yaml
+rapid-mlx:
+  type: rapid-mlx
+  program: /usr/local/bin/rapid-mlx
+  options:
+    cache-memory-mb: 2048    # required
+  context_length: {default: 16384, max: 131072}
+```
+
+| Option | Value | Left out | What it does |
+|---|---|---|---|
+| `cache-memory-mb` | A whole number, 0 to 1073741824 | A fifth of the host's memory, so an engine for chat has to give it | MiB that the prompt cache may take, which Berth counts for each load. 0 turns it off |
+| `kv-cache-dtype` | `bf16`, `int8`, `int4` | Bf16 | How the context is kept in memory. int8 takes half as much and int4 a quarter. Both are slower with a long context, and some models do not start with them |
+| `max-tokens` | A whole number, 1 to 2147483647 | 32768 | Longest answer of a request that sets none |
+| `prefill-step-size` | A whole number, 1 to 2147483647 | 2048, or less for some models | Tokens of a prompt that are read at once. More can be faster and takes more memory |
+| `timeout` | A whole number, 1 to 2147483647 | 1800 | Seconds until the engine gives up on a request |
+| `tool-call-parser` | `auto`, `deepseek`, `gemma4`, `glm47`, `granite`, `harmony`, `hermes`, `kimi`, `llama`, `minimax`, `mistral`, `nemotron`, `qwen`, `qwen3_coder`, `seed_oss` | By the model | How tool calls are found in what the model writes |
+| `reasoning-parser` | `cohere_command4`, `deepseek_r1`, `deepseek_v4`, `gemma4`, `glm4`, `glm5`, `harmony`, `minimax`, `muse`, `qwen3` | By the model | How the thinking of the model is told from its answer |
+| `no-thinking` | `true` | Models that can think do | Do not let the model think before it answers |
+| `text-only` | `true` | A model that reads pictures can be sent some | Leave out the part of the model that reads pictures |
+| `vision-max-pixels` | A whole number, 0 to 2147483647 | 0, what the model says | Largest picture a model reads; larger ones are made smaller. 0 leaves it to the model |
+| `no-spec-decode` | `true` | Some models draft with a part of their own | Do not draft |
+| `default-temperature` | A number, 0 to 2 | What the model says | Temperature of a request that sets none |
+| `default-top-p` | A number, 0 to 1 | What the model says | top_p of a request that sets none |
+| `default-top-k` | A whole number, 0 to 2147483647 | What the model says | top_k of a request that sets none |
+
+Berth **adds `cache-memory-mb` to the size of each load by itself**, the profile's value before the engine's. An engine for chat has to give it.
+
+Berth gives these itself, so none of them is a setting: `serve` and the model, `--host 127.0.0.1`, `--port`, `--served-model-name`, `--context-length`, `--disable-model-downloads` and `--disable-disk-caches`. In the environment it turns off telemetry, the check for a new version, program code from a model's folder and pictures named by a file path, and allows requests as large as Berth does.
+
+- **An engine for images** has `tasks: [images]`, and no `options` and `context_length`, as one of `mlx-serve` ("An `mlx-serve` engine for images").
+- **An image model has to be in a Hugging Face cache**: its folder is `…/models--<owner>--<name>/snapshots/<commit>`, and that is the path to register. Rapid-MLX makes pictures only with the models that it knows by name, and finds these only there, at the commit it has chosen. It refuses files that are links to somewhere outside the model's `models--…` folder. **So the folders of a catalog, `<owner>/<repo>`, cannot be used for images.** A load says so when it fails.
+- **A chat model** can be in any folder. When it is in such a cache, Rapid-MLX is told its name too, and uses what it knows of that model, such as how it drafts. The commit then has to be the one it has chosen, if it has.
+- **No drafting setting.** Some models that it knows by name draft with a part of their own. `no-spec-decode` turns that off.
+- **A key for each engine instance**, in `RAPID_MLX_API_KEY`, as for Basalt. Without one, whoever reaches the port could load and unload models.
+- **A home of its own**: `rapid-mlx-home` in `data_dir`, which Berth makes for its own account only and never empties. Of Berth's environment the engine gets only what Basalt does.
+- **`parallel`** is no load setting: Berth sends that many at once.
+- **A picture whose client has left is made to the end.** Its place stays taken until then, and the model is not unloaded.
+- **Video** is not supported, though Rapid-MLX makes it ([2026-12-28-rapid-mlx.md](research/2026-12-28-rapid-mlx.md)).
+
 ## Models and workloads file
 
 `workloads.json` in `data_dir`. A new Berth makes an empty one, `{ "version": 1 }`. Later it has to exist when Berth starts. **While Berth runs, only Berth writes it**: an edit through the [management API](http-api.md) replaces the file, and changes made by hand since the start are lost. Stop Berth first, or import them.
@@ -881,7 +927,7 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 
 | Setting | Default | Value |
 |---|---|---|
-| `task` | `chat` | `chat`, `embeddings`, `rerank`, `images` or `video`. On `mlx-serve` only those in the engine's `tasks`, which can never have `rerank`, and `images` and `video` nowhere else |
+| `task` | `chat` | `chat`, `embeddings`, `rerank`, `images` or `video`. On `mlx-serve` and Rapid-MLX only those in the engine's `tasks`. `images` is for these two only, and `video` for `mlx-serve` only |
 | `context_length` | The engine's | Tokens one request gets, prompt and answer together. For embeddings on `mlx-serve`, tokens each input gets. Up to the engine's maximum. One-model engines only, not on Basalt and not for images or video |
 | `parallel` | `1` | Requests at once, 1 to 256. Not for images and video, which are made one at a time |
 | `drafting` | `false` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX", for `mlx-serve` "The `mlx-serve` support profile" |
@@ -907,7 +953,7 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 - Text may not start with `-`, unless it is a number, and has up to 8192 characters. An option that takes two values cannot be given.
 - **Each option by itself** comes from the workload, else from the model default. The two groups are joined.
 - They are load settings: two names with other options are two loads. What only writes the same differently makes no second load: `4` and `4.0`, and on a command line also `false` for what nothing gives, the engine's own value, and a value the engine takes anyway. On oMLX some options are no load settings: "Engine options on oMLX".
-- On `llama-server`, `cache-ram` counts towards the size of a chat load, and on Basalt `prompt-cache-mb` towards every load. No other option changes the size Berth counts, `prefix-cache-mem` of `mlx-serve` included. State `memory_gb` when one takes much memory.
+- On `llama-server`, `cache-ram` counts towards the size of a chat load, on Basalt `prompt-cache-mb` towards every load, and on Rapid-MLX `cache-memory-mb`. No other option changes the size Berth counts, `prefix-cache-mem` of `mlx-serve` included. State `memory_gb` when one takes much memory.
 - **An option that is not in the list** can only come from the [custom options](#custom-options) file on the host, which Berth does not support.
 - An oMLX of another version than the support profile's may not have an option, or not take a value: that is found when the model loads, and the load fails.
 - The support profiles were made from one version of each engine, and a newer one can have options that belong on them. The State page shows that version beside the one that runs, under "Versions".
@@ -937,7 +983,7 @@ workloads:               # for a workload. Wins over both
 - A name is the long one, without `--`. A value is text, a number, `true` for an option without a value, or `false`, which leaves the option out. An option cannot be given twice.
 - **On oMLX they are settings of the model** in oMLX's API, with `-` for `_`. There `false` is saved as `false`. oMLX refuses a setting that it does not know, and then the load fails.
 - They are load settings: a workload with some of its own gets a load of its own.
-- Berth does not count their memory, but for `cache-ram` on `llama-server` and `prompt-cache-mb` on Basalt. State `memory_gb` when one takes much. For embeddings and rerank on `llama-server`, `cache-ram` stays 0.
+- Berth does not count their memory, but for `cache-ram` on `llama-server`, `prompt-cache-mb` on Basalt and `cache-memory-mb` on Rapid-MLX. State `memory_gb` when one takes much. For embeddings and rerank on `llama-server`, `cache-ram` stays 0.
 - **The web UI shows the names** at the engine, model or workload, and that they come from this file. The values are never shown, logged or answered. But put no key in it: everybody with an account on the host can see the command line of a program.
 - **`berth check`** checks the form of the file and lists what it adds and overrides. A name of an engine, model or workload that Berth does not have is a note. A file that is missing or has a mistake in its form stops the start.
 

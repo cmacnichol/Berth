@@ -5,11 +5,17 @@ from typing import Any
 
 import pytest
 
-from berth import basalt, llama_server, mlx_serve, omlx_options, splash
+from berth import basalt, llama_server, mlx_serve, omlx_options, rapid_mlx, splash
 from berth.profile import EngineProfile, Layer, resolve_profile
 from berth.support import LARGEST_WHOLE, SupportProfile
 
-COMMAND_LINES = [llama_server.PROFILE, mlx_serve.PROFILE, basalt.PROFILE, splash.PROFILE]
+COMMAND_LINES = [
+    llama_server.PROFILE,
+    mlx_serve.PROFILE,
+    basalt.PROFILE,
+    splash.PROFILE,
+    rapid_mlx.PROFILE,
+]
 
 
 @pytest.mark.parametrize("support", [*COMMAND_LINES, omlx_options.PROFILE], ids=lambda p: p.engine)
@@ -127,7 +133,7 @@ def test_what_switches_off_the_engines_option_makes_a_second_load() -> None:
 
 
 @pytest.mark.parametrize(
-    "module", [llama_server, mlx_serve, basalt, splash], ids=lambda m: m.__name__
+    "module", [llama_server, mlx_serve, basalt, splash, rapid_mlx], ids=lambda m: m.__name__
 )
 def test_a_program_in_a_folder_with_a_space_is_quoted(module: Any) -> None:
     path = "/opt/my engines/server"
