@@ -118,14 +118,16 @@ function open() {
 
 function draw() {
   if (!store.entries || !store.state) return;
+  const { host, berth_version: version } = store.host;
+  // Also over a form, which is not drawn again: Berth may have been updated meanwhile.
+  at("host").textContent = `on ${host}`;
+  at("version").textContent = version;
   const current = page();
   // A form is drawn once: what the user has typed must not go.
   const from = current.live ? JSON.stringify(store) : location.hash;
   if (from === shown) return;
   (shown ? refreshed : show)(at("main"), current.draw());
   shown = from;
-  const host = store.host.host;
-  at("host").textContent = `on ${host}`;
   document.title = `${at("main").querySelector("h1")?.textContent ?? "Berth"} - Berth on ${host}`;
   for (const link of at("nav").children) {
     const here = link.getAttribute("href") === `#/${current.name}`;
@@ -263,7 +265,14 @@ async function keepAddresses() {
 
 // --- Signing in and out ---
 
+let whoFor = null; // the page asks once after each sign-in who it was
 function signedIn(yes) {
+  if (yes && !whoFor) {
+    whoFor = call("GET", "session").then(({ name }) => (at("who").textContent = name ?? ""), () => (whoFor = null));
+  } else if (!yes) {
+    whoFor = null;
+    at("who").textContent = "";
+  }
   at("nav").hidden = !yes;
   at("sign-out").hidden = !yes;
 }
@@ -278,7 +287,7 @@ at("sign-out").addEventListener("click", async () => {
   show(at("main"));
   showTrial(null);
   say("");
-  shown = at("host").textContent = "";
+  shown = at("host").textContent = at("version").textContent = "";
   document.title = "Berth";
   signedIn(false);
   askForKey();
@@ -312,12 +321,17 @@ function askForKey() {
           : error;
       });
       done = true;
+      whoFor = null; // it may be somebody else now
       dialog.close();
     } catch (error) {
       show(trouble, whyNot(error));
       key.focus();
     }
   };
+  const provider = h("div");
+  const cameBack = whyNotSignedIn();
+  if (cameBack) show(trouble, cameBack);
+  call("GET", "session").then(({ openid_connect: there }) => there && show(provider, withProvider(trouble)), () => {});
   const dialog = h(
     "dialog",
     {
@@ -332,6 +346,7 @@ function askForKey() {
       },
     },
     h("h2", { id: "sign-in-title" }, "Sign in to Berth"),
+    provider,
     h(
       "form",
       { onsubmit: submit },
@@ -342,6 +357,42 @@ function askForKey() {
   );
   document.body.append(dialog);
   dialog.showModal();
+}
+
+// What Berth sends the browser back with when a sign-in at the provider came to nothing.
+const NOT_SIGNED_IN = {
+  not_in_the_group: "The provider knows you, but you are not in the group that may use Berth.",
+  not_signed_in: "The provider did not sign you in.",
+  not_begun_here: "This sign-in took too long, or was not begun in this browser. Try again.",
+  not_set_up: "Signing in with OpenID Connect is not set up.",
+  provider_away: "The sign-in provider does not answer. The admin key still works.",
+  provider_refuses: "The sign-in provider refused Berth's request. Berth's log says which. The admin key still works.",
+  provider_unusable: "Berth cannot use what the sign-in provider answered. Its log says why. The admin key still works.",
+};
+
+function whyNotSignedIn() {
+  const [, reason] = location.hash.match(/^#\/sign-in\/([a-z_]+)$/) ?? [];
+  if (!reason) return null;
+  history.replaceState(null, "", "#/state");
+  return h("p", { class: "notice bad" }, Object.hasOwn(NOT_SIGNED_IN, reason) ? NOT_SIGNED_IN[reason] : "Signing in did not work.");
+}
+
+function withProvider(trouble) {
+  const go = async () => {
+    show(trouble);
+    try {
+      const { url } = await call("POST", "session/openid-connect", { query: { page: location.hash.slice(1) } });
+      location.assign(url);
+    } catch (error) {
+      const text = Object.hasOwn(NOT_SIGNED_IN, error.code ?? "") && NOT_SIGNED_IN[error.code];
+      show(trouble, text ? h("p", { class: "notice bad" }, text) : whyNot(error));
+    }
+  };
+  return [
+    h("p", { class: "actions" }, h("button", { type: "button", id: "with-provider", class: "main", onclick: go }, "Sign in with OpenID Connect")),
+    store.state && h("p", { class: "hint" }, "This leaves the page: what you have typed and not saved is lost."),
+    h("p", null, "Or with the admin key:"),
+  ];
 }
 
 function whyNot(error) {

@@ -129,6 +129,15 @@ export function keysPage(context) {
       key: keys.catalog,
       question: "With the catalog as the source, Berth and the catalog can then not ask each other anything. Models that are loaded go on.",
     }),
+    h("h2", null, "OpenID Connect"),
+    h("p", null, "The client secret that the sign-in provider has for Berth. The provider itself is on the Settings page."),
+    sent({
+      id: "key-openid-connect",
+      path: "openid-connect",
+      what: "client secret",
+      key: keys.openid_connect,
+      question: "Nobody can sign in with the provider then, and who has is signed out. The admin key goes on working.",
+    }),
     Object.keys(keys.engines).length > 0 && [
       h("h2", null, "Engines"),
       h("p", null, "The admin key of each oMLX. Berth needs it to load models there."),

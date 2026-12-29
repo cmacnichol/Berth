@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import secrets
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -17,7 +18,7 @@ import aiohttp
 from berth.forward import is_ready
 from berth.host_config import MlxServeEngine
 from berth.instance import EngineError
-from berth.mlx_serve import build_command
+from berth.mlx_serve import KEY_VARIABLE, build_command
 from berth.resolve import Resolved
 from berth.versions import version_in
 
@@ -54,10 +55,13 @@ class MlxServeProgram:
         self._programs = programs
         self._engine = engine
         self._load = load
+        self._key = secrets.token_urlsafe(32)
+        """Without one, whoever reaches the engine's port can use it, and have it load and download
+        other models."""
 
     @property
     def headers(self) -> Mapping[str, str]:
-        return {}  # Berth sends this engine no key
+        return {"Authorization": f"Bearer {self._key}"}
 
     def arguments(self, port: int) -> list[str]:
         load = self._load
@@ -83,10 +87,10 @@ class MlxServeProgram:
             for name, value in os.environ.items()
             if name.upper() in _PASSED_ON or name.startswith("LC_")
         }
-        return kept | {"HOME": str(self._programs.home)}
+        return kept | {"HOME": str(self._programs.home), KEY_VARIABLE: self._key}
 
     async def is_ready(self, url: str) -> bool:
-        return await is_ready(url, self._programs.session)
+        return await is_ready(url, self._programs.session)  # which it answers without the key
 
     async def running_requests(self, url: str) -> int:
         """From a count the engine has made since this was called. The one it has when asked can be
@@ -146,7 +150,7 @@ class MlxServeProgram:
         `ctx_size` stays what it was asked for. Embeddings have a limit of their own, which it says
         in its list of models, but only for a model that it takes for an embedding model. Any other
         is cut at the same length, the model's own, and its `context_length` says that. A load for
-        images has none to ask about."""
+        images or video has none to ask about."""
         if self._load.profile.context_length is None:
             return None
         if self._load.profile.task == "embeddings":
@@ -176,7 +180,7 @@ class MlxServeProgram:
         try:
             async with (
                 asyncio.timeout(_ANSWER_TIMEOUT_S),
-                self._programs.session.get(url) as answer,
+                self._programs.session.get(url, headers=self.headers) as answer,
             ):
                 said = json.loads(await answer.read()) if answer.status == 200 else None
         except (aiohttp.ClientError, TimeoutError, ValueError):

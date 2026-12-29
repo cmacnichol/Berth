@@ -26,6 +26,7 @@ RESPONSES_PATH = "/v1/responses"
 Timings = Literal["llama-server", "mlx-serve"]
 """Whose way of counting the `timings` in a stream have."""
 
+VIDEO_PATH = "/v1/video/generations"
 _MAX_BYTES = 64 * 1024
 """Of a `usage` or `timings`. They take a few hundred. A longer one is not read."""
 _MAX_COUNT = 1_000_000_000
@@ -89,6 +90,11 @@ class AnswerFacts:
         self._timings = timings
         self._usage: dict[str, int] = {}
         self._timed: dict[str, int] = {}
+
+    @property
+    def of_a_video(self) -> bool:
+        """The answer can be a gigabyte in one event, and has no name of a model in it."""
+        return self._path == VIDEO_PATH
 
     def add(self, name: bytes, value: bytes | bytearray, streamed: bool) -> None:
         """One field directly in the answer or in an event of it, or directly in the `response` of

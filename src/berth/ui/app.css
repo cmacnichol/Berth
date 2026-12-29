@@ -61,10 +61,11 @@ nav a[aria-current] { border-color: var(--water); font-weight: 600; }
 main, body > .notice { width: min(68rem, 100% - 2rem); max-width: none; margin-inline: auto; }
 main { padding: 2rem 0 5rem; }
 main:focus { outline: none; }
+footer { width: min(68rem, 100% - 2rem); margin-inline: auto; padding: 1rem 0; border-top: 1px solid var(--line); font-size: 0.9375rem; }
 
 .heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 2rem; }
 .lead { color: var(--soft); margin-bottom: 1.25rem; }
-.hint { color: var(--soft); font-size: 0.9375rem; }
+.hint { color: var(--soft); font-size: 0.9375rem; overflow-wrap: anywhere; }
 .path { font-family: var(--path); font-size: 0.875rem; overflow-wrap: anywhere; }
 .reason { color: var(--red); overflow-wrap: anywhere; }
 p.attention { color: var(--amber); }

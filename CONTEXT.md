@@ -43,11 +43,11 @@ A stable name a client asks for, which Berth maps to one artifact or registered 
 _Avoid_: "alias" for this; an alias names an artifact
 
 **Task**:
-What a load is for: chat, embeddings, rerank or images. An engine profile sets it, and a load serves one task. **Images** is making pictures, from text or by changing a picture the client sends. A model that reads pictures and answers in text is for chat.
+What a load is for: chat, embeddings, rerank, images or video. An engine profile sets it, and a load serves one task. **Images** is making pictures, from text or by changing a picture the client sends. A model that reads pictures and answers in text is for chat. **Video** is making moving pictures, with sound where the model can.
 _Avoid_: "image model" for a chat model that reads pictures
 
 **Context length**:
-How much text one request may use, prompt and answer together. It is per request, whatever the number of requests in parallel. A load for images has none.
+How much text one request may use, prompt and answer together. It is per request, whatever the number of requests in parallel. A load for images or video has none.
 _Avoid_: using it for an engine's total across parallel requests
 
 **Engine profile**:

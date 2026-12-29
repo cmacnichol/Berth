@@ -1,6 +1,6 @@
 # `mlx-serve` image check
 
-Two checks by hand of image models on `mlx-serve`. **Neither has been run, and the owner has not approved them.** They wait until after the first release (owner, 2026-12-25).
+Two checks by hand of image models on `mlx-serve`. **Neither has been run as written.** A shorter run through Berth on 2026-12-29 is in [design.md](design.md), "Images on `mlx-serve`". They wait until after the first release (owner, 2026-12-25).
 
 - **Part 1, the trial**: `mlx-serve` alone, without Berth ([issue 69](https://github.com/cmacnichol/Berth/issues/69)). It comes first, because its results change what part 2 has to use and expect.
 - **Part 2**: Berth with the same models ([issue 73](https://github.com/cmacnichol/Berth/issues/73)). It uses the set-up of [mlx-serve-check.md](mlx-serve-check.md), section 1. The rest of that page is not needed for it.
@@ -64,7 +64,7 @@ This helper starts the engine with the options that Berth would give it, asks fo
 ```zsh
 cat > "$P/images.py" <<'PY'
 """Helper of docs/mlx-serve-images-check.md: images.py <function> <arguments>."""
-import base64, json, os, subprocess, sys, threading, time, urllib.error, urllib.request
+import base64, json, os, secrets, subprocess, sys, threading, time, urllib.error, urllib.request
 from collections import Counter
 from pathlib import Path
 
@@ -97,11 +97,15 @@ def start(folder, *options):
     given = {name: os.environ[name] for name in keep if name in os.environ}
     command = [os.environ["MLX_SERVE"], "--host", "127.0.0.1", "--port", "19200", "--model", folder]
     command += [*options, "--log-file", "off", "--log-level", "warn"]
+    command += ["--api-key-env", "BERTH_ENGINE_KEY", "--api-key-strict"]
     command += ["--no-drafter", "--no-plugins", "--metrics"]
+    key = secrets.token_urlsafe(32)
+    (HERE / "engine.key").write_text(key)
+    given |= {"HOME": str(HERE / "home"), "BERTH_ENGINE_KEY": key}
     began = time.time()
     with (HERE / "engine.log").open("ab") as out:
-        process = subprocess.Popen(command, env=given | {"HOME": str(HERE / "home")}, stdout=out,
-                                   stderr=out, start_new_session=True)
+        process = subprocess.Popen(command, env=given, stdout=out, stderr=out,
+                                   start_new_session=True)
     (HERE / "engine.pid").write_text(str(process.pid))
     while process.poll() is None:
         try:
@@ -187,9 +191,8 @@ def image(name, size, *settings):
     request = urllib.request.Request((BERTH if to else ENGINE) + "/v1/images/generations",
                                      json.dumps(body | ({"model": to} if to else {})).encode())
     request.add_header("Content-Type", "application/json")
-    if to:
-        key = (HERE.parent / "mlx-serve-check" / "inference.keys").read_text().strip()
-        request.add_header("Authorization", f"Bearer {key}")
+    key = HERE.parent / "mlx-serve-check" / "inference.keys" if to else HERE / "engine.key"
+    request.add_header("Authorization", f"Bearer {key.read_text().strip()}")
     memory, began = "" if to else Memory(), time.time()
 
     def passed():
@@ -240,8 +243,10 @@ def picture(name):
 def count(seconds):
     """The engine's count of requests, each time it is another one."""
     until, before = time.time() + float(seconds), None
+    request = urllib.request.Request(ENGINE + "/metrics.json")
+    request.add_header("Authorization", f"Bearer {(HERE / 'engine.key').read_text()}")
     while time.time() < until:
-        with urllib.request.urlopen(ENGINE + "/metrics.json") as answer:
+        with urllib.request.urlopen(request) as answer:
             now = json.load(answer)["gauges"]
         now = {name: now.get(name) for name in ("requests_running", "requests_waiting")}
         if now != before:

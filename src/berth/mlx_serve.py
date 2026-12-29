@@ -9,17 +9,19 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from berth.command_template import added_options, split_command
-from berth.profile import EffectiveProfile, Option
+from berth.profile import MEDIA_TASKS, EffectiveProfile, Option
 from berth.support import SupportOption, SupportProfile
 from berth.versions import MadeFrom
 
+KEY_VARIABLE = "BERTH_ENGINE_KEY"
+"""Has the key of an engine instance. A name that `mlx-serve` itself does not know."""
 LISTEN_HOST = "127.0.0.1"
 """Berth gives it: without one, `mlx-serve` listens on every address."""
 
 # As the first argument, each makes the program do something else than serve one model.
 _SUBCOMMANDS = ("run", "pull", "list", "serve", "launch", "plugin", "worker", "dist-probe")
 
-_KEYS = "secrets do not belong in arguments, and Berth sends this engine no key"
+_KEYS = "secrets do not belong in arguments: Berth gives each engine instance a key"
 _REQUEST_TEXT = "it would write parts of requests to disk"
 _OTHERS = "it would let other programs or computers reach the engine without Berth"
 _TWO_HOSTS = "Berth counts and stops what runs on this host only"
@@ -103,14 +105,14 @@ PROFILE = SupportProfile(
             "no-w8a8",
             "flag",
             "w8a8 on an M5 with 64 GB or more",
-            "For image models: keep the weights as they are in the files",
+            "For image and video models: keep the weights as they are in the files",
         ),
         SupportOption(
             "w8a8",
             "flag",
             "on an M5 with 64 GB or more",
-            "For image models: the faster way that changes pictures a little and can take more "
-            "memory",
+            "For image and video models: the faster way that changes pictures a little and can "
+            "take more memory",
         ),
     ),
     refused={
@@ -167,11 +169,13 @@ def build_command(
     if profile.task == "rerank":
         raise ValueError("mlx-serve has no rerank")
     command = [*program, "--host", LISTEN_HOST, "--port", str(port), "--model", str(model)]
-    if profile.task != "images":
+    if profile.task not in MEDIA_TASKS:
         if profile.context_length is None:
             raise ValueError(f"mlx-serve needs a context length for {profile.task}")
         command += ["--ctx-size", str(profile.context_length)]
     command += ["--log-file", "off"]
+    # Without the second, every program on this host could use the engine without the key.
+    command += ["--api-key-env", KEY_VARIABLE, "--api-key-strict"]
     # Without the first, some drafts inside the model's folder are loaded, which nobody has asked
     # for. It overrides --drafter, so only one of them is given.
     command += ["--no-drafter"] if draft is None else ["--drafter", str(draft)]

@@ -30,6 +30,8 @@ _numbers = re.compile(rb"(?:%b%b,%b)*+" % (_NUMBER, _S, _S))
 _fields = re.compile(rb"(?:%b%b:%b(?:%b)%b,%b)*+" % (_STRING, _S, _S, _scalar.pattern, _S, _S))
 _line_end = re.compile(rb"[\r\n]")
 _DONE = b"[DONE]"
+_LONGEST_LINE = 64 * 1024
+"""Of an answer that is passed on. An error is far shorter."""
 
 _OBJECT, _LIST, _COMMA = b"{[,"
 _OBJECT_END = _OBJECT + 2  # In ASCII each closing bracket is two after its opening one.
@@ -76,6 +78,59 @@ class Untouched:
         return b""
 
     held = end
+
+
+class PassedOn:
+    """For an answer that has no name to replace and can be very large: a video. Everything goes out
+    as it comes. What it says about itself is read from the short lines only, which an error is.
+    Holding all of it would take its size in memory, and reading it would stop Berth for seconds.
+    """
+
+    unchanged = True
+
+    def __init__(self, facts: AnswerFacts, streamed: bool) -> None:
+        self._facts = facts
+        self._streamed = streamed
+        self._line = bytearray()
+        """The unfinished line, or the start of an answer that is not streamed."""
+        self._too_long = False
+
+    def feed(self, data: bytes) -> bytes:
+        if not self._streamed:
+            self._add(data)
+            return data
+        *finished, rest = _line_end.split(data)
+        for piece in finished:
+            self._add(piece)
+            self._read()
+        self._add(rest)
+        return data
+
+    def end(self) -> bytes:
+        self._read()
+        return b""
+
+    def held(self) -> bytes:
+        return b""
+
+    def _add(self, piece: bytes) -> None:
+        self._too_long = self._too_long or len(self._line) + len(piece) > _LONGEST_LINE
+        if self._too_long:
+            self._line.clear()
+        else:
+            self._line += piece
+
+    def _read(self) -> None:
+        line, too_long = self._line, self._too_long
+        self._line, self._too_long = bytearray(), False
+        start = 5 if self._streamed and _is_data(line) else 0
+        if self._streamed and not start and not too_long:
+            return
+        for name, begin, end in find_fields(line, start, len(line)):
+            if name != MODEL:
+                self._facts.add(name, line[begin:end], self._streamed)
+        if self._streamed and not self._facts.error:
+            self._facts.had_output = True
 
 
 class WholeAnswer:

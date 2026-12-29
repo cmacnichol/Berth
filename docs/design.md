@@ -423,7 +423,7 @@ Issue 80. The order, approved by the owner on 2026-12-23:
 - **`engines` alone never moves a model.** ModelHarbor lists an MLX model for `omlx` when it knows nothing better. Not chosen: leaving out `default_engine` when its type is not listed. A host whose default for MLX is an `mlx-serve` engine would stop serving most of the catalog's MLX models.
 - **A suggested engine that cannot use the profile is not passed over.** When it does not allow a setting that the workload or model default gives, the name is unavailable with that reason. Another engine would hide why the suggestion has no effect. Naming an engine in Berth ends it.
 - **A loaded model stays where it is** when the suggestion changes, and so does every name that uses that load. The next engine is shown as `next_engine`. Berth looks again with the first inventory after the unload, so a request that comes before it, and a reload by hand, still load the model on the engine it had. An edit of the workload or model default counts at once, as before.
-- **A type the user set to Does not work** in the catalog is never Berth's own choice (issue 85, decided by the owner on 2026-12-23, and for drafts on 2026-12-24). Berth does not take another engine of the host in place of `default_engine`, not even one of a type in `engines`, because that list alone never moves a model. The user sets another type to Works there, or names an engine in Berth, which may also be the one that is ruled out. A model that is loaded on an engine of such a type stays there, as with a changed suggestion, and its names show why they cannot be served once it is unloaded. Which drafts this leaves is in the [hook contract](hook-contract.md), "Which draft".
+- **A type the user set to Denied** in the catalog is never Berth's own choice (issue 85, decided by the owner on 2026-12-23, and for drafts on 2026-12-24). Berth does not take another engine of the host in place of `default_engine`, not even one of a type in `engines`, because that list alone never moves a model. The user sets another type to Allowed there, or names an engine in Berth, which may also be the one that is ruled out. A model that is loaded on an engine of such a type stays there, as with a changed suggestion, and its names show why they cannot be served once it is unloaded. Which drafts this leaves is in the [hook contract](hook-contract.md), "Which draft".
 - **A model for Basalt only** (issue 89) still does not go to `default_engine` on a host without a Basalt engine, unlike one that is listed only for another type that Berth can run.
 
 ## Engines that manage themselves
@@ -1069,6 +1069,7 @@ Built on 2026-12-23 (issue 54), for MLX models and chat, with the catalog's mode
 | Log | A file in its `HOME`, unless `--log-file off`. The output has the model's full path | Read |
 | | Nothing was written to `HOME` with `--log-file off` | Seen |
 | | **Its output has the first 80 characters of each prompt**, and the text of very short answers. With `--log-level warn` it has neither, and still says why a start failed | Seen |
+| Key | With `--api-key-env` alone, requests from the same host need no key. With `--api-key-strict` too, every route needs it but `/health`, the page and the metrics included (2026-12-29) | Seen |
 | `HOME` | Below `~/.mlx-serve` it finds models, plugins, cloud providers, and `model-settings.json`. Without a `HOME` it uses `/tmp` | Read |
 | | **`model-settings.json` goes before the command line**: a context and a draft for the model in it were used in spite of `--ctx-size` | Seen |
 | Environment | More than 100 variables, not all with the prefix `MLX_SERVE_`: options, an API key, a file to write requests to | Read |
@@ -1112,7 +1113,7 @@ Built on 2026-12-23 (issue 54), for MLX models and chat, with the catalog's mode
 | A Gemma assistant | `drafter` is `assistant`, `default_on` of `mtp` false, and it is used, also without `no-mtp`. With it 4000 tokens took as long as without it, 17.3 s |
 | A draft for another model, a broken model, an unknown option | `502` with exit code 1 and no path, each time, and no process left |
 | After a crash of Berth | One engine ran on, and the next start ended it |
-| A model or draft of the catalog's | Also from a folder of links, which ModelHarbor makes for some builds, and with a draft that the user had set to Works for `mlx-serve` |
+| A model or draft of the catalog's | Also from a folder of links, which ModelHarbor makes for some builds, and with a draft that the user had set to Allowed for `mlx-serve` |
 | Beside `llama-server` and oMLX | Three answers at the same time inside one budget. An idle model on one engine made room for one on another, and a busy one finished first |
 | The log | No prompt, answer, key or path. The account got no `~/.mlx-serve` |
 
@@ -1123,9 +1124,10 @@ What Berth makes of it:
 - **It takes room from the same part of the budget as `llama-server`.** A model on one is evicted for a model on the other. oMLX keeps its pool, unless it shares the budget too.
 - **The parallel requests are no load setting**: the engine is not told, and names that differ in it share a load.
 - **A `HOME` of its own**, one folder in Berth's data folder for all its instances. The account's own `~/.mlx-serve` could otherwise change the context, load a draft or a plugin, or send requests to a cloud provider. Berth makes the folder when it is missing and never empties it: with the options the template allows the engine keeps nothing there that it needs again, and Berth deletes no files that it did not write. Not chosen: a new folder for each start, which a crash would leave behind.
+- **A key for each instance** (issue 168), random, in the environment and never in an argument. Without one, any program on the host could use the engine past the queue and the budget, and have it load or download models. `--api-key-strict` is needed because the engine otherwise trusts its own host. Seen with a real 26.12.6 on 2026-12-29, for chat, embeddings and images: refused without the key, the client's own keys not passed on, the count of `/metrics.json` read after a client left, a picture made and one changed with a form, and the key in no command line, log or file. Not chosen: `--api-key-file`, which would leave a secret on the disk after a crash.
 - **A list of variables it gets**, where `llama-server` gets all but its own. Their names have no common prefix, and a program that lacks one fails where it is seen, while an option set by accident does not show.
 - **`--no-plugins` is always passed** too, and `--no-drafter` with every load that has no draft. A draft that nobody asked for would be a second model in memory. Berth's estimate counts every file in the model's folder, also those of such a draft.
-- **Chat, embeddings or images.** For images see "Images on `mlx-serve`". Rerank is refused with the reason, also when a workload inherits it.
+- **Chat, embeddings, images or video.** See "Images on `mlx-serve`" and "Video on `mlx-serve`". Rerank is refused with the reason, also when a workload inherits it.
 - **`drafting` is for a draft model only** (issue 58). MTP and PLD stay as the engine's and the profile's options set them: they load no second model, so there is nothing to count or to choose.
 - **A load fails when the engine does not use its draft**, as on the other engines, and never becomes a load without one. Berth asks once the engine is ready. A Gemma assistant that is loaded but left to each request to ask for counts as not used: it would take memory and make nothing faster. Not chosen: to serve such a load all the same, because the engine names a draft. Nor to put `enable_drafter` into the requests, of which Berth changes only the model's name.
 - **One engine for chat and embeddings** (issue 57). `tasks` has both unless the host config says otherwise, because they need the same settings. Not chosen: chat alone unless given, as before. Each host would have to change its config for what the other engine types do without. One of the two can still be given, such as an engine for embeddings alone with a smaller `overhead_gb`.
@@ -1136,12 +1138,21 @@ What Berth makes of it:
 - **A context that the engine cuts** is one warning in the log and `context_cut_to` in state, as for `llama-server`. For embeddings Berth reads `embedding_max_length`, and `context_length` when that is `null` (issue 117). Both come from the same number, because the engine gets the context length of the profile for both.
 - **`--log-level warn` is in the example and not demanded.** Berth throws the output away once the engine is ready, and before that no client has sent anything.
 - **Stopping stays at 10 s** before Berth kills it. Berth lets the requests of an engine end first, except when it stops itself and they take too long. Nothing is lost then, because the engine writes nothing to disk.
-- **The catalog's MLX models need nothing of their own** (issue 59). The engine is given the path from prepare, so a new model needs no rescan and unloads nothing else, unlike on oMLX. ModelHarbor lists an MLX model for `omlx` unless it knows better or the user sets `mlx-serve` to Works. Berth serves it here when a workload, a model default or `default_engine` names the engine, or by that suggestion ("Which engine"). One has run with ModelHarbor's own agent, in a workload that names the engine ("The catalog source").
-- **Nor do the catalog's drafts.** Prepare gives the draft's folder, and Berth passes it as `--drafter`. By its source on 2026-12-24, ModelHarbor lists an MLX draft for `omlx`, and for `mlx-serve` only when the user sets that type to Works on the draft or its registry names it. A draft in the model's own files is always for `omlx` only. Berth then does not pick it by itself, and the engine profile has to name it. Not chosen: taking a draft for `omlx` as one for `mlx-serve` too, because each engine uses only some kinds of draft, and nothing in the inventory says which kind it is.
+- **The catalog's MLX models need nothing of their own** (issue 59). The engine is given the path from prepare, so a new model needs no rescan and unloads nothing else, unlike on oMLX. ModelHarbor lists an MLX model for `omlx` unless it knows better or the user sets `mlx-serve` to Allowed. Berth serves it here when a workload, a model default or `default_engine` names the engine, or by that suggestion ("Which engine"). One has run with ModelHarbor's own agent, in a workload that names the engine ("The catalog source").
+- **Nor do the catalog's drafts.** Prepare gives the draft's folder, and Berth passes it as `--drafter`. By its source on 2026-12-24, ModelHarbor lists an MLX draft for `omlx`, and for `mlx-serve` only when the user sets that type to Allowed on the draft or its registry names it. A draft in the model's own files is always for `omlx` only. Berth then does not pick it by itself, and the engine profile has to name it. Not chosen: taking a draft for `omlx` as one for `mlx-serve` too, because each engine uses only some kinds of draft, and nothing in the inventory says which kind it is.
 
 ### Images on `mlx-serve`
 
-**Decided by the owner on 2026-12-23, and built (issues 70, 71 and 72). It has run with a fake engine only.** Still to do are a trial by hand (issue 69) and a check with a real engine (issue 73); both are in [mlx-serve-images-check.md](mlx-serve-images-check.md).
+**Decided by the owner on 2026-12-23, and built (issues 70, 71 and 72).** It ran with a real 26.12.6 on macOS on 2026-12-29, with FLUX.2 klein 4B and Qwen-Image-2.1 Turbo, both 8-bit, registered in Berth, and `w8a8` on:
+
+| Seen through Berth | FLUX.2 klein | Qwen-Image Turbo |
+|---|---|---|
+| First 1024x1024 picture, with loading | 4.9 s | 12.2 s |
+| The next one | 3.6 s | 7.2 s |
+| A picture changed through the edits endpoint | 7.4 s | Not tried |
+| In memory after a picture | 17 GB, later 8 | 23 GB |
+
+A stream gave `progress` events and one `complete`. Of two requests at once, one waited in Berth. When a client left, streamed or not, the place was free at once and the next picture took half a second longer. The engine gave its version, a request naming adapter files was refused, and no words of a prompt were in Berth's log. Other small models ran on the host for part of that time. Not run: the rest of [mlx-serve-images-check.md](mlx-serve-images-check.md) (issues 69 and 73), such as the most memory a picture takes, the largest sizes, the idle unload, a chat model beside it, and the catalog's models.
 
 `mlx-serve` is the first engine for the task `images`: making pictures, from text or by changing a picture the client sends. The facts were read in the source and documentation of 26.12.6 on 2026-12-23, and those about the size, variations, previews and refusals for memory on 2026-12-27:
 
@@ -1180,6 +1191,18 @@ What Berth makes of it:
 | OpenAI's edit endpoint | The form is passed on. Berth replaces the part `model` and refuses the parts that name adapters. Not chosen: turning it into JSON | The engine does that already |
 | Which forms | Only those that can be read in one way: nothing before the first part or after the last, the boundary nowhere else, and in each part one `Content-Disposition` with the name first and in quotes. Not chosen: a general form parser | The engine takes the boundary at any place and the first `name=` it finds. Where the two read a form differently, a part that Berth has not seen could name a file. The official `openai` client's forms pass (tried with 3.76.1) |
 | Web UI | It sets up workloads for images and makes none | It uses the management API only |
+
+### Video on `mlx-serve`
+
+Built on 2026-12-28, on the pattern of images, and run with LTX-2.5 on macOS: [2026-12-28-mlx-serve-video.md](research/2026-12-28-mlx-serve-video.md) has what was measured. It ran again on 2026-12-29 with the key that each `mlx-serve` gets: without it the engine answered `401`.
+
+| Question | Choice | Why |
+|---|---|---|
+| Which engine | `mlx-serve`. Not chosen: Rapid-MLX ([issue 194](https://github.com/cmacnichol/Berth/issues/194)), which answers with a job and keeps the file | One request that stays open fits what Berth does already: holding, one budget, a place that is free when the client leaves. It loads a model by its folder, so the catalog's work. Jobs would need a second endpoint, a table and a rule for when a model is idle |
+| Task | One of its own, `video`, on an engine of its own | It needs far more memory than images |
+| The answer | Passed on as it comes, and never held. Berth reads only its short lines, to see an error. Not chosen: reading it as every other answer is | It has no name of a model to replace. Reading 900 MB took 8 s and stopped every other request for up to 4 s, and Berth held all of it in memory |
+| An MP4, or OpenAI's `/v1/videos` | Neither. A client that needs them needs a program between | Berth does not change what the engine answers, and stores no answer |
+| A request that leaves, adapters, one at a time | As for images | The engine does the same |
 
 ## What Splash does
 
@@ -1389,6 +1412,21 @@ Qwen4-35B-A3B, GGUF and MLX, `parallel` 2.
 | Berth is killed | Splash ended by itself within 1 s |
 | Privacy | No key in an argument, loopback only, nothing changed in the account's home, and with no prompt cache no word of a prompt or answer in a file or log |
 
+**The prompt cache on disk** (issue 170), run on 2026-12-29 with the same GGUF model and version, a context of 32,768 and prompts of about 12,000 tokens. Except where one row says otherwise, with the default, `persistent` and 32 GiB:
+
+| Question | Seen |
+|---|---|
+| Time to the first token | 1.2 s cold, 0.02 s again on the loaded model, 0.05 s from disk after an unload and after a restart of Berth. 3.1 s after an idle unload, with the load itself in it. 12,000 of the 12,010 tokens came from the cache each time |
+| Size | About 0.16 GB for each such prompt |
+| **A small limit** | With `prompt_cache_gb: 0.2` nothing was left after an unload: Splash took 0.13 GB as its limit, less than one prompt needed. With 1, all of three prompts were kept |
+| The folder | Folders 0700, files 0600, and left out of Time Machine |
+| What is in it | No word of the prompt as plain text. What it has can still be turned back into text (read) |
+| Outside it | No word of a prompt in any other file, and nothing left in `TMPDIR`. Token ids were not looked for there |
+| `session` | Two deleted files below `TMPDIR` while it runs, nothing written to the kept cache, and the prompt was read again after an unload |
+| `off` | No file. The loaded model still answered the same prompt from memory |
+| Stopping | An unload took 0.3 s. A stop of Berth during an answer took 7.5 s: the answer came to its end, and no kill was needed |
+| Two instances of one model | The second waited 20 s for the folder, then loaded and answered. State and the log say that it does not keep its cache |
+
 ### Basalt 0.25.0 behind Berth
 
 Gemma 4 E2B, `parallel` 2, `prompt-cache-mb` 2048.
@@ -1449,7 +1487,7 @@ Rules that keep a hosts view cheap to add later:
 
 **What the UI does**: shows loads, memory, requests in flight and rejected names with reasons; unloads or reloads a model; registers models (local source); edits workloads and model defaults. **What it does not do**: downloads, chat, logs ("The last events" says why those are none), charts, or anything in the host config but the settings that Berth keeps itself ("Settings that Berth keeps"). Engine commands and the paths of programs are never shown or edited there. The address of an oMLX is, since the engines are edited there: "Engines that Berth keeps". Keys are set and removed there and never shown, and the paths of key files are not either. The catalog's address and the one for its calls are, since 2026-12-28: they are loopback addresses, and the owner wants every setting in the UI (issue 145).
 
-**Security**: the management API and UI need the admin key. The browser session that signing in creates is protected against cross-site requests. The UI can be turned off in the settings.
+**Security**: the management API and UI need the admin key, or in the browser a sign-in with OpenID Connect. The browser session that signing in creates is protected against cross-site requests. The UI can be turned off in the settings.
 
 **Files, with the local source**: Berth lists folder and file names and reads file sizes, inside the model folders in the host config and nowhere else, following no link out of them. It never opens a model file or changes one.
 
@@ -1484,7 +1522,7 @@ Built on 2026-12-22 (issue 16). `src/berth/web_ui.py` serves the files in `src/b
 |---|---|---|
 | What it is made of | Plain HTML, CSS and JavaScript modules, with no framework and no build step | A few pages do not need one, and there is nothing to install, build or keep up to date |
 | Where it is | At `/` on the client address, part of the Berth package | One service and one address. It works without internet access, fonts included |
-| Who gets the files | Anyone who reaches the address | They hold nothing about the host. A key on them would mean a second way to sign in |
+| Who gets the files | Anyone who reaches the address | They hold nothing about the host. A key on them would mean a second way to sign in. OpenID Connect became one later, and it works with the session, so the files still need nothing |
 | The admin key | Sent once, to sign in, and then forgotten. It is in no address, storage or log | The session's cookie cannot be read by a script |
 | Names, reasons and paths | Always put in as text, and the content security policy forbids turning text into HTML | They may come from an imported file |
 | Staying current | Asks for state every 2 seconds while the page is visible, and for the entries when their version has changed or after 30 seconds | Simple, and enough for one user. Reading the entries looks at the model files, so it is done less often |
@@ -1581,6 +1619,23 @@ The rest follows from these:
 | An import from before this part | Keeps the addresses that Berth has | The defaults would take it off the network |
 
 **Not tried**: an IPv6 address, and any of this through a real reverse proxy or on macOS.
+
+## Signing in with OpenID Connect
+
+Issue 153, built on 2026-12-28 in `src/berth/openid_connect.py` and `sessions.py`. It follows the catalog's decision, [ModelHarbor's ADR 0008](https://github.com/cmacnichol/ModelHarbor/blob/main/docs/adr/0008-the-service-signs-people-in.md): optional, Berth is the provider's client itself, one group, no accounts or roles, and the admin key stays for programs and for the day the provider is down. How it is set up is in [configuration.md](configuration.md), the section of the same name.
+
+| Question | Choice | Why |
+|---|---|---|
+| Where the settings are | In `settings.json` and the client secret in `keys.json`, edited in the web UI. The issue says the host config, and was written before issue 145 was built | One place for all settings. Who has the admin key could already do everything that the group may |
+| Identity headers of a reverse proxy | Not used | Whatever reaches Berth without the proxy could send them |
+| The signature of the ID token | Not checked. The provider's addresses have to be `https`, or on this host | Berth gets the token from the provider itself, never through the browser, and OpenID Connect Core 1.0 (3.1.3.7, 6) lets TLS stand in for the signature then. Checking it would need a cryptography package, which Berth does without. ModelHarbor checks it. The issuer, audience, time and nonce are checked |
+| What is kept of a sign-in under way | A cookie in that browser for 10 minutes, `SameSite=Lax`, signed with a key made at the start | The browser comes back from another site and sends no `Strict` cookie. In Berth's memory, anybody could fill it without signing in |
+| How it begins | With a `POST` from Berth's own page, that answers with the address to go to | The cross-site check holds for it, and the redirect address is that of the page, which is `public_url` when there is one |
+| The session | The same as with the admin key: in memory, `Strict`, 12 hours. It ends when the settings or the client secret change | One kind of session. The provider is not asked again, so somebody taken out of the group can go on until it ends |
+| Who somebody is | `preferred_username`, else `email`, `name` or `sub`. Only for the log and the top of the page | Berth keeps no record of who changed what |
+| A sign-in that comes to nothing | The browser goes to a page of the UI with a code word, and the UI has the text | No text from outside is shown |
+
+**Checked on 2026-12-28** with Keycloak 26.4.7 behind Traefik 3.6.7 with https, on Linux, with a scripted browser: a member and a non-member of the group, a used code, and signing in with the admin key while Keycloak is stopped. The way back from another site was also tried in a Chromium browser with a fake provider. **Not tried**: Authentik, Safari and Firefox.
 
 ## Keys that Berth keeps
 

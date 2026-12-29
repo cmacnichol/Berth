@@ -1452,11 +1452,13 @@ async def test_a_list_that_does_not_come_counts_as_failing(
 ) -> None:
     async with both(files, omlx) as berth:
         assert (await berth.chat("small")).status == 200
+        usual_s = omlx_module.LIST_S
         monkeypatch.setattr(omlx_module, "LIST_S", 0.05)
         omlx.list_s = 0.5
         assert (await berth.chat("other")).error == (503, "model_not_ready")
         await until_engine(berth, answers=True, waits_for=NO_LIST)
         assert omlx.log == ["load small-mlx"]
+        monkeypatch.setattr(omlx_module, "LIST_S", usual_s)  # a slow computer needs more
         omlx.list_s = 0
         await until_engine(berth, waits_for=None)
         assert (await berth.chat("other")).status == 200

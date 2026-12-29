@@ -19,7 +19,7 @@ from aiohttp import web
 from multidict import CIMultiDict, CIMultiDictProxy
 
 from berth.answer_facts import NO_OUTPUT, AnswerFacts, is_output
-from berth.answer_model import Answer, StreamedAnswer, Untouched, WholeAnswer
+from berth.answer_model import Answer, PassedOn, StreamedAnswer, Untouched, WholeAnswer
 from berth.logs import CODE, from_client, request_id
 
 log = logging.getLogger(__name__)
@@ -268,6 +268,8 @@ def _reader(
     encodings = ",".join(answer.headers.getall("Content-Encoding", []))
     if encodings.strip().lower() not in ("", "identity"):
         return Untouched()  # Compressed, although Berth asked for it not to be.
+    if facts.of_a_video:
+        return PassedOn(facts, streamed)
     return StreamedAnswer(name, facts) if streamed else WholeAnswer(name, facts)
 
 

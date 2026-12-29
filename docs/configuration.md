@@ -292,6 +292,7 @@ Only `data_dir` and `keys.admin_file` are required, and only these, `programs` a
 |---|---|---|
 | `listen` | `127.0.0.1:8080` | [Berth keeps it](#settings-that-berth-keeps). IP address and port for clients, the management API and the UI. Quote IPv6: `"[::1]:8080"` |
 | `public_url` | None | [Berth keeps it](#settings-that-berth-keeps). Where browsers open the UI: `http` or `https`, a host and nothing after it. When given, signing in works only at this address ([http-api.md](http-api.md), "Browser sessions"). Set it when a reverse proxy provides HTTPS |
+| `openid_connect` | None | [Berth keeps it](#settings-that-berth-keeps). [Signing in with OpenID Connect](#signing-in-with-openid-connect) |
 | `trusted_proxies` | None | [Berth keeps it](#settings-that-berth-keeps). List of IP addresses or networks whose `X-Forwarded-Host` and `X-Forwarded-Proto` Berth believes. They count only without a `public_url` |
 | `hooks_listen` | None | [Berth keeps it](#settings-that-berth-keeps). Loopback address and port for the catalog's calls, state and release. Required with `source: catalog`, and not used without it |
 | `keys.admin_file` | Required | The admin key, see "Key files". It must exist; `berth check` does not read it |
@@ -320,7 +321,7 @@ No two of the listen addresses, engine ports, engine endpoints and the catalog's
 
 ### Settings that Berth keeps
 
-Berth keeps these settings itself, in `settings.json` in `data_dir`: `memory.budget_gb`, `memory.keep_free_gb`, `hold_s`, `drain_after_s`, `log_level`, [`model_list`](#the-model-list), `models.source`, `models.folders`, `models.default_engine`, `catalog.url`, `catalog.inventory_poll_s`, `hooks_listen`, [`engines`](#engines), without their programs, `usage_keep_days`, and [how Berth is reached](#a-change-of-how-berth-is-reached): `listen`, `public_url`, `trusted_proxies` and `ui`. **The first `berth serve` takes them over from the host config. When that lacks the memory budget, the models or the engines, Berth starts all the same, to be set up in the web UI, and takes them over with the first save there. From then on only `settings.json` counts**, and they are changed on the web UI's Settings page, the engines on its Engines page, or through the [management API](http-api.md#settings).
+Berth keeps these settings itself, in `settings.json` in `data_dir`: `memory.budget_gb`, `memory.keep_free_gb`, `hold_s`, `drain_after_s`, `log_level`, [`model_list`](#the-model-list), `models.source`, `models.folders`, `models.default_engine`, `catalog.url`, `catalog.inventory_poll_s`, `hooks_listen`, [`engines`](#engines), without their programs, `usage_keep_days`, [`openid_connect`](#signing-in-with-openid-connect), and [how Berth is reached](#a-change-of-how-berth-is-reached): `listen`, `public_url`, `trusted_proxies` and `ui`. **The first `berth serve` takes them over from the host config. When that lacks the memory budget, the models or the engines, Berth starts all the same, to be set up in the web UI, and takes them over with the first save there. From then on only `settings.json` counts**, and they are changed on the web UI's Settings page, the engines on its Engines page, or through the [management API](http-api.md#settings).
 
 The keys are not among the settings: see [Keys that Berth keeps](#keys-that-berth-keeps).
 
@@ -342,6 +343,7 @@ A change counts without a restart, but for `models.source` and `usage_keep_days`
 | `hooks_listen` | At once. Berth takes the new address before it leaves the old one. Change it in the catalog's agent too. Until then the catalog gets no answer and changes no file |
 | `listen`, `public_url`, `trusted_proxies`, `ui` | At once, on trial: [A change of how Berth is reached](#a-change-of-how-berth-is-reached) |
 | `usage_keep_days` | **After a restart** |
+| `openid_connect` | At once. Who signed in that way has to do it again |
 | `models.source` | **After a restart.** The Settings page says so until then. What the source in use needs, such as its folders, stays in use when the change leaves it out |
 
 A change is refused when the memory pools or maxima of the engines, or the resident models, do not fit the new budget. So is a change of an engine's type or of an oMLX's address, and the removal of an oMLX, while it has a model in memory: unload its models first. An engine that is a default engine cannot be removed: choose another one before. And so is a change with which the next start would have a mistake: a new model folder that is not there, a default engine that does not exist or does not serve the format, a port that is in use or that another setting has, or the catalog source without its address, `hooks_listen` or its token. When other names could not be served any more, Berth asks first.
@@ -358,6 +360,7 @@ A change is refused when the memory pools or maxima of the engines, or the resid
 | `catalog.inventory_poll_s` | Uses the default |
 | `listen` | Listens at `127.0.0.1:8080`, so that nobody else can reach it by mistake |
 | `public_url`, `trusted_proxies`, `ui` | Uses the default |
+| `openid_connect` | Goes on without it: only the admin key signs in |
 | `usage_keep_days` | Keeps no usage totals, and deletes none |
 | `hooks_listen` | Does not listen for the catalog, which then changes no file |
 | An engine | Goes on without it. Names that need it are unavailable. **The next save on the Settings or Engines page leaves it out for good**: add it again there, or repair the file first |
@@ -379,6 +382,27 @@ A new `listen`, `public_url`, `trusted_proxies` or `ui` can close the page that 
 - An address that Berth cannot take is refused, and nothing changes.
 
 Once it is kept, the old address is closed: change it in the clients, the LLM gateway, the reverse proxy and the firewall.
+
+#### Signing in with OpenID Connect
+
+People can sign in to the web UI with a provider such as Authentik or Keycloak, instead of with the admin key. It is off until it is set up. **The admin key goes on working**, for programs and in the browser, so a provider that is down locks nobody out.
+
+1. At the provider, make a confidential client for Berth with the authorization code flow. Its redirect address is `<where the UI is opened>/api/v1/session/openid-connect`, such as `https://berth.example.lan/api/v1/session/openid-connect`. The Settings page shows it.
+2. Have the provider say the groups of who signs in. Authentik does with the scope `profile`. Keycloak needs a mapper of the type "Group Membership" in the client, with the claim name `groups` and "Full group path" off.
+3. Put the client secret on the Keys page, and the rest on the Settings page:
+
+| Setting | Default | Value |
+|---|---|---|
+| `openid_connect.issuer` | Required | The provider's address, as it names itself. `https`, or `http` on this host only |
+| `openid_connect.client_id` | Required | The ID of the client |
+| `openid_connect.allowed_group` | Required | Who is in this group may do everything that the admin key allows. Nobody else can sign in this way |
+| `openid_connect.groups_claim` | `groups` | Where the provider says the groups: in the ID token, or else at its userinfo endpoint |
+| `openid_connect.scopes` | `openid`, `profile` | What Berth asks for. `openid` has to be among them |
+
+- **A session lasts 12 hours**, or until Berth restarts, any of these settings or the client secret is changed, or the user signs out. Somebody who is taken out of the group can go on until then. To end all such sessions at once, replace the client secret or restart Berth.
+- Signing out of Berth does not sign out at the provider.
+- **Berth trusts the provider's https certificate** as the system does. With a certificate authority of your own, name its file in the environment variable `SSL_CERT_FILE` of the service.
+- The log says who signed in, and why somebody could not. It holds no code, token or secret.
 
 #### When nobody can reach Berth
 
@@ -405,7 +429,7 @@ Two settings say which names clients see in [`GET /v1/models`](http-api.md#with-
 
 ### Keys that Berth keeps
 
-The keys of clients, the catalog's token and the key of each oMLX are Berth's own, in `keys.json` in `data_dir`. They are set, replaced and removed on the web UI's **Keys** page, or with the [management API](http-api.md#keys). A change counts at once, without a restart. The admin key is not among them: it stays in `keys.admin_file` and can be changed only there.
+The keys of clients, the catalog's token, the key of each oMLX and the client secret for [OpenID Connect](#signing-in-with-openid-connect) are Berth's own, in `keys.json` in `data_dir`. They are set, replaced and removed on the web UI's **Keys** page, or with the [management API](http-api.md#keys). A change counts at once, without a restart. The admin key is not among them: it stays in `keys.admin_file` and can be changed only there.
 
 - **Never shown again.** The page and the API say that there is a key, since when, and which client an inference key belongs to. No answer, export or log line holds a key. Of an inference key Berth keeps only a digest; the keys that it sends itself it has to keep as they are.
 - **Taken over once.** At its first start Berth takes the keys from `keys.inference_file`, `catalog.token_file` and `admin_key_file` or `admin_key_env` of each oMLX. From then on it does not read these, and says at each start which of them the host config still names. **Taking a key out of such a file no longer takes it back**: remove it on the Keys page. Once Berth has started, take the settings out of the host config and delete the files, but for a token file that the catalog's agent reads itself. The key of an oMLX that is added on the Engines page is set on the Keys page.
@@ -467,15 +491,15 @@ Berth [keeps the engines itself](#settings-that-berth-keeps). In the host config
 | `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve` and `basalt` only `mlx` |
 | `overhead_factor` | All | Required | Memory used for each byte of model file. 1 or more |
 | `overhead_gb` | All | `0`, on `splash` `2` | Memory a load takes whatever its size, in GB. 0 or more. See "Memory" |
-| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`, `basalt` no `context_length`, `drafting` or `gpu_layers`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images has no `context_length` and `parallel` either |
-| `tasks` | `mlx-serve` | `[chat, embeddings]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`. Images need an engine of their own: see "An `mlx-serve` engine for images". `mlx-serve` has no rerank |
+| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`, `basalt` no `context_length`, `drafting` or `gpu_layers`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images or video has no `context_length` and `parallel` either |
+| `tasks` | `mlx-serve` | `[chat, embeddings]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`, or `[video]`. Images and video each need an engine of their own: see "An `mlx-serve` engine for images" and the one for video after it. `mlx-serve` has no rerank. |
 | `program` | `llama-server`, `mlx-serve`, `basalt`, `splash` | Required | The program, such as `/usr/local/bin/llama-server`, without options or a command. A path with a space needs quotes of its own: `program: '"/opt/my engines/llama-server"'`. On the Engines page it is a name from [Programs](#programs), and no path |
 | `options` | `llama-server`, `mlx-serve`, `basalt`, `splash` | None. `basalt` has to give `prompt-cache-mb` | Options of the engine for every load of it, from its support profile, below |
 | `prompt_cache` | `splash` | `persistent` | What is kept of prompts on disk: `persistent`, `session` or `off`. **`persistent` keeps prompts and replies unencrypted.** See "The prompt cache of Splash" |
 | `prompt_cache_gb` | `splash` | `34.359738368`, which is 32 GiB | The most one engine instance keeps there, in GB. 0.001 or more |
 | `prompt_cache_daily_writes_gb` | `splash` | No limit | The most one engine instance writes there a day, in GB. 0.001 or more |
 | `ports` | One-model | Required | Range for its engine instances, such as `9100-9119` |
-| `context_length.default`, `context_length.max` | `llama-server`, `mlx-serve` | Required | Tokens for one request. Not on an engine for images. `basalt` has no such setting |
+| `context_length.default`, `context_length.max` | `llama-server`, `mlx-serve` | Required | Tokens for one request. Not on an engine for images or video. `basalt` has no such setting |
 | `start_timeout_s` | All | `300` | How long a load may take. Above 0. May be longer than `hold_s` |
 | `endpoint` | `omlx` | Required | Loopback URL |
 | `admin_key_file` | `omlx` | None | A file with oMLX's main key and nothing else, at the first start. [Berth keeps the key](#keys-that-berth-keeps). Used for its admin endpoints and for every request forwarded to it |
@@ -655,11 +679,11 @@ mlx-serve:
 | `max-tokens` | 1 or more | What is left of the context window, or 4096 when that is not known | The longest answer of a request that sets none |
 | `temp` | 0 to 2 | The model's own, else 1 | Temperature of a request that sets none |
 | `reasoning-budget` | -1 or more | -1, no limit | Tokens a model may think for. `0` turns thinking off |
-| `no-w8a8`, `w8a8` | `true`, one of the two | `w8a8` on an M5 with 64 GB or more | For image models |
+| `no-w8a8`, `w8a8` | `true`, one of the two | `w8a8` on an M5 with 64 GB or more | For models for images and video |
 
 The names and values were read in the documentation of `mlx-serve` at commit 9b6e8e1. The State page shows that commit beside the version that runs.
 
-Berth gives these itself, so none of them is a setting: `--host 127.0.0.1`, `--port`, `--model`, `--ctx-size` from the context length, `--log-file off`, `--no-plugins`, and `--metrics`, which tells Berth what the engine is working on. With `drafting` on it also gives `--drafter <path>`. With it off it gives `--no-drafter`, because `mlx-serve` otherwise loads some drafts it finds inside the model's folder. `mlx-serve` does not divide its context among parallel requests, and Berth itself limits those.
+Berth gives these itself, so none of them is a setting: `--host 127.0.0.1`, `--port`, `--model`, `--ctx-size` from the context length, `--log-file off`, `--no-plugins`, the key below, and `--metrics`, which tells Berth what the engine is working on. With `drafting` on it also gives `--drafter <path>`. With it off it gives `--no-drafter`, because `mlx-serve` otherwise loads some drafts it finds inside the model's folder. `mlx-serve` does not divide its context among parallel requests, and Berth itself limits those.
 
 A `program` may be more than one word when another program runs it, such as an interpreter and a script. No word may start with `-`.
 
@@ -668,6 +692,8 @@ For `task: embeddings` Berth also gives `--embedding-max-length <context_length>
 **`drafting` stands for a draft model only**: a DFlash draft or a Gemma assistant, given by its folder. `mlx-serve` also drafts with parts of the model's own files (MTP) and with repeated text of the prompt (PLD). Neither loads a second model, and both are on by default, whatever `drafting` says. The options `no-mtp` and `no-pld` turn them off.
 
 A Gemma assistant cannot be used with a mixture-of-experts model, and with a model that has its own MTP only when that is off. `mlx-serve` would load it and not use it, so Berth lets the load fail with that reason.
+
+**Each engine instance gets a random key**, with `--api-key-env` and `--api-key-strict`, so another program on the host cannot use the engine without Berth, nor have it load or download a model. Only `/health` answers without the key. An account that can read the memory or the environment of Berth's processes, which are its own account and an administrator, can still get it. `mlx-serve` knows both options since 26.8.11, and an older one does not start.
 
 The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which Berth makes for its own account only and never empties. Put nothing there: `mlx-serve` would read settings, plugins and cloud providers from it. Of Berth's environment it gets only `PATH`, `TMPDIR`, `USER`, `LOGNAME`, `LANG`, `LC_…`, `TZ` and what Windows needs, so an `MLX_SERVE_…` or `HF_…` variable has no effect.
 
@@ -680,6 +706,14 @@ The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which B
 - It makes one picture at a time. Further requests for the same load wait in Berth.
 - `overhead_gb` has to cover the largest picture you want: a picture takes memory on top of the model, more for a larger one and for each picture an edit starts from. Clients choose the size, up to the largest that the model can make ([http-api.md](http-api.md), "Images"). The engine refuses a picture it has no room for with Qwen-Image, and not with FLUX.2 klein.
 - The option `no-w8a8` keeps the weights in memory as they are in the files. Without it, `mlx-serve` can turn on a faster way by itself on recent Macs, with which a 4-bit model takes more memory than its files.
+
+#### An `mlx-serve` engine for video
+
+`tasks: [video]` makes it an engine that makes video with sound, from text or from a first picture. All that is said of an engine for images holds for it, with `task: video`, and it is again an entry of its own. The [example host config](../config/berth.example.yml) has one. It was run with LTX-2.5.
+
+- **The answer is not a file that can be played**, and is large: [http-api.md](http-api.md), "Video".
+- **Memory.** Berth's estimate for the 8-bit LTX-2.5 is the size of its files, 64 GB. That covered 4 seconds at 1280x704 (62 GB at most), but not 2 seconds at 1920x1088 (64.5 GB) or **10 seconds at 1280x704, which took 96 GB**. Clients choose the size and Berth does not look at it, so give the model a `memory_gb` for the largest video you want to allow. It cannot be below the size of the files.
+- **Time.** A request takes the graphics processor for as long as the video takes, and a client has to wait that long: [http-api.md](http-api.md) has examples. The hold limit is only for the time before a request reaches the engine, so a second one can get `503` while a long video is made.
 
 #### The Splash support profile
 
@@ -749,7 +783,7 @@ Each engine instance gets a random key in `SPLASH_API_KEY`. It also gets `SPLASH
 
 #### The prompt cache of Splash
 
-Splash keeps what it has computed from prompts, so that the next turn of a conversation does not read its whole prompt again. **By default Berth has it keep this on disk, also after the model is unloaded** (owner's decision). What follows was read in the documentation and source of Splash 1.9.2, not tried. **Splash 1.9.3 encrypts this cache**, by its release notes, also not tried: what is said here about it being unencrypted is of 1.9.2. The key is in Splash's `HOME`, which is `splash-home` in `data_dir`, so whoever can read all of `data_dir`, or a backup of it, has the key too. At its first start 1.9.3 deletes the unencrypted cache of an earlier version.
+Splash keeps what it has computed from prompts, so that the next turn of a conversation does not read its whole prompt again. **By default Berth has it keep this on disk, also after the model is unloaded** (owner's decision). It ran with a real Splash 1.9.2 on 2026-12-29: [design.md](design.md), "Splash 1.9.2 behind Berth". The 14 days, the disk that is nearly full, the daily limit and `cache_salt` were only read. **Splash 1.9.3 encrypts this cache**, by its release notes, not tried: what is said here about it being unencrypted is of 1.9.2. The key is in Splash's `HOME`, which is `splash-home` in `data_dir`, so whoever can read all of `data_dir`, or a backup of it, has the key too. At its first start 1.9.3 deletes the unencrypted cache of an earlier version.
 
 > **With `prompt_cache: persistent`, the default, prompts and replies are stored on the host's disk unencrypted.** Whoever can read the folder can turn what is in it back into text: the service account and the administrators of the host.
 
@@ -762,7 +796,7 @@ Splash keeps what it has computed from prompts, so that the next turn of a conve
 | `off` | `--max-cache-disk 0` | Nothing |
 
 - **A workload or model default may only lower it**, with the setting `prompt_cache`, when the engine's `settings` list it: a higher one makes the name unavailable. It is a load setting, so names that differ in it do not share a load. As with every setting, a workload's comes before its model default's, also when the default's is lower.
-- **Size**: `prompt_cache_gb`, 32 GiB by default, **for each running instance**, so several together can take more. Splash keeps less on a volume that is nearly full. `prompt_cache_daily_writes_gb` limits what is written in a day, to spare the drive. With a cache on, part of the memory of the load is used to write it, which can shorten the longest context that fits.
+- **Size**: `prompt_cache_gb`, 32 GiB by default, **for each running instance**, so several together can take more. **Do not go below 1 GB**: a prompt of 12,000 tokens took 0.16 GB with one model, and with a limit of 0.2 GB nothing was left after an unload. Splash keeps less on a volume that is nearly full. `prompt_cache_daily_writes_gb` limits what is written in a day, to spare the drive. With a cache on, part of the memory of the load is used to write it, which can shorten the longest context that fits.
 - **The folder** is made by Splash for its own account only (folders 0700, files 0600), and left out of Time Machine when Splash makes it. So do not make it yourself. Other backup tools read it unless you exclude it. Old caches, also of models that are gone, are removed by a later start after 14 days without use.
 - **One instance for one model's folder.** A second instance of the same model, for example under other load settings, waits 20 s and then keeps a cache only while it is loaded.
 - **All clients share it**, as they share the cache in memory: a request reuses what another client's same beginning left, and `cached_tokens` in its answer shows it. A request with a `cache_salt` of its own shares only with requests that have the same. Berth adds none.
@@ -848,9 +882,9 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 
 | Setting | Default | Value |
 |---|---|---|
-| `task` | `chat` | `chat`, `embeddings`, `rerank` or `images`. On `mlx-serve` only those in the engine's `tasks`, which can never have `rerank`, and `images` nowhere else |
-| `context_length` | The engine's | Tokens one request gets, prompt and answer together. For embeddings on `mlx-serve`, tokens each input gets. Up to the engine's maximum. One-model engines only, not on Basalt and not for images |
-| `parallel` | `1` | Requests at once, 1 to 256. Not for images, which are made one at a time |
+| `task` | `chat` | `chat`, `embeddings`, `rerank`, `images` or `video`. On `mlx-serve` only those in the engine's `tasks`, which can never have `rerank`, and `images` and `video` nowhere else |
+| `context_length` | The engine's | Tokens one request gets, prompt and answer together. For embeddings on `mlx-serve`, tokens each input gets. Up to the engine's maximum. One-model engines only, not on Basalt and not for images or video |
+| `parallel` | `1` | Requests at once, 1 to 256. Not for images and video, which are made one at a time |
 | `drafting` | `false`, on `splash` `true` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX", for `mlx-serve` "The `mlx-serve` support profile" |
 | `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts that work with the engine count for that ([hook-contract.md](hook-contract.md), "Which draft"). Allowed where `drafting` is |
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |

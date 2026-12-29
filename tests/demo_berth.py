@@ -22,6 +22,7 @@ import aiohttp
 import yaml
 from fake_catalog import TOKEN, FakeCatalog
 from fake_omlx import FakeOmlx
+from fake_provider import CLIENT, SECRET, FakeProvider
 
 from berth import logs, management
 from berth.inventory import PROJECTOR
@@ -214,7 +215,9 @@ def entries(root: Path) -> dict[str, Any]:
     }
 
 
-def write_berths_files(root: Path, port: int, from_catalog: bool = False) -> Path:
+def write_berths_files(
+    root: Path, port: int, from_catalog: bool = False, provider: FakeProvider | None = None
+) -> Path:
     """The host config, the keys and the entries. Gives the path of the host config."""
     (root / "data").mkdir()
     keys = {"inference": INFERENCE_KEY, "admin": ADMIN_KEY, "omlx": FakeOmlx.key, "hook": TOKEN}
@@ -279,6 +282,12 @@ def write_berths_files(root: Path, port: int, from_catalog: bool = False) -> Pat
     }
     host["custom_options_file"] = str(root / "custom.yml")
     (root / "custom.yml").write_text(yaml.safe_dump(CUSTOM_OPTIONS), encoding="utf-8")
+    if provider is not None:
+        host["openid_connect"] = {
+            "issuer": provider.issuer,
+            "client_id": CLIENT,
+            "allowed_group": "operators",
+        }
     store = entries(root)
     if from_catalog:
         store["models"] = {}
@@ -451,7 +460,8 @@ async def running_catalog(catalog: FakeCatalog | None) -> AsyncIterator[None]:
 async def serve(root: Path, options: argparse.Namespace) -> None:
     port = options.port
     make_models(root)
-    checked = check(write_berths_files(root, port, options.catalog))
+    provider = FakeProvider(port + 4) if options.sign_in else None
+    checked = check(write_berths_files(root, port, options.catalog, provider))
     # Not that of the Mac the demo may run on: the budget is made up too.
     management.gpu_limit = lambda: 98_304 * MIB if options.trouble else None
     omlx = new_omlx(root, port)
@@ -468,12 +478,19 @@ async def serve(root: Path, options: argparse.Namespace) -> None:
     for number in {signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", signal.SIGINT)}:
         signal.signal(number, lambda *_: loop.call_soon_threadsafe(end))
 
-    async with omlx.running(), running_catalog(catalog), aiohttp.ClientSession() as session:
+    async with (
+        omlx.running(),
+        running_catalog(catalog),
+        contextlib.nullcontext() if provider is None else provider.running(),
+        aiohttp.ClientSession() as session,
+    ):
 
         def listening() -> None:
             work = [keep_omlx_size(omlx)]
             if catalog is not None:
                 work.append(work_as_catalog(catalog))
+            if provider is not None:
+                work.append(set_client_secret(session, port))
             if options.trouble:
                 work.append(make_trouble(omlx, catalog))
             if not options.quiet:
@@ -484,10 +501,22 @@ async def serve(root: Path, options: argparse.Namespace) -> None:
                     for _ in range(clients)
                 ]
             tasks.extend(asyncio.create_task(one) for one in work)
-            print(f"\nThe demo is at http://127.0.0.1:{port}", flush=True)
+            # The provider is at 127.0.0.1. As another name, Berth is another site, as in real life.
+            name = "127.0.0.1" if provider is None else "localhost"
+            print(f"\nThe demo is at http://{name}:{port}", flush=True)
             print(f"The admin key is {ADMIN_KEY}. Ctrl-C ends it and deletes its files.\n")
 
         await run(checked, "berth.yml", stop, listening)
+
+
+async def set_client_secret(session: aiohttp.ClientSession, port: int) -> None:
+    url = f"http://127.0.0.1:{port}/api/v1/keys"
+    headers = {"Authorization": f"Bearer {ADMIN_KEY}"}
+    async with session.get(url, headers=headers) as answer:
+        version = (await answer.json())["version"]
+    url += f"/openid-connect?version={version}"
+    async with session.put(url, headers=headers, json={"key": SECRET}) as answer:
+        answer.raise_for_status()
 
 
 async def ask_the_demo(port: int, name: str, wait_s: float, stream: bool) -> None:
@@ -508,6 +537,11 @@ def main() -> None:
         "--trouble",
         action="store_true",
         help="oMLX and the catalog come and go, and the GPU limit is too low",
+    )
+    parser.add_argument(
+        "--sign-in",
+        action="store_true",
+        help="with a made-up OpenID Connect provider, which signs everybody in at once",
     )
     parser.add_argument("--quiet", action="store_true", help="send no requests")
     parser.add_argument("--ask", metavar="NAME", help="send one request to the demo that runs")

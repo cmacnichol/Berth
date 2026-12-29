@@ -74,6 +74,8 @@ class KeysFile(Strict):
     inference: list[ClientKey] = []
     catalog: SentKey | None = None
     engines: dict[EngineName, SentKey | None] = {}
+    openid_connect: SentKey | None = None
+    """The secret of Berth as a client of the sign-in provider. It is in no key file."""
 
 
 class NotChanged(Exception):
@@ -135,6 +137,11 @@ class KeyStore:
 
     def engine_key(self, name: str) -> str | None:
         key = self._file.engines.get(name)
+        return key.key if key is not None else None
+
+    @property
+    def sign_in_secret(self) -> str | None:
+        key = self._file.openid_connect
         return key.key if key is not None else None
 
     # Taking over.
@@ -236,7 +243,8 @@ class KeyStore:
         names = [(one.id, one.client) for one in self._file.inference]
         sent = {name: one and one.id for name, one in self._file.engines.items()}
         catalog = self._file.catalog and self._file.catalog.id
-        text = json.dumps([names, catalog, sent, self.problem], sort_keys=True)
+        sign_in = self._file.openid_connect and self._file.openid_connect.id
+        text = json.dumps([names, catalog, sent, sign_in, self.problem], sort_keys=True)
         return hashlib.sha256(text.encode()).hexdigest()[:16]
 
     def shown(self, config: HostConfig) -> dict[str, object]:
@@ -254,20 +262,28 @@ class KeyStore:
             ],
             "catalog": when(self._file.catalog),
             "engines": {name: when(self._file.engines.get(name)) for name in engines},
+            "openid_connect": when(self._file.openid_connect),
             "problems": [str(one) for one in self.problems(config)],
         }
 
     def problems(self, config: HostConfig) -> list[Problem]:
         if self.problem is not None:
             return [Problem(FILE_NAME, f"{self.problem}. {_ALL_AGAIN}")]
+        found = []
         waits = config.catalog.token_file is not None and self.takes_over("catalog", "token_file")
         if config.models.source == "catalog" and self.catalog_token is None and not waits:
             reason = (
                 "there is no token for the catalog, so Berth cannot ask it and the catalog cannot "
                 "ask Berth. Set it on the Keys page of the web UI"
             )
-            return [Problem(FILE_NAME, reason)]
-        return []
+            found.append(Problem(FILE_NAME, reason))
+        if config.openid_connect is not None and self.sign_in_secret is None:
+            reason = (
+                "there is no client secret for OpenID Connect, so nobody can sign in that way. Set "
+                "it on the Keys page of the web UI"
+            )
+            found.append(Problem(FILE_NAME, reason))
+        return found
 
     async def add_client(self, key: str, client: str | None, version: str) -> None:
         def edit(file: KeysFile) -> KeysFile:
@@ -314,6 +330,14 @@ class KeyStore:
             return self._with(catalog=new)
 
         await self._edit(version, edit, f"{_did(key)} the catalog's token")
+
+    async def set_sign_in_secret(self, key: str | None, version: str) -> None:
+        def edit(file: KeysFile) -> KeysFile:
+            if key is None and file.openid_connect is None:
+                raise NoSuchKey
+            return self._with(openid_connect=_sent(key))
+
+        await self._edit(version, edit, f"{_did(key)} the client secret for OpenID Connect")
 
     async def set_engine(
         self, name: str, key: str | None, version: str, config: HostConfig

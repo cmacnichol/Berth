@@ -95,7 +95,7 @@ class CatalogModel(Answer):
     suggested_engines: list[str] = []
     """Those of them that the user chose in the catalog. An older catalog does not send it."""
     incompatible_engines: list[str] = []
-    """The engine types the user set to Does not work in the catalog, so none of them is in
+    """The engine types the user set to Denied in the catalog, so none of them is in
     `engines`. An older catalog does not send it."""
     bytes: Bytes
     """0 when the catalog does not know."""

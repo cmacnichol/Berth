@@ -11,7 +11,7 @@
   </head>
   <body>
     <header class="top">
-      <p class="brand"><img src="/ui/icon.svg" alt="" width="28" height="28"> Berth <span id="host"></span></p>
+      <p class="brand"><img src="/ui/icon.svg" alt="" width="28" height="28"> Berth <span id="host"></span> <span id="version"></span></p>
       <nav id="nav" aria-label="Pages" hidden>
         <a href="#/state">State</a>
         <a href="#/workloads">Workloads</a>
@@ -22,12 +22,14 @@
         <a href="#/keys">Keys</a>
         <a href="#/backup">Backup</a>
       </nav>
+      <span id="who"></span>
       <button id="sign-out" type="button" class="quiet" hidden>Sign out</button>
     </header>
     <p id="connection" class="notice bad" role="alert" hidden></p>
     <div id="trial" class="notice attention" role="status" hidden></div>
     <p id="said" class="notice good" role="status" hidden></p>
     <main id="main" tabindex="-1"></main>
+    <footer><a href="https://github.com/cmacnichol/Berth" target="_blank" rel="noreferrer">Berth on GitHub (opens a new tab)</a></footer>
     <noscript><p class="notice bad">This page needs JavaScript. The management API works without it.</p></noscript>
   </body>
 </html>
