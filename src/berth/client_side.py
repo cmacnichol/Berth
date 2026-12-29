@@ -132,7 +132,7 @@ class ClientSide:
         """The settings that are."""
         return self._new.different_from(self.kept)
 
-    def reached_by(self, request: web.Request, *, browser: bool) -> bool:
+    def reached_by(self, request: web.Request, *, browser: bool, origin: str | None = None) -> bool:
         """Whether this request shows that the new addresses can be used. One of a `browser` has to
         come from a page that they allow too."""
         transport = request.transport
@@ -144,7 +144,7 @@ class ClientSide:
         wanted = ipaddress.ip_address(listen.host)
         if port != listen.port or (here != wanted and not wanted.is_unspecified):
             return False
-        return not browser or self._sessions.is_own_page_of(self._new, request)
+        return not browser or self._sessions.is_own_page_of(self._new, request, origin)
 
     async def keep(self) -> None:
         """They are in settings.json now."""

@@ -160,6 +160,7 @@ def of_the_host(files: Files) -> dict[str, Any]:
         "trusted_proxies": files.host.get("trusted_proxies", []),
         "public_url": files.host.get("public_url"),
         "ui": files.host.get("ui", True),
+        "openid_connect": files.host.get("openid_connect"),
     }
 
 
@@ -314,7 +315,7 @@ async def test_an_edit_counts_at_once_and_after_a_restart(files: Files, quiet: N
         new["models"] = before["settings"]["models"]
         new["catalog"] = {"url": None, "inventory_poll_s": 5}
         new["hooks_listen"] = "127.0.0.1:8767"
-        for name in ("engines", "usage_keep_days", *settings.ADDRESSES):
+        for name in ("engines", "usage_keep_days", "openid_connect", *settings.ADDRESSES):
             new[name] = before["settings"][name]
         answer = await save(berth, new)
         assert (answer.status, answer.data["settings"]) == (200, new)

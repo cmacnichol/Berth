@@ -36,6 +36,7 @@ from berth.host_config import (
     Network,
     OmlxEngine,
     OneModelEngine,
+    OpenIdConnect,
     Program,
     PublicUrl,
     Seconds,
@@ -74,6 +75,7 @@ class Settings(Strict):
     public_url: PublicUrl | None = None
     trusted_proxies: list[Network] = []
     ui: bool = True
+    openid_connect: OpenIdConnect | None = None
 
 
 @dataclass(frozen=True)
@@ -110,7 +112,10 @@ class Addresses:
 ADDRESSES = tuple(one.name for one in fields(Addresses))
 FIRST_ADDRESSES = Addresses(FIRST_LISTEN, None, (), True)
 NAMES = tuple(name for name in Settings.model_fields if name != "version")
-_LATER = ("models", "catalog", "hooks_listen", "engines", "usage_keep_days", *ADDRESSES)
+_LATER = (
+    *("models", "catalog", "hooks_listen", "engines", "usage_keep_days", *ADDRESSES),
+    "openid_connect",
+)
 """What a file from before Berth kept these does not have. They are then taken over from the host
 config, as everything is without a file."""
 _BY_PART = ("models", "catalog")

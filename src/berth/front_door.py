@@ -104,11 +104,11 @@ class FrontDoor:
         self.sessions = Sessions(Addresses.of(config), keys)
         self._speeds = SpeedMeter(entries, loads, session)
         self._usage = usage or Usage()
-        self._management = Management(
-            entries, loads, self._speeds, self.sessions, catalog, self._usage
-        ).routes()
+        management = Management(entries, loads, self._speeds, self.sessions, catalog, self._usage)
+        self._management = management.routes()
         self._operator = {handler for _, _, handler in self._management}
         self._pages = {path: self._page(page) for path, page in pages().items()}
+        self._without_a_key = {*self._pages.values(), *management.without_a_key()}
         self._handlers: set[asyncio.Task[Any]] = set()
         """One for each request that is not answered yet."""
         self._cut_off: set[asyncio.Task[Any]] = set()
@@ -256,12 +256,12 @@ class FrontDoor:
     def _refuse(self, request: web.Request) -> web.Response | None:
         """The answer to a request without the key or session its endpoint needs. For the others,
         the note about the request gets the name of the client."""
-        a_page = request.match_info.handler in self._pages.values()
-        if a_page and self.sessions.ui:
+        is_open = request.match_info.handler in self._without_a_key
+        if is_open and self.sessions.ui:
             return None
         authorization = request.headers.get("Authorization")
         access: tuple[Access, ...] = ("inference",)
-        if request.match_info.http_exception is not None or a_page:
+        if request.match_info.http_exception is not None or is_open:
             access = ("inference", "admin")  # No such endpoint, which either key may be told.
         elif request.match_info.handler in self._operator:
             access = ("admin",)

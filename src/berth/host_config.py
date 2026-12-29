@@ -276,6 +276,50 @@ class Models(Strict):
     default_engine: dict[ModelFormat, EngineName] = {}
 
 
+def provider_url(value: Any) -> str:
+    """An address of the sign-in provider. Berth relies on TLS to know who answers, so plain http is
+    for the same host only."""
+    text = _text(value)
+    try:
+        url = urlsplit(text)
+        host, _ = url.hostname or "", url.port
+        if host != "localhost" and url.scheme == "http":
+            is_safe = ipaddress.ip_address(host).is_loopback
+        else:
+            is_safe = url.scheme in ("http", "https") and bool(host)
+    except ValueError:
+        is_safe = False
+    if not is_safe or "@" in url.netloc or any(mark in text for mark in "# \t\r\n"):
+        raise ValueError("must be an https URL, such as https://login.example.lan/realms/home")
+    return text
+
+
+def _issuer(value: Any) -> str:
+    text = provider_url(value)
+    if "?" in text:
+        raise ValueError("must be an https URL without a question mark")
+    return text
+
+
+def _with_openid(scopes: list[str]) -> list[str]:
+    if "openid" not in scopes:
+        raise ValueError("must have openid")
+    return scopes
+
+
+class OpenIdConnect(Strict):
+    """How people sign in to the web UI with a provider. The client's secret is in keys.json."""
+
+    issuer: Annotated[str, BeforeValidator(_issuer)]
+    client_id: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    allowed_group: Annotated[str, StringConstraints(min_length=1, max_length=200)]
+    groups_claim: Annotated[str, StringConstraints(min_length=1, max_length=200)] = "groups"
+    scopes: Annotated[
+        list[Annotated[str, StringConstraints(pattern=r"^[!#-\[\]-~]{1,100}$")]],
+        AfterValidator(_with_openid),
+    ] = ["openid", "profile"]
+
+
 class CatalogSettings(Strict):
     url: Annotated[str, BeforeValidator(_loopback_origin)] | None = None
     inventory_poll_s: Seconds = 30
@@ -784,6 +828,7 @@ class Program(Strict):
 class HostConfig(Strict):
     listen: ListenAddress = FIRST_LISTEN
     public_url: PublicUrl | None = None
+    openid_connect: OpenIdConnect | None = None
     trusted_proxies: list[Network] = []
     hooks_listen: HooksAddress | None = None
     keys: Keys

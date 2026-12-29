@@ -8,6 +8,10 @@
 listen: 192.0.2.20:8080          # clients, the LLM gateway, the management API and the UI
 public_url: https://berth.example.lan   # where browsers open the UI, through the reverse proxy
 trusted_proxies: [192.0.2.30]    # whose forwarded headers Berth believes
+# openid_connect:                # sign in to the web UI with a provider. The client secret goes on the Keys page
+#   issuer: https://login.example.lan/realms/home
+#   client_id: berth
+#   allowed_group: berth-operators   # may do everything that the admin key allows
 hooks_listen: 127.0.0.1:8767     # where the catalog reads state and asks for a release; catalog source only
 
 keys:                            # one key per line
