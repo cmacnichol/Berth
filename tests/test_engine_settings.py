@@ -121,6 +121,18 @@ def test_a_bad_engine_leaves_only_itself_out(files: Files, change: dict[str, Any
     assert "/bin/sh" not in reasons(checked)
 
 
+@pytest.mark.parametrize("ports", ["9-1", "8080-8090"])  # not a range; what Berth listens on
+def test_the_name_of_an_engine_can_look_like_a_setting_of_another(files: Files, ports: str) -> None:
+    take_over(files)
+    engines = kept_engines(files)
+    engines["llama.ports"] = {**engines["llama"], "ports": "9300-9309"}
+    engines["llama"]["ports"] = ports
+    keep(files, **of_the_host(files) | {"engines": engines})
+    checked = files.check()
+    assert set(checked.config.engines) == {"llama.ports", "omlx"}
+    assert "settings.json: engines.llama.ports" in [one.where for one in checked.setting_problems()]
+
+
 @pytest.mark.parametrize(
     ("programs", "expected"),
     [

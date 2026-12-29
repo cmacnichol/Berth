@@ -11,7 +11,7 @@ Reading and writing it touches this one file and nothing else.
 import hashlib
 import json
 import os
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -82,6 +82,9 @@ class Stored:
     """Why the others cannot, by the place in the file. "" is the whole file."""
     missing: tuple[str, ...] = ()
     """Those that the file is too old for."""
+    bad_engines: frozenset[str] = frozenset()
+    """The engines that cannot be used. A name can hold a dot, so a place in `bad` can stand for a
+    setting of one engine or for another engine."""
 
 
 def _within(where: str, group: str) -> bool:
@@ -127,10 +130,12 @@ def read(path: Path) -> Stored | None:
     missing = tuple(name for name in _LATER if name not in data)
     try:
         Settings.model_validate({"models": {}, "engines": {}, **data})
-        bad = {}
+        bad, wrong = {}, frozenset()
     except ValidationError as error:
         found = from_validation(FILE_NAME, error)
         bad = {one.where.partition(": ")[2]: one.reason for one in found}
+        places = [one["loc"] for one in error.errors(include_url=False, include_input=False)]
+        wrong = frozenset(str(at[1]) for at in places if len(at) > 1 and at[0] == "engines")
 
     def usable(name: str) -> bool:
         return not any(_within(where, name) for where in bad)
@@ -142,7 +147,6 @@ def read(path: Path) -> Stored | None:
         if usable(name):
             values[name] = data[name]
         elif name == "engines" and isinstance(data[name], dict):
-            wrong = {_engine_at(where, data[name]) for where in bad}
             values[name] = {one: v for one, v in data[name].items() if one not in wrong}
         elif name in _BY_PART and isinstance(data[name], dict):
             known = (Models if name == "models" else CatalogSettings).model_fields
@@ -151,13 +155,7 @@ def read(path: Path) -> Stored | None:
                 for part, value in data[name].items()
                 if part in known and usable(f"{name}.{part}")
             }
-    return Stored(values, bad, missing)
-
-
-def _engine_at(where: str, names: Iterable[str]) -> str | None:
-    """The engine that a place is in. A name can hold a dot, so the longest that fits is it."""
-    here = [name for name in names if _within(where, f"engines.{name}")]
-    return max(here, key=len, default=None)
+    return Stored(values, bad, missing, wrong)
 
 
 def in_place_of(host: Mapping[str, Any], stored: Stored) -> dict[str, Any]:
@@ -225,10 +223,10 @@ def without_the_bad(config: HostConfig, stored: Stored) -> tuple[HostConfig, dic
     if "engines" not in stored.missing:
         # One at a time: without it, another one may have no conflict any more.
         while found := [
-            (engine, where, reason)
+            # A conflict is in one setting of an engine, and no setting has a dot in its name.
+            (where.removeprefix("engines.").rpartition(".")[0], where, reason)
             for where, reason in conflicts(config)
             if where.startswith("engines.")
-            and (engine := _engine_at(where, config.engines)) is not None
         ]:
             engine, where, reason = found[0]
             bad[where] = reason
@@ -292,8 +290,10 @@ def _engines_no_longer_used(
 ) -> Iterator[Problem]:
     """Those of the host config that Berth keeps otherwise, or not at all."""
     engines, kept = host.get("engines"), stored.values.get("engines", {})
+    if {"", "engines"} & stored.bad.keys():
+        return
     for name, engine in engines.items() if isinstance(engines, Mapping) else ():
-        if any(_within(where, f"engines.{name}") for where in stored.bad):
+        if name in stored.bad_engines:
             continue
         try:
             given = _ENGINE.validate_python(engine)
