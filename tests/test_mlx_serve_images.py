@@ -86,7 +86,9 @@ def test_the_command_line() -> None:
     )
     assert built == [
         *("mlx-serve", "--host", "127.0.0.1", "--port", "9300", "--model", "painter"),
-        *("--log-file", "off", "--no-drafter", "--no-plugins", "--metrics", "--no-w8a8"),
+        *("--log-file", "off"),
+        *("--api-key-env", "BERTH_ENGINE_KEY", "--api-key-strict"),
+        *("--no-drafter", "--no-plugins", "--metrics", "--no-w8a8"),
     ]
 
 
