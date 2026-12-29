@@ -62,7 +62,8 @@ const flat = ({ memory, model_list: listed, models, catalog, engines, trusted_pr
   "model_list.hide_unservable": listed.hide_unservable,
 });
 
-function given(form, formats, engines) {
+// `fixed` is what the host config has. The page shows that, and sends back what Berth keeps itself.
+function given(form, formats, engines, fixed, kept) {
   const text = (name) => form.elements[name].value.trim();
   const isTrue = (name) => form.elements[name].value === "true";
   const number = (name) => (form.elements[name].value.trim() === "" ? null : Number(form.elements[name].value));
@@ -89,7 +90,7 @@ function given(form, formats, engines) {
     public_url: text("public_url") || null,
     trusted_proxies: asLines(text("trusted_proxies")),
     ui: isTrue("ui"),
-    openid_connect: ["issuer", "client_id", "allowed_group"].some((name) => text(`openid_connect.${name}`))
+    openid_connect: fixed ? kept : ["issuer", "client_id", "allowed_group"].some((name) => text(`openid_connect.${name}`))
       ? {
           ...Object.fromEntries(PROVIDER.map(([name]) => [name, text(`openid_connect.${name}`)])),
           scopes: text("openid_connect.scopes").split(/\s+/).filter(Boolean),
@@ -129,7 +130,8 @@ const sureOf = (before, after) =>
 
 export function settingsPage(context) {
   let opened = context.store.settings;
-  const values = flat(opened.settings);
+  const fixed = opened.from_host_config.openid_connect;
+  const values = flat({ ...opened.settings, openid_connect: fixed ?? opened.settings.openid_connect });
   const trouble = h("div");
   const { engines, model_source: running } = context.store.host;
   const formats = [...new Set(engines.flatMap((engine) => engine.formats))].sort();
@@ -161,7 +163,7 @@ export function settingsPage(context) {
   const send = async (event) => {
     event?.preventDefault();
     show(trouble);
-    const body = given(form, formats, opened.settings.engines);
+    const body = given(form, formats, opened.settings.engines, fixed, opened.settings.openid_connect);
     if (ADDRESSES.some((name) => String(body[name]) !== String(opened.settings[name])) && !(await sureOf(opened.settings, body))) return;
     try {
       const saved = await edit("PUT", "settings", { version: opened.version, body, yes: "Save anyway" });
@@ -230,7 +232,8 @@ export function settingsPage(context) {
       field("ui", "Web UI", choice("ui", UI), "Without it there are no pages and nobody can sign in. The management API goes on with the admin key."),
       h("h2", null, "Signing in with OpenID Connect"),
       h("p", { class: "hint" }, `People can sign in here with a provider such as Authentik or Keycloak. The admin key goes on working. A change here signs out who came in this way. Give the provider this redirect address: ${redirect}`),
-      PROVIDER.map(([name, label, hint]) => field(`openid_connect.${name}`, label, line(`openid_connect.${name}`, {}), hint)),
+      fixed && h("p", { class: "notice" }, "These are set in the host config, and can be changed only there. A change counts after Berth is restarted."),
+      PROVIDER.map(([name, label, hint]) => field(`openid_connect.${name}`, label, line(`openid_connect.${name}`, { readonly: Boolean(fixed) }), hint)),
       h("h2", null, "Log"),
       field("log_level", "Log level", choice("log_level", LEVELS), "What Berth writes to its log. No level has a prompt, an answer or a key."),
     ),

@@ -2,8 +2,10 @@
 docs/configuration.md, "Settings that Berth keeps".
 
 The first start takes them over from the host config. From then on only this file counts, and only
-Berth writes it. One that cannot be used does not stop Berth: the web UI has to stay reachable to
-repair it.
+Berth writes it. `openid_connect` is another case: it is never taken over, and counts only while
+the host config has none.
+
+A file that cannot be used does not stop Berth: the web UI has to stay reachable to repair it.
 
 Reading and writing it touches this one file and nothing else.
 """
@@ -111,11 +113,11 @@ class Addresses:
 
 ADDRESSES = tuple(one.name for one in fields(Addresses))
 FIRST_ADDRESSES = Addresses(FIRST_LISTEN, None, (), True)
-NAMES = tuple(name for name in Settings.model_fields if name != "version")
-_LATER = (
-    *("models", "catalog", "hooks_listen", "engines", "usage_keep_days", *ADDRESSES),
-    "openid_connect",
-)
+_STAYS = "openid_connect"
+"""The host config's goes before the one here, and neither is written into the other."""
+NAMES = tuple(name for name in Settings.model_fields if name not in ("version", _STAYS))
+"""Those that are taken over from the host config."""
+_LATER = ("models", "catalog", "hooks_listen", "engines", "usage_keep_days", *ADDRESSES)
 """What a file from before Berth kept these does not have. They are then taken over from the host
 config, as everything is without a file."""
 _BY_PART = ("models", "catalog")
@@ -194,7 +196,7 @@ def read(path: Path) -> Stored | None:
         return not any(_within(where, name) for where in bad)
 
     values = {}
-    for name in NAMES:
+    for name in (*NAMES, _STAYS):
         if name not in data:
             continue
         if usable(name):
@@ -224,7 +226,8 @@ def in_place_of(host: Mapping[str, Any], stored: Stored) -> dict[str, Any]:
     """The host config's data with the stored settings, and none of its own for them. The host
     config still has the programs of the engines (`berth.host_config.with_programs`)."""
     own = {name: v for name, v in host.items() if name not in NAMES or name in stored.missing}
-    data = {"memory": _NO_BUDGET, **own, **stored.values}
+    kept = {name: v for name, v in stored.values.items() if name != _STAYS}
+    data = {"memory": _NO_BUDGET, **own, **kept}
     if any(_within(where, "usage_keep_days") for where in stored.bad):
         data["usage_keep_days"] = 0  # which deletes nothing. Another number could
     if "models" not in stored.missing:
@@ -402,8 +405,10 @@ def _flat(data: Mapping[str, Any]) -> dict[str, Any]:
 
 def of(config: HostConfig, stored: Stored | None = None) -> Settings:
     """The settings that the config has. With `stored`, each engine keeps the name of its program,
-    also one that the host config does not have."""
+    also one that the host config does not have, and the sign-in provider is the stored one."""
     values = {name: getattr(config, name) for name in NAMES}
+    if stored is not None:
+        values[_STAYS] = stored.values.get(_STAYS)
     catalog = {name: getattr(config.catalog, name) for name in CatalogSettings.model_fields}
     kept = stored.values.get("engines", {}) if stored is not None else {}
     engines = {

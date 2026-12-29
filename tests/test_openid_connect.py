@@ -23,6 +23,8 @@ from berth.problems import ConfigError
 
 SESSION = "/api/v1/session"
 ENTRIES = "/api/v1/entries"
+SETTINGS = "/api/v1/settings"
+SCOPES = ["openid", "profile"]
 
 
 class Browser:
@@ -86,17 +88,31 @@ def provider() -> FakeProvider:
 async def opened(
     files: Files, provider: FakeProvider, secret: str | None = SECRET, **more: Any
 ) -> AsyncIterator[Door]:
-    async with provider.running():
-        files.host["openid_connect"] = {
-            "issuer": provider.issuer,
-            "client_id": CLIENT,
-            "allowed_group": "operators",
-            **more,
-        }
-        async with door(files, FakeEngine(echo)) as berth:
-            if secret is not None:
-                await set_secret(berth, secret)
-            yield berth
+    """Set up in the web UI. `in_host_config` does it with the host config."""
+    async with provider.running(), door(files, FakeEngine(echo)) as berth:
+        answer = await keep_provider(berth, of(provider) | more)
+        assert answer.status == 200, answer.data
+        if secret is not None:
+            await set_secret(berth, secret)
+        yield berth
+
+
+def of(provider: FakeProvider) -> dict[str, Any]:
+    return {"issuer": provider.issuer, "client_id": CLIENT, "allowed_group": "operators"}
+
+
+async def keep_provider(berth: Door, given: dict[str, Any] | None) -> Any:
+    now = (await berth.call("GET", SETTINGS, headers=OPERATOR)).data
+    body = json.dumps(now["settings"] | {"openid_connect": given}).encode()
+    return await berth.call("PUT", f"{SETTINGS}?version={now['version']}", body, OPERATOR)
+
+
+def in_host_config(files: Files, provider: FakeProvider, secret: str | None = SECRET) -> None:
+    files.host["openid_connect"] = of(provider)
+    if secret is not None:
+        path = files.root / "sign-in.secret"
+        path.write_text(secret + "\n", encoding="utf-8")
+        files.host["openid_connect"]["client_secret_file"] = str(path)
 
 
 async def set_secret(berth: Door, secret: str | None) -> Any:
@@ -294,7 +310,6 @@ async def test_while_the_provider_is_down_the_admin_key_works(
     files: Files, provider: FakeProvider
 ) -> None:
     async with opened(files, provider) as berth:
-        files.host["openid_connect"]["issuer"] = provider.issuer
         await provider_goes(provider, berth)
         browser = Browser(berth)
         status, answer = await browser.call("POST", f"{SESSION}/openid-connect")
@@ -308,11 +323,7 @@ async def test_while_the_provider_is_down_the_admin_key_works(
 
 async def provider_goes(provider: FakeProvider, berth: Door) -> None:
     """Point Berth at a port where nothing answers."""
-    settings = (await berth.call("GET", "/api/v1/settings", headers=OPERATOR)).data
-    new = settings["settings"]
-    new["openid_connect"]["issuer"] = "http://127.0.0.1:1/realm"
-    path = f"/api/v1/settings?version={settings['version']}"
-    answer = await berth.call("PUT", path, json.dumps(new).encode(), OPERATOR)
+    answer = await keep_provider(berth, of(provider) | {"issuer": "http://127.0.0.1:1/realm"})
     assert answer.status == 200, answer.data
 
 
@@ -355,8 +366,7 @@ async def test_without_a_secret_or_settings_there_is_only_the_admin_key(
         assert SECRET not in json.dumps(keys.data)
         assert (await set_secret(berth, None)).status == 200
         assert (await set_secret(berth, None)).status == 404
-    del files.host["openid_connect"]
-    async with door(files, FakeEngine(echo)) as berth:
+        assert (await keep_provider(berth, None)).status == 200
         assert (await Browser(berth).call("GET", SESSION))[1]["openid_connect"] is False
         assert (await berth.call("GET", "/api/v1/keys", headers=OPERATOR)).data["problems"] == []
 
@@ -413,3 +423,92 @@ def test_settings_that_are_refused(files: Files, change: dict[str, Any], reason:
     with pytest.raises(ConfigError) as stop:
         files.check()
     assert reason in str(stop.value)
+
+
+# --- From the host config ---
+
+
+@run_async
+async def test_the_host_config_alone_sets_it_up(files: Files, provider: FakeProvider) -> None:
+    async with provider.running():
+        in_host_config(files, provider)
+        checked = files.check()
+        assert not checked.problems
+        assert not checked.keys.problems(checked.config, checked.sign_in)
+        async with door(files, FakeEngine(echo)) as berth:
+            browser = Browser(berth)
+            await browser.sign_in(provider)
+            assert await browser.is_in()
+            keys = await berth.call("GET", "/api/v1/keys", headers=OPERATOR)
+            assert keys.data["from_host_config"] == ["openid_connect"]
+            assert (keys.data["openid_connect"], keys.data["problems"]) == (None, [])
+            settings = await berth.call("GET", SETTINGS, headers=OPERATOR)
+            assert settings.data["settings"]["openid_connect"] is None
+            shown = settings.data["from_host_config"]["openid_connect"]
+            assert shown == of(provider) | {"groups_claim": "groups", "scopes": SCOPES}
+            for answer in (keys, settings):
+                assert SECRET not in json.dumps(answer.data)
+                assert "sign-in.secret" not in json.dumps(answer.data)
+
+
+@run_async
+async def test_the_host_config_goes_before_the_web_settings(
+    files: Files, provider: FakeProvider
+) -> None:
+    kept = {"issuer": "http://127.0.0.1:1/realm", "client_id": "web", "allowed_group": "web"}
+    data = files.root / "data"
+    async with provider.running():
+        async with door(files, FakeEngine(echo)) as berth:
+            assert (await keep_provider(berth, kept)).status == 200
+            await set_secret(berth, "the-secret-of-the-web")
+        in_host_config(files, provider)
+        async with door(files, FakeEngine(echo)) as berth:
+            browser = Browser(berth)
+            await browser.sign_in(provider)
+            # An edit is kept, does not count and signs nobody out.
+            assert (await keep_provider(berth, kept | {"client_id": "web-2"})).status == 200
+            await set_secret(berth, "another-secret-of-the-web")
+            assert await browser.is_in()
+            await Browser(berth).sign_in(provider)
+        written = (data / "settings.json").read_text() + (data / FILE_NAME).read_text()
+        assert provider.issuer not in written and SECRET not in written
+    checked = files.check()
+    assert checked.sign_in is not None and checked.sign_in.client_id == CLIENT
+    assert not [one for one in checked.not_used if "openid_connect" in str(one)]
+    del files.host["openid_connect"]
+    checked = files.check()
+    assert checked.sign_in is not None and checked.sign_in.client_id == "web-2"
+    assert checked.keys.sign_in_secret == "another-secret-of-the-web"
+
+
+@run_async
+async def test_the_host_config_can_leave_the_secret_to_the_keys_page(
+    files: Files, provider: FakeProvider
+) -> None:
+    async with provider.running():
+        in_host_config(files, provider, secret=None)
+        async with door(files, FakeEngine(echo)) as berth:
+            keys = (await berth.call("GET", "/api/v1/keys", headers=OPERATOR)).data
+            assert keys["from_host_config"] == []
+            assert "no client secret for OpenID Connect" in keys["problems"][0]
+            await set_secret(berth, SECRET)
+            browser = Browser(berth)
+            await browser.sign_in(provider)
+            assert await browser.is_in()
+
+
+def test_a_secret_file_that_cannot_be_used_stops_the_start(
+    files: Files, provider: FakeProvider
+) -> None:
+    provider.issuer = "https://login.example.lan"
+    in_host_config(files, provider, secret="two words")
+    (files.root / "inference.keys").write_text("inference-key\n")
+    checked = files.check()
+    with pytest.raises(ConfigError) as stop:
+        checked.keys.take_over(checked.config, "berth.yml")
+    said = str(stop.value)
+    assert "berth.yml: openid_connect.client_secret_file" in said and "two words" not in said
+    (files.root / "sign-in.secret").unlink()
+    with pytest.raises(ConfigError) as stop:
+        files.check()
+    assert "client_secret_file: there is no file at this path" in str(stop.value)

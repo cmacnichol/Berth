@@ -199,8 +199,9 @@ class Entries:
     @property
     def problems(self) -> list[str]:
         """What is wrong on this host, and not with one entry."""
-        found = [str(one) for one in self.checked.host_problems()] + self.trouble
-        found += [str(one) for one in self.keys.problems(self.checked.config)]
+        now = self.checked
+        found = [str(one) for one in now.host_problems()] + self.trouble
+        found += [str(one) for one in self.keys.problems(now.config, now.sign_in)]
         if self.catalog is not None and self.catalog.problem is not None:
             found.append(self.catalog.problem)
         return found

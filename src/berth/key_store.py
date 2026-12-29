@@ -3,7 +3,9 @@
 
 They are the keys of clients, of which it has only a digest, and those that Berth sends: the
 catalog's token and the keys of oMLX. Each is taken over from the host config once. From then on
-only this file counts, and only Berth writes it. The admin key is not among them (`berth.keys`).
+only this file counts, and only Berth writes it. The admin key is not among them (`berth.keys`). The
+secret for the sign-in provider is not taken over: a file that the host config names for it is read
+at each start, and goes before the secret kept here.
 
 No message, log line or answer holds a key or the path of a key file.
 """
@@ -22,7 +24,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, Field, StringConstraints
 
-from berth.host_config import EngineName, HostConfig, OmlxEngine
+from berth.host_config import EngineName, HostConfig, OmlxEngine, OpenIdConnect
 from berth.keys import (
     UNNAMED,
     BadKey,
@@ -41,6 +43,9 @@ from berth.workloads_file import parse, replace_file
 log = logging.getLogger(__name__)
 
 FILE_NAME = "keys.json"
+
+SIGN_IN_SECRET = ("openid_connect", "client_secret_file")
+"""The place of that file in the host config."""
 
 _ALL_AGAIN = "No key in it is used. Give Berth each key again on the Keys page of the web UI"
 
@@ -75,7 +80,7 @@ class KeysFile(Strict):
     catalog: SentKey | None = None
     engines: dict[EngineName, SentKey | None] = {}
     openid_connect: SentKey | None = None
-    """The secret of Berth as a client of the sign-in provider. It is in no key file."""
+    """The secret of Berth as a client of the sign-in provider."""
 
 
 class NotChanged(Exception):
@@ -108,6 +113,8 @@ class KeyStore:
         """Some keys were taken over and are not on disk yet."""
         self._engines: list[str] = []
         """Those of the host config that have a key there."""
+        self._host_sign_in_secret: str | None = None
+        """From the file that the host config names. It is never written to keys.json."""
         self._is_admin: Callable[[bytes], bool] = lambda _: False
         self._one_at_a_time = asyncio.Lock()
         self._running: set[asyncio.Task[None]] = set()
@@ -141,6 +148,8 @@ class KeyStore:
 
     @property
     def sign_in_secret(self) -> str | None:
+        if self._host_sign_in_secret is not None:
+            return self._host_sign_in_secret
         key = self._file.openid_connect
         return key.key if key is not None else None
 
@@ -214,6 +223,11 @@ class KeyStore:
             else:
                 self._use(self._with(catalog=kept))
             self._taken = True
+        if (path := _sign_in_file(config)) is not None:
+            try:
+                self._host_sign_in_secret = key_in_file(path)
+            except BadKey as problem:
+                problems.append(Problem(place(file, *SIGN_IN_SECRET), str(problem)))
         if problems:
             raise ConfigError(problems)
         return ring
@@ -247,7 +261,7 @@ class KeyStore:
         text = json.dumps([names, catalog, sent, sign_in, self.problem], sort_keys=True)
         return hashlib.sha256(text.encode()).hexdigest()[:16]
 
-    def shown(self, config: HostConfig) -> dict[str, object]:
+    def shown(self, config: HostConfig, sign_in: OpenIdConnect | None) -> dict[str, object]:
         def when(key: SentKey | None) -> dict[str, str] | None:
             return {"set_at": key.set_at} if key is not None else None
 
@@ -263,10 +277,12 @@ class KeyStore:
             "catalog": when(self._file.catalog),
             "engines": {name: when(self._file.engines.get(name)) for name in engines},
             "openid_connect": when(self._file.openid_connect),
-            "problems": [str(one) for one in self.problems(config)],
+            "from_host_config": ["openid_connect"] if _sign_in_file(config) is not None else [],
+            "problems": [str(one) for one in self.problems(config, sign_in)],
         }
 
-    def problems(self, config: HostConfig) -> list[Problem]:
+    def problems(self, config: HostConfig, sign_in: OpenIdConnect | None) -> list[Problem]:
+        """`sign_in` is the provider that counts (`Checked.sign_in`)."""
         if self.problem is not None:
             return [Problem(FILE_NAME, f"{self.problem}. {_ALL_AGAIN}")]
         found = []
@@ -277,7 +293,9 @@ class KeyStore:
                 "ask Berth. Set it on the Keys page of the web UI"
             )
             found.append(Problem(FILE_NAME, reason))
-        if config.openid_connect is not None and self.sign_in_secret is None:
+        # `berth check` does not read the file, and has looked whether it is there.
+        has_secret = self.sign_in_secret is not None or _sign_in_file(config) is not None
+        if sign_in is not None and not has_secret:
             reason = (
                 "there is no client secret for OpenID Connect, so nobody can sign in that way. Set "
                 "it on the Keys page of the web UI"
@@ -428,6 +446,10 @@ def _settings(config: HostConfig) -> dict[tuple[str, ...], _Reads]:
         elif engine.admin_key_env is not None:
             found["engines", name, "admin_key_env"] = of_variable(engine.admin_key_env)
     return found
+
+
+def _sign_in_file(config: HostConfig) -> Path | None:
+    return config.openid_connect.client_secret_file if config.openid_connect is not None else None
 
 
 def _new_id() -> str:

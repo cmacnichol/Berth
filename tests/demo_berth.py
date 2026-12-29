@@ -283,10 +283,12 @@ def write_berths_files(
     host["custom_options_file"] = str(root / "custom.yml")
     (root / "custom.yml").write_text(yaml.safe_dump(CUSTOM_OPTIONS), encoding="utf-8")
     if provider is not None:
+        (root / "sign-in.secret").write_text(SECRET + "\n", encoding="utf-8")
         host["openid_connect"] = {
             "issuer": provider.issuer,
             "client_id": CLIENT,
             "allowed_group": "operators",
+            "client_secret_file": str(root / "sign-in.secret"),
         }
     store = entries(root)
     if from_catalog:
@@ -489,8 +491,6 @@ async def serve(root: Path, options: argparse.Namespace) -> None:
             work = [keep_omlx_size(omlx)]
             if catalog is not None:
                 work.append(work_as_catalog(catalog))
-            if provider is not None:
-                work.append(set_client_secret(session, port))
             if options.trouble:
                 work.append(make_trouble(omlx, catalog))
             if not options.quiet:
@@ -507,16 +507,6 @@ async def serve(root: Path, options: argparse.Namespace) -> None:
             print(f"The admin key is {ADMIN_KEY}. Ctrl-C ends it and deletes its files.\n")
 
         await run(checked, "berth.yml", stop, listening)
-
-
-async def set_client_secret(session: aiohttp.ClientSession, port: int) -> None:
-    url = f"http://127.0.0.1:{port}/api/v1/keys"
-    headers = {"Authorization": f"Bearer {ADMIN_KEY}"}
-    async with session.get(url, headers=headers) as answer:
-        version = (await answer.json())["version"]
-    url += f"/openid-connect?version={version}"
-    async with session.put(url, headers=headers, json={"key": SECRET}) as answer:
-        answer.raise_for_status()
 
 
 async def ask_the_demo(port: int, name: str, wait_s: float, stream: bool) -> None:

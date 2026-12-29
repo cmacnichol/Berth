@@ -8,10 +8,11 @@
 listen: 192.0.2.20:8080          # clients, the LLM gateway, the management API and the UI
 public_url: https://berth.example.lan   # where browsers open the UI, through the reverse proxy
 trusted_proxies: [192.0.2.30]    # whose forwarded headers Berth believes
-# openid_connect:                # sign in to the web UI with a provider. The client secret goes on the Keys page
+# openid_connect:                # sign in to the web UI with a provider. While it is here, it goes before the web UI
 #   issuer: https://login.example.lan/realms/home
 #   client_id: berth
 #   allowed_group: berth-operators   # may do everything that the admin key allows
+#   client_secret_file: /usr/local/etc/berth/openid-connect.secret   # without it, the secret of the Keys page counts
 hooks_listen: 127.0.0.1:8767     # where the catalog reads state and asks for a release; catalog source only
 
 keys:                            # one key per line
@@ -24,8 +25,8 @@ keys:                            # one key per line
   inference_file: /usr/local/etc/berth/inference.keys
   admin_file: /usr/local/etc/berth/admin.key   # without names. Stays in use, and is read again when it changes
 
-# After the first start all but data_dir, keys.admin_file, programs and custom_options_file is changed in the web UI,
-# and what is here is not used any more. Only the program of each engine stays in use from here.
+# After the first start all but data_dir, keys.admin_file, openid_connect, programs and custom_options_file is changed in the web UI,
+# and what is here is not used any more. Of each engine only the program stays in use from here.
 hold_s: 120                      # how long a request waits before 503 with Retry-After
 drain_after_s: 30                # how long it waits for room before a busy model gets no new requests
 

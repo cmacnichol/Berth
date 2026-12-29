@@ -131,7 +131,9 @@ export function keysPage(context) {
     }),
     h("h2", null, "OpenID Connect"),
     h("p", null, "The client secret that the sign-in provider has for Berth. The provider itself is on the Settings page."),
-    sent({
+    keys.from_host_config.includes("openid_connect") &&
+      h("p", { class: "notice" }, "The client secret comes from a file that the host config names, and can be changed only there. A change counts after Berth is restarted.", keys.openid_connect && " The one below is not used."),
+    (keys.openid_connect || !keys.from_host_config.includes("openid_connect")) && sent({
       id: "key-openid-connect",
       path: "openid-connect",
       what: "client secret",
