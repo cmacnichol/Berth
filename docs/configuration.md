@@ -292,6 +292,7 @@ Only `data_dir` and `keys.admin_file` are required, and only these, `programs` a
 |---|---|---|
 | `listen` | `127.0.0.1:8080` | [Berth keeps it](#settings-that-berth-keeps). IP address and port for clients, the management API and the UI. Quote IPv6: `"[::1]:8080"` |
 | `public_url` | None | [Berth keeps it](#settings-that-berth-keeps). Where browsers open the UI: `http` or `https`, a host and nothing after it. When given, signing in works only at this address ([http-api.md](http-api.md), "Browser sessions"). Set it when a reverse proxy provides HTTPS |
+| `openid_connect` | None | [Berth keeps it](#settings-that-berth-keeps). [Signing in with OpenID Connect](#signing-in-with-openid-connect) |
 | `trusted_proxies` | None | [Berth keeps it](#settings-that-berth-keeps). List of IP addresses or networks whose `X-Forwarded-Host` and `X-Forwarded-Proto` Berth believes. They count only without a `public_url` |
 | `hooks_listen` | None | [Berth keeps it](#settings-that-berth-keeps). Loopback address and port for the catalog's calls, state and release. Required with `source: catalog`, and not used without it |
 | `keys.admin_file` | Required | The admin key, see "Key files". It must exist; `berth check` does not read it |
@@ -320,7 +321,7 @@ No two of the listen addresses, engine ports, engine endpoints and the catalog's
 
 ### Settings that Berth keeps
 
-Berth keeps these settings itself, in `settings.json` in `data_dir`: `memory.budget_gb`, `memory.keep_free_gb`, `hold_s`, `drain_after_s`, `log_level`, [`model_list`](#the-model-list), `models.source`, `models.folders`, `models.default_engine`, `catalog.url`, `catalog.inventory_poll_s`, `hooks_listen`, [`engines`](#engines), without their programs, `usage_keep_days`, and [how Berth is reached](#a-change-of-how-berth-is-reached): `listen`, `public_url`, `trusted_proxies` and `ui`. **The first `berth serve` takes them over from the host config. When that lacks the memory budget, the models or the engines, Berth starts all the same, to be set up in the web UI, and takes them over with the first save there. From then on only `settings.json` counts**, and they are changed on the web UI's Settings page, the engines on its Engines page, or through the [management API](http-api.md#settings).
+Berth keeps these settings itself, in `settings.json` in `data_dir`: `memory.budget_gb`, `memory.keep_free_gb`, `hold_s`, `drain_after_s`, `log_level`, [`model_list`](#the-model-list), `models.source`, `models.folders`, `models.default_engine`, `catalog.url`, `catalog.inventory_poll_s`, `hooks_listen`, [`engines`](#engines), without their programs, `usage_keep_days`, [`openid_connect`](#signing-in-with-openid-connect), and [how Berth is reached](#a-change-of-how-berth-is-reached): `listen`, `public_url`, `trusted_proxies` and `ui`. **The first `berth serve` takes them over from the host config. When that lacks the memory budget, the models or the engines, Berth starts all the same, to be set up in the web UI, and takes them over with the first save there. From then on only `settings.json` counts**, and they are changed on the web UI's Settings page, the engines on its Engines page, or through the [management API](http-api.md#settings).
 
 The keys are not among the settings: see [Keys that Berth keeps](#keys-that-berth-keeps).
 
@@ -342,6 +343,7 @@ A change counts without a restart, but for `models.source` and `usage_keep_days`
 | `hooks_listen` | At once. Berth takes the new address before it leaves the old one. Change it in the catalog's agent too. Until then the catalog gets no answer and changes no file |
 | `listen`, `public_url`, `trusted_proxies`, `ui` | At once, on trial: [A change of how Berth is reached](#a-change-of-how-berth-is-reached) |
 | `usage_keep_days` | **After a restart** |
+| `openid_connect` | At once. Who signed in that way has to do it again |
 | `models.source` | **After a restart.** The Settings page says so until then. What the source in use needs, such as its folders, stays in use when the change leaves it out |
 
 A change is refused when the memory pools or maxima of the engines, or the resident models, do not fit the new budget. So is a change of an engine's type or of an oMLX's address, and the removal of an oMLX, while it has a model in memory: unload its models first. An engine that is a default engine cannot be removed: choose another one before. And so is a change with which the next start would have a mistake: a new model folder that is not there, a default engine that does not exist or does not serve the format, a port that is in use or that another setting has, or the catalog source without its address, `hooks_listen` or its token. When other names could not be served any more, Berth asks first.
@@ -358,6 +360,7 @@ A change is refused when the memory pools or maxima of the engines, or the resid
 | `catalog.inventory_poll_s` | Uses the default |
 | `listen` | Listens at `127.0.0.1:8080`, so that nobody else can reach it by mistake |
 | `public_url`, `trusted_proxies`, `ui` | Uses the default |
+| `openid_connect` | Goes on without it: only the admin key signs in |
 | `usage_keep_days` | Keeps no usage totals, and deletes none |
 | `hooks_listen` | Does not listen for the catalog, which then changes no file |
 | An engine | Goes on without it. Names that need it are unavailable. **The next save on the Settings or Engines page leaves it out for good**: add it again there, or repair the file first |
@@ -379,6 +382,27 @@ A new `listen`, `public_url`, `trusted_proxies` or `ui` can close the page that 
 - An address that Berth cannot take is refused, and nothing changes.
 
 Once it is kept, the old address is closed: change it in the clients, the LLM gateway, the reverse proxy and the firewall.
+
+#### Signing in with OpenID Connect
+
+People can sign in to the web UI with a provider such as Authentik or Keycloak, instead of with the admin key. It is off until it is set up. **The admin key goes on working**, for programs and in the browser, so a provider that is down locks nobody out.
+
+1. At the provider, make a confidential client for Berth with the authorization code flow. Its redirect address is `<where the UI is opened>/api/v1/session/openid-connect`, such as `https://berth.example.lan/api/v1/session/openid-connect`. The Settings page shows it.
+2. Have the provider say the groups of who signs in. Authentik does with the scope `profile`. Keycloak needs a mapper of the type "Group Membership" in the client, with the claim name `groups` and "Full group path" off.
+3. Put the client secret on the Keys page, and the rest on the Settings page:
+
+| Setting | Default | Value |
+|---|---|---|
+| `openid_connect.issuer` | Required | The provider's address, as it names itself. `https`, or `http` on this host only |
+| `openid_connect.client_id` | Required | The ID of the client |
+| `openid_connect.allowed_group` | Required | Who is in this group may do everything that the admin key allows. Nobody else can sign in this way |
+| `openid_connect.groups_claim` | `groups` | Where the provider says the groups: in the ID token, or else at its userinfo endpoint |
+| `openid_connect.scopes` | `openid`, `profile` | What Berth asks for. `openid` has to be among them |
+
+- **A session lasts 12 hours**, or until Berth restarts, any of these settings or the client secret is changed, or the user signs out. Somebody who is taken out of the group can go on until then. To end all such sessions at once, replace the client secret or restart Berth.
+- Signing out of Berth does not sign out at the provider.
+- **Berth trusts the provider's https certificate** as the system does. With a certificate authority of your own, name its file in the environment variable `SSL_CERT_FILE` of the service.
+- The log says who signed in, and why somebody could not. It holds no code, token or secret.
 
 #### When nobody can reach Berth
 
@@ -405,7 +429,7 @@ Two settings say which names clients see in [`GET /v1/models`](http-api.md#with-
 
 ### Keys that Berth keeps
 
-The keys of clients, the catalog's token and the key of each oMLX are Berth's own, in `keys.json` in `data_dir`. They are set, replaced and removed on the web UI's **Keys** page, or with the [management API](http-api.md#keys). A change counts at once, without a restart. The admin key is not among them: it stays in `keys.admin_file` and can be changed only there.
+The keys of clients, the catalog's token, the key of each oMLX and the client secret for [OpenID Connect](#signing-in-with-openid-connect) are Berth's own, in `keys.json` in `data_dir`. They are set, replaced and removed on the web UI's **Keys** page, or with the [management API](http-api.md#keys). A change counts at once, without a restart. The admin key is not among them: it stays in `keys.admin_file` and can be changed only there.
 
 - **Never shown again.** The page and the API say that there is a key, since when, and which client an inference key belongs to. No answer, export or log line holds a key. Of an inference key Berth keeps only a digest; the keys that it sends itself it has to keep as they are.
 - **Taken over once.** At its first start Berth takes the keys from `keys.inference_file`, `catalog.token_file` and `admin_key_file` or `admin_key_env` of each oMLX. From then on it does not read these, and says at each start which of them the host config still names. **Taking a key out of such a file no longer takes it back**: remove it on the Keys page. Once Berth has started, take the settings out of the host config and delete the files, but for a token file that the catalog's agent reads itself. The key of an oMLX that is added on the Engines page is set on the Keys page.

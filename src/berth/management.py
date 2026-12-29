@@ -54,6 +54,7 @@ from berth.loads import (
 from berth.logs import REQUEST
 from berth.memory import above_gpu_limit
 from berth.model_files import FileProblem, ModelFolders
+from berth.openid_connect import CALLBACK_PATH, FLOW_S, Provider, SignInFailed
 from berth.problems import ConfigError
 from berth.processes import gpu_limit
 from berth.profile import (
@@ -138,6 +139,7 @@ class _NewKey(Strict):
     key: str
 
 
+_FLOW_COOKIE = "berth_signing_in"
 _KEY_FIELDS = frozenset({"key", "client"})
 """What the answer to a wrong body may repeat of it: a key may be anywhere in it."""
 
@@ -163,6 +165,9 @@ class Management:
         self._sessions = sessions
         self._catalog = catalog
         self._usage = usage
+        self._provider = Provider(
+            lambda: entries.checked.config.openid_connect, lambda: entries.keys.sign_in_secret
+        )
         self._gpu_limit = gpu_limit()
         """As it was when Berth started."""
 
@@ -187,12 +192,17 @@ class Management:
             ("PUT", "/settings", self._save_settings),
             ("GET", "/settings/export", self._export_settings),
             ("POST", "/settings/addresses/keep", self._keep_addresses),
+            ("GET", "/session", self._show_session),
             ("POST", "/session", self._sign_in),
+            ("POST", "/session/openid-connect", self._go_to_provider),
+            ("GET", "/session/openid-connect", self._back_from_provider),
             ("DELETE", "/session", self._sign_out),
             ("GET", "/keys", self._show_keys),
             ("POST", "/keys/inference", self._add_client_key),
             ("PUT", "/keys/inference/{id}", self._change_client_key),
             ("DELETE", "/keys/inference/{id}", self._remove_client_key),
+            ("PUT", "/keys/openid-connect", self._set_sign_in_secret),
+            ("DELETE", "/keys/openid-connect", self._remove_sign_in_secret),
             ("PUT", "/keys/catalog", self._set_catalog_key),
             ("DELETE", "/keys/catalog", self._remove_catalog_key),
             ("PUT", "/keys/engines/{name}", self._set_engine_key),
@@ -206,6 +216,10 @@ class Management:
             routes.append(("PUT", f"/{path}/{{name:.+}}", self._save(section, form)))
             routes.append(("DELETE", f"/{path}/{{name:.+}}", self._delete(section)))
         return [(method, ROOT + path, handler) for method, path, handler in routes]
+
+    def without_a_key(self) -> set[Handler]:
+        """What a browser needs before it has signed in. Only with the web UI."""
+        return {self._show_session, self._go_to_provider, self._back_from_provider}
 
     # Host and session.
 
@@ -264,12 +278,81 @@ class Management:
         response = web.json_response({"signed_in": True})
         if not self._sessions.sign_in(request, response):
             return error(401, "Signing in needs the admin key.", code="invalid_api_key")
+        await self._signed_in_at(request)
+        return response
+
+    async def _signed_in_at(self, request: web.Request, origin: str | None = None) -> None:
+        """New addresses are kept when somebody has signed in with them."""
         clients = self._entries.clients
-        if clients is not None and clients.reached_by(request, browser=True):
+        if clients is not None and clients.reached_by(request, browser=True, origin=origin):
             # If they cannot be written, they stay on trial, and the log says why.
             with contextlib.suppress(OSError):
                 await self._entries.keep_addresses(clients.trial)
+
+    async def _show_session(self, request: web.Request) -> web.Response:
+        """Also for a browser that has not signed in: it has to know how it can."""
+        if not self._sessions.ui:
+            raise web.HTTPNotFound
+        return web.json_response(
+            {
+                "signed_in": self._sessions.allows(request),
+                "name": self._sessions.name(request),
+                "openid_connect": self._provider.is_ready,
+            }
+        )
+
+    async def _go_to_provider(self, request: web.Request) -> web.Response:
+        if not self._sessions.ui:
+            raise web.HTTPNotFound
+        if not self._sessions.from_own_page(request):
+            return cross_site()
+        origin = request.headers["Origin"].rstrip("/")
+        try:
+            url, cookie = await self._provider.begin(origin, request.query.get("page"))
+        except SignInFailed as problem:
+            return error(502, "Signing in this way does not work now.", SERVER, problem.reason)
+        response = web.json_response({"url": url})
+        response.set_cookie(
+            _FLOW_COOKIE,
+            cookie,
+            max_age=FLOW_S,
+            path=CALLBACK_PATH,
+            httponly=True,
+            # The browser comes back from another site, and sends no Strict cookie then.
+            samesite="Lax",
+            secure=origin.lower().startswith("https:"),
+        )
         return response
+
+    async def _back_from_provider(self, request: web.Request) -> web.Response:
+        """The browser itself asks this, so every answer leads it to a page of the web UI."""
+        if not self._sessions.ui:
+            raise web.HTTPNotFound
+        flow = self._provider.flow(request.cookies.get(_FLOW_COOKIE, ""))
+        response = web.Response(status=303)
+        try:
+            if flow is None:
+                raise SignInFailed("not_begun_here")
+            began_with = self._signs_in_with()
+            name = await self._provider.finish(flow, request.query)
+        except SignInFailed as problem:
+            response.headers["Location"] = f"/#/sign-in/{problem.reason}"
+        else:
+            self._sessions.begin(
+                response,
+                lambda: self._signs_in_with() == began_with,
+                name,
+                is_https=flow.origin.lower().startswith("https:"),
+            )
+            response.headers["Location"] = f"/#{flow.page}"
+            await self._signed_in_at(request, flow.origin)
+        response.del_cookie(_FLOW_COOKIE, path=CALLBACK_PATH)
+        return response
+
+    def _signs_in_with(self) -> tuple[object, ...]:
+        """A session from the provider ends when any of this changes."""
+        entries = self._entries
+        return entries.checked.config.openid_connect, entries.keys.sign_in_secret
 
     async def _sign_out(self, request: web.Request) -> web.Response:
         if not self._sessions.ui:
@@ -664,7 +747,7 @@ class Management:
             return _invalid(problem)
         # An export from before Berth kept these must not take it off the network.
         now = self._entries.checked.all_settings
-        left_out = {"usage_keep_days", *settings.ADDRESSES} - new.model_fields_set
+        left_out = {"usage_keep_days", "openid_connect", *settings.ADDRESSES} - new.model_fields_set
         new = new.model_copy(update={name: getattr(now, name) for name in left_out})
         return await self._change(
             request,
@@ -726,6 +809,18 @@ class Management:
     async def _remove_client_key(self, request: web.Request) -> web.Response:
         async def edit(_: None, version: str) -> None:
             await self._entries.keys.remove_client(request.match_info["id"], version)
+
+        return await self._change_keys(request, edit)
+
+    async def _set_sign_in_secret(self, request: web.Request) -> web.Response:
+        async def edit(new: _NewKey, version: str) -> None:
+            await self._entries.keys.set_sign_in_secret(new.key, version)
+
+        return await self._change_keys(request, edit, _NewKey)
+
+    async def _remove_sign_in_secret(self, request: web.Request) -> web.Response:
+        async def edit(_: None, version: str) -> None:
+            await self._entries.keys.set_sign_in_secret(None, version)
 
         return await self._change_keys(request, edit)
 

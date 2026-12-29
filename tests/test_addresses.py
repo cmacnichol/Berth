@@ -7,11 +7,13 @@ import socket
 import sys
 from dataclasses import replace
 from typing import Any
+from urllib.parse import urlencode
 
 import pytest
 from aiohttp import web
 from conftest import FAKE_PROGRAM, Files, reasons
 from fake_engine import FakeEngine
+from fake_provider import CLIENT, SECRET, FakeProvider
 from serving import run_async
 from test_front_door import door, echo
 from test_launcher import free_ports
@@ -26,6 +28,7 @@ from berth.cli import main
 from berth.entries import Entries
 from berth.host_config import Address
 from berth.keys import KeyRing
+from berth.openid_connect import CALLBACK_PATH
 from berth.resolve import check
 from berth.sessions import Sessions
 
@@ -247,6 +250,34 @@ async def test_a_public_url_is_kept_once_somebody_signs_in_from_there(berth: Ber
         assert await sign_in(berth, berth.port, "https://berth.example.lan") == 200
         assert (await ask(berth, "GET", "settings"))[1]["on_trial"] is None
         assert await sign_in(berth, berth.port, own) == 403
+
+
+@run_async
+async def test_a_sign_in_at_the_provider_keeps_a_new_address(berth: Berth) -> None:
+    async def back(port: int) -> str:
+        at = f"http://127.0.0.1:{port}"
+        url = f"{at}{CALLBACK_PATH}"
+        async with berth.session.post(url, headers={"Origin": at}) as answer:
+            given = provider.sign_in((await answer.json())["url"])
+            cookie = answer.headers["Set-Cookie"].partition(";")[0]
+        query = f"{url}?{urlencode(given)}"
+        async with berth.session.get(
+            query, headers={"Cookie": cookie}, allow_redirects=False
+        ) as answer:
+            return answer.headers["Location"]
+
+    new = free_ports(1)
+    async with FakeProvider().running() as provider, berth.running():
+        version = (await ask(berth, "GET", "keys"))[1]["version"]
+        path = f"keys/openid-connect?version={version}"
+        assert (await ask(berth, "PUT", path, {"key": SECRET}))[0] == 200
+        signs_in = {"issuer": provider.issuer, "client_id": CLIENT, "allowed_group": "operators"}
+        listen = f"127.0.0.1:{new}"
+        assert (await change(berth, listen=listen, openid_connect=signs_in))[0] == 200
+        assert await back(berth.port) == "/#/state"
+        assert (await ask(berth, "GET", "settings"))[1]["on_trial"]
+        assert await back(new) == "/#/state"
+        assert (await ask(berth, "GET", "settings", port=new))[1]["on_trial"] is None
 
 
 @run_async

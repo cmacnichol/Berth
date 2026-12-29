@@ -1,7 +1,8 @@
-"""Browser sessions for the web UI: signing in with the admin key, and the cross-site check.
+"""Browser sessions for the web UI, and the cross-site check.
 
-A session lasts until the user signs out, its key is taken back, Berth restarts or `LASTS_S` is
-over. Only digests of the session's token and key are kept.
+A session begins with the admin key or with the sign-in provider (`berth.openid_connect`). It lasts
+until the user signs out, what it began with does not count any more, Berth restarts or `LASTS_S` is
+over. Only digests of the session's token and of the key are kept.
 """
 
 import hashlib
@@ -9,6 +10,7 @@ import ipaddress
 import secrets
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -24,6 +26,14 @@ Origin = tuple[str, str, int]
 """Scheme, host and port."""
 
 
+@dataclass(frozen=True)
+class _Session:
+    ends: float
+    still_counts: Callable[[], bool]
+    name: str | None
+    """Who signed in with the provider. None with the admin key, which names nobody."""
+
+
 class Sessions:
     def __init__(
         self, addresses: Addresses, keys: KeyRing, clock: Callable[[], float] = time.monotonic
@@ -31,8 +41,8 @@ class Sessions:
         self._addresses = (addresses,)
         self._keys = keys
         self._clock = clock
-        self._open: dict[bytes, tuple[bytes, float]] = {}
-        """By digest of the token: the digest of the admin key, and when the session ends."""
+        self._open: dict[bytes, _Session] = {}
+        """By digest of the token."""
 
     def use(self, *addresses: Addresses) -> None:
         """Go by these: each says for itself which pages are Berth's own. They are more than one
@@ -49,11 +59,22 @@ class Sessions:
         key = self._keys.admin_key(request.headers.get("Authorization"))
         if key is None:
             return False
+        is_https = request.headers.get("Origin", "").lower().startswith("https:")
+        self.begin(response, lambda: self._keys.is_admin(key), None, is_https=is_https)
+        return True
+
+    def begin(
+        self,
+        response: web.Response,
+        still_counts: Callable[[], bool],
+        name: str | None,
+        *,
+        is_https: bool,
+    ) -> None:
         now = self._clock()
-        self._open = {token: one for token, one in self._open.items() if one[1] > now}
+        self._open = {token: one for token, one in self._open.items() if one.ends > now}
         token = secrets.token_urlsafe(32)
-        self._open[_digest(token)] = key, now + LASTS_S
-        own = _origin(request.headers.get("Origin", ""))
+        self._open[_digest(token)] = _Session(now + LASTS_S, still_counts, name)
         response.set_cookie(
             COOKIE,
             token,
@@ -61,17 +82,26 @@ class Sessions:
             path=COOKIE_PATH,
             httponly=True,
             samesite="Strict",
-            secure=own is not None and own[0] == "https",
+            secure=is_https,
         )
-        return True
 
     def sign_out(self, request: web.Request, response: web.Response) -> None:
         self._open.pop(_digest(request.cookies.get(COOKIE, "")), None)
         response.del_cookie(COOKIE, path=COOKIE_PATH)
 
     def allows(self, request: web.Request) -> bool:
-        key, ends = self._open.get(_digest(request.cookies.get(COOKIE, "")), (b"", 0.0))
-        return self.ui and self._clock() < ends and self._keys.is_admin(key)
+        return self._of(request) is not None
+
+    def name(self, request: web.Request) -> str | None:
+        """Of who has signed in, if the provider said it."""
+        session = self._of(request)
+        return session.name if session is not None else None
+
+    def _of(self, request: web.Request) -> _Session | None:
+        session = self._open.get(_digest(request.cookies.get(COOKIE, "")))
+        if session is None or not self.ui or self._clock() >= session.ends:
+            return None
+        return session if session.still_counts() else None
 
     def from_own_page(self, request: web.Request) -> bool:
         """The cross-site check, for a request that changes something.
@@ -82,9 +112,12 @@ class Sessions:
         return any(self.is_own_page_of(one, request) for one in self._addresses)
 
     @staticmethod
-    def is_own_page_of(addresses: Addresses, request: web.Request) -> bool:
-        """Whether the page that sends this is Berth's own, with these addresses."""
-        sent = _origin(request.headers.get("Origin", ""))
+    def is_own_page_of(
+        addresses: Addresses, request: web.Request, origin: str | None = None
+    ) -> bool:
+        """Whether the page that sends this is Berth's own, with these addresses. `origin` is where
+        the page is when the browser does not say it, as on the way back from the provider."""
+        sent = _origin(origin if origin is not None else request.headers.get("Origin", ""))
         return addresses.ui and sent is not None and sent == _own_origin(addresses, request)
 
 

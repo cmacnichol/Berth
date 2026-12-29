@@ -436,6 +436,7 @@ Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, an
     "public_url": "https://berth.example.lan",
     "trusted_proxies": [],
     "ui": true,
+    "openid_connect": null,
     "engines": {
       "llama-server": {
         "type": "llama-server",
@@ -461,7 +462,7 @@ Every `PUT`, `DELETE` and import has `?version=`, the version it is based on, an
 
 `programs` are those of the host config that an engine's `program` can name, and `found` says whether the program is there now. **No answer has the path of one**, and another program cannot be given. `custom_options` has the names of the options from the [custom options](configuration.md#custom-options) file, which Berth does not support, by engine, model and workload. No answer has their values. Neither can be changed here, and `PUT settings` does not take them. What each setting of an engine means is in [configuration.md](configuration.md#engines).
 
-`PUT settings?version=<version>` replaces all of them, the engines too: an engine that is left out is removed. It answers as `GET settings` does. The body is `settings` as above, or an export. `memory.budget_gb`, `models` and `engines` are required, and what else is left out gets its default, which for `catalog.url` and `hooks_listen` is none. It is written to disk before it counts, and counts without a restart, but for `models.source` and `usage_keep_days`, which are in `after_restart` until then. Of `usage_keep_days`, `listen`, `public_url`, `trusted_proxies` and `ui`, one that is left out stays as it is.
+`PUT settings?version=<version>` replaces all of them, the engines too: an engine that is left out is removed. It answers as `GET settings` does. The body is `settings` as above, or an export. `memory.budget_gb`, `models` and `engines` are required, and what else is left out gets its default, which for `catalog.url` and `hooks_listen` is none. It is written to disk before it counts, and counts without a restart, but for `models.source` and `usage_keep_days`, which are in `after_restart` until then. Of `usage_keep_days`, `openid_connect`, `listen`, `public_url`, `trusted_proxies` and `ui`, one that is left out stays as it is.
 
 **A change of `listen`, `public_url`, `trusted_proxies` or `ui` is on trial** for 5 minutes ([configuration.md](configuration.md#a-change-of-how-berth-is-reached)). `on_trial` then has the names of the changed `settings`, `until` when, and `before`, the values that Berth goes back to. Signing in with the new ones keeps them. So does `POST settings/addresses/keep`, without a body, sent to the new address with the admin key or from a page that is signed in there. It answers as `GET settings` does. Its errors:
 
@@ -484,6 +485,7 @@ What each key is for, and what Berth refuses, is in [configuration.md](configura
 | `PUT keys/inference/{id}` | `{"key": "<key>", "client": "story-app"}` | Replaces the key, which gets a new `id`. Without `key`, only the name changes. `client` is required, and `null` for none |
 | `DELETE keys/inference/{id}` | | Removes it. Running requests go on |
 | `PUT keys/catalog`, `DELETE keys/catalog` | `{"key": "<token>"}` | Sets or removes the catalog's token |
+| `PUT keys/openid-connect`, `DELETE keys/openid-connect` | `{"key": "<secret>"}` | The same for the client secret of [OpenID Connect](configuration.md#signing-in-with-openid-connect) |
 | `PUT keys/engines/{name}`, `DELETE keys/engines/{name}` | `{"key": "<key>"}` | The same for the key of an oMLX, by the name of the engine |
 
 All of them answer as `GET keys` does:
@@ -496,6 +498,7 @@ All of them answer as `GET keys` does:
   ],
   "catalog": null,
   "engines": { "omlx": { "set_at": "2026-12-28T18:04:11+00:00" } },
+  "openid_connect": null,
   "problems": []
 }
 ```
@@ -525,8 +528,13 @@ For the web UI. They do not exist when `ui` is off.
 |---|---|
 | `POST session` | With the admin key as in any request: sets the cookie `berth_session`, good for the management API for 12 hours |
 | `DELETE session` | Ends it |
+| `GET session` | Whether this browser is `signed_in`, the `name` of who did with OpenID Connect, or `null`, and whether `openid_connect` is set up. **Needs no key**, because the page asks before anybody has signed in |
+| `POST session/openid-connect?page=/models` | Begins a sign-in with [OpenID Connect](configuration.md#signing-in-with-openid-connect) and gives the `url` at the provider that the browser has to open. `page` is the part of the address after `#` to come back to. Needs no key, and must come from Berth's own page. `502` with a `code` below when it cannot begin |
+| `GET session/openid-connect` | Where the provider sends the browser back to. Sets the same cookie and leads to `page`, or to `#/sign-in/<code>` when nobody has signed in |
 
-- A session also ends when its admin key is taken out of the key file, and when Berth restarts.
+The codes: `not_in_the_group`, `not_signed_in` (the provider sent no code), `not_begun_here` (another browser, over 10 minutes, or changed settings), `not_set_up`, `provider_away`, `provider_refuses` and `provider_unusable`.
+
+- A session also ends when Berth restarts and when what it began with does not count any more: its admin key is taken out of the key file, or the settings or client secret for OpenID Connect change.
 - Signing in, and any request with a session that is not a `GET`, must come from Berth's own page: the browser's `Origin` has to be the address the UI is opened at. Otherwise it gets `403` with `code: cross_site`. Requests with a key are not checked for this, because another page cannot send one.
 - That address is `public_url`. Without one, it is the request's `Host` over `http`, or what `X-Forwarded-Host` and `X-Forwarded-Proto` say when the request comes from one of `trusted_proxies`. No other forwarded header is read. The cookie is marked `Secure` when the address is `https`.
 

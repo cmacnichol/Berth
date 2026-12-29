@@ -24,6 +24,7 @@ Everything listens on `127.0.0.1`. The keys are fixed and public, so do not make
 |---|---|
 | `--catalog` | Takes the models from a catalog instead of the local model source |
 | `--trouble` | oMLX and the catalog come and go, and the GPU limit is too low: see "Trouble" |
+| `--sign-in` | Adds a made-up OpenID Connect provider, which signs everybody in at once as `robin`. Open the demo as `localhost` then |
 | `--quiet` | Sends no requests. Only the resident model is loaded |
 | `--port 18200` | Uses this port and the 39 above it, instead of 18100 |
 | `--ask NAME` | Sends one request to the demo that runs, and prints the status. With `--wait 20` the answer takes 20 s. With `--stream` too it is streamed, in five parts over that time. Only `llama-server` does that here, and only for chat |

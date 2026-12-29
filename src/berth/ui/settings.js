@@ -35,9 +35,22 @@ const UI = { true: "On", false: "Off: the management API alone" };
 
 const asLines = (text) => text.split("\n").map((one) => one.trim()).filter(Boolean);
 
-const flat = ({ memory, model_list: listed, models, catalog, engines, trusted_proxies: proxies, ...rest }) => ({
+const PROVIDER = [
+  ["issuer", "Provider's address", "The issuer, as the provider names itself, with https. Left empty with the two below, signing in takes the admin key."],
+  ["client_id", "Client ID", "The one that the provider has for Berth. The client secret is on the Keys page."],
+  ["allowed_group", "Group", "Who is in this group at the provider may do everything here, as with the admin key. Nobody else can sign in this way."],
+  ["groups_claim", "Claim with the groups", "Where the provider says which groups somebody is in."],
+  ["scopes", "Scopes", "What Berth asks the provider for, with a space between them. Some need one more before they say the groups."],
+];
+
+const flat = ({ memory, model_list: listed, models, catalog, engines, trusted_proxies: proxies, openid_connect: provider, ...rest }) => ({
   ...rest,
   trusted_proxies: proxies.join("\n"),
+  "openid_connect.issuer": provider?.issuer,
+  "openid_connect.client_id": provider?.client_id,
+  "openid_connect.allowed_group": provider?.allowed_group,
+  "openid_connect.groups_claim": provider?.groups_claim ?? "groups",
+  "openid_connect.scopes": (provider?.scopes ?? ["openid", "profile"]).join(" "),
   "models.source": models.source,
   "models.folders": models.folders.join("\n"),
   ...Object.fromEntries(Object.entries(models.default_engine).map(([format, engine]) => [engineOf(format), engine])),
@@ -76,6 +89,12 @@ function given(form, formats, engines) {
     public_url: text("public_url") || null,
     trusted_proxies: asLines(text("trusted_proxies")),
     ui: isTrue("ui"),
+    openid_connect: ["issuer", "client_id", "allowed_group"].some((name) => text(`openid_connect.${name}`))
+      ? {
+          ...Object.fromEntries(PROVIDER.map(([name]) => [name, text(`openid_connect.${name}`)])),
+          scopes: text("openid_connect.scopes").split(/\s+/).filter(Boolean),
+        }
+      : null,
     engines, // they have a page of their own
   };
 }
@@ -136,6 +155,8 @@ export function settingsPage(context) {
     );
   };
   const line = (name, more) => control(name, { type: "text", step: null, min: null, autocomplete: "off", spellcheck: "false", ...more });
+
+  const redirect = `${opened.settings.public_url ?? location.origin}/api/v1/session/openid-connect`;
 
   const send = async (event) => {
     event?.preventDefault();
@@ -207,6 +228,9 @@ export function settingsPage(context) {
         "One address or network in each line. Berth believes these proxies when they say how the browser reached them.",
       ),
       field("ui", "Web UI", choice("ui", UI), "Without it there are no pages and nobody can sign in. The management API goes on with the admin key."),
+      h("h2", null, "Signing in with OpenID Connect"),
+      h("p", { class: "hint" }, `People can sign in here with a provider such as Authentik or Keycloak. The admin key goes on working. A change here signs out who came in this way. Give the provider this redirect address: ${redirect}`),
+      PROVIDER.map(([name, label, hint]) => field(`openid_connect.${name}`, label, line(`openid_connect.${name}`, {}), hint)),
       h("h2", null, "Log"),
       field("log_level", "Log level", choice("log_level", LEVELS), "What Berth writes to its log. No level has a prompt, an answer or a key."),
     ),

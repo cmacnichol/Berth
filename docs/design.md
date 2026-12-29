@@ -1447,7 +1447,7 @@ Rules that keep a hosts view cheap to add later:
 
 **What the UI does**: shows loads, memory, requests in flight and rejected names with reasons; unloads or reloads a model; registers models (local source); edits workloads and model defaults. **What it does not do**: downloads, chat, logs ("The last events" says why those are none), charts, or anything in the host config but the settings that Berth keeps itself ("Settings that Berth keeps"). Engine commands and the paths of programs are never shown or edited there. The address of an oMLX is, since the engines are edited there: "Engines that Berth keeps". Keys are set and removed there and never shown, and the paths of key files are not either. The catalog's address and the one for its calls are, since 2026-12-28: they are loopback addresses, and the owner wants every setting in the UI (issue 145).
 
-**Security**: the management API and UI need the admin key. The browser session that signing in creates is protected against cross-site requests. The UI can be turned off in the settings.
+**Security**: the management API and UI need the admin key, or in the browser a sign-in with OpenID Connect. The browser session that signing in creates is protected against cross-site requests. The UI can be turned off in the settings.
 
 **Files, with the local source**: Berth lists folder and file names and reads file sizes, inside the model folders in the host config and nowhere else, following no link out of them. It never opens a model file or changes one.
 
@@ -1482,7 +1482,7 @@ Built on 2026-12-22 (issue 16). `src/berth/web_ui.py` serves the files in `src/b
 |---|---|---|
 | What it is made of | Plain HTML, CSS and JavaScript modules, with no framework and no build step | A few pages do not need one, and there is nothing to install, build or keep up to date |
 | Where it is | At `/` on the client address, part of the Berth package | One service and one address. It works without internet access, fonts included |
-| Who gets the files | Anyone who reaches the address | They hold nothing about the host. A key on them would mean a second way to sign in |
+| Who gets the files | Anyone who reaches the address | They hold nothing about the host. A key on them would mean a second way to sign in. OpenID Connect became one later, and it works with the session, so the files still need nothing |
 | The admin key | Sent once, to sign in, and then forgotten. It is in no address, storage or log | The session's cookie cannot be read by a script |
 | Names, reasons and paths | Always put in as text, and the content security policy forbids turning text into HTML | They may come from an imported file |
 | Staying current | Asks for state every 2 seconds while the page is visible, and for the entries when their version has changed or after 30 seconds | Simple, and enough for one user. Reading the entries looks at the model files, so it is done less often |
@@ -1579,6 +1579,23 @@ The rest follows from these:
 | An import from before this part | Keeps the addresses that Berth has | The defaults would take it off the network |
 
 **Not tried**: an IPv6 address, and any of this through a real reverse proxy or on macOS.
+
+## Signing in with OpenID Connect
+
+Issue 153, built on 2026-12-28 in `src/berth/openid_connect.py` and `sessions.py`. It follows the catalog's decision, [ModelHarbor's ADR 0008](https://github.com/cmacnichol/ModelHarbor/blob/main/docs/adr/0008-the-service-signs-people-in.md): optional, Berth is the provider's client itself, one group, no accounts or roles, and the admin key stays for programs and for the day the provider is down. How it is set up is in [configuration.md](configuration.md), the section of the same name.
+
+| Question | Choice | Why |
+|---|---|---|
+| Where the settings are | In `settings.json` and the client secret in `keys.json`, edited in the web UI. The issue says the host config, and was written before issue 145 was built | One place for all settings. Who has the admin key could already do everything that the group may |
+| Identity headers of a reverse proxy | Not used | Whatever reaches Berth without the proxy could send them |
+| The signature of the ID token | Not checked. The provider's addresses have to be `https`, or on this host | Berth gets the token from the provider itself, never through the browser, and OpenID Connect Core 1.0 (3.1.3.7, 6) lets TLS stand in for the signature then. Checking it would need a cryptography package, which Berth does without. ModelHarbor checks it. The issuer, audience, time and nonce are checked |
+| What is kept of a sign-in under way | A cookie in that browser for 10 minutes, `SameSite=Lax`, signed with a key made at the start | The browser comes back from another site and sends no `Strict` cookie. In Berth's memory, anybody could fill it without signing in |
+| How it begins | With a `POST` from Berth's own page, that answers with the address to go to | The cross-site check holds for it, and the redirect address is that of the page, which is `public_url` when there is one |
+| The session | The same as with the admin key: in memory, `Strict`, 12 hours. It ends when the settings or the client secret change | One kind of session. The provider is not asked again, so somebody taken out of the group can go on until it ends |
+| Who somebody is | `preferred_username`, else `email`, `name` or `sub`. Only for the log and the top of the page | Berth keeps no record of who changed what |
+| A sign-in that comes to nothing | The browser goes to a page of the UI with a code word, and the UI has the text | No text from outside is shown |
+
+**Checked on 2026-12-28** with Keycloak 26.4.7 behind Traefik 3.6.7 with https, on Linux, with a scripted browser: a member and a non-member of the group, a used code, and signing in with the admin key while Keycloak is stopped. The way back from another site was also tried in a Chromium browser with a fake provider. **Not tried**: Authentik, Safari and Firefox.
 
 ## Keys that Berth keeps
 
