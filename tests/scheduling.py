@@ -126,7 +126,6 @@ def catalog_host(budget_gb: float = 10, pool_gb: float | None = None, **changes:
         "catalog": {
             "url": "http://127.0.0.1:8770",
             "token_file": str(MODELS / "c"),
-            "inventory_cache": str(MODELS / "d"),
         },
     }
     return host(budget_gb, pool_gb, **source | changes)

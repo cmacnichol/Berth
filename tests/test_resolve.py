@@ -179,7 +179,7 @@ def test_setting_the_engine_does_not_allow(files: Files) -> None:
 
 def test_no_engine_for_the_format(files: Files) -> None:
     del files.host["models"]["default_engine"]["gguf"]
-    assert "the host config has no default engine for gguf" in reasons(files.check())
+    assert "the settings have no default engine for gguf" in reasons(files.check())
 
 
 def test_workload_with_the_name_of_an_alias(files: Files) -> None:
@@ -641,4 +641,4 @@ def test_only_its_own_files_are_opened(files: Files) -> None:
     checked = check(path)
     recording = False
     assert not checked.problems
-    assert opened == ["berth.yml", "settings.json", "workloads.json"]
+    assert opened == ["berth.yml", "settings.json", "keys.json", "workloads.json"]

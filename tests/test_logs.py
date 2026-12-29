@@ -11,11 +11,10 @@ from conftest import Files
 from fake_engine import STREAM_HEAD, FakeEngine, chunk
 from fake_omlx import FakeOmlx
 from serving import run_async
-from test_front_door import CHAT, OPERATOR, STATE, door, echo
+from test_front_door import CHAT, OPERATOR, STATE, door, echo, only_these
 from test_launcher import Host, host  # noqa: F401
 from test_omlx import both, omlx, quick  # noqa: F401
 
-from berth import keys as keys_module
 from berth import logs
 from berth.instance import EngineError
 from berth.load_runner import LoadRunner
@@ -82,14 +81,11 @@ async def test_a_request_can_be_followed(files: Files, caplog: pytest.LogCapture
 async def test_the_client_of_each_request(
     files: Files, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(keys_module, "RECHECK_S", 0)
     # The client is never what the request says it is.
     claims = {"User-Agent": "PRIVATE", "X-Client": "PRIVATE", "X-Forwarded-For": "PRIVATE"}
     body = b'{"model":"coding","user":"PRIVATE"}'
     async with door(files, FakeEngine(echo)) as berth:
-        (files.root / "inference.keys").write_text(
-            "SECRET-a client=story-app\nSECRET-b client=gateway\nSECRET-c\n"
-        )
+        await only_these(berth, "SECRET-a client=story-app", "SECRET-b client=gateway", "SECRET-c")
         for key, name in (("a", "story-app"), ("b", "gateway"), ("c", "unnamed")):
             headers = claims | {"Authorization": f"Bearer SECRET-{key}"}
             for path, status in ((CHAT, 200), ("/v1/rerank", 400)):
@@ -119,7 +115,6 @@ async def test_the_client_of_a_request_that_the_engine_drops(
     files: Files, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The one warning about an answer that breaks off comes from where it was passed on."""
-    monkeypatch.setattr(keys_module, "RECHECK_S", 0)
 
     async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
         if len(engine.received) == 2:
@@ -129,7 +124,7 @@ async def test_the_client_of_a_request_that_the_engine_drops(
         writer.transport.abort()
 
     async with door(files, FakeEngine(script)) as berth:
-        (files.root / "inference.keys").write_text("inference-key client=story-app\n")
+        await only_these(berth, "inference-key client=story-app")
         assert (await berth.chat()).status == 502
         no_answer, failed = lines(caplog)
         assert "for coder from client story-app: engine did not answer" in no_answer

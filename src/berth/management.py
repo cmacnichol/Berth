@@ -32,6 +32,8 @@ from berth.entries import (
 from berth.events import Event
 from berth.instance import Measured, PromptCacheState
 from berth.inventory import CatalogModel
+from berth.key_store import KeyRefused, NoSuchKey, StaleKeys
+from berth.keys import client_name
 from berth.load_runner import LoadRunner, Measurements
 from berth.loads import (
     NOT_IN_MEMORY,
@@ -117,6 +119,25 @@ class _NewReservation(Strict):
     seconds: _Seconds
 
 
+class _NewClientKey(Strict):
+    key: str
+    client: Annotated[str, AfterValidator(client_name)] | None = None
+
+
+class _ChangedClientKey(Strict):
+    key: str | None = None
+    """Without it only the name changes."""
+    client: Annotated[str, AfterValidator(client_name)] | None
+
+
+class _NewKey(Strict):
+    key: str
+
+
+_KEY_FIELDS = frozenset({"key", "client"})
+"""What the answer to a wrong body may repeat of it: a key may be anywhere in it."""
+
+
 class _Renewal(Strict):
     seconds: _Seconds
 
@@ -162,6 +183,14 @@ class Management:
             ("GET", "/settings", self._show_settings),
             ("PUT", "/settings", self._save_settings),
             ("GET", "/settings/export", self._export_settings),
+            ("GET", "/keys", self._show_keys),
+            ("POST", "/keys/inference", self._add_client_key),
+            ("PUT", "/keys/inference/{id}", self._change_client_key),
+            ("DELETE", "/keys/inference/{id}", self._remove_client_key),
+            ("PUT", "/keys/catalog", self._set_catalog_key),
+            ("DELETE", "/keys/catalog", self._remove_catalog_key),
+            ("PUT", "/keys/engines/{name}", self._set_engine_key),
+            ("DELETE", "/keys/engines/{name}", self._remove_engine_key),
             ("GET", "/files", self._list_files),
             ("GET", "/export", self._export),
             ("POST", "/import", self._import),
@@ -266,6 +295,7 @@ class Management:
                 "api_version": API_VERSION,
                 "version": self._entries.version,
                 "settings_version": self._entries.settings_version,
+                "keys_version": self._entries.keys.version,
                 "memory": [
                     {
                         "engine": room.engine,
@@ -544,8 +574,7 @@ class Management:
                 }
                 for name, workload in file.workloads.items()
             },
-            "problems": [str(problem) for problem in checked.host_problems()]
-            + self._entries.trouble,
+            "problems": self._entries.problems,
         }
 
     def _save(self, section: Section, form: type[Entry]) -> Handler:
@@ -593,12 +622,13 @@ class Management:
 
     def _settings(self) -> dict[str, Any]:
         checked = self._entries.checked
-        now = settings.of(checked.config).model_dump(mode="json", exclude={"version"})
+        now = checked.all_settings.model_dump(mode="json", exclude={"version"})
         if settings.has_no_budget(checked.config, checked.bad_settings):
             now["memory"] = None
         return {
             "version": self._entries.settings_version,
             "settings": now,
+            "after_restart": [*settings.waits_for_a_restart(checked.config, checked.all_settings)],
             "problems": [str(one) for one in checked.setting_problems()],
         }
 
@@ -624,7 +654,91 @@ class Management:
             reasons = [str(one) for one in checked.setting_problems()]
             return error_with(409, message, "settings_unusable", reasons=reasons)
         headers = {"Content-Disposition": 'attachment; filename="berth-settings.json"'}
-        return web.json_response(written(settings.of(checked.config)), headers=headers)
+        return web.json_response(checked.all_settings.model_dump(mode="json"), headers=headers)
+
+    # Keys. No answer has one.
+
+    def _all_keys(self) -> dict[str, Any]:
+        return self._entries.keys.shown(self._entries.checked.config)
+
+    async def _show_keys(self, request: web.Request) -> web.Response:
+        return web.json_response(self._all_keys())
+
+    async def _add_client_key(self, request: web.Request) -> web.Response:
+        async def edit(new: _NewClientKey, version: str) -> None:
+            await self._entries.keys.add_client(new.key, new.client, version)
+
+        return await self._change_keys(request, edit, _NewClientKey)
+
+    async def _change_client_key(self, request: web.Request) -> web.Response:
+        async def edit(new: _ChangedClientKey, version: str) -> None:
+            key_id = request.match_info["id"]
+            await self._entries.keys.change_client(key_id, new.key, new.client, version)
+
+        return await self._change_keys(request, edit, _ChangedClientKey)
+
+    async def _remove_client_key(self, request: web.Request) -> web.Response:
+        async def edit(_: None, version: str) -> None:
+            await self._entries.keys.remove_client(request.match_info["id"], version)
+
+        return await self._change_keys(request, edit)
+
+    async def _set_catalog_key(self, request: web.Request) -> web.Response:
+        async def edit(new: _NewKey, version: str) -> None:
+            await self._entries.keys.set_catalog(new.key, version)
+            if self._catalog is not None:
+                self._catalog.ask()
+
+        return await self._change_keys(request, edit, _NewKey)
+
+    async def _remove_catalog_key(self, request: web.Request) -> web.Response:
+        async def edit(_: None, version: str) -> None:
+            await self._entries.keys.set_catalog(None, version)
+
+        return await self._change_keys(request, edit)
+
+    async def _set_engine_key(self, request: web.Request) -> web.Response:
+        async def edit(new: _NewKey, version: str) -> None:
+            await self._engine_key(request, new.key, version)
+
+        return await self._change_keys(request, edit, _NewKey)
+
+    async def _remove_engine_key(self, request: web.Request) -> web.Response:
+        async def edit(_: None, version: str) -> None:
+            await self._engine_key(request, None, version)
+
+        return await self._change_keys(request, edit)
+
+    async def _engine_key(self, request: web.Request, key: str | None, version: str) -> None:
+        config = self._entries.checked.config
+        await self._entries.keys.set_engine(request.match_info["name"], key, version, config)
+
+    async def _change_keys(
+        self,
+        request: web.Request,
+        edit: Callable[[Any, str], Awaitable[None]],
+        form: type[Strict] | None = None,
+    ) -> web.Response:
+        """Without a `form` the request has no body to read."""
+        version = request.query.get("version")
+        if not version:
+            return _version_required()
+        try:
+            new = parse(await request.read(), form, "key", names=_KEY_FIELDS) if form else None
+            await edit(new, version)
+        except ConfigError as problem:
+            return _invalid(problem)
+        except StaleKeys:
+            message = "A key was changed since the version this edit is based on."
+            return error_with(409, message, "stale_version", keys=self._all_keys())
+        except NoSuchKey:
+            return error(404, "There is no such key.", code="key_not_found")
+        except KeyRefused as problem:
+            message = f"Not saved: {problem}."
+            return error_with(400, message, "invalid_key", reasons=[str(problem)])
+        except OSError as problem:
+            return _not_written(problem)
+        return web.json_response(self._all_keys())
 
     async def _change(
         self,
@@ -639,8 +753,7 @@ class Management:
         stale = stale or (lambda: {"entries": self._all_entries()})
         version = request.query.get("version")
         if not version:
-            message = "Say which version the edit is based on: ?version=, from what it changes."
-            return error(400, message, code="version_required")
+            return _version_required()
         try:
             await edit(version, request.query.get("confirm") == "true")
         except Stale:
@@ -663,8 +776,7 @@ class Management:
                 replaces=question.replaces,
             )
         except OSError as problem:
-            message = f"Not saved: the file cannot be written: {problem.strerror}."
-            return error(500, message, SERVER, "not_saved")
+            return _not_written(problem)
         return web.json_response(answer())
 
     async def _list_files(self, request: web.Request) -> web.Response:
@@ -721,6 +833,16 @@ def _invalid(problem: ConfigError) -> web.Response:
 def _invalid_body(result: str, problem: ConfigError) -> web.Response:
     reasons = [str(one) for one in problem.problems]
     return error_with(400, f"{result}: {'; '.join(reasons)}.", "invalid_body", reasons=reasons)
+
+
+def _version_required() -> web.Response:
+    message = "Say which version the edit is based on: ?version=, from what it changes."
+    return error(400, message, code="version_required")
+
+
+def _not_written(problem: OSError) -> web.Response:
+    message = f"Not saved: the file cannot be written: {problem.strerror}."
+    return error(500, message, SERVER, "not_saved")
 
 
 def _no_reservation() -> web.Response:

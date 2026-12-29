@@ -19,7 +19,6 @@ from fake_engine import LAST_CHUNK, STREAM_HEAD, FakeEngine, chunk, post, read_h
 from scheduling import FakeInstance, FakeLauncher
 from serving import run_async
 
-from berth import keys as keys_module
 from berth import load_runner as load_runner_module
 from berth import loads as loads_module
 from berth.doubts import FILE_NAME, Doubts
@@ -28,7 +27,6 @@ from berth.forward import new_engine_session, new_runner
 from berth.front_door import INFERENCE_PATHS, FrontDoor
 from berth.hooks import Hooks
 from berth.instance import EngineError, Measured
-from berth.keys import KeyRing
 from berth.load_runner import LoadRunner
 from berth.resolve import Resolved
 from berth.serve import catalog_of
@@ -123,18 +121,45 @@ class Door:
                 await asyncio.sleep(0.01)
 
 
+async def only_these(berth: Door, *keys: str) -> None:
+    """The operator replaces all inference keys. Each is as in a key file, with its client."""
+
+    async def call(method: str, path: str, body: object = None) -> Any:
+        data = json.dumps(body).encode()
+        answer = await berth.call(method, f"/api/v1/keys{path}", data, OPERATOR)
+        assert answer.status == 200, answer
+        return answer.data
+
+    shown = await call("GET", "")
+    for one in shown["inference"]:
+        shown = await call("DELETE", f"/inference/{one['id']}?version={shown['version']}")
+    for line in keys:
+        key, _, client = line.partition(" client=")
+        body = {"key": key, "client": client or None}
+        shown = await call("POST", f"/inference?version={shown['version']}", body)
+
+
+async def set_key(berth: Door, path: str, key: str | None) -> Answer:
+    """The operator sets a key that Berth sends, or with None removes it."""
+    shown = await berth.call("GET", "/api/v1/keys", headers=OPERATOR)
+    path = f"/api/v1/keys/{path}?version={shown.data['version']}"
+    if key is None:
+        return await berth.call("DELETE", path, headers=OPERATOR)
+    return await berth.call("PUT", path, json.dumps({"key": key}).encode(), OPERATOR)
+
+
 @asynccontextmanager
 async def door(files: Files, engine: FakeEngine) -> AsyncIterator[Door]:
     (files.root / "inference.keys").write_text("inference-key\n")
     (files.root / "admin.key").write_text("admin-key\n")
     checked = files.check()
     launcher = Launcher(engine)
-    keys = KeyRing(checked.config.keys, "berth.yml")
+    keys = checked.keys.take_over(checked.config, "berth.yml")
     doubts = Doubts.read(checked.config.data_dir / FILE_NAME)
     async with (
         engine.running(),
         new_engine_session() as session,
-        catalog_of(checked.config, session, keys, "berth.yml") as catalog,
+        catalog_of(checked.config, session, keys, checked.keys) as catalog,
         LoadRunner(
             checked.config, checked.names, checked.rejected, launcher, catalog, doubts
         ) as loads,
@@ -534,10 +559,9 @@ async def test_no_key_and_the_wrong_key_open_nothing(files: Files) -> None:
 
 @run_async
 async def test_keys_change_without_a_restart(files: Files, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(keys_module, "RECHECK_S", 0)
     async with door(files, FakeEngine(echo)) as berth:
         assert (await berth.chat()).status == 200
-        (files.root / "inference.keys").write_text("new-key\n")
+        await only_these(berth, "new-key")
         assert (await berth.chat()).status == 401
         new = {"Authorization": "Bearer new-key"}
         assert (await berth.call("GET", "/v1/models", headers=new)).status == 200
@@ -547,10 +571,9 @@ async def test_keys_change_without_a_restart(files: Files, monkeypatch: pytest.M
 async def test_a_key_opens_the_same_with_a_name_and_without(
     files: Files, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(keys_module, "RECHECK_S", 0)
     files.store["workloads"]["words"] = {"alias": "coder", "profile": {"task": "embeddings"}}
     async with door(files, FakeEngine(echo)) as berth:
-        (files.root / "inference.keys").write_text("a-key client=story-app\nb-key\n")
+        await only_these(berth, "a-key client=story-app", "b-key")
         for key in ("a-key", "b-key"):
             headers = {"Authorization": f"Bearer {key}"}
             for path, task in INFERENCE_PATHS.items():
@@ -568,7 +591,6 @@ async def test_a_key_opens_the_same_with_a_name_and_without(
 async def test_no_client_and_no_engine_is_told_a_clients_name(
     files: Files, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(keys_module, "RECHECK_S", 0)
 
     async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
         if len(engine.received) == 1:
@@ -578,7 +600,7 @@ async def test_no_client_and_no_engine_is_told_a_clients_name(
 
     engine = FakeEngine(script)
     async with door(files, engine) as berth:
-        (files.root / "inference.keys").write_text("inference-key client=story-app\n")
+        await only_these(berth, "inference-key client=story-app")
         answers = [
             await berth.chat(),
             await berth.chat(),  # which the engine does not answer
@@ -656,9 +678,9 @@ async def test_the_model_list_leaves_out_what_is_hidden(
     async with door(files, FakeEngine(echo)) as berth:
         assert len(await berth.models()) == 6
         entries = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
-        version = (await berth.state())["settings_version"]
-        body = json.dumps({"memory": {"budget_gb": 0.01}, "model_list": hide}).encode()
-        path = f"/api/v1/settings?version={version}"
+        now = (await berth.call("GET", "/api/v1/settings", headers=OPERATOR)).data
+        body = json.dumps(now["settings"] | {"model_list": hide}).encode()
+        path = f"/api/v1/settings?version={now['version']}"
         assert (await berth.call("PUT", path, body, OPERATOR)).status == 200
         assert set(await berth.models()) == listed  # none of them is loaded
         # Nothing else changes.

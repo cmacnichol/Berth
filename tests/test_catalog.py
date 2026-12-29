@@ -20,18 +20,19 @@ from berth import catalog as catalog_module
 from berth.catalog import Catalog, Copying, NoAnswer, Ready, Refused
 from berth.forward import new_engine_session
 from berth.inventory import Inventory
-from berth.keys import KeyRing
+from berth.key_store import KeyStore
 from berth.problems import ConfigError
 from berth.resolve import Resolved
 
 
 class Berth:
-    def __init__(self, asker: Catalog, load: Resolved) -> None:
+    def __init__(self, asker: Catalog, load: Resolved, keys: KeyStore) -> None:
         self.catalog = asker
+        self.keys = keys
         self.load = load
         self.used: list[Inventory] = []
 
-    async def use(self, inventory: Inventory) -> None:
+    async def use(self, inventory: Inventory, url: str | None) -> None:
         self.used.append(inventory)
 
 
@@ -46,13 +47,13 @@ async def asking(
     (files.root / "admin.key").write_text("admin-key\n")
     checked = files.check()
     assert checked.config.catalog is not None
+    store = checked.keys
+    keys = store.take_over(checked.config, "berth.yml")
     async with (
         new_engine_session() as session,
-        Catalog(
-            checked.config.catalog, session, KeyRing(checked.config.keys, "berth.yml"), "berth.yml"
-        ) as asker,
+        Catalog(checked.config.catalog, session, keys, lambda: store.catalog_token) as asker,
     ):
-        yield Berth(asker, checked.names[name])
+        yield Berth(asker, checked.names[name], store)
 
 
 async def until(true: Any, seconds: float = 5) -> None:
@@ -352,6 +353,29 @@ async def test_questions_for_the_inventory_at_the_same_time_share_one(
         assert len(berth.used) == 3  # the first of them, and one for all that came after it
 
 
+@run_async
+async def test_an_inventory_whose_address_is_changed_while_it_is_read_is_not_used(
+    files: Files, catalog: FakeCatalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loop, read = asyncio.get_running_loop(), catalog_module.read_inventory
+    changed = []
+
+    def slowly(data: bytes) -> Inventory:
+        async def change() -> None:
+            changed.append(1)
+            berth.catalog.use(berth.catalog._config.model_copy(update={"url": "http://[::1]:1"}))
+
+        if not changed:
+            asyncio.run_coroutine_threadsafe(change(), loop).result(5)
+        return read(data)
+
+    monkeypatch.setattr(catalog_module, "read_inventory", slowly)
+    async with catalog.running(), asking(files, catalog) as berth:
+        berth.catalog.watch(berth.use)
+        await until(lambda: "does not answer" in str(berth.catalog.status.problem))
+        assert changed and berth.used == []
+
+
 # --- The token ---
 
 
@@ -383,16 +407,16 @@ async def test_a_token_that_cannot_be_used_stops_the_start(
 
 
 @run_async
-async def test_a_new_token_works_at_once_and_one_being_replaced_does_no_harm(
+async def test_a_new_token_works_at_once_and_none_asks_nothing(
     files: Files, catalog: FakeCatalog, caplog: pytest.LogCaptureFixture
 ) -> None:
     async with catalog.running(), asking(files, catalog) as berth:
-        (files.root / "hook.token").write_text("wrong-token")
+        await berth.keys.set_catalog("wrong-token", berth.keys.version)
         with pytest.raises(NoAnswer, match="does not accept the token"):
             await berth.catalog.prepare(berth.load, "1")
-        (files.root / "hook.token").write_text(TOKEN)
+        await berth.keys.set_catalog(TOKEN, berth.keys.version)
         assert isinstance(await berth.catalog.prepare(berth.load, "1"), Ready)
-        (files.root / "hook.token").unlink()
-        assert isinstance(await berth.catalog.prepare(berth.load, "1"), Ready)
-    assert "token_file: its key file cannot be read; Berth goes on" in caplog.text
+        await berth.keys.set_catalog(None, berth.keys.version)
+        with pytest.raises(NoAnswer, match="has no token for the catalog"):
+            await berth.catalog.prepare(berth.load, "1")
     assert "wrong-token" not in caplog.text

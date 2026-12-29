@@ -18,6 +18,7 @@ from test_front_door import (  # noqa: F401
     USER,
     Door,
     door,
+    only_these,
     quick_questions,
 )
 from test_stopping_requests import rest_of, stop
@@ -396,10 +397,7 @@ async def test_a_measurement_does_not_count(files: Files) -> None:
 async def test_by_client_workload_and_model(files: Files) -> None:
     files.store["workloads"]["second"] = {"alias": "coder"}
     async with door(files, FakeEngine(whole(b'{"model":"coder",%b}' % COUNTS))) as berth:
-        (files.root / "inference.keys").write_text(
-            "inference-key\nkey-of-a client=app-a\nkey-of-b client=app-b\n"
-        )
-        await asyncio.sleep(1.1)  # the file is read again
+        await only_these(berth, "inference-key", "key-of-a client=app-a", "key-of-b client=app-b")
         for key, names in {
             "key-of-a": ("coding", "coding", "second"),
             "key-of-b": ("second", "coder"),

@@ -1,12 +1,12 @@
 # Configuration
 
-What Berth reads: the **host config**, a YAML file installed with the host, and two files in the data folder that only Berth writes: the **models and workloads file**, `workloads.json`, and the [settings that Berth keeps](#settings-that-berth-keeps), `settings.json`. This page is the reference for every setting, and for installing Berth, running it as a service and backing it up. The reasons are in [design.md](design.md), and a full host config to copy is [berth.example.yml](../config/berth.example.yml).
+What Berth reads: the **host config**, a YAML file installed with the host, and three files in the data folder that only Berth writes: the **models and workloads file**, `workloads.json`, the [settings that Berth keeps](#settings-that-berth-keeps), `settings.json`, and the [keys that Berth keeps](#keys-that-berth-keeps), `keys.json`. This page is the reference for every setting, and for installing Berth, running it as a service and backing it up. The reasons are in [design.md](design.md), and a full host config to copy is [berth.example.yml](../config/berth.example.yml).
 
 ## Commands
 
 | Command | What it does | Exit code |
 |---|---|---|
-| `berth check --config <path>` | Checks the host config, `workloads.json` and, when it is there, `settings.json`, prints each problem, a note when the memory budget is above [the GPU limit of macOS](#the-gpu-limit-of-macos), then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
+| `berth check --config <path>` | Checks the host config, `workloads.json` and, when they are there, `settings.json` and `keys.json`, prints each problem, a note when the memory budget is above [the GPU limit of macOS](#the-gpu-limit-of-macos), then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
 | `berth serve --config <path>` | Makes the same checks, reads the key files, then listens and serves until it is asked to stop. What it answers is in [http-api.md](http-api.md) | `0` after a stop, `1` when it cannot start |
 | `berth --version` | Prints the version | `0` |
 
@@ -14,14 +14,14 @@ What Berth reads: the **host config**, a YAML file installed with the host, and 
 
 There are two kinds of problem:
 
-- **Berth cannot start**: a file that cannot be read or does not follow this page, a missing key file or key variable, or, before the first start, resident models that do not fit together. For `berth serve` also a key file without a usable key, a `listen` address in use, or another Berth on the same `data_dir`.
+- **Berth cannot start**: a file that cannot be read or does not follow this page, a missing file with the admin key, or, before the first start, another missing key file or key variable, or resident models that do not fit together. For `berth serve` also a key file without a usable key, a `listen` address in use, or another Berth on the same `data_dir`.
 - **A name cannot be served**: the reason is shown and every other name still works. Examples are an unknown alias, a missing model file, a setting the engine does not allow, or a model that can never fit. A model folder or engine program that is not there is reported the same way.
 
-A mistake in `settings.json` is of the second kind, so that the web UI can be opened to repair it: see [Settings that Berth keeps](#settings-that-berth-keeps).
+A mistake in `settings.json` or `keys.json` is of the second kind, so that the web UI can be opened to repair it: see [Settings that Berth keeps](#settings-that-berth-keeps) and [Keys that Berth keeps](#keys-that-berth-keeps).
 
 `berth check` fails on both. `berth serve` stops only on the first kind. An oMLX that does not answer is no problem of either kind: Berth starts, and requests for its models wait for it.
 
-`berth serve` reads its files once, at the start. While it runs, models, workloads and the settings that Berth keeps are edited through the [management API](http-api.md). Its log goes to standard error: see [The log](#the-log).
+`berth serve` reads its files once, at the start. While it runs, models, workloads, and the settings and keys that Berth keeps are edited through the [management API](http-api.md). Its log goes to standard error: see [The log](#the-log).
 
 ### Stopping
 
@@ -146,7 +146,7 @@ Then install the service: [on macOS](#as-a-service-on-macos) or [on Linux](#as-a
 1. Read [CHANGELOG.md](../CHANGELOG.md) for every version since your build. It says which host configs need a change, and what to do before you go back.
 2. Install the new build beside the old one, with the first block above.
 3. Check your files with it, while the old one goes on serving: `sudo -u service-user $build/bin/berth check --config /usr/local/etc/berth/berth.yml`.
-4. Keep the files as they are now, in the folder of the build they belong to: `sudo cp -p /usr/local/etc/berth/berth.yml /usr/local/var/berth/workloads.json /usr/local/berth/<former build>/`, and the same with `/usr/local/var/berth/settings.json` if it is there.
+4. Keep the files as they are now, in the folder of the build they belong to: `sudo cp -p /usr/local/etc/berth/berth.yml /usr/local/var/berth/workloads.json /usr/local/berth/<former build>/`, and the same with `/usr/local/var/berth/settings.json` if it is there. `keys.json` beside it holds keys: a copy needs the same care.
 5. Change the host config if step 1 or 3 asks for it, switch with `sudo ln -sfn $build /usr/local/berth/current`, and restart the service. That unloads all models.
 
 Delete the folder of the build before once you no longer want to go back to it.
@@ -157,8 +157,9 @@ Delete the folder of the build before once you no longer want to go back to it.
 2. Stop the service.
 3. Only if it refused a file: put back the one you kept, with `sudo cp -p`. With `workloads.json`, every edit since the update is lost, so [export](#backup) first. A Berth from before 2026-12-27 refuses `usage_keep_days` in the host config: there it is enough to take that line out.
 4. Only if the former build is from before 2026-12-27 and `inference_file` has [names of clients](#key-files): take `client=<name>` out of each line and leave the key. Such a Berth does not start with a name, and says which line is not a key. Step 1 does not find this, because `berth check` does not read the key files.
-5. Only if the former build is from before 2026-12-28: it does not know `settings.json` and goes by the host config. Write the values of the web UI's Settings page there, in the [form they have in the host config](#settings-that-berth-keeps).
-6. Switch the link to the former build, and start the service.
+5. Only if the former build is from before 2026-12-28: it does not know `settings.json` and goes by the host config. Write the values of the web UI's Settings page there, in the [form they have in the host config](#settings-that-berth-keeps). With the catalog source, give `catalog.inventory_cache` too: the path of `inventory.json` in `data_dir`.
+6. Only if the former build is from before `keys.json`: it goes by the key files of the host config, so **a key that you took back on the web UI's Keys page works again**. Bring the files up to date first: take such keys out, and put in the ones you added. Berth cannot give you those, because it keeps no inference key and shows none.
+7. Switch the link to the former build, and start the service.
 
 Leave `usage.sqlite3` where it is. A Berth from before 2026-12-27 does not know it, and the usage totals go on after the next update, without the time in between. A later one that finds a file with a newer layout than its own leaves it alone, says so in the log, and keeps its totals in memory only.
 
@@ -174,9 +175,8 @@ Berth needs an account of its own, without a login and without administrator rig
 |---|---|---|
 | The builds and the service definition | The administrator | Read and run, not write |
 | Host config | The administrator | Read, **not write**: it names the programs that Berth runs |
-| Key files, oMLX's key and the catalog's token | The administrator | Read, not write. No other account needs to read them, except the catalog's agent its token |
-| `data_dir` | Berth | Everything. No other account needs any access |
-| `catalog.inventory_cache` | Berth | Write, also in its folder, because Berth replaces the file |
+| The file with the admin key, and the other key files until Berth has [taken them over](#keys-that-berth-keeps) | The administrator | Read, not write. No other account needs to read them, except the catalog's agent its token |
+| `data_dir` | Berth | Everything. No other account may have any access: `keys.json` there holds keys. Berth lets only its own account read that file, but on Windows it has the rights of the folder |
 | Model files | You, or the catalog | Read. Berth itself opens none, but the engine instances do |
 | Engine programs | The administrator | Run, not write |
 | The log | The service manager's journal, or on macOS the file in the service definition | Nothing with a journal. On macOS, write that file |
@@ -189,8 +189,9 @@ The Settings page has an export of its own, "Export settings" on the same page o
 
 What else to keep:
 
+- **`inventory.json`** in `data_dir`, with the catalog source, needs no backup: Berth asks the catalog for it again.
 - **The host config and the service definition**, wherever the host is set up from.
-- **The keys**, in a store for secrets and not beside the rest. Or make new ones after a loss, and give them to the clients.
+- **The keys**, in a store for secrets and not beside the rest. Or make new ones after a loss, and give them to the clients. `keys.json` in `data_dir` has the catalog's token and oMLX's keys in clear, and a digest of each inference key, with which Berth accepts the clients again after it is put back. It is in no export, so leave it out of a backup that others can read.
 - **`omlx-settings.json` and `omlx-profiles.json`** in `data_dir`, if they are there. They are of use only with the same oMLX.
 - **`usage.sqlite3`** in `data_dir`, the [usage totals](http-api.md#usage-totals). Nothing else has them. It holds the names of clients, and no key and nothing of a request or answer. While Berth runs, do not copy the file itself: Berth may be writing it. Have SQLite make the copy, which is whole at any time. It lacks what Berth has not written yet, 10 s at most:
 
@@ -230,7 +231,7 @@ Berth writes one line for each event to standard error, with the time, the level
 To follow a problem:
 
 - **A request** has an id of its own, the same in all its lines: `request 3f2a9c1e failed: POST /v1/chat/completions for coding from client story-app, 502 load_failed after 12.4 s: the engine could not load it`. Find it by its time, model and client; the client is not told the id. [State](http-api.md) shows the same id while the request runs. At `debug`, the line about its place names the load that answered.
-- **The client** is the name beside the key in `inference_file`, or `unnamed` ("[Key files](#key-files)"). It says whose key it was, and nothing about where the request came from.
+- **The client** is the name that its key has on the Keys page, or `unnamed` ("[Keys that Berth keeps](#keys-that-berth-keeps)"). It says whose key it was, and nothing about where the request came from.
 - **A load** is named by the first 8 characters of its `id` in [state](http-api.md), with its alias and engine.
 - **A key that is refused** is logged with the address the request came from, which is the reverse proxy's when there is one. A browser that has not signed in yet shows only at `debug`.
 - **An error that the engine answers** is logged with its status only, because the text can quote the request. The client has the text. An error that an engine sends inside a streamed answer that began with `200` is passed on and not logged.
@@ -281,35 +282,38 @@ The files of oMLX and its log line for a `422` were seen with a real one. The re
 | `listen` | Required | IP address and port for clients, the management API and the UI. Quote IPv6: `"[::1]:8080"` |
 | `public_url` | None | Where browsers open the UI: `http` or `https`, a host and nothing after it. When given, signing in works only at this address ([http-api.md](http-api.md), "Browser sessions"). Set it when a reverse proxy provides HTTPS |
 | `trusted_proxies` | None | List of IP addresses or networks whose `X-Forwarded-Host` and `X-Forwarded-Proto` Berth believes. They count only without a `public_url` |
-| `hooks_listen` | None | Loopback address and port for the catalog's calls, state and release. Required with `source: catalog`, and not used without it |
-| `keys.inference_file`, `keys.admin_file` | Required | Two different files, see "Key files". They must exist; `berth check` does not read them |
+| `hooks_listen` | None | [Berth keeps it](#settings-that-berth-keeps). Loopback address and port for the catalog's calls, state and release. Required with `source: catalog`, and not used without it |
+| `keys.admin_file` | Required | The admin key, see "Key files". It must exist; `berth check` does not read it |
+| `keys.inference_file` | None | The keys of clients at the first start. [Berth keeps them](#keys-that-berth-keeps). Another file than `admin_file`. While it counts it must exist; `berth check` does not read it |
 | `hold_s` | `120` | How long a request waits before `503`. Above 0. [Berth keeps it](#settings-that-berth-keeps) |
 | `drain_after_s` | `30` | [Berth keeps it](#settings-that-berth-keeps). How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
 | `memory.budget_gb` | Required before the first start | [Berth keeps it](#settings-that-berth-keeps). What loaded models may use together on all engines, pools included. Above 0. On a Mac see "The GPU limit of macOS" |
 | `memory.keep_free_gb` | None | [Berth keeps it](#settings-that-berth-keeps). How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
-| `data_dir` | Required | The folder that holds `workloads.json` and `settings.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` and, with a persistent prompt cache, `splash-prompt-cache`, which holds prompts and replies ("The prompt cache of Splash"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"); do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
+| `data_dir` | Required | The folder that holds `workloads.json`, `settings.json` and `keys.json`. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `inventory.json`, the catalog's last list of models, and `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` and, with a persistent prompt cache, `splash-prompt-cache`, which holds prompts and replies ("The prompt cache of Splash"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"); do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
 | `ui` | `true` | The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
 | `usage_keep_days` | `400` | How many days the [usage totals](http-api.md#usage-totals) are kept, in `usage.sqlite3` in `data_dir`. `0` turns them off: Berth then neither reads nor writes the file, and does not delete it. At most 36,500 |
 | `log_level` | `info` | `info` or `debug`, see [The log](#the-log). [Berth keeps it](#settings-that-berth-keeps) |
 | `model_list.hide_without_workload`, `model_list.hide_unservable` | `false` | What clients do not see in the list of models: [The model list](#the-model-list). [Berth keeps them](#settings-that-berth-keeps) |
-| `models.source` | `local` | `local` or `catalog`, see "The catalog source" |
-| `models.folders` | None | The only folders Berth looks for model files in. Required with `source: local` |
-| `models.default_engine` | None | An engine name for each format: `gguf`, `mlx`. Used when neither the workload nor the model default names an engine and, with the catalog source, the user has suggested none of this host's there ([design.md](design.md), "Which engine") |
-| `catalog.url` | Required | Loopback URL of the catalog's agent. The `catalog` section is needed only with `source: catalog` |
-| `catalog.token_file` | Required | A file with the token of the hooks and nothing else, see "The catalog source" |
-| `catalog.inventory_cache` | Required | Where Berth keeps the last inventory. A file of its own, in a folder that exists |
-| `catalog.inventory_poll_s` | `30` | How often Berth asks for the inventory. Above 0 |
+| `models.source` | `local` | [Berth keeps it](#settings-that-berth-keeps). `local` or `catalog`, see "The catalog source" |
+| `models.folders` | None | [Berth keeps it](#settings-that-berth-keeps). The only folders Berth looks for model files in. Required with `source: local` |
+| `models.default_engine` | None | [Berth keeps it](#settings-that-berth-keeps). An engine name for each format: `gguf`, `mlx`. Used when neither the workload nor the model default names an engine and, with the catalog source, the user has suggested none of this host's there ([design.md](design.md), "Which engine") |
+| `catalog.url` | None | [Berth keeps it](#settings-that-berth-keeps). Loopback URL of the catalog's agent. Required with `source: catalog` |
+| `catalog.token_file` | None | A file with the token of the hooks and nothing else, at the first start. [Berth keeps the token](#keys-that-berth-keeps). See "The catalog source" |
+| `catalog.inventory_cache` | None | Not used any more: the last inventory is `inventory.json` in `data_dir`. While that is not there, Berth reads the file at this path once, so leave it in for the first start of a Berth that was updated |
+| `catalog.inventory_poll_s` | `30` | [Berth keeps it](#settings-that-berth-keeps). How often Berth asks for the inventory. Above 0 |
 | `engines` | Required | One or more engines, each under a name of your choice: letters, digits, `.`, `_`, `-` |
 
 No two of the listen addresses, engine ports, engine endpoints and the catalog's URL may use the same port.
 
 ### Settings that Berth keeps
 
-Berth keeps these settings itself, in `settings.json` in `data_dir`: `memory.budget_gb`, `memory.keep_free_gb`, `hold_s`, `drain_after_s`, `log_level` and [`model_list`](#the-model-list). **The first `berth serve` takes them over from the host config. From then on only `settings.json` counts**, and they are changed on the web UI's Settings page or through the [management API](http-api.md#settings).
+Berth keeps these settings itself, in `settings.json` in `data_dir`: `memory.budget_gb`, `memory.keep_free_gb`, `hold_s`, `drain_after_s`, `log_level`, [`model_list`](#the-model-list), `models.source`, `models.folders`, `models.default_engine`, `catalog.url`, `catalog.inventory_poll_s` and `hooks_listen`. **The first `berth serve` takes them over from the host config. From then on only `settings.json` counts**, and they are changed on the web UI's Settings page or through the [management API](http-api.md#settings).
 
-They may stay in the host config or be taken out of it. When one there says something else, `berth check` prints a note and `berth serve` logs a warning that it is not used any more. `berth check` writes nothing, so before the first start it goes by the host config.
+The keys are not among the settings: see [Keys that Berth keeps](#keys-that-berth-keeps).
 
-A change counts at once, without a restart:
+The others may stay in the host config or be taken out of it. An older Berth needs them there. When one there says something else, `berth check` prints a note and `berth serve` logs a warning that it is not used any more. `berth check` writes nothing, so before the first start it goes by the host config. A `settings.json` that a Berth without some of these settings has written gets those from the host config at the next start.
+
+A change counts without a restart, but for `models.source`:
 
 | Setting | From when |
 |---|---|
@@ -318,8 +322,12 @@ A change counts at once, without a restart:
 | `hold_s` | For requests that arrive after it |
 | `drain_after_s` | At once, also for requests that wait |
 | `log_level`, `model_list` | At once |
+| `models.folders`, `models.default_engine` | At once. A name whose files or engine change gets another load at its next request, and the old one goes once it is idle |
+| `catalog.url`, `catalog.inventory_poll_s` | At once: Berth asks for the inventory with them |
+| `hooks_listen` | At once. Berth takes the new address before it leaves the old one. Change it in the catalog's agent too. Until then the catalog gets no answer and changes no file |
+| `models.source` | **After a restart.** The Settings page says so until then. What the source in use needs, such as its folders, stays in use when the change leaves it out |
 
-A change is refused when the memory pools or maxima of the engines, or the resident models, do not fit the new budget. When other names could not be served any more, Berth asks first.
+A change is refused when the memory pools or maxima of the engines, or the resident models, do not fit the new budget. So is one with which the next start would have a mistake: a new model folder that is not there, a default engine that does not exist or does not serve the format, a port that is in use or that another setting has, or the catalog source without its address, `hooks_listen` or its token. When other names could not be served any more, Berth asks first.
 
 **A mistake in the file does not stop Berth.** It can only come from editing the file by hand, from damage, or from a change of the engines in the host config. Berth starts, shows the reason on the Settings and State pages, and `berth check` fails:
 
@@ -327,10 +335,17 @@ A change is refused when the memory pools or maxima of the engines, or the resid
 |---|---|
 | `hold_s`, `drain_after_s`, `log_level` or `model_list` | Uses the default. For `model_list` that is both of its settings |
 | A memory setting, or the file as a whole | Loads nothing, because it does not know what fits. Every name is unavailable |
+| `models.source`, or with the local source `models.folders` | Loads nothing, because it does not know which models there are |
+| An entry of `models.default_engine` | Goes on without it, or without all of them when the setting cannot be read. Names that need one are unavailable |
+| `catalog.url` | Goes on with the last inventory, as when the catalog does not answer |
+| `catalog.inventory_poll_s` | Uses the default |
+| `hooks_listen` | Does not listen for the catalog, which then changes no file |
 | The budget is too small for the memory pools or maxima in the host config | The same |
 | The resident models do not fit together | Those are unavailable. The others are served |
 
-Saving the Settings page repairs it without a restart.
+Saving the Settings page repairs it without a restart, unless it changes the source of the models.
+
+**A `hooks_listen` address that another program uses** does not stop Berth either. It says so in the log and on the State page, and tries again every 5 s.
 
 #### The model list
 
@@ -343,16 +358,28 @@ Two settings say which names clients see in [`GET /v1/models`](http-api.md#with-
 
 **They change the list only.** A client that asks for a hidden name is served as before, and the web UI and the management API still show every model. A client or LLM gateway that reads the list from time to time may take a name out when it is not there any more: with `hide_unservable`, that can happen while a model file is away.
 
+### Keys that Berth keeps
+
+The keys of clients, the catalog's token and the key of each oMLX are Berth's own, in `keys.json` in `data_dir`. They are set, replaced and removed on the web UI's **Keys** page, or with the [management API](http-api.md#keys). A change counts at once, without a restart. The admin key is not among them: it stays in `keys.admin_file` and can be changed only there.
+
+- **Never shown again.** The page and the API say that there is a key, since when, and which client an inference key belongs to. No answer, export or log line holds a key. Of an inference key Berth keeps only a digest; the keys that it sends itself it has to keep as they are.
+- **Taken over once.** At its first start Berth takes the keys from `keys.inference_file`, `catalog.token_file` and `admin_key_file` or `admin_key_env` of each oMLX. From then on it does not read these, and says at each start which of them the host config still names. **Taking a key out of such a file no longer takes it back**: remove it on the Keys page. Once Berth has started, take the settings out of the host config and delete the files, but for a token file that the catalog's agent reads itself. An oMLX that is added to the host config later has its key taken over at the next start.
+- **None of them has to be in the host config.** A new Berth can start with the admin key alone, and be given the others on the page. Until then no client can use it.
+- **What is refused**: anything that is not one run of visible ASCII characters without spaces, an inference key that is also the admin key, the catalog's token or there already, and a token that is one of Berth's own keys.
+- **A file that Berth cannot use** does not stop it. No key in it counts then, and none of the host config either, because one of them may have been removed since. Berth says so at the start, and on the State and Keys pages. Give it each key again there; the first one replaces the file.
+- **Give every client a key of its own**, so that one can be taken back alone. Several keys may have the same name: to replace a key without a gap, add the new one under the same name, and remove the old one when the client has changed. "Change" with a new key ends the old one at once.
+- **Add a new key here before its client uses it.** The LLM gateway stays away for 5 minutes after one `401` ([design.md](design.md), "What the LLM gateway does with Berth's answers").
+- **The name of a client** has 1 to 40 letters, digits, `-`, `_` and `.`. A key without one belongs to the client `unnamed`, which cannot be given as a name. The log and the [usage totals](http-api.md#usage-totals) say with it who sent a request. It says who holds the key, and nothing more: it gives no rights and changes no order. Berth never takes it from the request, and tells it to no client and no engine. Keep names few and lasting. The LLM gateway is one client, whoever sends the request to it.
+
 ### Key files
 
-UTF-8 text with one key per line. Empty lines and lines that start with `#` are skipped. A key is any run of visible ASCII characters without spaces; use long random ones.
+The file with the admin key, and at the first start that with the keys of clients. UTF-8 text with one key per line. Empty lines and lines that start with `#` are skipped. A key is any run of visible ASCII characters without spaces; use long random ones.
 
-- `inference_file` holds the keys of clients, `admin_file` those of the operator. A key that is in both gives no operator access.
-- Changes count within a second, without a restart. To take a key back, remove its line; an empty file lets nobody in.
-- Add a new key here before its client uses it. The LLM gateway stays away for 5 minutes after one `401` ([design.md](design.md), "What the LLM gateway does with Berth's answers").
-- While a file is missing or cannot be read, the keys read last stay valid, because it may be about to be replaced. Berth logs it once, without the path.
+- `admin_file` holds the keys of the operator. One that is also an inference key gives no operator access.
+- Changes of `admin_file` count within a second, without a restart. To take a key back, remove its line; an empty file lets no operator in.
+- While `admin_file` is missing or cannot be read, the keys read last stay valid, because it may be about to be replaced. Berth logs it once, without the path.
 
-**A key in `inference_file` may have the name of its client behind it**, so that the log and the [usage totals](http-api.md#usage-totals) say who sent a request:
+**A key in `inference_file` may have the name of its client behind it**, which Berth takes over with it:
 
 ```text
 # clients
@@ -361,19 +388,16 @@ UTF-8 text with one key per line. Empty lines and lines that start with `#` are 
 <key>
 ```
 
-- **A name** has 1 to 40 letters, digits, `-`, `_` and `.`, and comes after spaces and the word `client=`. A line with only a key is valid too: its client is `unnamed`, which cannot be given as a name.
-- **It says who holds the key, and nothing more.** It gives no rights and changes no order. Berth never takes it from the request, and tells it to no client and no engine.
-- **Several keys may have the same name.** To replace a key, add the new one under the same name, and remove the old one when the client has changed.
-- **Keep names few and lasting.** The LLM gateway is one client, whoever sends the request to it.
-- **An older Berth does not start with a file that holds a name**: "[Go back](#go-back)".
+The name comes after spaces and the word `client=`. A line with only a key is valid too. **An older Berth does not start with a file that holds a name**: "[Go back](#go-back)".
 
 What Berth does with a mistake depends on when it finds it:
 
 | Mistake | At the start | While it runs |
 |---|---|---|
-| A line that is no key. In `inference_file` also a wrong name, a name without `client=` or without a key, and anything more on the line, such as a comment | Berth does not start | The line is ignored, and its key opens nothing |
-| The same key on two lines of `inference_file` with different names, or once with a name and once without | Berth does not start | The first line counts |
-| A key of `inference_file` that is also in `admin_file` | Berth does not start | It opens only what an inference key opens |
+| A line of `admin_file` that is no key | Berth does not start | The line is ignored, and its key opens nothing |
+| A key of `admin_file` that is also an inference key | Berth does not start | It opens only what an inference key opens |
+| A line of `inference_file` that is no key, a wrong name, a name without `client=` or without a key, and anything more on the line, such as a comment | Berth does not start, if it still takes the file over | The file is not read |
+| The same key on two lines of `inference_file` with different names, or once with a name and once without | The same | The same |
 
 The message names the setting and the line, and nothing that is on the line. While Berth runs, it logs each mistake once as an `ERROR`. `berth check` does not read the key files.
 
@@ -381,10 +405,10 @@ The message names the setting and the line, and nothing that is on the line. Whi
 
 With `source: catalog` the models come from the catalog's agent on this host. Berth asks it for the inventory at the start, every `inventory_poll_s` and after a prepare, and has it make a model's files ready before each load ([hook-contract.md](hook-contract.md)).
 
-- **The token** is the one the catalog's agent has for its hooks, and none of Berth's own keys. Berth reads the file for each question, in both directions, so a new token counts at once. Berth sends it only to `catalog.url`; a redirect is not followed. On `hooks_listen` it is the only thing that is accepted, and on `listen` it is not.
-- **The last usable inventory** is in `inventory_cache`, and Berth starts with it when the catalog is down. Delete it only to forget the catalog's models. Without it and without the catalog, no name can be served.
+- **The token** is the one the catalog's agent has for its hooks, and none of Berth's own keys. It is set on the web UI's [Keys](#keys-that-berth-keeps) page, and a new one counts at once, in both directions. Without one neither can ask the other, and Berth says so. Berth sends it only to `catalog.url`, which has to be a loopback address; a redirect is not followed. On `hooks_listen` it is the only thing that is accepted, and on `listen` it is not.
+- **The last usable inventory** is `inventory.json` in `data_dir`, and Berth starts with it when the catalog is down. Delete it only to forget the catalog's models. Without it and without the catalog, no name can be served.
 - **`models.folders`** is not used, and neither are the models in `workloads.json`. Both may stay for a change back.
-- **Changing the source** keeps every workload and model default. They are matched by alias: one whose alias the other source does not have is unavailable, with the reason, until it does or is pointed elsewhere. An alias that both have can stand for different models, so look through the workloads after a change. It takes a restart.
+- **Changing the source** keeps every workload and model default. They are matched by alias: one whose alias the other source does not have is unavailable, with the reason, until it does or is pointed elsewhere. An alias that both have can stand for different models, so look through the workloads after a change. It takes a restart. Set it on the Settings page; for the catalog, its token has to be on the Keys page first.
 - **`berth check`** uses the last inventory and asks the catalog nothing, so before the first `berth serve` it reports that there is none. A model of the catalog's that cannot be served is printed as a `note` and is no problem; a workload that points to it is one.
 - For oMLX, the catalog's MLX models have to be inside one of oMLX's model folders, by the same path: Berth compares the path from prepare with oMLX's as text and follows no link. With ModelHarbor these are two folders: `models/hf`, and `models/mlx-views` for the builds that oMLX would not find in it.
 
@@ -407,8 +431,8 @@ With `source: catalog` the models come from the catalog's agent on this host. Be
 | `context_length.default`, `context_length.max` | `llama-server`, `mlx-serve` | Required | Tokens for one request. Not on an engine for images. `basalt` has no such setting |
 | `start_timeout_s` | All | `300` | How long a load may take. Above 0. May be longer than `hold_s` |
 | `endpoint` | `omlx` | Required | Loopback URL |
-| `admin_key_file` | `omlx` | None | A file with oMLX's main key and nothing else. Used for its admin endpoints and for every request forwarded to it. Read again while Berth runs |
-| `admin_key_env` | `omlx` | None | In place of the file: the **name** of an environment variable that holds the key. With neither, Berth sends no key |
+| `admin_key_file` | `omlx` | None | A file with oMLX's main key and nothing else, at the first start. [Berth keeps the key](#keys-that-berth-keeps). Used for its admin endpoints and for every request forwarded to it |
+| `admin_key_env` | `omlx` | None | In place of the file: the **name** of an environment variable that holds the key. Without a key on the Keys page Berth sends none |
 | `memory_pool_gb` | `omlx` | This or `memory_max_gb` | The part of the budget reserved for it. The pools together may not be above the budget |
 | `memory_max_gb` | `omlx` | This or `memory_pool_gb` | The most it may take of the budget it shares with the other engines. Not above what the pools of others leave of the budget. See "Sharing the budget with oMLX" |
 

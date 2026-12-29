@@ -10,13 +10,15 @@ management API and the UI".
 
 import asyncio
 import logging
-from collections.abc import Callable, Collection, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Protocol
 
 from berth import logs, settings
-from berth.host_config import HostConfig
+from berth.host_config import Address, HostConfig, conflicts
+from berth.inventory import FILE_NAME as INVENTORY
 from berth.inventory import Inventory, write_cache
+from berth.key_store import KeyStore
 from berth.resolve import (
     Checked,
     ResidentsDoNotFit,
@@ -27,6 +29,7 @@ from berth.resolve import (
     switching,
     with_recorded_draft,
 )
+from berth.tasks import to_the_end
 from berth.workloads_file import (
     FILE_NAME,
     ModelDefault,
@@ -79,6 +82,16 @@ class NeedsConfirming(NotSaved):
     """Entries an import would remove or change."""
 
 
+class CatalogSide(Protocol):
+    """What follows a change of the settings for the catalog (`berth.hooks`)."""
+
+    problem: str | None
+
+    def prepare(self, address: Address | None) -> None: ...
+    def drop(self) -> None: ...
+    async def change(self, config: HostConfig) -> None: ...
+
+
 class Entries:
     def __init__(
         self,
@@ -93,13 +106,17 @@ class Entries:
         self.version = version_of(checked.file)
         self.trouble: list[str] = []
         """Why the entries could not be checked again. Berth goes on with what it had."""
+        self.catalog: CatalogSide | None = None
+        """With the catalog source, once Berth listens for the catalog."""
         self._use = use
         self._with_a_load = with_a_load
         self._offered = checked.inventory
         """The latest inventory. It is not in use while the resident models do not fit with it."""
         self._cached = checked.inventory
         """The one on disk."""
+        self.keys = checked.keys
         self._path = checked.config.data_dir / FILE_NAME
+        self._cache = checked.config.data_dir / INVENTORY
         self._one_at_a_time = asyncio.Lock()
         self._running: set[asyncio.Task[None]] = set()
 
@@ -162,21 +179,40 @@ class Entries:
 
     @property
     def settings_version(self) -> str:
-        return settings.version_of(settings.of(self.checked.config), self.checked.bad_settings)
+        return settings.version_of(self.checked.all_settings, self.checked.bad_settings)
 
-    def keep_settings(self) -> None:
-        """At the first start: those of the host config are Berth's own from now on."""
+    @property
+    def problems(self) -> list[str]:
+        """What is wrong on this host, and not with one entry."""
+        found = [str(one) for one in self.checked.host_problems()] + self.trouble
+        found += [str(one) for one in self.keys.problems(self.checked.config)]
+        if self.catalog is not None and self.catalog.problem is not None:
+            found.append(self.catalog.problem)
+        return found
+
+    def take_over(self) -> None:
+        """At the first start: the settings and keys of the host config are Berth's own from now
+        on, and so is the inventory that an earlier Berth kept elsewhere."""
         now = self.checked
-        if now.has_settings:
+        self.keys.write_taken()
+        if now.inventory is not None and not self._cache.exists():
+            try:
+                write_cache(self._cache, now.inventory)
+            except OSError as error:
+                log.error("%s cannot be written: %s", INVENTORY, error.strerror)
+        # Those that cannot be used are left in the file, for whoever repairs them.
+        if now.has_settings or now.bad_settings:
             return
         name = settings.FILE_NAME
         try:
-            settings.write(now.config.data_dir / name, settings.of(now.config))
+            settings.write(now.config.data_dir / name, now.all_settings)
         except OSError as error:
             log.error("%s cannot be written: %s", name, error.strerror)
             return
+        now.has_settings = True
         log.info(
-            "%s now has the memory, request and log settings of %s, and is what counts from now on",
+            "%s now has the settings of %s that can be changed in the web UI, and is what counts "
+            "for them from now on",
             name,
             now.config_name,
         )
@@ -188,16 +224,13 @@ class Entries:
             if (unavailable := _newly_unavailable(before, after)) and not confirmed:
                 raise NeedsConfirming(unavailable, [], {})
 
-        config = settings.applied(self.checked.config, new)
-        if wrong := budget_problems(config):
-            raise CannotServe(wrong)
-        path = config.data_dir / settings.FILE_NAME
+        path = self.checked.config.data_dir / settings.FILE_NAME
         await self._edit(
             version,
             lambda now: now.file,
             review,
             "saved the settings",
-            config=lambda now: settings.applied(now, new),
+            new=new,
             write=lambda _: settings.write(path, new),
         )
 
@@ -206,20 +239,22 @@ class Entries:
         async with self._one_at_a_time:
             await self._look_again()
 
-    async def use_inventory(self, inventory: Inventory) -> None:
-        """The catalog's latest. It changes no entry."""
+    async def use_inventory(self, inventory: Inventory, url: str | None) -> None:
+        """The catalog's latest, and the address it came from. It changes no entry."""
 
         async def change() -> None:
             async with self._one_at_a_time:
-                self._offered = inventory
                 now = self.checked
+                if url != now.config.catalog.url:
+                    return  # an edit was before it: these are the models of another catalog
+                self._offered = inventory
                 same = now.inventory is not None and now.inventory.models == inventory.models
                 if same and not now.kept - set(self._with_a_load()) and not self.trouble:
                     now.inventory = inventory  # only its time is new
                     return
                 await self._look_again()
 
-        await _to_the_end(change(), self._running)
+        await to_the_end(change(), self._running)
 
     def revisions_with_a_path(self, alias: str) -> set[str]:
         """Of this alias's files, in every inventory Berth could still load from: the one in use,
@@ -251,13 +286,13 @@ class Entries:
 
     async def _write_cache(self) -> None:
         """Only what is in use goes to disk, so that Berth can start with it."""
-        now, config = self.checked.inventory, self.checked.config.catalog
-        if now is None or config is None or not self.checked.from_catalog:
+        now = self.checked.inventory
+        if now is None or not self.checked.from_catalog:
             return
         if self._cached is not None and self._cached.models == now.models:
             return
         try:
-            await asyncio.to_thread(write_cache, config.inventory_cache, now)
+            await asyncio.to_thread(write_cache, self._cache, now)
         except OSError as error:
             problem = f"the catalog's models cannot be kept on disk: {error.strerror}"
             log.error("%s", problem)
@@ -276,45 +311,53 @@ class Entries:
         review: Callable[[Checked, Checked], None],
         what: str,
         *,
-        config: Callable[[HostConfig], HostConfig] | None = None,
+        new: settings.Settings | None = None,
         write: Callable[[Checked], None] | None = None,
     ) -> None:
-        """With `config` it is an edit of the settings, which have a version of their own. `write`
+        """With `new` it is an edit of the settings, which have a version of their own. `write`
         puts it on disk, in place of the entries."""
         write = write or (lambda after: write_workloads_file(self._path, after.file))
 
-        name = FILE_NAME if config is None else settings.FILE_NAME
+        name = FILE_NAME if new is None else settings.FILE_NAME
+        catalog = self.catalog if new is not None else None
 
         async def edit() -> None:
             async with self._one_at_a_time:
-                if version != (self.version if config is None else self.settings_version):
+                if version != (self.version if new is None else self.settings_version):
                     raise Stale
                 with_a_load = self._with_a_load()
-                before, after = await asyncio.to_thread(self._compare, change, with_a_load, config)
+                before, after = await asyncio.to_thread(self._compare, change, with_a_load, new)
                 review(before, after)
+                if catalog is not None:
+                    _prepare(catalog, after.config.hooks_listen)
                 try:
                     await asyncio.to_thread(write, after)
                 except OSError as error:
                     # Here, because nobody hears of it when the client has left.
                     log.error("not %s: %s cannot be written: %s", what, name, error.strerror)
+                    if catalog is not None:
+                        catalog.drop()
                     raise
                 self._change_to(after)
+                if catalog is not None:
+                    await catalog.change(after.config)
                 await self._write_cache()
                 log.info("%s", what)
 
         # A client that leaves must not stop an edit between the file and what is served.
-        await _to_the_end(edit(), self._running)
+        await to_the_end(edit(), self._running)
 
     def _compare(
         self,
         change: Callable[[Checked], WorkloadsFile],
         with_a_load: Collection[str],
-        config: Callable[[HostConfig], HostConfig] | None = None,
+        new: settings.Settings | None = None,
     ) -> tuple[Checked, Checked]:
         """What is served now, looked at again so that the edit is not blamed for a file that has
         gone meanwhile, and what would be."""
         now = self.checked
-        new_config = config(now.config) if config is not None else None
+        if new is not None and (wrong := _setting_problems(now, new, self.keys)):
+            raise CannotServe(wrong)
         # An edit may be what makes the latest inventory usable. Any other goes on with the last.
         inventories = [self._offered]
         if self._offered is not now.inventory:
@@ -323,7 +366,7 @@ class Entries:
         for inventory in inventories:
             file = change(replace(now, inventory=inventory))
             try:
-                after = self._resolve(file, inventory, with_a_load, new_config)
+                after = self._resolve(file, inventory, with_a_load, new)
             except ResidentsDoNotFit as problem:
                 refused = problem
                 continue
@@ -339,10 +382,11 @@ class Entries:
         file: WorkloadsFile,
         inventory: Inventory | None,
         with_a_load: Collection[str],
-        new_config: HostConfig | None = None,
+        new: settings.Settings | None = None,
     ) -> Checked:
-        """`new_config` has settings that were just given, so none of them is a bad one."""
+        """The `new` settings were just checked, so none of them is a bad one."""
         now = self.checked
+        config = now.config if new is None else settings.applied(now.config, new)
         keep = {
             name: served
             for name in with_a_load
@@ -352,15 +396,19 @@ class Entries:
             and file.model_defaults.get(served.alias) == now.file.model_defaults.get(served.alias)
         }
         return resolve_file(
-            new_config or now.config,
+            config,
             now.config_name,
             file,
             now.measured,
             inventory,
             keep,
-            bad_settings=now.bad_settings if new_config is None else {},
+            bad_settings=now.bad_settings if new is None else {},
             # Once they fit, edits are held to it again.
             leave_residents_out=now.residents_left_out,
+            has_settings=now.has_settings or new is not None,
+            kept_settings=new or now.kept_settings,
+            # A new default engine counts at once, also for what is loaded.
+            stay=config.models.default_engine == now.config.models.default_engine,
         )
 
     def _change_to(self, checked: Checked) -> None:
@@ -399,6 +447,30 @@ def _with_recorded_drafts(
     return _with(file, "workloads", file.workloads | workloads)
 
 
+def _prepare(catalog: CatalogSide, address: Address | None) -> None:
+    try:
+        catalog.prepare(address)
+    except OSError as error:
+        why = f"hooks_listen: Berth cannot listen there: {error.strerror}"
+        raise CannotServe([why]) from None
+
+
+def _setting_problems(now: Checked, new: settings.Settings, keys: KeyStore) -> list[str]:
+    """What is wrong with settings that are each fine. After a restart too, Berth has to be able to
+    start with them."""
+    config = settings.after_a_restart(now.config, new)
+    problems = budget_problems(config) + [f"{where}: {why}" for where, why in conflicts(config)]
+    for folder in new.models.folders:
+        # One that was there before may be on a disk that is not mounted now.
+        if folder not in now.all_settings.models.folders and not folder.is_dir():
+            problems.append(f"models.folders: there is no folder at {folder}")
+    # One that has the catalog as its source already can be without it, and has to be editable.
+    without = config.models.source == "catalog" and not now.from_catalog
+    if without and keys.catalog_token is None:
+        problems.append("there is no token for the catalog: set it on the Keys page first")
+    return problems
+
+
 def _newly_unavailable(before: Checked, after: Checked) -> dict[str, list[str]]:
     """Names that are served before and get a reason they did not have.
 
@@ -412,16 +484,3 @@ def _newly_unavailable(before: Checked, after: Checked) -> dict[str, list[str]]:
         if name in after.rejected or (reasons and not before.reasons(section, name)):
             found[name] = reasons
     return found
-
-
-async def _to_the_end(work: Coroutine[Any, Any, None], running: set[asyncio.Task[None]]) -> None:
-    task = asyncio.create_task(work)
-    running.add(task)
-
-    def done(task: asyncio.Task[None]) -> None:
-        running.discard(task)
-        if not task.cancelled():
-            task.exception()  # seen, also when nobody waits for it any more
-
-    task.add_done_callback(done)
-    await asyncio.shield(task)

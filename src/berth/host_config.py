@@ -4,9 +4,8 @@ Reading it opens this one file and nothing else.
 """
 
 import ipaddress
-import os
 import re
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Container, Hashable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Self
@@ -17,6 +16,7 @@ from pydantic import (
     AfterValidator,
     BeforeValidator,
     Field,
+    PlainSerializer,
     StringConstraints,
     ValidationError,
     model_validator,
@@ -57,6 +57,9 @@ class Address:
     def loopback(self) -> bool:
         return ipaddress.ip_address(self.host).is_loopback
 
+    def __str__(self) -> str:
+        return f"[{self.host}]:{self.port}" if ":" in self.host else f"{self.host}:{self.port}"
+
 
 @dataclass(frozen=True)
 class PortRange:
@@ -92,7 +95,7 @@ def _address(value: Any) -> Address:
 
 
 def _loopback_address(value: Any) -> Address:
-    address = _address(value)
+    address = value if isinstance(value, Address) else _address(value)
     if not address.loopback:
         raise ValueError("must be a loopback address, such as 127.0.0.1:8767")
     return address
@@ -228,7 +231,7 @@ EngineName = Annotated[
 
 
 class Keys(Strict):
-    inference_file: AbsolutePath
+    inference_file: AbsolutePath | None = None
     admin_file: AbsolutePath
 
     @model_validator(mode="after")
@@ -260,11 +263,19 @@ class Models(Strict):
     default_engine: dict[ModelFormat, EngineName] = {}
 
 
-class Catalog(Strict):
-    url: Annotated[str, BeforeValidator(_loopback_origin)]
-    token_file: AbsolutePath
+class CatalogSettings(Strict):
+    url: Annotated[str, BeforeValidator(_loopback_origin)] | None = None
     inventory_poll_s: Seconds = 30
-    inventory_cache: AbsolutePath
+
+
+class Catalog(CatalogSettings):
+    token_file: AbsolutePath | None = None
+    inventory_cache: AbsolutePath | None = None
+    """Where an earlier Berth kept the inventory. It is read once, while there is none in the data
+    folder."""
+
+
+HooksAddress = Annotated[Address, BeforeValidator(_loopback_address), PlainSerializer(str)]
 
 
 class ContextLength(Strict):
@@ -687,7 +698,7 @@ class HostConfig(Strict):
     trusted_proxies: list[
         Annotated[ipaddress.IPv4Network | ipaddress.IPv6Network, BeforeValidator(_network)]
     ] = []
-    hooks_listen: Annotated[Address, BeforeValidator(_loopback_address)] | None = None
+    hooks_listen: HooksAddress | None = None
     keys: Keys
     hold_s: Seconds = 120
     drain_after_s: Annotated[float, Field(ge=0)] = 30
@@ -698,7 +709,7 @@ class HostConfig(Strict):
     log_level: LogLevel = "info"
     model_list: ModelList = ModelList()
     models: Models
-    catalog: Catalog | None = None
+    catalog: Catalog = Catalog()
     engines: Annotated[dict[EngineName, Engine], Field(min_length=1)]
 
 
@@ -749,31 +760,40 @@ def read_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
-def checked_config(data: dict[str, Any], file: str, *, own_budget: bool = True) -> HostConfig:
-    """Raises ConfigError with every problem found. Without `own_budget` the memory budget is not
-    from this file, and whether it goes with the engines is not looked at: `budget_conflicts`."""
+def checked_config(data: dict[str, Any], file: str, kept: Container[str] = ()) -> HostConfig:
+    """Raises ConfigError with every problem found. The settings in `kept` are not from this file,
+    and whether they go with the others is not looked at: `conflicts` and `budget_conflicts`."""
     try:
         config = HostConfig.model_validate(data)
     except ValidationError as error:
         raise ConfigError(from_validation(file, error)) from None
-    problems = [Problem(f"{file}: {where}", reason) for where, reason in _conflicts(config)]
-    if own_budget:
+    problems = [
+        Problem(f"{file}: {where}", reason)
+        for where, reason in conflicts(config)
+        if where.partition(".")[0] not in kept
+    ]
+    if "memory" not in kept:
         problems += [Problem(f"{file}: {where}", why) for where, why in budget_conflicts(config)]
     if problems:
         raise ConfigError(problems)
     return config
 
 
-def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
+def conflicts(config: HostConfig) -> list[tuple[str, str]]:
     """Settings that are each fine and do not go together."""
     found = []
     if config.models.source == "local" and not config.models.folders:
         found.append(("models.folders", "is required with source: local"))
     if config.models.source == "catalog":
-        if config.catalog is None:
-            found.append(("catalog", "is required with source: catalog"))
-        if config.hooks_listen is None:
-            found.append(("hooks_listen", "is required with source: catalog"))
+        needed = {
+            "catalog.url": config.catalog.url,
+            "hooks_listen": config.hooks_listen,
+        }
+        found += [
+            (where, "is required with source: catalog")
+            for where, value in needed.items()
+            if value is None
+        ]
 
     for model_format, name in config.models.default_engine.items():
         where = f"models.default_engine.{model_format}"
@@ -785,7 +805,7 @@ def _conflicts(config: HostConfig) -> list[tuple[str, str]]:
     for name, engine in config.engines.items():
         if isinstance(engine, MlxServeEngine):
             found += [(f"engines.{name}.{at}", why) for at, why in _task_conflicts(engine)]
-    return found + _file_conflicts(config) + _port_conflicts(config)
+    return found + _port_conflicts(config)
 
 
 def budget_conflicts(config: HostConfig) -> list[tuple[str, str]]:
@@ -838,47 +858,20 @@ def _task_conflicts(engine: MlxServeEngine) -> list[tuple[str, str]]:
     return found
 
 
-def _file_conflicts(config: HostConfig) -> list[tuple[str, str]]:
-    """Berth writes the inventory cache, so it may not be a file that something else needs."""
-    if config.catalog is None:
-        return []
-    cache = config.catalog.inventory_cache
-    taken = [
-        config.keys.inference_file,
-        config.keys.admin_file,
-        config.catalog.token_file,
-        # Berth's own files. Their names are fixed in the modules that write them.
-        config.data_dir / "workloads.json",
-        config.data_dir / "settings.json",
-        config.data_dir / "instances.json",
-        config.data_dir / "catalog-doubts.json",
-        config.data_dir / "omlx-settings.json",
-        config.data_dir / "omlx-profiles.json",
-        config.data_dir / "usage.sqlite3",
-    ]
-    taken += [
-        engine.admin_key_file
-        for engine in config.engines.values()
-        if isinstance(engine, OmlxEngine) and engine.admin_key_file is not None
-    ]
-    if any(os.path.normcase(cache) == os.path.normcase(path) for path in taken):
-        return [("catalog.inventory_cache", "must be a file of its own; Berth writes it")]
-    return []
-
-
 def _port_conflicts(config: HostConfig) -> list[tuple[str, str]]:
     taken = [("listen", PortRange(config.listen.port, config.listen.port))]
-    if config.hooks_listen is not None:
-        taken.append(
-            ("hooks_listen", PortRange(config.hooks_listen.port, config.hooks_listen.port))
-        )
-    if config.catalog is not None:
-        taken.append(("catalog.url", _url_ports(config.catalog.url)))
     for name, engine in config.engines.items():
         if isinstance(engine, OmlxEngine):
             taken.append((f"engines.{name}.endpoint", _url_ports(engine.endpoint)))
         else:
             taken.append((f"engines.{name}.ports", engine.ports))
+    # Last, so that these are what is wrong: they can be changed while Berth runs.
+    if config.hooks_listen is not None:
+        taken.append(
+            ("hooks_listen", PortRange(config.hooks_listen.port, config.hooks_listen.port))
+        )
+    if config.catalog.url is not None:
+        taken.append(("catalog.url", _url_ports(config.catalog.url)))
     return [
         (where, f"uses a port that {other} also uses")
         for index, (where, ports) in enumerate(taken)

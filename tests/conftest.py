@@ -163,7 +163,6 @@ class Files:
             "url": f"http://127.0.0.1:{catalog.port or 8770}",
             "token_file": str(self.root / "hook.token"),
             "inventory_poll_s": 30,
-            "inventory_cache": str(self.cache),
         }
         self.store["models"] = {}
 

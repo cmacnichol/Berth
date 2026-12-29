@@ -1,11 +1,25 @@
 import logging
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
 from berth.host_config import Keys
-from berth.keys import KeyRing
+from berth.keys import KeyRing, clients_in
 from berth.problems import ConfigError
+
+
+class Clients:
+    """Those in the file, read once more when a test asks for it."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.clients: Mapping[bytes, str] = {}
+        self.problems = self.read()
+
+    def read(self) -> list[str]:
+        self.clients, self.problems = clients_in(self.path)
+        return self.problems
 
 
 class Ring:
@@ -18,8 +32,9 @@ class Ring:
         self.now = 100.0
 
     def open(self) -> KeyRing:
-        config = Keys(inference_file=str(self.inference), admin_file=str(self.admin))
-        return KeyRing(config, "berth.yml", clock=lambda: self.now)
+        self.clients = Clients(self.inference)
+        config = Keys(admin_file=str(self.admin))
+        return KeyRing(config, "berth.yml", self.clients, clock=lambda: self.now)
 
 
 @pytest.fixture
@@ -67,7 +82,7 @@ def test_comments_empty_lines_and_a_byte_order_mark_are_skipped(ring: Ring) -> N
         (b"good-key\nsecret with spaces\n", "keys.admin_file: line 2 is not a key"),
         ("schlüssel".encode(), "keys.admin_file: line 1 is not a key"),
         ("secret".encode("utf-16"), "keys.admin_file: the file is not UTF-8 text"),
-        (b"other\nkey-two\n", "keys.admin_file: line 2: this key is also in inference_file"),
+        (b"other\nkey-two\n", "keys.admin_file: line 2: this key is also an inference key"),
         (b"good-key client=secret\n", "keys.admin_file: line 1 is not a key"),
         (None, "keys.admin_file: the file cannot be read"),
     ],
@@ -84,15 +99,11 @@ def test_files_berth_does_not_start_with(ring: Ring, content: bytes | None, prob
     assert str(ring.admin.parent) not in str(error.value)
 
 
-def test_changed_files_are_read_again(ring: Ring) -> None:
+def test_a_changed_admin_file_is_read_again(ring: Ring) -> None:
     keys = ring.open()
-    ring.inference.write_text("key-two\nkey-three\n")
     ring.admin.write_text("admin-new\n")
-    assert keys.allows("inference", "Bearer key-one")  # read again once a second at most
+    assert keys.allows("admin", "Bearer admin-key")  # read again once a second at most
     ring.now += 1
-    assert not keys.allows("inference", "Bearer key-one")
-    assert keys.allows("inference", "Bearer key-two")
-    assert keys.allows("inference", "Bearer key-three")
     assert keys.allows("admin", "Bearer admin-new")
     assert not keys.allows("admin", "Bearer admin-key")
 
@@ -101,32 +112,33 @@ def test_a_file_that_goes_away_leaves_its_keys_and_an_empty_one_does_not(
     ring: Ring, caplog: pytest.LogCaptureFixture
 ) -> None:
     keys = ring.open()
-    ring.inference.unlink()
+    ring.admin.unlink()
     for _ in range(3):
         ring.now += 1
-        assert keys.allows("inference", "Bearer key-one")
-    assert caplog.text.count("keys.inference_file: the file cannot be read") == 1
-    ring.inference.write_text("")
+        assert keys.allows("admin", "Bearer admin-key")
+    assert caplog.text.count("keys.admin_file: the file cannot be read") == 1
+    ring.admin.write_text("")
     ring.now += 1
-    assert not keys.allows("inference", "Bearer key-one")
-    ring.inference.write_text("key-one")
+    assert not keys.allows("admin", "Bearer admin-key")
+    ring.admin.write_text("admin-key")
     ring.now += 1
-    assert keys.allows("inference", "Bearer key-one")
-    assert "key-one" not in caplog.text
-    assert str(ring.inference.parent) not in caplog.text
+    assert keys.allows("admin", "Bearer admin-key")
+    assert "admin-key" not in caplog.text
+    assert str(ring.admin.parent) not in caplog.text
 
 
-def test_a_key_written_to_both_files_later_gives_no_operator_access(
+def test_an_admin_key_that_is_also_an_inference_key_later_gives_no_operator_access(
     ring: Ring, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
     keys = ring.open()
-    ring.inference.write_text("key-one\nadmin-key\n")
+    ring.admin.write_text("admin-key\nkey-one\n")
     ring.now += 1
-    assert keys.allows("inference", "Bearer admin-key")
-    assert not keys.allows("admin", "Bearer admin-key")
-    assert "keys.admin_file: line 1: this key is also in inference_file" in caplog.text
-    assert "admin-key" not in caplog.text
+    assert keys.allows("inference", "Bearer key-one")
+    assert not keys.allows("admin", "Bearer key-one")
+    assert keys.allows("admin", "Bearer admin-key")
+    assert "keys.admin_file: line 2: this key is also an inference key" in caplog.text
+    assert "key-one" not in caplog.text
 
 
 # --- The names of clients ---
@@ -181,24 +193,6 @@ def test_the_same_line_twice_is_no_mistake(ring: Ring) -> None:
     assert keys.client("Bearer key-two") == "app"
 
 
-def test_a_changed_name_counts_within_a_second(
-    ring: Ring, caplog: pytest.LogCaptureFixture
-) -> None:
-    keys = ring.open()
-    for line, name in (
-        ("key-one client=before", "before"),
-        ("key-one client=after", "after"),
-        ("key-one", "unnamed"),
-    ):
-        former = keys.client("Bearer key-one")
-        ring.inference.write_text(f"{line}\n")
-        ring.now += 0.9
-        assert keys.client("Bearer key-one") == former
-        ring.now += 0.1
-        assert keys.client("Bearer key-one") == name
-    assert caplog.text == ""
-
-
 _BAD_NAME = "has a wrong name after client="
 _MORE = "holds more than a key: only client=<name> may follow"
 _SWAPPED = "starts with client=: the key comes first"
@@ -226,100 +220,33 @@ WRONG_LINES = {
 
 
 @pytest.mark.parametrize(("line", "problem"), WRONG_LINES.values(), ids=WRONG_LINES)
-def test_berth_does_not_start_with_a_wrong_line(ring: Ring, line: str, problem: str) -> None:
+def test_a_wrong_line_is_named_and_not_repeated(ring: Ring, line: str, problem: str) -> None:
     ring.inference.write_text(f"# clients\nkey-one\n{line}\n", encoding="utf-8")
-    with pytest.raises(ConfigError) as error:
-        ring.open()
-    said = str(error.value)
-    assert said.startswith(f"berth.yml: keys.inference_file: line 3 {problem}")
+    keys, [said] = clients_in(ring.inference)
+    assert said.startswith(f"line 3 {problem}")
     assert "\n" not in said
     assert "SECRET" not in said
-    assert str(ring.inference.parent) not in said
-
-
-@pytest.mark.parametrize(("line", "problem"), WRONG_LINES.values(), ids=WRONG_LINES)
-def test_a_wrong_line_is_ignored_while_berth_runs(
-    ring: Ring, caplog: pytest.LogCaptureFixture, line: str, problem: str
-) -> None:
-    caplog.set_level(logging.DEBUG)
-    ring.inference.write_text("key-one client=app\nkey-SECRET\n")
-    keys = ring.open()
-    assert keys.client("Bearer key-SECRET") == "unnamed"
-    ring.inference.write_text(f"{line}\nkey-one client=app\n", encoding="utf-8")
-    for _ in range(3):
-        ring.now += 1
-        assert keys.client("Bearer key-one") == "app"
-        for word in (line, *line.split()):
-            header = f"Bearer {word}"
-            assert keys.client(header) is None
-            assert not keys.allows("inference", header)
-            assert not keys.allows("admin", header)
-    [said] = caplog.messages  # once
-    assert said.startswith(f"keys.inference_file: line 1 {problem}")
-    assert "SECRET" not in caplog.text
-    assert str(ring.inference.parent) not in caplog.text
+    assert list(keys.values()) == ["unnamed"]
 
 
 TWO_NAMES = {
-    "two names": ("key-SECRET client=SECRET-a", "key-SECRET client=SECRET-b", "SECRET-a"),
-    "a name, then none": ("key-SECRET client=SECRET-a", "key-SECRET", "SECRET-a"),
-    "none, then a name": ("key-SECRET", "key-SECRET client=SECRET-a", "unnamed"),
+    "two names": ("key-SECRET client=SECRET-a", "key-SECRET client=SECRET-b"),
+    "a name, then none": ("key-SECRET client=SECRET-a", "key-SECRET"),
+    "none, then a name": ("key-SECRET", "key-SECRET client=SECRET-a"),
 }
-_DIFFERS = "keys.inference_file: line 4 has the same key as line 2, but not the same name"
+_DIFFERS = "line 4 has the same key as line 2, but not the same name"
 
 
-@pytest.mark.parametrize(("first", "second", "_"), TWO_NAMES.values(), ids=TWO_NAMES)
-def test_berth_does_not_start_with_two_names_for_a_key(
-    ring: Ring, first: str, second: str, _: str
-) -> None:
+@pytest.mark.parametrize(("first", "second"), TWO_NAMES.values(), ids=TWO_NAMES)
+def test_two_names_for_a_key(ring: Ring, first: str, second: str) -> None:
     ring.inference.write_text(f"key-one\n{first}\n\n{second}\n")
-    with pytest.raises(ConfigError) as error:
-        ring.open()
-    assert str(error.value) == f"berth.yml: {_DIFFERS}"
-
-
-@pytest.mark.parametrize(("first", "second", "name"), TWO_NAMES.values(), ids=TWO_NAMES)
-def test_the_first_of_two_names_counts_while_berth_runs(
-    ring: Ring, caplog: pytest.LogCaptureFixture, first: str, second: str, name: str
-) -> None:
-    caplog.set_level(logging.DEBUG)
-    keys = ring.open()
-    ring.inference.write_text(f"key-one\n{first}\n\n{second}\n")
-    for _ in range(3):
-        ring.now += 1
-        assert keys.client("Bearer key-SECRET") == name
-        assert keys.client("Bearer key-one") == "unnamed"
-    assert caplog.messages == [_DIFFERS]
-
-
-def test_an_ignored_line_does_not_count_as_the_first(ring: Ring) -> None:
-    keys = ring.open()
-    ring.inference.write_text("key-one client=bad/name\nkey-one client=app\n")
-    ring.now += 1
-    assert keys.client("Bearer key-one") == "app"
-
-
-def test_a_key_with_a_name_that_is_also_the_operators(
-    ring: Ring, caplog: pytest.LogCaptureFixture
-) -> None:
-    keys = ring.open()
-    ring.inference.write_text("key-one\nadmin-key client=story-app\n")
-    problem = "keys.admin_file: line 1: this key is also in inference_file"
-    ring.now += 1
-    assert keys.client("Bearer admin-key") == "story-app"
-    assert not keys.allows("admin", "Bearer admin-key")
-    [said] = caplog.messages
-    with pytest.raises(ConfigError) as error:
-        ring.open()
-    for text in (said, str(error.value)):
-        assert problem in text
-        assert "admin-key" not in text and "story-app" not in text
+    assert clients_in(ring.inference)[1] == [_DIFFERS]
 
 
 def test_only_digests_are_kept(ring: Ring) -> None:
     ring.inference.write_text("key-one client=app\nkey-two\n")
     keys = ring.open()
     assert keys.client("Bearer key-one") == "app"
-    kept = repr([vars(file) for file in (keys._inference, keys._admin)]) + repr(vars(keys))
+    kept = repr([vars(file) for file in (ring.clients, keys._admin)]) + repr(vars(keys))
     for key in ("key-one", "key-two", "admin-key"):
         assert key not in kept

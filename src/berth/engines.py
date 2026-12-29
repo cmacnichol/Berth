@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Mapping
+from functools import partial
 from types import TracebackType
 from typing import Self
 
@@ -17,6 +18,7 @@ from berth.instance import (
     LoadsWait,
     OthersNow,
 )
+from berth.key_store import KeyStore
 from berth.launcher import OneModelLauncher
 from berth.omlx import Omlx
 from berth.omlx_profiles import FILE_NAME as PROFILES_FILE
@@ -27,18 +29,14 @@ from berth.resolve import Resolved
 
 
 class Engines:
-    """See `berth.instance.Launcher`. Use it with `async with`.
+    """See `berth.instance.Launcher`. Use it with `async with`."""
 
-    Raises ConfigError when the key of an engine cannot be used. `file` is the host config's name,
-    for that message.
-    """
-
-    def __init__(self, config: HostConfig, session: aiohttp.ClientSession, file: str) -> None:
+    def __init__(self, config: HostConfig, session: aiohttp.ClientSession, keys: KeyStore) -> None:
         self._one_model = OneModelLauncher(config, session)
         before = SettingsBefore.read(config.data_dir / FILE_NAME)
         profiles = OwnProfiles.read(config.data_dir / PROFILES_FILE)
         self._attached = {
-            name: Omlx(name, engine, session, file, before, profiles)
+            name: Omlx(name, engine, session, partial(keys.engine_key, name), before, profiles)
             for name, engine in config.engines.items()
             if isinstance(engine, OmlxEngine)
         }

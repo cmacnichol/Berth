@@ -4,6 +4,7 @@ import { call, whenSignedOut } from "./api.js";
 import { ask, copied, h, refreshed, show } from "./dom.js";
 import { backupPage, modelPage, modelsPage, workloadPage, workloadsPage } from "./entries.js";
 import { measurementsPage } from "./measurements.js";
+import { keysPage } from "./keys.js";
 import { settingsPage } from "./settings.js";
 import { actOn, statePage } from "./state.js";
 import { clock } from "./words.js";
@@ -12,11 +13,12 @@ const STATE_EVERY_MS = 2000;
 const FILES_EVERY_MS = 30000; // Reading the entries makes Berth look at the model files again.
 
 const at = (id) => document.getElementById(id);
-const nothing = () => ({ host: null, state: null, entries: null, settings: null, searches: {} });
+const nothing = () => ({ host: null, state: null, entries: null, settings: null, keys: null, searches: {} });
 const store = nothing(); // `searches`: what the user looks for, by page
 let shown = ""; // what the page was last drawn from
 let entriesAt = 0;
 let entriesFrom; // the time of the catalog's list they were read with
+let hostFrom; // the version of the settings that store.host was read with
 let timer;
 let running = 0;
 
@@ -45,6 +47,12 @@ const context = {
       open();
       refresh();
     }
+  },
+  keysSaved(keys, message, look = "good") {
+    store.keys = keys;
+    say(message, look);
+    open();
+    refresh();
   },
   failed: (error) => say(error.message, "bad"),
   reopen: () => open(),
@@ -95,6 +103,7 @@ function page() {
   }
   if (name === "measurements") return { name, live: true, draw: () => measurementsPage(store, act) };
   if (name === "settings") return { name, draw: () => settingsPage(context) };
+  if (name === "keys") return { name, draw: () => keysPage(context) };
   if (name === "backup") return { name, draw: () => backupPage(context) };
   return { name: "state", live: true, draw: () => statePage(store, act, endReservation) };
 }
@@ -170,8 +179,11 @@ async function refresh() {
   clearTimeout(timer);
   const mine = ++running;
   try {
-    store.host ??= await call("GET", "host");
     const state = await call("GET", "state");
+    if (!store.host || hostFrom !== state.settings_version) {
+      store.host = await call("GET", "host"); // it has some of the settings
+      hostFrom = state.settings_version;
+    }
     let entries = store.entries;
     const listed = state.catalog?.inventory_at; // the catalog's models are among the entries
     const old = Date.now() - entriesAt > FILES_EVERY_MS || listed !== entriesFrom;
@@ -183,7 +195,10 @@ async function refresh() {
     }
     let settings = store.settings;
     if (state.settings_version !== settings?.version) settings = await call("GET", "settings");
+    let keys = store.keys;
+    if (state.keys_version !== keys?.version) keys = await call("GET", "keys");
     if (mine !== running) return; // a later one is under way
+    store.keys = keys;
     store.settings = settings;
     store.state = state;
     store.entries = entries;

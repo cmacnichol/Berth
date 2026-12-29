@@ -15,14 +15,14 @@ The machine that runs the engines. One front door per inference host.
 The router clients use to reach every inference host and any cloud provider. It is a client of the front door.
 
 **Client**:
-Who holds an inference key, by the name that the operator wrote beside it, or `unnamed`. Several keys can have one name. The LLM gateway is one client, whoever sends the request to it.
+Who holds an inference key, by the name that the operator gave the key, or `unnamed`. Several keys can have one name. The LLM gateway is one client, whoever sends the request to it.
 _Avoid_: "user"; taking it from anything in the request
 
 **Catalog**:
 The service that owns the model files and says which models exist and where they are. It is optional. ModelHarbor is the catalog Berth is built against. Berth never opens or changes a model file.
 
 **Model source**:
-Where Berth learns which models exist: **local** (models registered in Berth) or **catalog**. Set in the host config; one at a time.
+Where Berth learns which models exist: **local** (models registered in Berth) or **catalog**. One of the stored settings; one at a time, and another counts after a restart.
 
 **Registered model**:
 A model the user has given Berth by alias and path, with the local model source. The user puts the files on disk.
@@ -152,7 +152,7 @@ One registered model, model default or workload: what an edit creates, changes o
 _Avoid_: "revision" for this version; a revision is the catalog's
 
 **Stored settings**:
-The settings of the inference host that Berth keeps itself and that are edited while it runs, such as the memory budget. They were taken over from the host config once. All of them together have one version, which is not that of the entries.
+The settings of the inference host that Berth keeps itself and that are edited while it runs, such as the memory budget and the model source. They were taken over from the host config once. All of them together have one version, which is not that of the entries.
 _Avoid_: "host config" for these; "load setting", which is of an engine profile
 
 **Management API**:
