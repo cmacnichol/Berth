@@ -34,7 +34,8 @@ def test_the_command_line() -> None:
     built = build_command(["mlx-serve"], port=9300, model=Path("film"), draft=None, profile=wanted)
     assert built == [
         *("mlx-serve", "--host", "127.0.0.1", "--port", "9300", "--model", "film"),
-        *("--log-file", "off", "--no-drafter", "--no-plugins", "--metrics"),
+        *("--log-file", "off", "--api-key-env", "BERTH_ENGINE_KEY", "--api-key-strict"),
+        *("--no-drafter", "--no-plugins", "--metrics"),
     ]
 
 

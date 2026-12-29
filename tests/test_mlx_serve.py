@@ -3,6 +3,7 @@ the whole of Berth. Nothing here has met a real one."""
 
 import asyncio
 import json
+import logging
 import os
 import sys
 from collections.abc import AsyncIterator, Iterator
@@ -31,9 +32,9 @@ from berth import load_runner as load_runner_module
 from berth import mlx_serve_program
 from berth.forward import new_engine_session
 from berth.host_config import read_host_config
-from berth.instance import EngineError
+from berth.instance import EngineError, EngineInstance
 from berth.launcher import OneModelLauncher
-from berth.mlx_serve import PROFILE, build_command, read_program
+from berth.mlx_serve import KEY_VARIABLE, PROFILE, build_command, read_program
 from berth.mlx_serve_program import HOME_NAME
 from berth.problems import ConfigError
 from berth.profile import EffectiveProfile
@@ -92,7 +93,9 @@ def test_the_command_line() -> None:
     assert built == [
         *("mlx-serve", "--host", "127.0.0.1", "--port", "9300", "--model", str(model)),
         *("--ctx-size", "8192"),  # of one request, whatever `parallel` is
-        *("--log-file", "off", "--no-drafter", "--no-plugins", "--metrics"),
+        *("--log-file", "off"),
+        *("--api-key-env", "BERTH_ENGINE_KEY", "--api-key-strict"),
+        *("--no-drafter", "--no-plugins", "--metrics"),
         *("--prefix-cache-mem", "2GB"),
     ]
 
@@ -408,6 +411,48 @@ async def test_it_gets_a_home_of_its_own_and_none_of_berths_variables(
 
 
 @run_async
+async def test_each_instance_has_a_key_of_its_own(
+    files: Files, cleaned: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    add_engine(files)
+    keys = []
+    async with launcher(files) as opened, new_engine_session() as session:
+        for _ in range(2):
+            instance = opened.new_instance(files.check().names["small"])
+            await instance.start()
+            seen = await get(instance.url + "/seen")
+            keys.append(seen["environment"][KEY_VARIABLE])
+            assert len(keys[-1]) >= 32
+            assert instance.headers == {"Authorization": f"Bearer {keys[-1]}"}
+            assert not [one for one in seen["arguments"] if keys[-1] in one]
+            at = seen["arguments"].index("--api-key-env")
+            assert seen["arguments"][at + 1 : at + 3] == [KEY_VARIABLE, "--api-key-strict"]
+            assert await instance.running_requests() == 0
+            for path, status in (("/health", 200), ("/props", 401), ("/metrics.json", 401)):
+                async with session.get(instance.url + path) as answer:
+                    assert answer.status == status
+            async with session.post(instance.url + CHAT, json={"model": "small"}) as answer:
+                assert answer.status == 401
+            await instance.stop()
+    assert keys[0] != keys[1]
+    assert not [key for key in keys if key in caplog.text]
+
+
+@run_async
+async def test_a_failed_start_does_not_log_the_key(
+    files: Files, cleaned: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    add_engine(files, "fails")
+    async with launcher(files) as opened:
+        instance = opened.new_instance(files.check().names["small"])
+        with pytest.raises(EngineError):
+            await instance.start()
+    assert "the key is ..." in caplog.text
+    assert instance.headers["Authorization"].split()[1] not in caplog.text
+
+
+@run_async
 async def test_a_failed_start_gives_a_reason_without_a_path(
     files: Files, cleaned: None, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -432,9 +477,13 @@ async def test_it_is_not_used_before_it_says_it_is_ready(files: Files, cleaned: 
             await opened.new_instance(files.check().names["small"]).start()
 
 
-async def ask_slowly(url: str, wait: float) -> None:
+async def ask_slowly(instance: EngineInstance, wait: float) -> None:
     body = {"model": "x", "wait": wait}
-    async with new_engine_session() as session, session.post(url + CHAT, json=body) as answer:
+    url = instance.url + CHAT
+    async with (
+        new_engine_session() as session,
+        session.post(url, json=body, headers=instance.headers) as answer,
+    ):
         await answer.read()
 
 
@@ -447,7 +496,7 @@ async def test_which_requests_it_is_working_on(files: Files, cleaned: None) -> N
         instance = opened.new_instance(files.check().names["small"])
         await instance.start()
         assert await instance.running_requests() == 0
-        two = [asyncio.create_task(ask_slowly(instance.url, 1.5)) for _ in range(2)]
+        two = [asyncio.create_task(ask_slowly(instance, 1.5)) for _ in range(2)]
         await asyncio.sleep(0.1)
         assert await instance.running_requests() == 2
         await asyncio.gather(*two)

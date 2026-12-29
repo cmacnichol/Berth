@@ -683,7 +683,7 @@ mlx-serve:
 
 The names and values were read in the documentation of `mlx-serve` at commit 9b6e8e1. The State page shows that commit beside the version that runs.
 
-Berth gives these itself, so none of them is a setting: `--host 127.0.0.1`, `--port`, `--model`, `--ctx-size` from the context length, `--log-file off`, `--no-plugins`, and `--metrics`, which tells Berth what the engine is working on. With `drafting` on it also gives `--drafter <path>`. With it off it gives `--no-drafter`, because `mlx-serve` otherwise loads some drafts it finds inside the model's folder. `mlx-serve` does not divide its context among parallel requests, and Berth itself limits those.
+Berth gives these itself, so none of them is a setting: `--host 127.0.0.1`, `--port`, `--model`, `--ctx-size` from the context length, `--log-file off`, `--no-plugins`, the key below, and `--metrics`, which tells Berth what the engine is working on. With `drafting` on it also gives `--drafter <path>`. With it off it gives `--no-drafter`, because `mlx-serve` otherwise loads some drafts it finds inside the model's folder. `mlx-serve` does not divide its context among parallel requests, and Berth itself limits those.
 
 A `program` may be more than one word when another program runs it, such as an interpreter and a script. No word may start with `-`.
 
@@ -692,6 +692,8 @@ For `task: embeddings` Berth also gives `--embedding-max-length <context_length>
 **`drafting` stands for a draft model only**: a DFlash draft or a Gemma assistant, given by its folder. `mlx-serve` also drafts with parts of the model's own files (MTP) and with repeated text of the prompt (PLD). Neither loads a second model, and both are on by default, whatever `drafting` says. The options `no-mtp` and `no-pld` turn them off.
 
 A Gemma assistant cannot be used with a mixture-of-experts model, and with a model that has its own MTP only when that is off. `mlx-serve` would load it and not use it, so Berth lets the load fail with that reason.
+
+**Each engine instance gets a random key**, with `--api-key-env` and `--api-key-strict`, so another program on the host cannot use the engine without Berth, nor have it load or download a model. Only `/health` answers without the key. An account that can read the memory or the environment of Berth's processes, which are its own account and an administrator, can still get it. `mlx-serve` knows both options since 26.8.11, and an older one does not start.
 
 The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which Berth makes for its own account only and never empties. Put nothing there: `mlx-serve` would read settings, plugins and cloud providers from it. Of Berth's environment it gets only `PATH`, `TMPDIR`, `USER`, `LOGNAME`, `LANG`, `LC_…`, `TZ` and what Windows needs, so an `MLX_SERVE_…` or `HF_…` variable has no effect.
 
@@ -780,7 +782,7 @@ Each engine instance gets a random key in `SPLASH_API_KEY`. It also gets `SPLASH
 
 #### The prompt cache of Splash
 
-Splash keeps what it has computed from prompts, so that the next turn of a conversation does not read its whole prompt again. **By default Berth has it keep this on disk, also after the model is unloaded** (owner's decision). What follows was read in the documentation and source of Splash 1.9.2, not tried.
+Splash keeps what it has computed from prompts, so that the next turn of a conversation does not read its whole prompt again. **By default Berth has it keep this on disk, also after the model is unloaded** (owner's decision). It ran with a real Splash 1.9.2 on 2026-12-29: [design.md](design.md), "Splash 1.9.2 behind Berth". The 14 days, the disk that is nearly full, the daily limit and `cache_salt` were only read.
 
 > **With `prompt_cache: persistent`, the default, prompts and replies are stored on the host's disk unencrypted.** Whoever can read the folder can turn what is in it back into text: the service account and the administrators of the host.
 
@@ -793,7 +795,7 @@ Splash keeps what it has computed from prompts, so that the next turn of a conve
 | `off` | `--max-cache-disk 0` | Nothing |
 
 - **A workload or model default may only lower it**, with the setting `prompt_cache`, when the engine's `settings` list it: a higher one makes the name unavailable. It is a load setting, so names that differ in it do not share a load. As with every setting, a workload's comes before its model default's, also when the default's is lower.
-- **Size**: `prompt_cache_gb`, 32 GiB by default, **for each running instance**, so several together can take more. Splash keeps less on a volume that is nearly full. `prompt_cache_daily_writes_gb` limits what is written in a day, to spare the drive. With a cache on, part of the memory of the load is used to write it, which can shorten the longest context that fits.
+- **Size**: `prompt_cache_gb`, 32 GiB by default, **for each running instance**, so several together can take more. **Do not go below 1 GB**: a prompt of 12,000 tokens took 0.16 GB with one model, and with a limit of 0.2 GB nothing was left after an unload. Splash keeps less on a volume that is nearly full. `prompt_cache_daily_writes_gb` limits what is written in a day, to spare the drive. With a cache on, part of the memory of the load is used to write it, which can shorten the longest context that fits.
 - **The folder** is made by Splash for its own account only (folders 0700, files 0600), and left out of Time Machine when Splash makes it. So do not make it yourself. Other backup tools read it unless you exclude it. Old caches, also of models that are gone, are removed by a later start after 14 days without use.
 - **One instance for one model's folder.** A second instance of the same model, for example under other load settings, waits 20 s and then keeps a cache only while it is loaded.
 - **All clients share it**, as they share the cache in memory: a request reuses what another client's same beginning left, and `cached_tokens` in its answer shows it. A request with a `cache_salt` of its own shares only with requests that have the same. Berth adds none.

@@ -1069,6 +1069,7 @@ Built on 2026-12-23 (issue 54), for MLX models and chat, with the catalog's mode
 | Log | A file in its `HOME`, unless `--log-file off`. The output has the model's full path | Read |
 | | Nothing was written to `HOME` with `--log-file off` | Seen |
 | | **Its output has the first 80 characters of each prompt**, and the text of very short answers. With `--log-level warn` it has neither, and still says why a start failed | Seen |
+| Key | With `--api-key-env` alone, requests from the same host need no key. With `--api-key-strict` too, every route needs it but `/health`, the page and the metrics included (2026-12-29) | Seen |
 | `HOME` | Below `~/.mlx-serve` it finds models, plugins, cloud providers, and `model-settings.json`. Without a `HOME` it uses `/tmp` | Read |
 | | **`model-settings.json` goes before the command line**: a context and a draft for the model in it were used in spite of `--ctx-size` | Seen |
 | Environment | More than 100 variables, not all with the prefix `MLX_SERVE_`: options, an API key, a file to write requests to | Read |
@@ -1123,6 +1124,7 @@ What Berth makes of it:
 - **It takes room from the same part of the budget as `llama-server`.** A model on one is evicted for a model on the other. oMLX keeps its pool, unless it shares the budget too.
 - **The parallel requests are no load setting**: the engine is not told, and names that differ in it share a load.
 - **A `HOME` of its own**, one folder in Berth's data folder for all its instances. The account's own `~/.mlx-serve` could otherwise change the context, load a draft or a plugin, or send requests to a cloud provider. Berth makes the folder when it is missing and never empties it: with the options the template allows the engine keeps nothing there that it needs again, and Berth deletes no files that it did not write. Not chosen: a new folder for each start, which a crash would leave behind.
+- **A key for each instance** (issue 168), random, in the environment and never in an argument. Without one, any program on the host could use the engine past the queue and the budget, and have it load or download models. `--api-key-strict` is needed because the engine otherwise trusts its own host. Seen with a real 26.12.6 on 2026-12-29, for chat, embeddings and images: refused without the key, the client's own keys not passed on, the count of `/metrics.json` read after a client left, a picture made and one changed with a form, and the key in no command line, log or file. Not chosen: `--api-key-file`, which would leave a secret on the disk after a crash.
 - **A list of variables it gets**, where `llama-server` gets all but its own. Their names have no common prefix, and a program that lacks one fails where it is seen, while an option set by accident does not show.
 - **`--no-plugins` is always passed** too, and `--no-drafter` with every load that has no draft. A draft that nobody asked for would be a second model in memory. Berth's estimate counts every file in the model's folder, also those of such a draft.
 - **Chat, embeddings, images or video.** See "Images on `mlx-serve`" and "Video on `mlx-serve`". Rerank is refused with the reason, also when a workload inherits it.
@@ -1192,7 +1194,7 @@ What Berth makes of it:
 
 ### Video on `mlx-serve`
 
-Built on 2026-12-28, on the pattern of images, and run with LTX-2.5 on macOS: [2026-12-28-mlx-serve-video.md](research/2026-12-28-mlx-serve-video.md) has what was measured.
+Built on 2026-12-28, on the pattern of images, and run with LTX-2.5 on macOS: [2026-12-28-mlx-serve-video.md](research/2026-12-28-mlx-serve-video.md) has what was measured. It ran again on 2026-12-29 with the key that each `mlx-serve` gets: without it the engine answered `401`.
 
 | Question | Choice | Why |
 |---|---|---|
@@ -1407,6 +1409,21 @@ Qwen4-35B-A3B, GGUF and MLX, `parallel` 2.
 | Its engine or its server is killed | The running request gets `runtime_unavailable`, and requests are answered again after under 2 s. A killed server is loaded again by the next request |
 | Berth is killed | Splash ended by itself within 1 s |
 | Privacy | No key in an argument, loopback only, nothing changed in the account's home, and with no prompt cache no word of a prompt or answer in a file or log |
+
+**The prompt cache on disk** (issue 170), run on 2026-12-29 with the same GGUF model and version, a context of 32,768 and prompts of about 12,000 tokens. Except where one row says otherwise, with the default, `persistent` and 32 GiB:
+
+| Question | Seen |
+|---|---|
+| Time to the first token | 1.2 s cold, 0.02 s again on the loaded model, 0.05 s from disk after an unload and after a restart of Berth. 3.1 s after an idle unload, with the load itself in it. 12,000 of the 12,010 tokens came from the cache each time |
+| Size | About 0.16 GB for each such prompt |
+| **A small limit** | With `prompt_cache_gb: 0.2` nothing was left after an unload: Splash took 0.13 GB as its limit, less than one prompt needed. With 1, all of three prompts were kept |
+| The folder | Folders 0700, files 0600, and left out of Time Machine |
+| What is in it | No word of the prompt as plain text. What it has can still be turned back into text (read) |
+| Outside it | No word of a prompt in any other file, and nothing left in `TMPDIR`. Token ids were not looked for there |
+| `session` | Two deleted files below `TMPDIR` while it runs, nothing written to the kept cache, and the prompt was read again after an unload |
+| `off` | No file. The loaded model still answered the same prompt from memory |
+| Stopping | An unload took 0.3 s. A stop of Berth during an answer took 7.5 s: the answer came to its end, and no kill was needed |
+| Two instances of one model | The second waited 20 s for the folder, then loaded and answered. State and the log say that it does not keep its cache |
 
 ### Basalt 0.25.0 behind Berth
 
