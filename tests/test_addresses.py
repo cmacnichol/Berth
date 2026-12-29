@@ -4,9 +4,12 @@ that way, and a Berth that starts with no more than the admin key and its data f
 import asyncio
 import json
 import socket
+import sys
+from dataclasses import replace
 from typing import Any
 
 import pytest
+from aiohttp import web
 from conftest import FAKE_PROGRAM, Files, reasons
 from fake_engine import FakeEngine
 from serving import run_async
@@ -18,10 +21,13 @@ from test_serve import berth as processes  # noqa: F401  a fixture
 from test_settings import keep, kept, of_the_host
 
 from berth import client_side, settings
+from berth.addresses import take
 from berth.cli import main
 from berth.entries import Entries
 from berth.host_config import Address
+from berth.keys import KeyRing
 from berth.resolve import check
+from berth.sessions import Sessions
 
 berth = processes
 
@@ -121,6 +127,47 @@ async def test_a_wider_address_on_the_same_port_ends_no_answer(
         assert after["settings"]["listen"] == f"{host}:{berth.port}"
         assert (await berth.call("GET", "/v1/models"))[0] == 200
         assert b"[DONE]" in await answer.content.read()
+
+
+@run_async
+async def test_the_old_address_answers_again_when_the_next_trial_leaves_it_free(
+    berth: Berth,
+) -> None:
+    async with berth.running():
+        assert (await change(berth, listen=f"0.0.0.0:{berth.port}"))[0] == 200
+        assert (await change(berth, listen=f"127.0.0.1:{free_ports(1)}"))[0] == 200
+        assert (await berth.call("GET", "/v1/models"))[0] == 200
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS has no 127.0.0.2")
+@run_async
+async def test_a_wider_address_that_is_not_saved_leaves_every_listener(files: Files) -> None:
+    config = files.check().config
+    kept_at = Address("127.0.0.1", free_ports(1))
+    app = web.AppRunner(web.Application())
+    await app.setup()
+    first = config.model_copy(update={"listen": kept_at})
+    sessions = Sessions(
+        settings.Addresses.of(first), KeyRing(config.keys, "berth.yml", files.check().keys)
+    )
+    side = client_side.ClientSide(app, take(kept_at), first, sessions)
+
+    async def never(_: int) -> None: ...
+
+    await side.start(never)
+    try:
+        other = Address("127.0.0.2", kept_at.port)
+        on_trial = replace(side.kept, listen=other)
+        await side.prepare(on_trial)
+        await side.change(on_trial)
+        await side.prepare(replace(side.kept, listen=Address("0.0.0.0", kept_at.port)))
+        await side.drop()
+        for address in (kept_at, other):
+            _, writer = await asyncio.open_connection(address.host, address.port)
+            writer.close()
+    finally:
+        await side.stop()
+        await app.cleanup()
 
 
 @run_async

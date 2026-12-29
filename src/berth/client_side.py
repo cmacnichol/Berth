@@ -52,7 +52,7 @@ class ClientSide:
         self._sites: dict[Address, web.SockSite] = {}
         self._taken: tuple[Address, socket.socket] | None = None
         """For an edit that is not saved yet."""
-        self._closed: Address | None = None
+        self._closed: list[Address] = []
         """What had to be closed for it."""
         self._timer: asyncio.Task[None] | None = None
         self._go_back: Callable[[int], Awaitable[None]] | None = None
@@ -80,7 +80,7 @@ class ClientSide:
         for other in list(self._sites):
             if _overlap(address, other):
                 await self._close(other)
-                self._closed = other
+                self._closed.append(other)
         try:
             self._taken = address, take(address)
         except OSError:
@@ -91,13 +91,13 @@ class ClientSide:
         if self._taken is not None:
             self._taken[1].close()
             self._taken = None
-        if self._closed is not None:
-            address, self._closed = self._closed, None
+        closed, self._closed = self._closed, []
+        for address in closed:
             await self._open(address, take(address))
 
     async def change(self, new: Addresses) -> None:
         if self._taken is not None:
-            (address, taken), self._taken, self._closed = self._taken, None, None
+            (address, taken), self._taken, self._closed = self._taken, None, []
             await self._open(address, taken)
         if new == self._new:
             return
@@ -108,6 +108,13 @@ class ClientSide:
         for address in list(self._sites):
             if address not in (new.listen, self.kept.listen):
                 await self._close(address)
+        kept = self.kept.listen
+        if kept not in self._sites and not _overlap(kept, new.listen):
+            # The trial before this one had to close it.
+            try:
+                await self._open(kept, take(kept))
+            except OSError as error:
+                log.error("Berth cannot listen at %s: %s", kept, error.strerror)
         await self._end_timer()
         self.until = datetime.now(UTC) + timedelta(seconds=TRIAL_S)
         self.trial += 1
