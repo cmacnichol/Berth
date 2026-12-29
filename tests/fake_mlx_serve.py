@@ -24,12 +24,12 @@ WITH_VALUE = {
     *("--model", "--host", "--port", "--ctx-size", "--log-file", "--log-level", "--timeout"),
     *("--prefix-cache-mem", "--prefix-cache-disk", "--max-tokens", "--embedding-max-length"),
     *("--drafter", "--draft-block-size", "--kv-quant", "--prefill-chunk", "--temp"),
-    *("--prefix-cache-entries", "--reasoning-budget"),
+    *("--prefix-cache-entries", "--reasoning-budget", "--api-key-env"),
 }
 # The longest context of the model, and its longest input for an embedding.
 MODEL_MAX = 16384
 SWITCHES = {"--no-drafter", "--no-plugins", "--metrics", "--no-mtp", "--no-warmup-eager"}
-SWITCHES |= {"--w8a8", "--no-w8a8"}
+SWITCHES |= {"--w8a8", "--no-w8a8", "--api-key-strict"}
 
 
 def options() -> dict[str, str]:
@@ -162,7 +162,21 @@ def longest_input() -> int:
 
 
 class Handler(BaseHTTPRequestHandler):
+    def is_refused(self) -> bool:
+        """Without the option a key counts for other hosts only. Any one of the places is enough
+        for the real one. Here a second key is refused, as it would be the client's."""
+        key = os.environ.get(OPTIONS.get("--api-key-env", ""))
+        if not key or "--api-key-strict" not in OPTIONS:
+            return False
+        if self.headers.get("Authorization") == f"Bearer {key}" and "x-api-key" not in self.headers:
+            return False
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.answer(401, {"error": {"message": "Invalid API key", "type": "invalid_request_error"}})
+        return True
+
     def do_GET(self) -> None:
+        if self.path not in ("/health", "/seen") and self.is_refused():
+            return
         if self.path not in ("/health", "/seen"):
             ASKED.append(self.path)
         if self.path == "/health":
@@ -214,6 +228,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         """It works on the request until the end, also when the client has left. The real one
         cancels it, but only after some seconds while it reads the prompt."""
+        if self.is_refused():
+            return
         POSTS.append(self.path)
         if self.path.startswith("/v1/images/"):
             IMAGES.change(1)
@@ -341,6 +357,7 @@ if OPTIONS.get("--log-file") not in ("off", "none"):
 print("[args] model:", MODEL, flush=True)
 DRAFT = load_draft()
 if HOW == "fails":
+    print("the key is", os.environ.get(OPTIONS.get("--api-key-env", "")))
     print("error: cannot load", MODEL / "config.json", file=sys.stderr)
     print("looked in", HOME / ".mlx-serve" / "models", file=sys.stderr, flush=True)
     sys.exit(1)
