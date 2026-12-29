@@ -59,6 +59,9 @@ class Refused(Exception):
     """The catalog cannot make a file ready. The message is its reason, as anybody may see it."""
 
 
+_MOVED = "the catalog's address was changed meanwhile"
+
+
 @dataclass(frozen=True)
 class Ready:
     """Where the files are and which revisions they are, both by role."""
@@ -130,7 +133,7 @@ class Catalog:
         """`token` gives the one that counts now."""
         self._config = config
         self._session = session
-        self._use: Callable[[Inventory], Awaitable[None]] | None = None
+        self._use: Callable[[Inventory, str | None], Awaitable[None]] | None = None
         self._watching: asyncio.Task[None] | None = None
         self._asking = asyncio.Lock()
         self._questions = 0
@@ -169,8 +172,9 @@ class Catalog:
 
     # Inventory.
 
-    def watch(self, use: Callable[[Inventory], Awaitable[None]]) -> None:
-        """Ask for the inventory now, on a timer and after each prepare. `use` gets each one."""
+    def watch(self, use: Callable[[Inventory, str | None], Awaitable[None]]) -> None:
+        """Ask for the inventory now, on a timer and after each prepare. `use` gets each one, with
+        the address it came from: that may have been changed before it can use it."""
         self._use = use
         self._watching = asyncio.create_task(self._watch())
 
@@ -192,6 +196,7 @@ class Catalog:
             if self._use is None or self._questions > before:
                 return
             self._questions += 1
+            url = self._config.url
             try:
                 status, data = await self._call(
                     "GET", "/v1/inventory", INVENTORY_S, LONGEST_INVENTORY
@@ -202,12 +207,14 @@ class Catalog:
                     inventory = await asyncio.to_thread(read_inventory, data)
                 except InventoryProblem as problem:
                     raise NoAnswer(f"the catalog's inventory cannot be used: {problem}") from None
+                if url != self._config.url:
+                    raise NoAnswer(_MOVED)
             except NoAnswer as problem:
                 self._note("inventory", str(problem))
                 return
             self._note("inventory", None)
             self._aliases = frozenset(inventory.models)
-            await self._use(inventory)
+            await self._use(inventory, url)
 
     # Prepare.
 
@@ -275,7 +282,7 @@ class Catalog:
                     if len(data) > longest:
                         raise NoAnswer("the catalog's answer is too long")
                 if url != self._config.url:
-                    raise NoAnswer("the catalog's address was changed meanwhile")
+                    raise NoAnswer(_MOVED)
                 return answer.status, bytes(data)
         except TimeoutError:
             raise NoAnswer(f"{NO_ANSWER} in time") from None
