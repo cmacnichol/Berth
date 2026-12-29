@@ -893,7 +893,7 @@ async def test_a_loaded_model_answers_after_the_user_rules_its_engine_out(
         await again(berth)  # the catalog's list is the same as before
         answer = await berth.chat("chat")
         assert answer.error == (503, "model_unavailable")
-        assert "its type mlx-serve is set to Does not work" in answer.message
+        assert "its type mlx-serve is set to Denied" in answer.message
         assert (await entries(berth))["workloads"]["chat"]["served"] is None
         told = {one["name"]: one["engine"] for one in (await state_for_catalog(berth))["workloads"]}
         assert told["chat"] is None

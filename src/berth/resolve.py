@@ -814,7 +814,7 @@ def _engine_for(
         if host is not None and config.engines[host].type in model.incompatible_engines:
             raise _CannotServe(
                 f"no engine: the default engine for {model.format} is {host}, and its type "
-                f"{config.engines[host].type} is set to Does not work for this model in the catalog"
+                f"{config.engines[host].type} is set to Denied for this model in the catalog"
             )
         # What the catalog lists is partly its guess, so it only counts when none of it can run.
         configured = {engine.type for engine in config.engines.values()}
@@ -926,7 +926,7 @@ def _of_the_catalog(
 
 def _usable(model: CatalogModel, engine: Engine) -> list[str]:
     """The drafts that may work with the engine. One that names no engine type might, and one that
-    the user set to Does not work with this type does not."""
+    the user set to Denied with this type does not."""
     return [
         one.alias
         for one in model.drafts

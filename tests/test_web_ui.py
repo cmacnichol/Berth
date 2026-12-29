@@ -85,7 +85,36 @@ def test_every_file_the_page_names_is_served() -> None:
 @pytest.mark.parametrize("name", SOURCES)
 def test_nothing_comes_from_another_host(name: str) -> None:
     addresses = re.findall(r"https?://[^\s\"']+|url\(|@import|[\"'(]//", SOURCES[name])
-    assert addresses == (["http://www.w3.org/2000/svg"] if name == "icon.svg" else [])
+    # The name of the drawing's format, and a link that nothing is loaded from.
+    allowed = {
+        "icon.svg": ["http://www.w3.org/2000/svg"],
+        "index.html": ["https://github.com/cmacnichol/Berth"],
+    }
+    assert addresses == allowed.get(name, [])
+
+
+def test_the_link_to_github_leaves_the_page_open() -> None:
+    [link] = re.findall(r"<a [^>]*github[^>]*>[^<]+", SOURCES["index.html"])
+    assert 'target="_blank" rel="noreferrer"' in link
+
+
+def test_the_version_is_shown_to_who_has_signed_in() -> None:
+    """Berth ends all sessions with an update, and asks for the version again after signing in. A
+    form is not drawn again then, so this comes before the page is compared."""
+    assert '<span id="version"></span>' in SOURCES["index.html"]
+    draw = part("app.js", "function draw() {", "\n}\n")
+    assert draw.index('at("version").textContent = version;') < draw.index("if (from === shown)")
+    signing_out = part("app.js", 'at("sign-out").addEventListener(', "\n});\n")
+    assert 'at("version").textContent = "";' in signing_out
+
+
+def test_the_list_of_models_leaves_editing_and_new_workloads_to_the_page_of_each() -> None:
+    drawn = part("entries.js", "export function modelsPage(", "\n}\n")
+    assert "New workload" not in drawn and "Model default" not in drawn and '"Edit"' not in drawn
+    assert 'href: editing("models", alias)' in drawn  # also when it cannot be served
+    for page in ("export function modelPage(", "function catalogModelPage("):
+        assert "modelHeading(alias)" in part("entries.js", page, "\n}\n")
+    assert "New workload for ${alias}" in part("entries.js", "const modelHeading = ", "\n  );\n")
 
 
 @pytest.mark.parametrize("name", SCRIPTS)
@@ -120,7 +149,7 @@ def test_the_form_has_every_setting_of_an_engine_profile() -> None:
 def test_a_model_of_the_catalog_shows_what_the_user_ruled_out_for_it_and_its_drafts() -> None:
     _, _, page = SCRIPTS["entries.js"].partition("function catalogModelPage(")
     page = page.partition("\n}")[0]
-    assert '` Set to Does not work there: ${one.incompatible_engines.join(", ")}.`' in page
+    assert '` Set to Denied there: ${one.incompatible_engines.join(", ")}.`' in page
     assert "drafts.map(draftInWords)" in page
     _, _, draft = SCRIPTS["entries.js"].partition("function draftInWords(")
     assert "draft.incompatible_engines" in draft.partition("\n}")[0]
@@ -142,7 +171,7 @@ def test_a_form_that_is_redrawn_keeps_the_list_that_has_the_focus() -> None:
     [
         ("state.js", "export function statePage(", 2),
         ("entries.js", "export function workloadsPage(", 2),
-        ("entries.js", "export function modelsPage(", 3),
+        ("entries.js", "export function modelsPage(", 1),
         ("entries.js", "const heading = ", 1),
     ],
 )

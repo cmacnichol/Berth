@@ -368,7 +368,7 @@ def test_a_draft_bundled_with_its_model(files: Files, catalog: FakeCatalog) -> N
     small["engines"] = small["drafts"][0]["engines"] = []
     small["incompatible_engines"] = small["drafts"][0]["incompatible_engines"] = ["omlx"]
     files.cache.write_text(json.dumps(answer))
-    assert "its type omlx is set to Does not work" in files.check().rejected["chat"][0]
+    assert "its type omlx is set to Denied" in files.check().rejected["chat"][0]
     files.store["workloads"]["chat"]["engine"] = "omlx"
     assert "the model has no draft for this engine" in files.check().rejected["chat"][0]
     files.store["workloads"]["chat"]["profile"]["draft"] = "small"
