@@ -42,12 +42,16 @@ from berth.instance import (
 )
 from berth.llama_server_program import LlamaServerPrograms
 from berth.logs import where
+from berth.memory import not_given_back
 from berth.mlx_serve_program import MlxServePrograms
 from berth.open_files import with_first_limit
 from berth.processes import (
+    GIVEN_BACK_S,
     STOP_TIMEOUT_S,
     InstanceFile,
+    Killed,
     Started,
+    before_a_kill,
     listens_on,
     memory_of,
     own_group,
@@ -145,11 +149,13 @@ class OneModelLauncher:
         self._instances: set[OneModelInstance] = set()
         self._versions: dict[str, str] = {}
         """By engine, from the last instance that gave one."""
+        self._not_given_back = 0
         self._asking: set[asyncio.Task[None]] = set()
         self._open = False
 
     async def __aenter__(self) -> Self:
         await self.file.take_over()
+        self.add_not_given_back(self.file.not_given_back)
         self._open = True
         _look_for_left_cache(self._engines, self.data_dir)
         return self
@@ -195,6 +201,14 @@ class OneModelLauncher:
 
     def versions(self) -> Mapping[str, str]:
         return self._versions
+
+    def not_given_back(self) -> int:
+        return self._not_given_back
+
+    def add_not_given_back(self, missing: int) -> None:
+        self._not_given_back += missing
+        if warning := not_given_back(missing):
+            log.warning("%s", warning)
 
     def ask_version(self, engine: str, program: Program, url: str) -> None:
         """Nobody waits for the answer. When it has no version, the last one stays."""
@@ -250,6 +264,9 @@ class OneModelInstance:
         self._load = load
         self._port: int | None = None
         self._process: asyncio.subprocess.Process | None = None
+        self._stop_by: float | None = None
+        """When the process is killed, once it has been asked to stop."""
+        self._killed = False
         self._start_called = False
         self._stop_asked = False
         self._ended: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
@@ -319,18 +336,42 @@ class OneModelInstance:
             self._end(None)
 
     async def _stop_process(self) -> None:
+        """It has its time to stop only once, however often this is called."""
         assert self._process is not None and self._watcher is not None
-        for force in (False, True):
-            # The process ID is this process's only until its end has been noticed.
-            if self._process.returncode is None:
-                with suppress(psutil.Error):
-                    stop_tree(psutil.Process(self._process.pid), force=force)
+        self._signal(force=False)
+        now = asyncio.get_running_loop().time
+        if self._stop_by is None:
             needed = self._engine.stop_timeout_s(self._load.profile)
-            timeout = max(STOP_TIMEOUT_S, needed or 0)
-            done, _ = await asyncio.wait({self._watcher}, timeout=None if force else timeout)
-            if done:
-                return
+            self._stop_by = now() + max(STOP_TIMEOUT_S, needed or 0)
+        done, _ = await asyncio.wait({self._watcher}, timeout=max(0, self._stop_by - now()))
+        if done:
+            return
+        before = None
+        if not self._killed:
+            self._killed = True
             log.warning("the engine of %s did not stop and is killed", self._load.alias)
+            with suppress(psutil.Error):
+                process = psutil.Process(self._process.pid)
+                before = await asyncio.to_thread(before_a_kill, [process])
+        self._signal(force=True)
+        await asyncio.wait({self._watcher})
+        if before is not None:
+            await self._look_for_its_memory(before)
+
+    def _signal(self, *, force: bool) -> None:
+        assert self._process is not None
+        # The process ID is this process's only until its end has been noticed.
+        if self._process.returncode is None:
+            with suppress(psutil.Error):
+                stop_tree(psutil.Process(self._process.pid), force=force)
+
+    async def _look_for_its_memory(self, before: Killed) -> None:
+        """Until it is back, the load counts as in memory."""
+        now = asyncio.get_running_loop().time
+        until = now() + GIVEN_BACK_S
+        while (missing := before.missing()) and now() < until:
+            await asyncio.sleep(_POLL_S)
+        self._launcher.add_not_given_back(missing)
 
     async def wait_exited(self) -> str | None:
         return await asyncio.shield(self._ended)
@@ -411,6 +452,7 @@ class OneModelInstance:
         log.debug("engine instance of %s started, process %d", load.alias, process.pid)
         # Nothing is awaited before the process is on file, so that a crash can hardly come between.
         self._process = process
+        self._stop_by, self._killed = None, False
         self._changing_process = False
         started = None
         try:

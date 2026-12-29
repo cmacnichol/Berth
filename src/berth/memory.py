@@ -152,6 +152,17 @@ def above_gpu_limit(budget: int, limit: int | None, total: int | None) -> str | 
     )
 
 
+def not_given_back(missing: int) -> str | None:
+    """The warning that the memory of an engine that was killed did not come back, or None."""
+    if not missing:
+        return None
+    return (
+        f"An engine did not stop and was killed, and about {show_gb(missing)} of its memory did "
+        "not come back. Other programs may have taken it since. If the host stays short of free "
+        "memory, it may have to be restarted."
+    )
+
+
 def _rounded_down(size: int) -> str:
     """So that a budget of the number shown is not above it."""
     return f"{size // (GB // 10) / 10:g} GB"

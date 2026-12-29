@@ -14,7 +14,8 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Iterator
+import time
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import IO, Any, NamedTuple
@@ -33,8 +34,16 @@ log = logging.getLogger(__name__)
 
 FILE_NAME = "instances.json"
 LOCK_NAME = "instances.lock"
-STOP_TIMEOUT_S = 10
+MACOS_STOP_TIMEOUT_S = 60
+"""Longer than elsewhere: on macOS the memory of a killed engine may not come back before the host
+is restarted (docs/design.md, "Engine instances")."""
+OTHER_STOP_TIMEOUT_S = 10
+STOP_TIMEOUT_S = MACOS_STOP_TIMEOUT_S if sys.platform == "darwin" else OTHER_STOP_TIMEOUT_S
 """How long a process may take to stop when asked, before it is killed."""
+GIVEN_BACK_S = 10
+"""How long the memory of a killed engine may take to come back before it counts as missing."""
+_LEAST_MISSING = 1_000_000_000
+"""Below this, what other programs do in the meantime says more than what is missing."""
 
 
 class Started(NamedTuple):
@@ -64,6 +73,8 @@ class InstanceFile:
         self._lock_path = data_dir / LOCK_NAME
         self._lock: IO[bytes] | None = None
         self._running: set[Started] = set()
+        self.not_given_back = 0
+        """The bytes missing after `take_over` had to kill what was left: see `Killed.missing`."""
 
     async def take_over(self) -> None:
         """Keep the file for this Berth until `release`, and stop what an earlier one left running.
@@ -120,7 +131,7 @@ class InstanceFile:
         processes = [process for started in left if (process := started.running())]
         if processes:
             log.warning("stopping %d engine instances an earlier Berth left", len(processes))
-            await asyncio.to_thread(_stop_all, processes)
+            self.not_given_back = await asyncio.to_thread(_stop_all, processes)
             # Kept in the file, so that the next start tries again.
             self._running |= {started for started in left if started.running()}
             if self._running:
@@ -226,6 +237,43 @@ def memory_of(pid: int) -> int | None:
         return None
 
 
+class Killed(NamedTuple):
+    """What there was just before engines were killed, to see whether their memory comes back."""
+
+    footprint: int
+    available: int
+
+    def missing(self) -> int:
+        """The bytes that the host does not have back now, or 0 when it has at least half. Others
+        may have taken some, so it is a sign and no proof."""
+        memory = host_memory()
+        if memory is None:
+            return 0
+        missing = self.footprint - (memory[1] - self.available)
+        return missing if missing > max(self.footprint // 2, _LEAST_MISSING) else 0
+
+
+def before_a_kill(processes: Iterable[psutil.Process]) -> Killed | None:
+    """None where it cannot be told, which is everywhere but on macOS. Looks through all processes
+    of the host, so call it in a thread."""
+    footprints = [_footprint_with_children(process) for process in processes]
+    known = [one for one in footprints if one is not None]
+    memory = host_memory()
+    return Killed(sum(known), memory[1]) if known and memory is not None else None
+
+
+def _footprint_with_children(process: psutil.Process) -> int | None:
+    """Without the pages of a mapped model file. Once nobody uses them, macOS may still not count
+    them as available, although nothing is lost."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        each = [process, *process.children(recursive=True)]
+    except psutil.Error:
+        return None
+    return sum(_footprint(one.pid) or 0 for one in each)
+
+
 def host_memory() -> tuple[int, int] | None:
     """The bytes of memory the host has, and how many of them it can still give to programs. None
     when the system does not say. What it leaves out: docs/design.md, "Free memory"."""
@@ -298,10 +346,20 @@ def _footprint(pid: int) -> int | None:
     return None if failed else usage.physical_footprint
 
 
-def _stop_all(processes: list[psutil.Process]) -> None:
+def _stop_all(processes: list[psutil.Process]) -> int:
+    """Returns the bytes that did not come back: see `Killed.missing`."""
+    killed = None
     for force, timeout in ((False, STOP_TIMEOUT_S), (True, 5)):
+        if force and processes:
+            killed = before_a_kill(processes)
         for process in processes:
             stop_tree(process, force=force)
         gone, processes = psutil.wait_procs(processes, timeout=timeout)
         for process in gone:
             stop_rest(process.pid)
+    if killed is None or processes:  # one that is still there has not given back anything
+        return 0
+    until = time.monotonic() + GIVEN_BACK_S
+    while (missing := killed.missing()) and time.monotonic() < until:
+        time.sleep(0.2)
+    return missing
