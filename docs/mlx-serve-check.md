@@ -137,7 +137,7 @@ YML
 fi; uv run berth check --config "$T/berth.yml"; }
 ```
 
-The helper below talks only to the test Berth and to its engine instances. It is for Python's standard library.
+The helper below talks only to the test Berth and to its engine instances. It needs `psutil`, which comes with Berth.
 
 ```zsh
 cat > "$T/check.py" <<'PY'
@@ -145,14 +145,16 @@ cat > "$T/check.py" <<'PY'
 import json, os, re, sys, threading, time, urllib.error, urllib.request
 from pathlib import Path
 
+import psutil
+
 HERE = Path(__file__).parent
 USER, ADMIN = ((HERE / name).read_text().strip() for name in ("inference.keys", "admin.key"))
 
 
-def call(method, path, body=None, base="http://127.0.0.1:18080"):
+def call(method, path, body=None, base="http://127.0.0.1:18080", key=ADMIN):
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(base + path, data, method=method)
-    request.add_header("Authorization", f"Bearer {ADMIN}")
+    request.add_header("Authorization", f"Bearer {key}")
     try:
         with urllib.request.urlopen(request) as answer:
             return answer.status, json.load(answer)
@@ -208,13 +210,26 @@ def loads():
     print("free on the host:", gb(now["host_memory"]["available_bytes"]))
 
 
+def engine_keys():
+    """The key of each engine instance, by its port. Only its own account can read them."""
+    found = {}
+    for one in psutil.process_iter():
+        try:
+            command, given = one.cmdline(), one.environ()
+        except psutil.Error:
+            continue
+        if "--port" in command and "BERTH_ENGINE_KEY" in given:
+            found[int(command[command.index("--port") + 1])] = given["BERTH_ENGINE_KEY"]
+    return found
+
+
 def about():
     """What each mlx-serve of this check says of its model. The rest of its answers is not shown."""
-    for port in range(19120, 19130):
+    for port, key in sorted(engine_keys().items()):
         base = f"http://127.0.0.1:{port}"
         try:
-            props = call("GET", "/props", base=base)[1]
-            listed = call("GET", "/v1/models", base=base)[1]["data"]
+            props = call("GET", "/props", base=base, key=key)[1]
+            listed = call("GET", "/v1/models", base=base, key=key)[1]["data"]
         except OSError:
             continue
         said = props.get("settings", {})
