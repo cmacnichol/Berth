@@ -9,6 +9,7 @@ What Berth reads: the **host config**, a YAML file installed with the host, and 
 | `berth check --config <path>` | Checks the host config, `workloads.json` and, when they are there, `settings.json`, `keys.json` and the [custom options](#custom-options) file, prints each problem, a note when the memory budget is above [the GPU limit of macOS](#the-gpu-limit-of-macos), then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
 | `berth serve --config <path>` | Makes the same checks, reads the key files, then listens and serves until it is asked to stop. What it answers is in [http-api.md](http-api.md) | `0` after a stop, `1` when it cannot start |
 | `berth settings --config <path>` | Shows the [settings that Berth keeps](#settings-that-berth-keeps), or what is wrong with them. No key and no path of a program is among them. `--restore` and `--reset-addresses` repair them while Berth is stopped: [When nobody can reach Berth](#when-nobody-can-reach-berth) | `0`, or `1` when something is wrong with them or they cannot be repaired |
+| `berth videos --config <path>` | Runs the converter for clients that want MP4 files, a program of its own beside Berth with its own settings file: [videos.md](videos.md) | `0` after a stop, `1` when it cannot start |
 | `berth --version` | Prints the version | `0` |
 
 `--config` has no default. Problems go to standard error, one per line, with the file and the setting. A message never repeats a key, a key file's path or an engine command.
@@ -711,7 +712,7 @@ The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which B
 
 `tasks: [video]` makes it an engine that makes video with sound, from text or from a first picture. All that is said of an engine for images holds for it, with `task: video`, and it is again an entry of its own. The [example host config](../config/berth.example.yml) has one. It was run with LTX-2.5.
 
-- **The answer is not a file that can be played**, and is large: [http-api.md](http-api.md), "Video".
+- **The answer is not a file that can be played**, and is large: [http-api.md](http-api.md), "Video". For clients that need an MP4, such as Open WebUI, there is [the converter](videos.md).
 - **Memory.** Berth's estimate for the 8-bit LTX-2.5 is the size of its files, 64 GB. That covered 4 seconds at 1280x704 (62 GB at most), but not 2 seconds at 1920x1088 (64.5 GB) or **10 seconds at 1280x704, which took 96 GB**. Clients choose the size and Berth does not look at it, so give the model a `memory_gb` for the largest video you want to allow. It cannot be below the size of the files.
 - **Time.** A request takes the graphics processor for as long as the video takes, and a client has to wait that long: [http-api.md](http-api.md) has examples. The hold limit is only for the time before a request reaches the engine, so a second one can get `503` while a long video is made.
 

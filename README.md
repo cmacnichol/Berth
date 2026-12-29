@@ -115,6 +115,7 @@ Berth is meant for a network you trust. How to report a problem, in public, is i
 | [docs/plan.md](docs/plan.md) | Build order, what is unverified, open questions |
 | [docs/configuration.md](docs/configuration.md) | The commands, both files and every setting, installing, running as a service, backup |
 | [docs/http-api.md](docs/http-api.md) | Endpoints, the model list, the management API and errors |
+| [docs/videos.md](docs/videos.md) | The optional converter that makes MP4 files, for clients such as Open WebUI |
 | [docs/smoke-test.md](docs/smoke-test.md) | Checking a real model by hand |
 | [docs/omlx-check.md](docs/omlx-check.md) | Checking a real oMLX by hand |
 | [docs/mlx-serve-check.md](docs/mlx-serve-check.md) | Checking a real `mlx-serve` by hand, alone and beside the other engines |

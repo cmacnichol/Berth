@@ -108,6 +108,23 @@ def edit_request(form: list[tuple[str, bytes]]) -> tuple[dict[str, object], str 
     return {"mode": "edit", "model": fields["model"].decode()}, None
 
 
+def video(request: dict) -> dict[str, object]:
+    """Grey pictures of the size that was asked for, and silence, with the fields in the order of
+    the real one."""
+    shape = {
+        "frames": request.get("num_frames", 1),
+        "height": request.get("height", 1),
+        "width": request.get("width", 1),
+    }
+    pictures = b"\x80" * (shape["frames"] * shape["height"] * shape["width"] * 3)
+    return {
+        **shape,
+        **{"fps": 24, "format": "rgb8", "data": base64.b64encode(pictures).decode()},
+        **{"audio_sample_rate": 16000, "audio_channels": 2, "audio_format": "pcm_s16le"},
+        "audio_data": base64.b64encode(bytes(shape["frames"] * 64000 // 24 // 4 * 4)).decode(),
+    }
+
+
 class Requests:
     """Counted now and then, as the real one does every 2 s: until then it gives the last count.
     `frozen` stops counting once it is ready."""
@@ -317,8 +334,7 @@ class Handler(BaseHTTPRequestHandler):
         picture = base64.b64encode(f"from {os.getpid()}".encode()).decode()
         done: dict[str, object] = {"created": 0, "data": [{"b64_json": picture}]}
         if self.path == "/v1/video/generations":
-            size = {"frames": 1, "height": 1, "width": 1, "fps": 24, "format": "rgb8"}
-            done = {**size, "data": picture, "audio_format": "pcm_s16le", "audio_data": picture}
+            done = video(request)
         if not request.get("stream"):
             time.sleep(request.get("wait", 0))
             self.answer(200, done)
@@ -329,7 +345,8 @@ class Handler(BaseHTTPRequestHandler):
         progress = {"type": "progress", "stage": "denoise", "step": 1, "total": 1}
         self.wfile.write(b": keepalive\n\n" + event(progress))
         time.sleep(request.get("wait", 0))
-        self.wfile.write(event({"type": "complete", "data": done["data"]}))
+        done.pop("created", None)  # only an answer in one piece has it
+        self.wfile.write(event({"type": "complete", **done}))
 
     def answer(self, status: int, data: object) -> None:
         body = json.dumps(data).encode()

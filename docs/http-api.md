@@ -75,7 +75,7 @@ Berth passes requests and answers on, so what a request may ask is up to the eng
 
 ### Video
 
-`mlx-serve` makes video. This is its own endpoint and not OpenAI's: there is no job to ask about later, no `/v1/videos` and no MP4. Berth passes the request on, `model` aside, and the answer as it comes. The facts are of LTX-2.5 on `mlx-serve` 26.12.6.
+`mlx-serve` makes video. This is its own endpoint and not OpenAI's: there is no job to ask about later, no `/v1/videos` and no MP4. A client that needs those asks [the converter](videos.md). Berth passes the request on, `model` aside, and the answer as it comes. The facts are of LTX-2.5 on `mlx-serve` 26.12.6.
 
 | | |
 |---|---|

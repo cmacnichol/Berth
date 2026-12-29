@@ -1202,8 +1202,22 @@ Built on 2026-12-28, on the pattern of images, and run with LTX-2.5 on macOS: [2
 | Which engine | `mlx-serve`. Not chosen: Rapid-MLX ([issue 194](https://github.com/cmacnichol/Berth/issues/194)), which answers with a job and keeps the file | One request that stays open fits what Berth does already: holding, one budget, a place that is free when the client leaves. It loads a model by its folder, so the catalog's work. Jobs would need a second endpoint, a table and a rule for when a model is idle |
 | Task | One of its own, `video`, on an engine of its own | It needs far more memory than images |
 | The answer | Passed on as it comes, and never held. Berth reads only its short lines, to see an error. Not chosen: reading it as every other answer is | It has no name of a model to replace. Reading 900 MB took 8 s and stopped every other request for up to 4 s, and Berth held all of it in memory |
-| An MP4, or OpenAI's `/v1/videos` | Neither. A client that needs them needs a program between | Berth does not change what the engine answers, and stores no answer |
+| An MP4, or OpenAI's `/v1/videos` | Neither. A client that needs them asks the converter, below | Berth does not change what the engine answers, and stores no answer |
 | A request that leaves, adapters, one at a time | As for images | The engine does the same |
+
+### The converter for videos
+
+Built on 2026-12-29 for Open WebUI, which knows only OpenAI's `/v1/videos`. What it does is in [videos.md](videos.md).
+
+| Question | Choice | Why |
+|---|---|---|
+| Where it is | A program of its own in Berth's package, `berth videos`, off unless somebody starts it. Not chosen: in `berth serve`, on or off by default | Berth stores no answers and needs no `ffmpeg`, and both stay so. A fault or a long piece of work in it stops no request to Berth. In the package it has the same version and tests |
+| | Not chosen: a plugin system | One use is too little to find the right interface, and code of others would run inside Berth, beside its keys |
+| Its base | The jobs, queue and reading of requests of [ltx-serve](https://github.com/meirongdev/mlx-learning) (MIT). Its notice is in `video_jobs.py` | It has this API in front of LTX already. It starts another engine itself, and refuses a first picture, so that part is new |
+| Keys | The client's inference key goes on to Berth. Not chosen: a key of its own for each side | Berth counts for the right client, and there is one place to add and remove keys |
+| The answer | Streamed, decoded as it comes and given to `ffmpeg` | It is up to 1.1 GB. With 297 pictures of 1280x704 from a fake engine the converter had 63 MB in memory and still answered other requests in 2 ms (Windows) |
+| Encoding | Pictures first, then the sound is added without encoding them again | The engine sends the sound after the last picture |
+| Jobs | In memory. Not chosen: a database | A job lives for minutes, and an unfinished one cannot be continued: the engine keeps nothing |
 
 ## What Splash does
 

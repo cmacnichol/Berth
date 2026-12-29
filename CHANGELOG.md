@@ -2,9 +2,18 @@
 
 What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT.md) defines the terms. The reasons are in [docs/design.md](docs/design.md), and every change by date is in [docs/plan.md](docs/plan.md), "What changed".
 
-## 1.0.0rc1 (not released yet)
+## 1.0.0rc2 (2026-12-29)
 
-The candidate for 1.0, the first release. It runs in a pilot with one real client first, and 1.0.0 follows when that has passed.
+The candidate for 1.0, the first release, and the first version with a tag. It runs in a pilot with one real client first, and 1.0.0 follows when that has passed.
+
+New since the last build that says `1.0.0rc1`, which never had a tag:
+
+- **MP4 files for Open WebUI**, with the optional program `berth videos`.
+- **An engine gets 60 s to stop on macOS** before Berth kills it. A launchd service needs a change for it: see "Coming from an earlier build".
+- **`drafting` is on by itself on Splash**, and Mistral 5 Nano is among its model families.
+- Just after a model is unloaded, a late count of the free memory no longer costs a second idle model.
+
+The rest of this section is all that 1.0 does.
 
 Berth is for one host that runs local models. Clients ask for a model by name on one address. Berth loads it, holds the request until it can be answered, and keeps the loaded models inside a memory budget.
 
@@ -14,6 +23,7 @@ Berth is for one host that runs local models. Clients ask for a model by name on
 - **Splash** for chat, for the few model families it runs, each with its DFlash2 draft: add an engine of type `splash` ([The Splash support profile](docs/configuration.md#the-splash-support-profile)). Nothing has to change in a config without one. `drafting` is on by itself there, and `false` is refused. The families are those of Splash 1.9.3, which adds Mistral 5 Nano. Splash may read parts of a model from the SSD, so a `memory_gb` below the size of the files runs a model in less memory. Only the Qwen4-35B-A3B family has run.
 - **Splash keeps its prompt cache on disk, on by default**, so the next turn of a long conversation need not read its whole prompt again after an unload or restart. **With Splash 1.9.2 this stores prompts and replies unencrypted**, and 1.9.3 says it encrypts them, with a key that is in `data_dir` too. They are in `splash-prompt-cache` in `data_dir`, up to 32 GiB for each running instance. Turn it off with `prompt_cache: off` on the engine, or keep it only while a model is loaded with `session` ([The prompt cache of Splash](docs/configuration.md#the-prompt-cache-of-splash)).
 - **Video with sound on `mlx-serve`**, for example with LTX-2.5: add a second `mlx-serve` engine with `tasks: [video]` ([An `mlx-serve` engine for video](docs/configuration.md#an-mlx-serve-engine-for-video)). Nothing has to change in a config without one. The answer is raw pictures and sound, and not an MP4. A long video in HD needs far more memory than Berth estimates, so give the model a `memory_gb`.
+- **MP4 files for Open WebUI**, or another client that wants OpenAI's `/v1/videos`: `berth videos` is an optional program beside Berth, with a settings file of its own ([docs/videos.md](docs/videos.md)). It needs `ffmpeg`. Finished videos are files in its folder for an hour, or as long as you set. Nothing changes for a Berth without it. It has run with a real engine on macOS, but not with a whole Open WebUI yet.
 - **Engines side by side.** Berth starts and stops `llama-server` for GGUF models and `mlx-serve` or [Basalt](https://github.com/goodmai/basalt) (chat only) for MLX models, one process for each loaded model. It attaches to an oMLX that your service manager keeps running, and loads and unloads models inside it. Splash runs one process for each model too. Each process of `mlx-serve`, Basalt and Splash has a random key, so another program on the host cannot use it past Berth.
 - **Workloads**: stable names for clients. Point one at another model, engine or profile, and no client has to change. A model can also be asked for by its alias.
 - **Engine profiles**: context length, requests in parallel, idle unload time and more, for a workload or as a model's default. `options` gives an engine those of its own options that Berth offers for it.
@@ -61,7 +71,7 @@ Berth is for one host that runs local models. Clients ask for a model by name on
 
 ### Coming from an earlier build
 
-Every build before this one says version `0.0.1`, so go by the date of its commit. **Each `llama-server` and `mlx-serve` engine needs a change.** A host config with `omlx` engines only that a build from 2026-12-26 accepts needs none. Workloads and model defaults can need one.
+Builds from before 2026-12-27 say version `0.0.1`, and those from then on `1.0.0rc1`, so go by the date of the commit. **Each `llama-server` and `mlx-serve` engine needs a change.** A host config with `omlx` engines only that a build from 2026-12-26 accepts needs none. Workloads and model defaults can need one.
 
 | Your build is from | It concerns | What to do |
 |---|---|---|
@@ -72,7 +82,7 @@ Every build before this one says version `0.0.1`, so go by the date of its commi
 | 2026-12-28 or earlier | `engines` in the host config | Nothing has to be done. The first start takes them over into `settings.json`, and from then on only the program of each counts there: use the Engines page. Before you take an engine out of the host config, give its program in [`programs`](docs/configuration.md#programs). A build from before needs the engines in the host config, and refuses `programs` and `custom_options_file` |
 | 2026-12-28 or earlier | `listen`, `public_url`, `trusted_proxies`, `ui` and `usage_keep_days` in the host config | Nothing has to be done. The first start takes them over into `settings.json`, and from then on a change in the host config has no effect: use the Settings page, or `berth settings` on the host when no page can be opened |
 | 2026-12-28 or earlier | `keys.inference_file`, `catalog.token_file`, and `admin_key_file` or `admin_key_env` of an oMLX | Nothing has to be done. The first start takes the keys over into `keys.json` in `data_dir`. **From then on a key that is taken out of its file still works: remove it on the Keys page.** A script that writes these files has to use the [management API](docs/http-api.md#keys) instead. Then take the settings out of the host config and delete the files, but not `keys.admin_file`. Before you go back to such a build, bring the files up to date ([Go back](docs/configuration.md#go-back)) |
-| 2026-12-28 or earlier | A launchd service | Set `ExitTimeOut` to 150, as the example now does. Berth can need more than 100 s to stop, and with 90 launchd may kill it first and leave engines running |
+| 2026-12-29 or earlier, also `1.0.0rc1` | A launchd service | Set `ExitTimeOut` to 150, as the example now does. Berth can need more than 100 s to stop, and with 90 launchd may kill it first and leave engines running |
 | 2026-12-28 or earlier | A `splash` engine | It now keeps prompts and replies on disk, unencrypted. Give the engine `prompt_cache: off` if it must not. Allow systemd more than 60 s to stop Berth, as the example now does with 90 |
 | 2026-12-27 or earlier | A model or workload with options for `llama-server` | An option that is not in the list, also `cache-disk`, `log-prompts-dir`, `slot-save-path` and `lora`, makes it unavailable, and so does a number written as text, one above the option's maximum, or `cpu-moe` together with `n-cpu-moe`: `berth check` names them |
 | 2026-12-23 or earlier | Each `llama-server` engine | Berth adds `cache-ram`, 2048 MiB when left out, to the size of each chat load: check that your models still fit the budget ([The prompt cache of `llama-server`](docs/configuration.md#the-prompt-cache-of-llama-server)) |
