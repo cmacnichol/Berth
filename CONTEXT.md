@@ -38,6 +38,10 @@ One running process of an engine. Berth starts and stops the instances of a one-
 **Artifact**:
 One exact model in the catalog: a repository, commit, format and file list. The catalog names each by an **alias**.
 
+**Converter**:
+The optional program `berth videos`, which makes MP4 files of the videos that engines make. It is a client of Berth and no part of the front door.
+_Avoid_: "plugin", "bridge"
+
 **Workload**:
 A stable name a client asks for, which Berth maps to one artifact or registered model, an engine and an engine profile. Workloads belong to Berth, on each inference host, with or without a catalog. Changing what a workload points to swaps the model without touching clients.
 _Avoid_: "alias" for this; an alias names an artifact

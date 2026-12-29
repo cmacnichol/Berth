@@ -66,7 +66,7 @@ def serve(checked: Checked, file: str) -> None:
 
     async def until_a_signal() -> None:
         stop = Stop()
-        with _signals(stop.ask):
+        with signals(stop.ask):
             await run(checked, file, stop)
 
     raise_limit()
@@ -147,7 +147,7 @@ def _taken(listen: Address, file: str) -> socket.socket:
 
 
 @contextlib.contextmanager
-def _signals(ask: Callable[[], None]) -> Iterator[None]:
+def signals(ask: Callable[[], None]) -> Iterator[None]:
     """Ctrl-C and what a service manager sends; on Windows also Ctrl-Break."""
     loop = asyncio.get_running_loop()
 

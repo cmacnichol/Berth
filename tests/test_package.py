@@ -29,6 +29,7 @@ EXAMPLES = {
     "berth.first-start.example.yml",
     "berth.launchd.example.plist",
     "berth.systemd.example.service",
+    "berth-videos.example.yml",
 }
 
 

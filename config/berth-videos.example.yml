@@ -1,0 +1,21 @@
+# The settings of `berth videos`, the optional converter that makes MP4 files of the videos that
+# Berth's engines make. Copy it, and put in real values. Every setting: docs/videos.md.
+
+# Where clients such as Open WebUI reach it. Not the address of Berth itself.
+listen: 127.0.0.1:8090
+
+# Where Berth listens for clients.
+berth: http://127.0.0.1:8080
+
+# For the finished videos, and for nothing else. It has to be outside Berth's data folder.
+folder: /usr/local/var/berth-videos
+
+# Only when `ffmpeg` is in none of the usual places.
+# ffmpeg: /opt/homebrew/bin/ffmpeg
+
+# What a request gets that does not say it.
+default_size: 1280x704
+default_seconds: 4
+
+# How long a finished video can be fetched. Then it is deleted.
+keep_minutes: 60

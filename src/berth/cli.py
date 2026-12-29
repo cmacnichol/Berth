@@ -1,6 +1,7 @@
 """The `berth` command. What it does: docs/configuration.md, "Commands"."""
 
 import argparse
+import asyncio
 import json
 import sys
 from collections.abc import Callable
@@ -12,8 +13,9 @@ from berth.memory import above_gpu_limit
 from berth.problems import ConfigError, Problem, place
 from berth.processes import InstanceFile, gpu_limit, host_memory
 from berth.resolve import Checked, check, data_folder, memory_limits, memory_maxima
-from berth.serve import serve
+from berth.serve import Stop, serve, signals
 from berth.units import gb_to_bytes, show_gb
+from berth.video_jobs import read_settings, run_videos
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -27,10 +29,18 @@ def main(argv: list[str] | None = None) -> int:
         ("check", "check the host config, models and workloads, and start nothing"),
         ("serve", "check the same, then serve until asked to stop"),
         ("settings", "show the settings that Berth keeps, or repair them while it is stopped"),
+        (
+            "videos",
+            "a program of its own beside Berth: make MP4 files for clients such as Open WebUI",
+        ),
     ):
         command = commands.add_parser(name, help=description, description=description)
         command.add_argument(
-            "--config", type=Path, required=True, metavar="PATH", help="the host config"
+            "--config",
+            type=Path,
+            required=True,
+            metavar="PATH",
+            help="the settings of this program" if name == "videos" else "the host config",
         )
         if name == "settings":
             repair = command.add_mutually_exclusive_group()
@@ -51,6 +61,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
     try:
+        if arguments.command == "videos":
+            return _videos(arguments.config)
         if arguments.command == "settings" and (arguments.restore or arguments.reset_addresses):
             return _repair(arguments.config, settings.restore if arguments.restore else None)
         checked = check(arguments.config)
@@ -103,6 +115,20 @@ def _serve(checked: Checked, file: str) -> int:
     except ConfigError as error:
         _print_problems(error.problems)
         return 1
+    return 0
+
+
+def _videos(config: Path) -> int:
+    """Raises ConfigError. Berth itself may be stopped, or run on another host."""
+    settings = read_settings(config)
+    logs.set_up("info")
+
+    async def until_a_signal() -> None:
+        stop = Stop()
+        with signals(stop.ask):
+            await run_videos(settings, config.name, stop)
+
+    asyncio.run(until_a_signal())
     return 0
 
 
