@@ -66,6 +66,7 @@ export function enginesPage(context) {
     h("h1", { tabindex: "-1" }, "Engines"),
     settings.problems.length > 0 && h("div", { class: "notice bad" }, h("p", null, "These settings cannot be used:"), list(settings.problems)),
     h("p", null, "The inference servers on this host. A change counts for new loads. What is loaded stays until it is idle."),
+    !settings.settings.memory && h("p", { class: "notice attention" }, "Set the memory budget and the model folders on the ", h("a", { href: "#/settings" }, "Settings page"), " first. An engine can be added after that."),
     h("p", { class: "actions" }, h("a", { class: "button main", href: "#/engines/new" }, "Add an engine")),
     engines.length ? h("ul", { class: "rows" }, engines.map(row)) : h("p", null, "There is none, so nothing can be served."),
   ];

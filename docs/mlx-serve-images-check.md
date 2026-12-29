@@ -401,7 +401,7 @@ Start Berth.
 | 7.2 Qwen | `check unload all; image m0 1024x1024 to=qwen; peaks image m1 "$BIG" to=qwen; peaks image m2 "$BIG" to=qwen edit="$P/out/m1.png"; peaks image m3 "$BIG" to=qwen edit="$P/out/m1.png,$P/out/m0.png"` | The same, near 2.3 or 2.4 | The same |
 | 7.3 The example | For each model: `overhead_gb` is `most - files × 1.2`, where the files are `(reserved - IMAGE_GB) / 1.2`. Take the largest, rounded up | It is not far from `IMAGE_GB` | The number, `BIG` and `W8A8` |
 
-The number of 7.3 goes into [berth.example.yml](../config/berth.example.yml) in place of the guess of 8, with the size of the picture it holds for.
+The number of 7.3 goes into [berth.first-start.example.yml](../config/berth.first-start.example.yml) in place of the guess of 8, with the size of the picture it holds for.
 
 ### 8. The log
 

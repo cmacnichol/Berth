@@ -8,29 +8,36 @@ repair it.
 Reading and writing it touches this one file and nothing else.
 """
 
+import contextlib
 import hashlib
 import json
 import os
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, TypeAdapter, ValidationError
 
 from berth.host_config import (
+    FIRST_LISTEN,
+    Address,
     CatalogSettings,
     Engine,
     EngineName,
     HooksAddress,
     HostConfig,
+    KeepDays,
+    ListenAddress,
     LogLevel,
     Memory,
     ModelList,
     Models,
+    Network,
     OmlxEngine,
     OneModelEngine,
     Program,
+    PublicUrl,
     Seconds,
     StoredEngine,
     conflicts,
@@ -40,6 +47,9 @@ from berth.profile import Strict
 from berth.workloads_file import read_json, replace_file, written
 
 FILE_NAME = "settings.json"
+BEFORE_NAME = "settings.before.json"
+"""The settings before the last change, for `berth settings --restore`."""
+NOT_SET = "is not set yet. Set it on the Settings page of the web UI"
 
 _NO_BUDGET = {"budget_gb": 0.001}
 """In place of memory settings that cannot be used. Nothing is loaded with it: every name is
@@ -59,10 +69,48 @@ class Settings(Strict):
     catalog: CatalogSettings = CatalogSettings()
     hooks_listen: HooksAddress | None = None
     engines: dict[EngineName, StoredEngine]
+    usage_keep_days: KeepDays = 400
+    listen: ListenAddress = FIRST_LISTEN
+    public_url: PublicUrl | None = None
+    trusted_proxies: list[Network] = []
+    ui: bool = True
 
 
+@dataclass(frozen=True)
+class Addresses:
+    """The settings that say where clients and browsers find Berth."""
+
+    listen: Address
+    public_url: str | None
+    trusted_proxies: tuple[Network, ...]
+    ui: bool
+
+    @classmethod
+    def of(cls, config: "HostConfig | Settings") -> "Addresses":
+        proxies = tuple(config.trusted_proxies)
+        return cls(config.listen, config.public_url, proxies, config.ui)
+
+    def in_place[T: (HostConfig, Settings)](self, config: T) -> T:
+        """These, with the rest of `config`."""
+        values = {name: getattr(self, name) for name in ADDRESSES}
+        return config.model_copy(update=values | {"trusted_proxies": [*self.trusted_proxies]})
+
+    def different_from(self, other: "Addresses") -> list[str]:
+        return [name for name in ADDRESSES if getattr(self, name) != getattr(other, name)]
+
+    def written(self) -> dict[str, Any]:
+        return {
+            "listen": str(self.listen),
+            "public_url": self.public_url,
+            "trusted_proxies": [str(one) for one in self.trusted_proxies],
+            "ui": self.ui,
+        }
+
+
+ADDRESSES = tuple(one.name for one in fields(Addresses))
+FIRST_ADDRESSES = Addresses(FIRST_LISTEN, None, (), True)
 NAMES = tuple(name for name in Settings.model_fields if name != "version")
-_LATER = ("models", "catalog", "hooks_listen", "engines")
+_LATER = ("models", "catalog", "hooks_listen", "engines", "usage_keep_days", *ADDRESSES)
 """What a file from before Berth kept these does not have. They are then taken over from the host
 config, as everything is without a file."""
 _BY_PART = ("models", "catalog")
@@ -158,11 +206,22 @@ def read(path: Path) -> Stored | None:
     return Stored(values, bad, missing, wrong)
 
 
+def not_set_up(host: Mapping[str, Any]) -> Stored | None:
+    """What stands in for the file at the first start with a host config that leaves out what Berth
+    needs before it can load anything. Berth then starts, to be set up in the web UI."""
+    if all(name in host for name in ("memory", "models", "engines")):
+        return None
+    bad = {} if "memory" in host else {"memory.budget_gb": NOT_SET}
+    return Stored({}, bad, tuple(name for name in NAMES if name in host))
+
+
 def in_place_of(host: Mapping[str, Any], stored: Stored) -> dict[str, Any]:
     """The host config's data with the stored settings, and none of its own for them. The host
     config still has the programs of the engines (`berth.host_config.with_programs`)."""
     own = {name: v for name, v in host.items() if name not in NAMES or name in stored.missing}
-    data = {**own, "memory": _NO_BUDGET, **stored.values}
+    data = {"memory": _NO_BUDGET, **own, **stored.values}
+    if any(_within(where, "usage_keep_days") for where in stored.bad):
+        data["usage_keep_days"] = 0  # which deletes nothing. Another number could
     if "models" not in stored.missing:
         data.setdefault("models", {})
     if "catalog" not in stored.missing:
@@ -366,6 +425,7 @@ def applied(config: HostConfig, settings: Settings) -> HostConfig:
     """The same as far as it counts at once. The source of the models stays as it is, and with it
     what that source needs and the new one does not have."""
     new = after_a_restart(config, settings)
+    new = new.model_copy(update={"usage_keep_days": config.usage_keep_days})
     now = config.models
     if new.models.source == now.source:
         return new
@@ -385,6 +445,8 @@ def waits_for_a_restart(config: HostConfig, settings: Settings) -> Iterator[str]
     """The settings that are kept and do not count yet."""
     if settings.models.source != config.models.source:
         yield "models.source"
+    if settings.usage_keep_days != config.usage_keep_days:
+        yield "usage_keep_days"
 
 
 def version_of(settings: Settings, bad: Mapping[str, str]) -> str:
@@ -395,4 +457,41 @@ def version_of(settings: Settings, bad: Mapping[str, str]) -> str:
 
 def write(path: Path, settings: Settings) -> None:
     """Also those without a value: one that is not in the file is taken from the host config."""
-    replace_file(path, json.dumps(settings.model_dump(mode="json"), indent=2) + "\n")
+    write_text(path, json.dumps(settings.model_dump(mode="json"), indent=2) + "\n")
+
+
+def write_text(path: Path, text: str) -> None:
+    """The file from before is kept beside it, if it can be used."""
+    before = None
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        now = read(path)
+        if now is not None and not now.bad:
+            before = path.read_text(encoding="utf-8")
+    if before is not None and before != text:
+        replace_file(path.with_name(BEFORE_NAME), before)
+    replace_file(path, text)
+
+
+def restore(path: Path) -> None:
+    """Puts the settings from before the last change back. These are then the ones from before.
+    Raises ConfigError."""
+    before = read(path.with_name(BEFORE_NAME))
+    if before is None:
+        raise ConfigError([Problem(BEFORE_NAME, "there is none: Berth has kept no earlier ones")])
+    if before.bad:
+        raise ConfigError([Problem(place(BEFORE_NAME, w), why) for w, why in before.bad.items()])
+    text = path.with_name(BEFORE_NAME).read_text(encoding="utf-8")
+    write_text(path, text)
+
+
+def reset_addresses(path: Path) -> None:
+    """Berth listens on this computer only, with the web UI on. All else stays as it is, also what
+    cannot be used. Raises ConfigError."""
+    now = read(path)
+    if now is None:
+        why = "there is none yet: the addresses are those of the host config"
+        raise ConfigError([Problem(FILE_NAME, why)])
+    if "" in now.bad:
+        raise ConfigError([Problem(FILE_NAME, f"{now.bad['']}. Try --restore")])
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    write_text(path, json.dumps(data | FIRST_ADDRESSES.written(), indent=2) + "\n")

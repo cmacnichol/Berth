@@ -14,7 +14,8 @@ import os
 import signal
 import subprocess
 import sys
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import IO, Any, NamedTuple
 
@@ -81,6 +82,15 @@ class InstanceFile:
         except BaseException:
             self.release()
             raise
+
+    @contextmanager
+    def while_berth_is_stopped(self) -> Iterator[None]:
+        """Raises ConfigError while a Berth uses the data folder."""
+        self._take_lock()
+        try:
+            yield
+        finally:
+            self.release()
 
     def release(self) -> None:
         if self._lock is not None:

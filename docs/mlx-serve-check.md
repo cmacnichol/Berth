@@ -689,4 +689,4 @@ Tokens in the long prompts:
 
 Overhead of `mlx-serve` that follows, `overhead_factor` and `overhead_gb`, for chat and for embeddings:
 
-**Where the results go.** What was seen goes into [design.md](design.md), "What `mlx-serve` does", and the sizes into "Measured memory" there. [plan.md](plan.md) says what passed, what failed and what was not run, with the date and versions, and loses under "Unverified" what is settled. The overhead goes into [berth.example.yml](../config/berth.example.yml). The top of this page then says when it was run, and with what. Each finding becomes an issue.
+**Where the results go.** What was seen goes into [design.md](design.md), "What `mlx-serve` does", and the sizes into "Measured memory" there. [plan.md](plan.md) says what passed, what failed and what was not run, with the date and versions, and loses under "Unverified" what is settled. The overhead goes into [berth.first-start.example.yml](../config/berth.first-start.example.yml). The top of this page then says when it was run, and with what. Each finding becomes an issue.
