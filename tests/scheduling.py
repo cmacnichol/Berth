@@ -262,6 +262,8 @@ class FakeLauncher:
         self.known_versions: dict[str, str] = {}
         self.changed_to: list[HostConfig] = []
         """The configs with other engines, as they came."""
+        self.missing = 0
+        """The bytes of killed engines that did not come back."""
         self.others: Others = {}
         self.look_inside_s = 0.0
         """How long they take to say what they have."""
@@ -291,6 +293,9 @@ class FakeLauncher:
 
     def memory(self) -> dict[str, EngineMemory]:
         return {}
+
+    def not_given_back(self) -> int:
+        return self.missing
 
     def versions(self) -> dict[str, str]:
         return self.known_versions

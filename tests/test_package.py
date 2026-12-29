@@ -17,7 +17,7 @@ import pytest
 from hatchling import build
 
 from berth import __version__
-from berth.processes import STOP_TIMEOUT_S
+from berth.processes import GIVEN_BACK_S, MACOS_STOP_TIMEOUT_S, OTHER_STOP_TIMEOUT_S
 from berth.serve import CUT_OFF_S, FINISH_S
 from berth.splash import PERSISTENT_STOP_TIMEOUT_S
 from berth.web_ui import pages
@@ -81,12 +81,13 @@ def test_the_source_package_has_only_what_it_should(source: Path) -> None:
 
 def test_service_managers_give_berth_the_time_it_needs() -> None:
     """The examples have to allow more than Berth can take, with something to spare."""
-    longest = max(STOP_TIMEOUT_S, PERSISTENT_STOP_TIMEOUT_S)
-    needed = FINISH_S + 4 * CUT_OFF_S + longest  # Berth cuts off, then aiohttp
+    before = FINISH_S + 4 * CUT_OFF_S  # Berth cuts off, then aiohttp
+    needed = before + max(OTHER_STOP_TIMEOUT_S, PERSISTENT_STOP_TIMEOUT_S)
     unit = configparser.ConfigParser(interpolation=None)
     unit.read(CONFIG / "berth.systemd.example.service", encoding="utf-8")
     assert int(unit["Service"]["TimeoutStopSec"]) > needed + 5
     assert unit["Service"]["KillMode"] == "mixed"  # else systemd stops the engines beside Berth
     assert unit["Service"]["LimitCORE"] == "1"  # with 0, Ubuntu still keeps a dump with the keys
     launchd = plistlib.loads((CONFIG / "berth.launchd.example.plist").read_bytes())
-    assert launchd["ExitTimeOut"] > needed + 5
+    on_macos = max(MACOS_STOP_TIMEOUT_S, PERSISTENT_STOP_TIMEOUT_S) + GIVEN_BACK_S
+    assert launchd["ExitTimeOut"] > before + on_macos + 5
