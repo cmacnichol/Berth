@@ -58,7 +58,7 @@ _Avoid_: using it for an engine's total across parallel requests
 The load settings for one model on one engine: context length, requests in parallel, whether drafting is on and with which draft, idle unload time, the resident mark, engine options. Kept in Berth, by a workload or as a model's default.
 
 **Inventory**:
-The catalog's list of every model Berth may serve, by alias: format, size, dependencies, matching drafts and whether the files are on the serving tier. It holds no workloads. Berth keeps the last one it received.
+The catalog's list of every model Berth may serve, by alias: format, size, the context length the model was made for, dependencies, matching drafts and whether the files are on the serving tier. It holds no workloads. Berth keeps the last one it received.
 
 **Serving tier**:
 The catalog's storage location that engines read models from, on the inference host's own disk.

@@ -568,6 +568,7 @@ async def test_the_management_api_shows_the_catalogs_models(
     catalog.artifacts["coder"].needs.append(("mmproj", "eyes"))
     catalog.artifacts["coder"].drafts.append("quick")
     catalog.artifacts["coder"].ruled_out = ["basalt"]
+    catalog.artifacts["coder"].context_length = 131072
     catalog.artifacts["quick"].ruled_out = ["omlx", "lm-studio"]
     async with stack:
         berth = await start(stack, files, catalog)
@@ -578,12 +579,14 @@ async def test_the_management_api_shows_the_catalogs_models(
         coder = shown["coder"]
         assert coder["served"]["engine"] == "llama"
         assert shown["small"]["incompatible_engines"] == []  # the catalog did not send it
+        assert shown["small"]["context_length"] is None  # nor this
         del coder["served"]
         revision = "a" * 40
         assert coder == {
             "format": "gguf",
             "revision": f"coder@{revision}",
             "size_bytes": 1_000_000,
+            "context_length": 131072,
             "on_serving_tier": True,
             "engines": ["llama-server"],
             "suggested_engines": [],

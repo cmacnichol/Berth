@@ -31,6 +31,8 @@ class Artifact:
     ruled_out: list[str] | None = field(default_factory=list)
     """The types the user set to Denied, for a draft too. None is an older catalog, as
     ModelHarbor is until its issue 322 is built."""
+    context_length: object = None
+    """What the model was made for. None is a catalog that does not send it."""
     needs: list[tuple[str, str]] = field(default_factory=list)
     """The role and alias of what it always needs."""
     drafts: list[str] = field(default_factory=list)
@@ -161,6 +163,7 @@ class FakeCatalog:
             "alias": one.alias,
             "revision": one.revision,
             "bytes": one.bytes,
+            **({"context_length": one.context_length} if one.context_length is not None else {}),
             "format": one.format,
             "engines": one.engines,
             **({"suggested_engines": one.suggested} if one.suggested is not None else {}),
