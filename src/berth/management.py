@@ -1027,6 +1027,7 @@ def _model(model: RegisteredModel | CatalogModel) -> dict[str, Any]:
         "format": model.format,
         "revision": model.revision,
         "size_bytes": model.bytes,
+        "context_length": model.context_length,
         "on_serving_tier": model.on_serving_tier,
         "engines": model.engines,
         "suggested_engines": model.suggested_engines,

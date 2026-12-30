@@ -96,6 +96,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2026-12-29 | Berth reads each model's `context_length` from the catalog's inventory, keeps it with the last inventory and shows it in the management API (issue 175, its first part). No load changes by it, and no context length is suggested yet: [hook-contract.md](hook-contract.md), "Inventory". ModelHarbor does not send it yet (its issue 449). Tested with a fake catalog on Windows only |
 | 2026-12-29 | `openid_connect` in the host config goes before the web UI and is not taken over any more, with the client secret from `client_secret_file` (owner). Tests with a fake provider. [configuration.md](configuration.md), "OpenID Connect in the host config" |
 | 2026-12-29 | An optional converter, `berth videos`, gives clients such as Open WebUI an MP4 through OpenAI's `/v1/videos`: [videos.md](videos.md). A program of its own; Berth itself is unchanged. Why: [design.md](design.md), "The converter for videos" |
 | 2026-12-29 | Corrected: a measurement of free memory just after a model is gone no longer costs a second idle model (issue 186). For 2 s it unloads nothing more. Tests with the scheduler alone; how late macOS counts the memory has not been measured. [design.md](design.md), "Free memory" |

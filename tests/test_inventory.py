@@ -87,6 +87,34 @@ def test_one_bad_entry_makes_all_of_it_bad(
     assert str(catalog.root) not in str(stop.value)
 
 
+@pytest.mark.parametrize(
+    ("sent", "read"),
+    [
+        (131072, 131072),
+        (1, 1),
+        (None, None),
+        (0, None),
+        (-4096, None),
+        (4096.0, None),
+        ("4096", None),
+        (True, None),
+        ([4096], None),
+    ],
+)
+def test_a_models_context_length(
+    catalog: FakeCatalog, tmp_path: Path, sent: object, read: int | None
+) -> None:
+    """What cannot be a length counts as not given, and the rest of the answer is used."""
+    answer = catalog.inventory()
+    answer["models"][0]["context_length"] = sent
+    inventory = read_inventory(json.dumps(answer).encode())
+    assert [one.context_length for one in inventory.models.values()] == [read, None]
+    cache = tmp_path / "inventory.json"
+    write_cache(cache, inventory)
+    kept = read_cache(cache)
+    assert kept is not None and kept.models == inventory.models
+
+
 @pytest.mark.parametrize("data", [b"", b"[]", b"null", b"{", b"\xff", b'{"models": NaN}'])
 def test_what_is_no_inventory(data: bytes) -> None:
     with pytest.raises(InventoryProblem):

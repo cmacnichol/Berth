@@ -36,7 +36,13 @@ def _serving_path(value: Any) -> Path:
     return path
 
 
+def _length(value: Any) -> int | None:
+    """A hint only, so what cannot be a length counts as not given and costs nothing else."""
+    return value if type(value) is int and value > 0 else None
+
+
 ServingPath = Annotated[Path, BeforeValidator(_serving_path)]
+ContextLength = Annotated[int | None, BeforeValidator(_length)]
 Revision = Annotated[str, StringConstraints(min_length=1, max_length=1000)]
 Bytes = Annotated[int, Field(ge=0)]
 Word = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]+$", max_length=64)]
@@ -99,6 +105,9 @@ class CatalogModel(Answer):
     `engines`. An older catalog does not send it."""
     bytes: Bytes
     """0 when the catalog does not know."""
+    context_length: ContextLength = None
+    """The most tokens the model was made for, prompt and answer together, not what an engine or
+    this host can give. None when the catalog does not say."""
     on_serving_tier: bool
     files: dict[Word, ServingPath] = {}
     dependencies: list[Dependency]
