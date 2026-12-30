@@ -56,7 +56,7 @@ A request for a loaded model calls no hook, so a loaded model keeps answering wh
 
 **With a catalog**: the catalog supplies the models, and Berth still owns the workloads. Berth asks it two things over a small HTTP contract: which models exist (**inventory**), and to make one model's files ready (**prepare**). The catalog reads Berth's **state** and may ask it to **release** a model. The contract is in [docs/hook-contract.md](docs/hook-contract.md).
 
-[ModelHarbor](https://github.com/cmacnichol/ModelHarbor) is the catalog Berth is built against. All four calls have run between the two on macOS, with real engines. What has not been tried yet is in [docs/plan.md](docs/plan.md), "Unverified".
+[ModelHarbor](https://github.com/cmacnichol/ModelHarbor) is the catalog Berth is built against. [docs/integration.md](docs/integration.md) says how to link the two. All four calls have run between the two on macOS, with real engines. What has not been tried yet is in [docs/plan.md](docs/plan.md), "Unverified".
 
 ## Configuration
 
@@ -115,6 +115,7 @@ Berth is meant for a network you trust. How to report a problem, in public, is i
 | [docs/plan.md](docs/plan.md) | Build order, what is unverified, open questions |
 | [docs/configuration.md](docs/configuration.md) | The commands, both files and every setting, installing, running as a service, backup |
 | [docs/http-api.md](docs/http-api.md) | Endpoints, the model list, the management API and errors |
+| [docs/integration.md](docs/integration.md) | Linking Berth to ModelHarbor, step by step, and checking the link |
 | [docs/videos.md](docs/videos.md) | The optional converter that makes MP4 files, for clients such as Open WebUI |
 | [docs/smoke-test.md](docs/smoke-test.md) | Checking a real model by hand |
 | [docs/omlx-check.md](docs/omlx-check.md) | Checking a real oMLX by hand |
