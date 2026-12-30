@@ -570,7 +570,7 @@ The message names the setting and the line, and nothing that is on the line. Whi
 
 ### The catalog source
 
-With `source: catalog` the models come from the catalog's agent on this host. Berth asks it for the inventory at the start, every `inventory_poll_s` and after a prepare, and has it make a model's files ready before each load ([hook-contract.md](hook-contract.md)).
+With `source: catalog` the models come from the catalog's agent on this host. Berth asks it for the inventory at the start, every `inventory_poll_s` and after a prepare, and has it make a model's files ready before each load ([hook-contract.md](hook-contract.md)). The steps to link the two are in [integration.md](integration.md).
 
 - **The token** is the one the catalog's agent has for its hooks, and none of Berth's own keys. It is set on the web UI's [Keys](#keys-that-berth-keeps) page, and a new one counts at once, in both directions. Without one neither can ask the other, and Berth says so. Berth sends it only to `catalog.url`, which has to be a loopback address; a redirect is not followed. On `hooks_listen` it is the only thing that is accepted, and on `listen` it is not.
 - **The last usable inventory** is `inventory.json` in `data_dir`, and Berth starts with it when the catalog is down. Delete it only to forget the catalog's models. Without it and without the catalog, no name can be served.
