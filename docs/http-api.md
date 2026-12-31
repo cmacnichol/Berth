@@ -119,6 +119,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | `POST reservation/<id>` | Renews that reservation |
 | `DELETE reservation/<id>`, `DELETE reservation` | Ends it: the first for the program that has it, the second, whichever there is, for the user |
 | `GET usage` | How many requests and tokens there were, by hour, day or month: [below](#usage-totals) |
+| `GET requests` | The requests that ended last, each with its token counts and times: [below](#recent-requests) |
 | `GET entries` | Every model, model default and workload, and the `version` an edit needs. Looks at the model files again first, so a file that has come back counts from then on |
 | `PUT models/<alias>`, `PUT model-defaults/<alias>`, `PUT workloads/<name>` | Creates or replaces one entry. The body is the entry as in [`workloads.json`](configuration.md#models-and-workloads-file) |
 | `DELETE` on the same paths | Deletes one entry |
@@ -167,6 +168,8 @@ A load's `prompt_cache` is its prompt cache on disk, or `null` for an engine wit
 A phase the load has not been in is `null`, the current one has the time so far, and one that is over changes no more. When a load goes back to preparing or waiting, the new time is added to what it had.
 
 `unloads_in_s` of a load is how many seconds are left until it is unloaded because nobody uses it, if no request comes before. It is a fraction too, and follows an edit of the idle unload time at once. Names that share a load have the longest of their times. It is `null` for a load that is resident, has a request in flight, is drained, is not loaded, or whose engine is away. The load can go earlier: when its room is needed, by hand, or for the catalog.
+
+`output_tokens_per_s` of a load is the rate of its last request that had one, as in [Recent requests](#recent-requests). It is `null` as long as there was none, and is not kept when Berth restarts.
 
 `in_flight` of a load is how many requests have a place in it, and `queued` how many wait for one. `running_requests` lists those in flight, in the order in which they got their places:
 
@@ -410,6 +413,48 @@ Not counted: `GET /v1/models`, a request without a valid key, one whose body or 
 **Tokens are what the engine says in its answer**, and the last counts in it are the ones that hold. A stream often has them only when the client asks with `stream_options.include_usage`: chat and completions from oMLX, and completions from `mlx-serve`. Without that such requests count under `tokens_unknown`, and Berth does not add it to a request. A compressed answer is not known either.
 
 **A parameter that Berth cannot use gets `400`**, and the message names it. So does a question with more than 10,000 rows as its answer.
+
+### Recent requests
+
+`GET /api/v1/requests` lists the requests that ended last, newest first. Listed are those that the [usage totals](#usage-totals) count, refused and failed ones too, and no measurements. Berth keeps the last 1,000 in memory only, whatever `usage_keep_days` says, and forgets them when it ends ([design.md](design.md), "Recent requests").
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `limit` | 100 | The most records in the answer, from 1 to 1,000 |
+| `before` | Nothing | Only records with a lower `seq`: the `next` of the answer before |
+
+```json
+{
+  "requests": [
+    {
+      "seq": 42, "id": "3f2a9c1e", "ended_at": "2026-12-31T12:00:00Z",
+      "client": "story-app", "requested_model": "coding",
+      "alias": "qwen3-coder", "revision": null, "engine": "llama-server",
+      "task": "chat", "outcome": "answered",
+      "total_s": 4.2, "wait_s": 0.01, "time_to_first_token_s": 0.4,
+      "input_tokens": 1200, "cached_tokens": 800, "output_tokens": 300,
+      "output_tokens_per_s": 81.5
+    }
+  ],
+  "next": 42
+}
+```
+
+`next` is the `before` for the next older page, and `null` when there is nothing older.
+
+| Field | Value |
+|---|---|
+| `seq` | Counts up from 1 since Berth started, in the order in which requests ended |
+| `id` | The id in the [log](configuration.md#the-log) lines of the same request |
+| `ended_at` | When it ended, in UTC |
+| `client`, `requested_model`, `alias`, `revision`, `engine`, `task`, `outcome` | As the columns and counts of the [usage totals](#usage-totals). `alias`, `revision` and `engine` are `null` when not known |
+| `total_s` | Seconds from the arrival to the end |
+| `wait_s` | Seconds from the arrival to the place in a load, loading included. `null` when it got none |
+| `time_to_first_token_s` | Seconds from the place to the first output of a streamed answer. `null` when there was none |
+| `input_tokens`, `cached_tokens`, `output_tokens` | As the engine counts them ([usage totals](#usage-totals)); the cached ones are part of the input. All three are `null` when the answer gave no counts, when no engine got the request, and for images and video. `null` is not 0 |
+| `output_tokens_per_s` | (`output_tokens` - 1), divided by the seconds from the first output to the end. Only for `task` `chat`, `outcome` `answered`, a streamed answer with output and more than one output token; else `null` |
+
+The records have no text of a request or an answer. **A parameter that Berth cannot use gets `400`**, and the message names it.
 
 ### Entries
 

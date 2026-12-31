@@ -279,7 +279,7 @@ def test_the_state_page_ends_with_the_events_in_lines_that_all_have_the_same_ele
 
 
 def test_nothing_that_refreshes_itself_is_read_out_by_itself() -> None:
-    for name in ("state.js", "dom.js", "measurements.js"):
+    for name in ("state.js", "dom.js", "measurements.js", "usage.js"):
         assert not re.search(r'aria-live|"(alert|status|log)"', SCRIPTS[name])
     main = re.search(r"<main[^>]*>", SOURCES["index.html"])
     assert main and "aria-live" not in main[0] and "role" not in main[0]
@@ -304,6 +304,32 @@ def test_the_state_page_says_why_a_load_is_unknown_and_lets_it_be_unloaded() -> 
     assert "${engine.waits_for}" in reason.partition("\n}")[0]
     assert f'["loaded", "{UNKNOWN}"].includes(load.phase)' in page
     assert f".hull.{UNKNOWN} " in SOURCES["app.css"]
+
+
+def test_the_state_page_shows_the_recent_requests_and_each_loads_rate() -> None:
+    """A count that is not known says so, and is never a 0."""
+    record = part("state.js", "function requestRecord(", "\n}\n")
+    for name in ("input_tokens", "cached_tokens", "output_tokens"):
+        assert f"known(one.{name})," in record
+    assert 'number === null ? "Not known"' in record
+    assert not re.search(r"\?\? 0\b|\|\| 0\b", SCRIPTS["state.js"])
+    assert 'call("GET", "requests", { query: { limit: RECENT } })' in SCRIPTS["app.js"]
+    assert "export const RECENT = 10;" in SCRIPTS["state.js"]
+    assert "Berth forgets them when it ends." in SCRIPTS["state.js"]
+    row = part("state.js", "function loadRow(", "\n}\n")
+    assert "load.output_tokens_per_s !== null && fact(" in row
+
+
+def test_the_usage_page_shows_what_is_not_known_beside_the_sums() -> None:
+    page = SCRIPTS["usage.js"]
+    assert 'call("GET", "usage", { query })' in page
+    for word in ("client", "requested_model", "alias", "engine", "task", "hour", "day", "month"):
+        assert re.search(rf"\b{word}\b", page), word
+    assert "sum.tokens_unknown > 0 &&" in page and "row.tokens_unknown" in page
+    assert 'state === "off"' in page and 'state === "not_written"' in page
+    # What was chosen stays while the page is drawn again.
+    assert '"data-keep": true' in part("usage.js", "function choices(", "\n}\n")
+    assert 'if (name === "usage") return { name, live: true,' in SCRIPTS["app.js"]
 
 
 def part(script: str, start: str, end: str) -> str:
@@ -406,12 +432,14 @@ def test_the_measurement_that_runs_can_be_cancelled_on_its_page() -> None:
 
 
 def test_the_results_stay_a_table_for_a_screen_reader_when_the_page_is_narrow() -> None:
-    page, style = SCRIPTS["measurements.js"], SOURCES["app.css"]
+    page, style = part("dom.js", "export function records(", "\n}\n"), SOURCES["app.css"]
+    for name in ("measurements.js", "state.js", "usage.js"):
+        assert "records(" in SCRIPTS[name]
     for role in ("table", "rowgroup", "row", "columnheader", "rowheader", "cell"):
         assert f'role: "{role}"' in page
-    assert '"data-label": label' in page
+    assert '"data-label": columns[i + 1]' in page
     assert "content: attr(data-label)" in style
-    assert "display: none" not in style.partition(".speeds {")[2].partition("\n\n")[0]
+    assert "display: none" not in style.partition(".records {")[2].partition("\n\n")[0]
 
 
 LISTS = ["workloadsPage", "modelsPage"]
@@ -450,9 +478,9 @@ def test_both_lists_can_be_searched_and_each_name_copied(page: str) -> None:
 
 
 def test_a_search_is_kept_until_the_user_signs_out() -> None:
-    assert "entries: null, settings: null, keys: null, searches: {} });" in part(
-        "app.js", "const nothing = ", "const store"
-    )
+    nothing = part("app.js", "const nothing = ", "const store")
+    assert "searches: {} }," in nothing
+    assert "requests: null, usage: null, usageChoice: USAGE_CHOICE" in nothing
     assert "store.searches[page] = " in part("app.js", "search(page, given) {", "\n  },\n")
     assert "searches" not in part("app.js", "function open() {", "\n}\n")
     assert "Object.assign(store, nothing());" in part("app.js", 'at("sign-out")', "\n});\n")

@@ -137,12 +137,16 @@ CUSTOM_OPTIONS = {
     "workloads": {"deep-think": {"an-unlisted-option": 1}},
 }
 """What the custom options file has. The fake engines take any option."""
-BUSY = {"coding": (2, 8, True), "code-review": (1, 8, False), "chat": (2, 1, False)}
+BUSY = {"coding": (2, 8, True), "code-review": (1, 8, False), "chat": (2, 4, True)}
 """Workloads in use all the time: how many clients each has, the seconds an answer takes, and
-whether it is streamed. oMLX takes `OMLX_ANSWER_S` for each."""
+whether it is streamed. oMLX takes `OMLX_ANSWER_S` for an answer that is not streamed."""
 OMLX_ANSWER_S = 4
 OMLX_SPEEDS = "1400,62"
 """Tokens per second in a measurement, of the prompt and of the answer."""
+COUNTED_TOKENS_PER_S = {"coding": 55, "chat": 62}
+"""About how fast the fake engine of a workload makes tokens. Sets how long a counted answer is."""
+PROMPT = "Hello " * 600
+"""The prompt of a request whose tokens are counted: a word is a token to the fake engines."""
 STREAMED_IN = 5
 """How many parts of output a streamed answer of `fake_llama_server.py` has."""
 ONCE = ["damaged", "vision", "search-rerank", "summaries", "quick-answers"]
@@ -410,9 +414,17 @@ async def make_trouble(omlx: FakeOmlx, catalog: FakeCatalog | None) -> None:
 
 
 async def ask(
-    session: aiohttp.ClientSession, port: int, name: str, wait_s: float, stream: bool = False
+    session: aiohttp.ClientSession,
+    port: int,
+    name: str,
+    wait_s: float,
+    stream: bool = False,
+    counted: bool = False,
 ) -> str:
-    """One request, as a client sends it. Gives the status, and the reason when it is refused."""
+    """One request, as a client sends it. Gives the status, and the reason when it is refused.
+
+    With `counted`, a request for chat asks for a streamed answer with the number of tokens: only
+    then do the fake engines say it, and Berth has token counts and a rate to show."""
     task = WORKLOADS.get(name, {}).get("profile", {}).get("task", "chat")
     path, body = {
         "chat": ("chat/completions", {"messages": [{"role": "user", "content": "Hello"}]}),
@@ -424,6 +436,10 @@ async def ask(
     headers = {"Authorization": f"Bearer {INFERENCE_KEY}"}
     # For the fake engines: how long they take to answer, or how long after each part of it.
     time = {"stream": True, "pause": wait_s / STREAMED_IN} if stream else {"wait": wait_s}
+    if counted and task == "chat":
+        time = {"stream": True, "stream_options": {"include_usage": True}}
+        time["max_tokens"] = round(wait_s * COUNTED_TOKENS_PER_S.get(name, 50))
+        body = {"messages": [{"role": "user", "content": PROMPT}]}
     asked = {"model": name, **time, **body}
     async with session.post(url, json=asked, headers=headers) as answer:
         said = await answer.read()
@@ -436,7 +452,7 @@ async def go_on_asking(
 ) -> None:
     while True:
         with contextlib.suppress(aiohttp.ClientError):
-            await ask(session, port, name, wait_s, stream)
+            await ask(session, port, name, wait_s, counted=stream)
         await asyncio.sleep(1)
 
 
@@ -444,7 +460,7 @@ async def ask_once(session: aiohttp.ClientSession, port: int) -> None:
     await asyncio.sleep(2)  # until Berth has the catalog's models
     for name in ONCE:
         with contextlib.suppress(aiohttp.ClientError):
-            await ask(session, port, name, 0.5)
+            await ask(session, port, name, 0.5, counted=True)
 
 
 # --- Running it ---

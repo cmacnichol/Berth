@@ -1,5 +1,5 @@
-"""The management API, under `/api/v1/`: state, loads, measurements, usage totals, and the
-registered models, model defaults and workloads. Every part needs the admin key, which
+"""The management API, under `/api/v1/`: state, loads, measurements, usage totals, recent requests,
+and the registered models, model defaults and workloads. Every part needs the admin key, which
 `berth.front_door` checks. What each endpoint takes and answers: docs/http-api.md.
 
 No answer holds an engine command, the path of a program, the value of a custom option, a key or the
@@ -33,6 +33,7 @@ from berth.entries import (
     Stale,
 )
 from berth.events import Event
+from berth.history import History, Page
 from berth.host_config import STORED_ENGINES
 from berth.instance import Measured, PromptCacheState
 from berth.inventory import CatalogModel
@@ -157,6 +158,7 @@ class Management:
         sessions: Sessions,
         catalog: Catalog | None,
         usage: Usage,
+        history: History,
     ) -> None:
         """`catalog` is None with the local source."""
         self._entries = entries
@@ -165,6 +167,7 @@ class Management:
         self._sessions = sessions
         self._catalog = catalog
         self._usage = usage
+        self._history = history
         self._provider = Provider(
             lambda: entries.checked.sign_in, lambda: entries.keys.sign_in_secret
         )
@@ -176,6 +179,7 @@ class Management:
             ("GET", "/host", self._show_host),
             ("GET", "/state", self._show_state),
             ("GET", "/usage", self._show_usage),
+            ("GET", "/requests", self._show_requests),
             ("POST", "/loads", self._load_model),
             ("POST", "/loads/{load_id}/unload", self._by_hand(self._loads.unload)),
             ("POST", "/loads/{load_id}/reload", self._by_hand(self._loads.reload)),
@@ -422,7 +426,7 @@ class Management:
                 },
                 "workloads": workloads,
                 "loads": [
-                    _load(load, measured.loads.get(load.id), caches.get(load.id))
+                    self._load_shown(load, measured.loads.get(load.id), caches.get(load.id))
                     for load in state.loads
                 ],
                 "rejected": state.rejected,
@@ -471,6 +475,20 @@ class Management:
             }
         )
 
+    def _load_shown(
+        self, load: LoadState, measured: Measured | None, cache: PromptCacheState | None
+    ) -> dict[str, Any]:
+        """A load as state has it, with the rate that only the history knows."""
+        return _load(load, measured, cache) | {"output_tokens_per_s": self._history.rate(load.id)}
+
+    async def _show_requests(self, request: web.Request) -> web.Response:
+        try:
+            page = Page.read({name: request.query.getall(name) for name in request.query})
+        except BadQuestion as problem:
+            return error(400, sentence(str(problem)))
+        records, older = self._history.page(page)
+        return web.json_response({"requests": [asdict(one) for one in records], "next": older})
+
     def _engine_versions(self) -> list[dict[str, Any]]:
         known = self._loads.versions()
         return [
@@ -512,7 +530,8 @@ class Management:
         assert load is not None
         cache = await self._loads.prompt_cache(load_id)  # `load` is taken already
         return web.json_response(
-            _load(load, measured.loads.get(load_id), cache), status=202 if is_new else 200
+            self._load_shown(load, measured.loads.get(load_id), cache),
+            status=202 if is_new else 200,
         )
 
     async def _name_in(self, request: web.Request, command: str) -> str:
@@ -537,9 +556,11 @@ class Management:
                 return error(409, sentence(str(problem)), code="not_possible")
             after = self._find(load_id)
             if after is None:  # a load that was taken back, and that nothing else needs
-                return web.json_response(_load(before, None, None))
+                return web.json_response(self._load_shown(before, None, None))
             cache = await self._loads.prompt_cache(load_id)
-            return web.json_response(_load(after, measured.loads.get(load_id), cache), status=202)
+            return web.json_response(
+                self._load_shown(after, measured.loads.get(load_id), cache), status=202
+            )
 
         return handle
 

@@ -35,6 +35,8 @@ Two demos can run at once on different ports. Open one as `127.0.0.1` and the ot
 
 The host has a memory budget of 110 GB, 40 GB of it as the memory pool of oMLX. At the start the demo asks once for `damaged`, `vision`, `search-rerank`, `summaries` and `quick-answers`. Then two clients go on asking for `coding`, one for `code-review` and two for `chat`.
 
+The fake engines say how many tokens an answer had only when it is streamed and the client asks for the number. The demo's clients for `coding` and `chat` do, and so do the first requests for `vision`, `summaries` and `quick-answers`. So "Recent requests" on State has token counts for these, and "Not known" for `code-review`, whose answers are not streamed, and for `--ask`. The loads of those that were counted show "Output tokens/s", and the Usage page adds the counts up and says how many requests had none. The demo keeps its usage totals only as long as it runs, so every time range there shows the same requests.
+
 | Workload | Model | What it shows |
 |---|---|---|
 | `coding`, `code-review` | `qwen3-coder-30b-q5` | Names that share one load, with a draft. Always two requests in flight and often one in the queue. State lists the two: the answers for `coding` are streamed and have a last output, those for `code-review` are not. Settings from the model default |
@@ -76,6 +78,7 @@ Two numbers on the State page are real: "Measured memory" of the engines that Be
 
 - **Load a model without a request**: "Load" on `long-embeddings` under Workloads. "Load" on `deep-think` waits as above, and State shows how long it has waited and then been loading, and offers "Cancel load" until it loads. "Load" on `damaged` fails, and State says why.
 - **Recent events**: at the end of the State page. After the start they say which models were loaded and that `damaged` failed. After "Draining and evicting" they say for which load each model had to go. "Load" on `damaged` again counts up in the lines that are there.
+- **Usage totals**: on the Usage page, tick "Client" or "Requested model" under "Keep apart", and choose another step. All requests of the demo come from one client, `unnamed`.
 - **Stop a running request**: "Stop" beside a request of `code-review`. Berth asks first. The answers for it are not streamed, so the line says that the engine may still work on it, until its place is free. One of `coding` with output is gone at once. Or ask for `vision` as above and stop that: the command says that the answer broke off.
 - **Measure how fast a name answers**: "Measure" on `summaries` and `vision`, one after the other, then compare them under Measurements. The fake engines have made-up speeds, slower for a larger model. `chat` and `coding` are busy, so they wait for their turn, and the result says that there were other requests. "Measure" on `deep-think` waits as "Load" does, which leaves time for "Cancel". On `damaged` it ends with the reason. `search-embeddings` has no such button. Its model has one under Models, because here only the workload says that it is for embeddings.
 - **Find a name**: type `qwen` in the search box under Workloads, choose a task or an engine too, and go on typing while a load changes. "Copy" beside a name puts it on the clipboard.

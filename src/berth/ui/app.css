@@ -158,6 +158,11 @@ html:has(.notice.in-view:not([hidden])) { scroll-padding-top: 6rem; } /* what ge
   .events span:nth-child(n + 3) { grid-column: auto; }
 }
 
+/* What the usage totals are asked for */
+.choices { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem 2rem; margin: 1rem 0; }
+.choices .field { min-width: 12rem; }
+.choices .ticks { display: flex; flex-wrap: wrap; column-gap: 1.25rem; }
+
 /* Buttons */
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
 .phase { align-self: center; padding-inline: 0.5rem; color: var(--soft); }
@@ -249,19 +254,21 @@ table { border-collapse: collapse; margin: 0.5rem 0; width: 100%; }
 caption { text-align: left; font-weight: 600; }
 th, td { padding: 0.35rem 0.75rem 0.35rem 0; text-align: left; vertical-align: top; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
 
-/* The results of the measurements. Where the columns do not fit, each name has a block of its own */
-.speeds { font-variant-numeric: tabular-nums; }
-.speeds thead th { font-size: 0.875rem; font-weight: 400; color: var(--soft); vertical-align: bottom; overflow-wrap: normal; }
-.speeds tbody th { font-weight: 600; }
-.speeds span { display: block; font-size: 0.875rem; font-weight: 400; }
-.speeds .attention { color: var(--amber); }
+/* Measurements, requests and usage. Where the columns do not fit, each row is a block of its own */
+.records { font-variant-numeric: tabular-nums; }
+.records tbody th, .records td { overflow-wrap: break-word; } /* a word is split only where it cannot fit */
+.records thead th { font-size: 0.875rem; font-weight: 400; color: var(--soft); vertical-align: bottom; overflow-wrap: normal; }
+.records tbody th { font-weight: 600; }
+.records span { display: block; font-size: 0.875rem; font-weight: 400; }
+.records span.date { font: inherit; white-space: nowrap; } /* not broken at its hyphens */
+.records .attention { color: var(--amber); }
 @media (max-width: 63.99rem) {
-  .speeds, .speeds tbody { display: block; }
-  .speeds thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
-  .speeds tr { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 0.5rem 1rem; padding: 1rem 0; border-bottom: 1px solid var(--line); }
-  .speeds tbody th, .speeds td { padding: 0; border: 0; }
-  .speeds tbody th { grid-column: 1 / -1; }
-  .speeds td::before { content: attr(data-label); display: block; font-size: 0.875rem; color: var(--soft); }
+  .records, .records tbody { display: block; }
+  .records thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
+  .records tr { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 0.5rem 1rem; padding: 1rem 0; border-bottom: 1px solid var(--line); }
+  .records tbody th, .records td { padding: 0; border: 0; }
+  .records tbody th { grid-column: 1 / -1; }
+  .records td::before { content: attr(data-label); display: block; font-size: 0.875rem; color: var(--soft); }
 }
 
 @media (max-width: 40rem) {

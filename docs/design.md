@@ -776,7 +776,7 @@ Built on 2026-12-27 (issue 87): hourly totals of requests and tokens, by client,
 
 | Question | Choice | Why |
 |---|---|---|
-| Hours or requests | One row for each hour and combination of client, name, model, engine and task | A row for each request would answer any question later, but also shows when somebody used what (owner, 2026-12-23) |
+| Hours or requests | On disk, one row for each hour and combination of client, name, model, engine and task | A row for each request would answer any question later, but also shows when somebody used what (owner, 2026-12-23). Single requests are kept in memory only: "Recent requests" |
 | Where they are kept | `usage.sqlite3` in `data_dir`, with Python's own `sqlite3` | For workloads SQLite was not chosen, because a person should be able to read and edit that file. Nobody edits totals. There are many rows, each is raised again and again, and a question adds up a part of them. **Not chosen**: Prometheus alone, which is not made for exact totals ([research](research/2026-12-24-metrics-standards.md)) |
 | When they are written | Every 10 s, before an answer of the API, and when Berth stops. A thread of its own does it, one use after the other | A request adds a few numbers in memory, and never waits for the disk or fails because of it. A crash loses the last seconds |
 | An open file | It is opened for each use and closed after it, with SQLite's ordinary journal | It costs milliseconds, and a file that was put back or moved away is noticed. **Not chosen**: the write-ahead log. It keeps a part of the totals in a second file, which a copy would miss |
@@ -792,6 +792,17 @@ Built on 2026-12-27 (issue 87): hourly totals of requests and tokens, by client,
 | A request refused because the host is reserved | `refused` | Berth gave the error, and no engine got it |
 | Counts that are not complete | Not known, when the input or the output is missing | Half of them would make the sums wrong without a sign of it. Only a missing count of cached tokens is taken as none |
 | What the measurement reads ("Why Berth measures how fast a model answers") | It keeps a reader of its own | It needs the text of each event, builds objects from every line, and treats a count of 0 as not known. For all answers of all clients that costs too much, and 0 is a count here |
+
+### Recent requests
+
+Built on 2026-12-31 (issue 177): the last 1,000 requests, each with its token counts, times and outcome, and the generation rate of each load. `src/berth/history.py` keeps them, and the endpoint and fields are in [http-api.md](http-api.md). The hourly totals stay as they are.
+
+| Question | Choice | Why |
+|---|---|---|
+| Where they are kept | In memory, the last 1,000, gone when Berth ends (owner, 2026-12-31) | It shows what one request took, without a lasting record of who used what. It needs no new file layout, no time limit and no step before going back to an older Berth. **Not chosen**: a row for each request on disk |
+| Which requests | Those the usage totals count, refused and failed ones too | They are counted at the same place, so the two agree. `usage_keep_days: 0` turns off only the totals |
+| The rate | Output tokens less one, over the time from the first output to the end. For chat requests answered in a stream, with counts | It is the inverse of the time per output token of the metrics (issue 88). The time without streaming is not known. **Not chosen**: an average over requests |
+| The rate of a load | That of its last request that has one. Kept beside the scheduler, by the load's id | The scheduler stays as it is: nothing it decides depends on a rate |
 
 ## How loads are scheduled
 
