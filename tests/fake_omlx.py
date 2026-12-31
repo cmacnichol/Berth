@@ -183,6 +183,8 @@ class FakeOmlx:
     list_fails: bool = False
     """Its list fails for a reason that a scan does not help with."""
     list_s: float = 0
+    lists_asked: int = 0
+    lists_given: int = 0
     reload_s: float = 0
     tells_draft_failed: bool = True
     """Off for a version before 0.8.8."""
@@ -305,7 +307,9 @@ class FakeOmlx:
         return web.json_response(said, status=self.version_status)
 
     async def _list(self, request: web.Request) -> web.Response:
+        self.lists_asked += 1
         await asyncio.sleep(self.list_s)
+        self.lists_given += 1
         if self.list_fails or self.lost_config & set(self.known):
             return _detail(500, "Internal server error")
         models: list[dict[str, Any]] = []

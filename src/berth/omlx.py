@@ -231,6 +231,7 @@ class Omlx:
         """One broken model folder is enough for that. Nothing can be loaded then, while all else
         goes on, so no other call shows it."""
         self._list_read: float | None = None
+        self._lists_given = 0
         self._rescans = 0
         self._rescanned_in_vain = False
         """The list has not worked since the last rescan, so another one is not worth it."""
@@ -841,13 +842,16 @@ class Omlx:
 
     async def _list(self) -> list[Listed]:
         """What oMLX has in its model folders. When that fails, it may rescan them once, because a
-        broken folder is left out then. Only if that does not help, the failure is reported."""
-        rescans = self._rescans
+        broken folder is left out then. Only if that does not help, the failure is reported.
+
+        Several ask at once. A question that fails after another has had its answer says nothing
+        about oMLX as it is now, so it is asked again."""
+        rescans, given = self._rescans, self._lists_given
         try:
             try:
                 models = await self._ask_list()
             except _NoAnswer:
-                if not await self._rescan_for_list(rescans):
+                if self._lists_given == given and not await self._rescan_for_list(rescans):
                     raise
                 models = await self._ask_list()
         except _NoAnswer:
@@ -905,6 +909,7 @@ class Omlx:
         self._list_read = _now()
         self._list_fails, self._rescanning = fails, False
         if not fails:
+            self._lists_given += 1
             self._rescanned_in_vain = False
         self.report_list()
 
