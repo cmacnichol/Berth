@@ -338,6 +338,15 @@ def test_the_last_event_of_a_stream() -> None:
 # --- Places ---
 
 
+def test_neither_engine_is_left_before_it_is_asked(files: Files, on_mlx_serve: FakeOmlx) -> None:
+    """Both count a transcription. An image is in no count of `mlx-serve`."""
+    files.host["engines"]["omlx"]["endpoint"] = "http://127.0.0.1:8001"
+    engines = files.check().config.engines
+    assert not engines["pictures"].is_left_at_once("transcription")
+    assert not engines["omlx"].is_left_at_once("transcription")
+    assert engines["pictures"].is_left_at_once("images")
+
+
 @run_async
 async def test_one_at_a_time_on_mlx_serve(files: Files, on_mlx_serve: FakeOmlx) -> None:
     async with opened(files, on_mlx_serve) as berth:

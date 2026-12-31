@@ -2,8 +2,8 @@
 admin key the management API, which is in `berth.management`. `berth.serve` listens and stops.
 
 Every error has the shape OpenAI clients expect. Request bodies are never logged, and of a request
-only its `model` field is read. One for a task of MEDIA_TASKS is also refused when it names adapter
-files. Each request to an inference endpoint is counted once, when it ends: `_count`.
+only its `model` field is read. One for images, video or sound is also refused when it names
+adapter files. Each request to an inference endpoint is counted once, when it ends: `_count`.
 """
 
 import asyncio
@@ -413,16 +413,12 @@ class FrontDoor:
                     place.alias,
                     place.engine,
                 )
-                # What comes before a picture is only progress. A transcription is text, and can
-                # come in pieces.
-                gives_text = task not in MEDIA_TASKS or task == "transcription"
-                # The engine does not count the others among its requests, and stops by itself when
-                # the client leaves.
-                place.free_at_once = not gives_text
+                place.free_at_once = engine.is_left_at_once(task)
 
                 def output_came() -> None:
                     place.free_at_once = True
-                    if gives_text:
+                    # What comes before a picture is only progress. A transcription is text.
+                    if task not in MEDIA_TASKS or task == "transcription":
                         place.output_came()
                         if call.first_output_at is None:
                             call.first_output_at = note.seconds
