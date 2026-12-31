@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from aiohttp import web
@@ -24,11 +24,11 @@ from berth import loads as loads_module
 from berth.doubts import FILE_NAME, Doubts
 from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
-from berth.front_door import INFERENCE_PATHS, FrontDoor
+from berth.front_door import INFERENCE_PATHS, OUTPUT_MODALITIES, FrontDoor
 from berth.hooks import Hooks
 from berth.instance import EngineError, Measured
 from berth.load_runner import LoadRunner
-from berth.profile import TEXT_TASKS
+from berth.profile import TEXT_TASKS, Task
 from berth.resolve import Resolved
 from berth.serve import catalog_of
 from berth.usage import Usage
@@ -699,6 +699,10 @@ async def context_lengths(berth: Door) -> dict[str, int | None]:
     # The same number under the name that other clients read.
     assert all(model["context_length"] == model["max_model_len"] for model in listed)
     return {model["id"]: model["max_model_len"] for model in listed}
+
+
+def test_every_task_has_a_type_in_the_model_list() -> None:
+    assert set(OUTPUT_MODALITIES) == set(get_args(Task))
 
 
 @run_async
