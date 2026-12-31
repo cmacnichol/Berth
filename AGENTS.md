@@ -95,3 +95,21 @@ Client → LLM gateway (another host; routing, client keys, cloud providers) →
 - Update [docs/plan.md](docs/plan.md) in the same change when a step finishes or a fact is confirmed.
 - LF line endings (`.gitattributes`).
 - Docs: one fact, one place. Update the owner of a fact rather than repeating it.
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues in `cmacnichol/Berth`, through the `gh` CLI. Issues are public, so use placeholders, never real values. See [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
+
+### Triage labels
+
+The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See [docs/agents/triage-labels.md](docs/agents/triage-labels.md).
+
+### Domain docs
+
+Single context: root `CONTEXT.md` and the decisions in `docs/design.md`. See [docs/agents/domain.md](docs/agents/domain.md).
+
+### Installed skills
+
+Skills are stored in `.agents/skills/` and copied to `.claude/skills/`. Before adding, changing or updating one, read [docs/agents/skills.md](docs/agents/skills.md).
