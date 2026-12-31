@@ -121,7 +121,8 @@ export function records(columns, rows) {
 
 // Puts a text on the clipboard, and resolves to whether it is there. Browsers give a page
 // `navigator.clipboard` only over HTTPS or on the same computer, and can refuse it there too. The
-// older way works without, in a click. It copies what is selected, so `shownIn` is selected for it.
+// older way works without, in a click. It copies what is selected, so `shownIn` is selected for it:
+// an element with the text in it, or a field with the text as its value.
 export async function copied(text, shownIn) {
   try {
     if (navigator.clipboard) {
@@ -137,11 +138,18 @@ export async function copied(text, shownIn) {
     event.preventDefault();
     done = true;
   };
-  getSelection().selectAllChildren(shownIn);
+  const before = document.activeElement;
+  if (shownIn.select) {
+    shownIn.focus(); // not every browser does that by itself
+    shownIn.select();
+  } else {
+    getSelection().selectAllChildren(shownIn);
+  }
   document.addEventListener("copy", put);
   document.execCommand("copy");
   document.removeEventListener("copy", put);
   getSelection().removeAllRanges();
+  if (shownIn.select) before?.focus();
   return done;
 }
 

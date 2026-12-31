@@ -272,6 +272,7 @@ th, td { padding: 0.35rem 0.75rem 0.35rem 0; text-align: left; vertical-align: t
 }
 
 @media (max-width: 40rem) {
+  .key .with-button { flex-wrap: wrap; } /* the buttons below a generated key, which is long */
   h1 { font-size: 1.75rem; }
   .top { gap: 0.25rem 1rem; }
   .top nav { order: 3; width: 100%; }

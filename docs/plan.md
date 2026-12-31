@@ -100,6 +100,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2026-12-31 | The Keys page generates inference keys and the catalog's token, with a Copy button (issue 201): [design.md](design.md), "Generated keys". Tried in Chromium on Linux with the demo, over plain HTTP too, and with a browser that refuses to copy. Not tried in Safari or Firefox, nor with a screen reader |
 | 2026-12-31 | The web UI shows the usage totals, the last requests with their token counts and each load's output tokens per second, and the management API the last 1,000 requests, kept in memory only (issue 177). Counts and rates agree with what a client gets from a real `llama-server`, on Linux. Not checked with a real `mlx-serve`, oMLX, Basalt or Splash: [design.md](design.md), "Recent requests" |
 | 2026-12-31 | CrispASR is a new type of one-model engine, for speech and transcription with GGUF models (issue 212): [configuration.md](configuration.md), "The CrispASR support profile", and [design.md](design.md), "CrispASR". It keeps its helper models in a folder below `data_dir`. **Tried with a real one behind Berth, and oMLX with speech and transcription beside it.** |
 | 2026-12-31 | Speech from text: the task `speech` and the endpoint `POST /v1/audio/speech`, on an `mlx-serve` engine of its own or on oMLX (issue 209). The answer is passed on as it comes. **Tests with fake engines only.** [design.md](design.md), "Speech on `mlx-serve` and oMLX" |
