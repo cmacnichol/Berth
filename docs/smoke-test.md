@@ -96,6 +96,7 @@ Open `http://127.0.0.1:18080` in a browser. To see the pages with many models, a
 | Load | Unload what is loaded under State, then choose Load beside `smoke-chat` under Workloads | The page says that the load has begun, and `smoke-chat` shows "Loading", then "Loaded" |
 | Measure | Choose Measure beside `smoke-chat`, then open Measurements | After a while a result with a speed for the prompt and the answer. Measured again, it says "Was loaded already", and the speeds are about the same |
 | Find and copy | Type `CHAT` in the search box under Workloads, choose Copy beside `smoke-chat`, then paste it somewhere | Only `smoke-chat` is listed, as one of all workloads. Its name is pasted |
+| Generate a key | Under Keys, choose Copy beside the generated key, enter the client `smoke-app` and choose Add key. Ask for `GET /v1/models` with what was copied. Then open State and go back to Keys | The key stays at the top after it is added, and works. After coming back it is gone, and the form has another one |
 | Unload while busy | Run the chat request, and choose Unload under State while it streams | The load says how many requests it waits for and offers to cancel. The answer still ends in `data: [DONE]` |
 | Ask first | Under Models, delete `smoke-model` | Berth names the two workloads that would become unavailable. Cancel |
 | Keyboard | Do one of these with Tab, Enter and Escape only | The focus is always visible and never lost |

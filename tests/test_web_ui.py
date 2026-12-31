@@ -3,6 +3,7 @@
 How the page behaves in a browser is tried by hand (docs/smoke-test.md).
 """
 
+import base64
 import dataclasses
 import re
 from datetime import UTC, datetime
@@ -17,6 +18,7 @@ from test_front_door import OPERATOR, USER, Door, door, echo
 import berth
 from berth.events import Event
 from berth.instance import Measured
+from berth.keys import one_key
 from berth.loads import UNKNOWN, OtherWork, Phase, RequestState
 from berth.management import _result
 from berth.profile import EngineProfile
@@ -507,8 +509,54 @@ def test_a_copy_button_never_does_nothing() -> None:
     copies = part("dom.js", "export async function copied(", "\n}\n")
     assert "if (navigator.clipboard) {" in copies
     assert 'document.execCommand("copy")' in copies
-    told = part("app.js", "async copy(name, shownIn) {", "\n  },\n")
-    assert "if (await copied(name, shownIn)) say(" in told and "else say(" in told
+    assert "shownIn.select();" in copies and "selectAllChildren(shownIn)" in copies
+    told = part("app.js", "async copy(name, shownIn, what = name) {", "\n  },\n")
+    assert "const done = await copied(name, shownIn);" in told
+    assert "if (done) say(" in told and "else say(" in told
+
+
+def test_a_generated_key_is_random_and_one_that_berth_takes() -> None:
+    made = part("keys.js", "function newKey() {", "\n}\n")
+    assert "crypto.getRandomValues(new Uint8Array(32))" in made  # there over plain HTTP too
+    assert "return `berth-${" in made
+    assert '.replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")' in made
+    assert "Math.random" not in SCRIPTS["keys.js"]
+    for data in (bytes(32), b"\xff" * 32, b"\xfb\xef\xbe" * 11):
+        key = "berth-" + base64.urlsafe_b64encode(data[:32]).decode().rstrip("=")
+        assert one_key(key) == key and len(key) == 49
+
+
+def test_only_a_new_inference_key_is_generated_without_being_asked_for() -> None:
+    page = part("keys.js", "export function keysPage(", "\n}\n")
+    assert re.search(r'id: "key-new",\s+generates: "at once",', page)
+    assert page.count('generates: "at once"') == 1
+    # An inference key that is changed, and the catalog's token. Not oMLX's or the provider's.
+    assert page.count('generates: "when asked"') == 2
+    assert re.search(r'what: "catalog\'s token",\s+generates: "when asked",', page)
+    form = part("keys.js", "function keyForm(", "\n}\n")
+    assert 'key.type = made ? "text" : "password";' in form
+
+
+def test_no_message_holds_a_generated_key_and_it_goes_when_the_page_is_left() -> None:
+    copy = part("keys.js", "async function copyKey(", "\n}\n")
+    assert 'context.copy(field.value, field, "the key")' in copy
+    told = part("app.js", "async copy(", "\n  },\n")
+    assert "${name}" not in told
+    # It is not in the store, which the page is compared by.
+    assert "store" not in part("keys.js", "const newVisit = ", "\n});\n")
+    left = part("app.js", 'window.addEventListener("hashchange"', "\n});\n")
+    assert left.index("keysPageLeft();") < left.index("open();")
+    # Signing out, and a session that ends, while the page stays behind the question.
+    assert part("app.js", "function askForKey() {", "\n}\n").startswith("\n  forgetKeys();")
+    assert 'window.addEventListener("pagehide", forgetKeys);' in SCRIPTS["app.js"]
+
+
+def test_a_generated_key_stays_in_its_form_until_it_is_saved() -> None:
+    page = part("keys.js", "export function keysPage(", "\n}\n")
+    saves, _, stale = part("keys.js", "const send = async (", "\n  };\n").partition("} catch")
+    assert saves.index("await call(") < saves.index("mine.drafts.delete(id);")
+    assert "drafts" not in stale
+    assert "if (visit.drafts.has(id)) open();" in page
 
 
 def test_the_state_page_says_who_has_reserved_the_host_and_can_end_that() -> None:

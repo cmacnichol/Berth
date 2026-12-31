@@ -5,7 +5,7 @@ import { ask, copied, h, refreshed, show } from "./dom.js";
 import { backupPage, modelPage, modelsPage, workloadPage, workloadsPage } from "./entries.js";
 import { enginePage, enginesPage } from "./engines.js";
 import { measurementsPage } from "./measurements.js";
-import { keysPage } from "./keys.js";
+import { forgetKeys, keysPage, keysPageLeft } from "./keys.js";
 import { settingsPage } from "./settings.js";
 import { RECENT, actOn, statePage } from "./state.js";
 import { USAGE_CHOICE, readUsage, usagePage } from "./usage.js";
@@ -82,10 +82,13 @@ const context = {
     }
     refresh();
   },
-  async copy(name, shownIn) {
-    if (await copied(name, shownIn)) say(`Copied ${name}.`);
-    else say(`The browser does not let this page copy. Select ${name} and copy it yourself.`, "bad");
+  // `what` stands for a text that no message may hold.
+  async copy(name, shownIn, what = name) {
+    const done = await copied(name, shownIn);
+    if (done) say(`Copied ${what}.`);
+    else say(`The browser does not let this page copy. Select ${what} and copy it yourself.`, "bad");
     at("said").classList.add("in-view"); // as for a load
+    return done;
   },
   search(page, given) {
     store.searches[page] = { ...store.searches[page], ...given };
@@ -152,6 +155,7 @@ let keepMessage = false;
 window.addEventListener("hashchange", () => {
   if (!keepMessage) say("");
   keepMessage = false;
+  keysPageLeft();
   open();
   entriesAt = 0;
   usageAt = 0;
@@ -247,6 +251,8 @@ async function refresh() {
 }
 let lastSeen = "";
 
+window.addEventListener("pagehide", forgetKeys); // a browser may show the page again as it was
+
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh();
 });
@@ -321,6 +327,7 @@ whenSignedOut(askForKey);
 let asking = false;
 // In front of the page rather than in place of it, so that a form survives the end of a session.
 function askForKey() {
+  forgetKeys();
   if (asking) return;
   asking = true;
   running++;

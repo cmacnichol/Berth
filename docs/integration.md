@@ -36,9 +36,9 @@ In this order. The last step is last on purpose: from the moment ModelHarbor lis
 
 | # | Where | Step |
 |---|---|---|
-| 1 | Anywhere | Make one long random token: printable ASCII, no spaces. It is used for these calls only, never as a client or admin key |
+| 1 | Berth, **Keys** page | Under Catalog, choose **Generate**, then **Copy**, and keep the page open for step 3. Or make one long random token elsewhere: printable ASCII, no spaces. It is used for these calls only, never as a client or admin key |
 | 2 | ModelHarbor | Give the agent the token and `ready_listen`, and restart it ([its steps](https://github.com/cmacnichol/ModelHarbor/blob/main/docs/guides/berth.md#set-up-the-agent)) |
-| 3 | Berth, **Keys** page | Set the token as the catalog's token |
+| 3 | Berth, **Keys** page | Save the token as the catalog's token. If the page was closed meanwhile, paste it |
 | 4 | Berth, **Settings** page | **Address of the catalog**: `http://127.0.0.1:8770`, the agent's `ready_listen`. **Address for the catalog's calls**: `127.0.0.1:8767`. Choose the catalog as the model source. Save |
 | 5 | Berth | Restart it: a change of the source counts only after that |
 | 6 | ModelHarbor | Add the `berth` entry to the agent's engines, and restart the agent ([its steps](https://github.com/cmacnichol/ModelHarbor/blob/main/docs/guides/berth.md#add-berth-as-an-engine)) |
@@ -90,6 +90,6 @@ Keep ModelHarbor's own entry for an engine that Berth sends requests to, and giv
 
 ## Changing or removing the link
 
-- **A new token:** set it on Berth's Keys page and in the agent's `agent.env`, then restart the agent. Until both have it, neither can ask the other, and loaded models go on answering.
+- **A new token:** set it on Berth's Keys page, where **Generate** makes one, and in the agent's `agent.env`, then restart the agent. Until both have it, neither can ask the other, and loaded models go on answering.
 - **Another address:** `catalog.url` and `hooks_listen` count at once in Berth. Change the agent's `ready_listen` or the entry's `url` to match.
 - **Removing Berth:** take the `berth` entry, and every `front_door:` that names it, out of the agent's config and restart it. While the entry is there and Berth does not answer, ModelHarbor changes no file on the serving tier.

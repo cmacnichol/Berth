@@ -1794,7 +1794,28 @@ The third part of issue 145, built on 2026-12-28: the inference keys, the catalo
 | What names an inference key | A random `id`, which a new key gets anew | Part of the key or its digest would tell something about it |
 | The version of an edit | Made from the ids and names, apart from those of the entries and settings | It cannot be used to test a guess of a key |
 | Two of Berth's keys that are the same | An edit is refused. If the admin file is given an inference key or the token later, that key opens only the clients' part, or the hooks not at all | As before: a key in the wrong place must not give more access |
-| An edit that is based on an older version | Is refused, and the page shows the current keys. What was typed is gone | A key should not stay on a page that is left open |
+| An edit that is based on an older version | Is refused, and the page shows the current keys. What was typed is gone, but a generated key stays in its form | A key should not stay on a page that is left open. A generated one may have been copied already, and has to be the one that is saved then |
+
+### Generated keys
+
+Built on 2026-12-31 (issue 201), in `src/berth/ui/keys.js`. `app.js` tells it when the page is left.
+
+The owner decided:
+
+| Question | Choice |
+|---|---|
+| Which keys | A new inference key has one in its form at once. Replacing one, and the catalog's token, have a **Generate** button and an empty field: for an inference key that still means "change only the name" |
+| The form of a key | `berth-` and 32 random bytes in base64url, without padding |
+| Whether it can be read | Yes, at once: it opens nothing until it is saved, and has to be selected by hand where the browser refuses to copy. A key that is typed stays hidden |
+
+The rest:
+
+| Question | Choice | Why |
+|---|---|---|
+| Where it is made | In the browser, with `crypto.getRandomValues`, and sent as a typed one is | That works over plain HTTP, the management API does not change, and no answer of Berth ever holds a key |
+| Where it is kept | In a variable of the page and in the fields that show it. A visit to the page ends with leaving it, signing out or the end of the session, and all its keys go with it | It must not be in the browser's storage, an address or a message. The Keys page is drawn again after each save, so the form cannot be what keeps it |
+| A form that is open when the session ends | Stays, with what was typed, but its generated key goes. The form for a new key gets another one and says so | Whoever comes to the computer next must not read a key. A key that was copied before is then not the one in the form |
+| Several keys saved in one visit | Each stays until it is dismissed. One that is replaced or removed on the page goes | The first one may not be copied yet. One that no longer works would mislead |
 
 ## Engines that Berth keeps
 
