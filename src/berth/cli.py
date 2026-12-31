@@ -9,7 +9,7 @@ from pathlib import Path
 
 from berth import __version__, logs, settings
 from berth.host_config import read_yaml
-from berth.memory import above_gpu_limit
+from berth.memory import gpu_limit_warning
 from berth.problems import ConfigError, Problem, place
 from berth.processes import InstanceFile, gpu_limit, host_memory
 from berth.resolve import Checked, check, data_folder, memory_limits, memory_maxima
@@ -140,7 +140,7 @@ def _print_problems(problems: tuple[Problem, ...] | list[Problem]) -> None:
 def _print_gpu_limit(checked: Checked) -> None:
     total, _ = host_memory() or (None, None)
     budget = gb_to_bytes(checked.config.memory.budget_gb)
-    if (warning := above_gpu_limit(budget, gpu_limit(), total)) is not None:
+    if (warning := gpu_limit_warning(budget, gpu_limit(), total)) is not None:
         print(f"note: {warning}")
 
 

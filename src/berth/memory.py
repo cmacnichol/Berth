@@ -124,13 +124,18 @@ def loads_that_never_fit[K: Hashable](
 _SETTING = "iogpu.wired_limit_mb"
 
 
-def above_gpu_limit(budget: int, limit: int | None, total: int | None) -> str | None:
-    """The warning that models may not get all of the budget on a Mac, or None. `limit` is what
-    macOS lets the GPU use, and 0 when none is set; `total` is the memory of the host.
+def gpu_limit_warning(budget: int, limit: int | None, total: int | None) -> str | None:
+    """The warning about what macOS lets the GPU use, or None: that models may not get all of the
+    budget, that the limit is too high, or both. `limit` is that limit, and 0 when none is set;
+    `total` is the memory of the host.
 
     No decision goes by this: docs/design.md, "The GPU limit of macOS"."""
     if limit is None:
         return None
+    highest = None if total is None else total * 95 // 100 // MIB  # in MiB, as the setting is
+    # The highest value when the limit that is set is above it, else None. Computed here, before
+    # `limit` of 0 is replaced by the estimate.
+    over = highest if highest is not None and limit > highest * MIB else None
     if limit:
         there = f"macOS lets the GPU use {_rounded_down(limit)} ({_SETTING} is {limit // MIB})."
         change = "raise"
@@ -145,11 +150,30 @@ def above_gpu_limit(budget: int, limit: int | None, total: int | None) -> str | 
     else:
         return None
     if budget <= limit:
-        return None
-    return (
+        if over is None:
+            return None
+        return (
+            f"{_SETTING} is {limit // MIB}, which is above 95 % of the memory of this Mac. "
+            "The system may then kill an engine while a large model loads. "
+            f"Lower {_SETTING} to at most {over}."
+        )
+    text = (
         f"The memory budget is {budget / GB:g} GB, and {there} Models may not get all of the "
-        f"budget. Lower memory.budget_gb, or {change} {_SETTING}."
+        "budget. "
     )
+    if over is not None:
+        return (
+            text
+            + "The limit is also above 95 % of the memory of this Mac, and the system may then "
+            "kill an engine while a large model loads. "
+            f"Lower {_SETTING} to at most {over}, and memory.budget_gb to at most "
+            f"{_rounded_down(over * MIB)}."
+        )
+    if highest is None:
+        return text + f"Lower memory.budget_gb, or {change} {_SETTING}."
+    if budget <= highest * MIB:
+        return text + f"Lower memory.budget_gb, or {change} {_SETTING} to at most {highest}."
+    return text + "Lower memory.budget_gb."
 
 
 def not_given_back(missing: int) -> str | None:

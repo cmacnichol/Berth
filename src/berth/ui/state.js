@@ -215,7 +215,7 @@ function engineNotice(engine) {
   );
 }
 
-// Only on a Mac whose GPU may not use all of the memory budget. The text is that of `berth check`.
+// Only on a Mac, when the GPU limit calls for a warning. The text is that of `berth check`.
 function gpuLimitNotice({ gpu_limit_warning: warning }) {
   if (warning === null) return null;
   return h("section", { class: "notice attention" }, h("h2", null, "GPU limit"), h("p", null, warning));
