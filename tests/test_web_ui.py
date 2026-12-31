@@ -217,6 +217,20 @@ def test_the_state_page_shows_the_times_that_state_has() -> None:
     assert "unloads_in_s: left" in left and "roughly(left)" in left
 
 
+def test_the_state_page_says_what_each_level_of_memory_pressure_means() -> None:
+    words = part("state.js", "const SHORT_OF_MEMORY = {", "\n};")
+    levels = dict(re.findall(r'^  (\w+): "(.*)",$', words, re.MULTILINE))
+    assert list(levels) == ["soft", "hard"]
+    for text in levels.values():
+        assert "no new requests begin" in text
+        assert "unloads idle models" in text
+    assert "abort" in levels["hard"] and "abort" not in levels["soft"]
+    notice = part("state.js", "function engineNotice(", "\n}\n")
+    assert "!engine.waits_for && !engine.problems.length && !engine.memory_pressure" in notice
+    assert "engine.memory_pressure &&" in notice
+    assert "SHORT_OF_MEMORY[engine.memory_pressure]" in notice
+
+
 def test_the_state_page_shows_all_that_state_has_of_a_running_request() -> None:
     line = part("state.js", "function requestLine(", "\n}\n")
     taken, _, drawn = line.partition(" } = request;")
