@@ -69,6 +69,27 @@ def test_an_empty_part_and_no_line_end_after_the_form() -> None:
         (form(MODEL.replace(b"; name", b";\r\n name")), "for certain"),
         (form(MODEL.replace(b"Content-Disposition", b"Content-Type")), "for certain"),
         (form(MODEL.replace(b"name=", b'filename="; name=x"; name=')), "for certain"),
+        (form(part("model", b"draw", '; filename="a"')), "for certain"),
+        # One engine reads the first of two names, another the last.
+        *(
+            (form(MODEL, part("ignored", more=more)), "for certain")
+            for more in (
+                '; name="model"',
+                "; name=model",
+                ';name="model"',
+                '; NAME="model"',
+                "; name*=utf-8''model",
+                '; name*0="mod"; name*1="el"',
+                '; filename="a.wav"; name="model"',
+                '; filename=a.wav; name="model"',
+                '; filename="a\\"; name=\\"model"',
+                '; filename="a.wav" name="model"',
+                '; filename="a.wav"; filename="b.wav"',
+                "; filename*=utf-8''a.wav; name=model",
+                "; size=1",
+                ";",
+            )
+        ),
         (form(part("prompt", more='\r\nContent-Disposition: form-data; name="x"')), "for certain"),
         (form(MODEL, *[PROMPT] * 256), "for certain"),
     ],
@@ -134,3 +155,18 @@ def test_what_berth_accepts_the_engine_reads_in_the_same_way() -> None:
         assert after == [(n, b"painter" if n == "model" else value) for n, value in before], body
         assert refused.isdisjoint(name for name, _ in after), body
     assert accepted > 1_000
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        '; filename="a.wav"',
+        ';filename=""',
+        '; filename="a b; name=x é%22.wav"',
+        "; filename=\"a.wav\"; filename*=utf-8''%C3%A9.wav",
+        "; filename*=UTF-8''a.wav",
+    ],
+)
+def test_a_file_name_is_all_that_may_follow_the_name(more: str) -> None:
+    body = form(part("file", b"sound", more), MODEL)
+    assert find_model_part(body, KIND).name == "draw"

@@ -2,8 +2,9 @@
 edit, or of a recording to transcribe. `berth.model_field` does the same for JSON.
 
 `mlx-serve` reads the form itself, more loosely than the standard (RFC 7578): it takes the boundary
-wherever it stands, and ignores what it does not know. Berth routes by the form and refuses parts in
-it, so it accepts only forms that can be read in one way, as the clients in use write them.
+wherever it stands, and ignores what it does not know. oMLX reads it with the parser of its web
+framework. Berth routes by the form and refuses parts in it, so it accepts only forms that can be
+read in one way, as the clients in use write them.
 """
 
 import re
@@ -20,9 +21,12 @@ _CONTENT_TYPE = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 _HEADER = re.compile(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):[^\r\n\x00]*")
-# The name comes first. After a file name it could be read as a part of that.
+# The name comes first, because after a file name it could be read as a part of that. Only a file
+# name may follow: of two names, `mlx-serve` reads the first and oMLX the last.
 _DISPOSITION = re.compile(
-    rb'content-disposition:[ \t]*form-data[ \t]*;[ \t]*name="([^"\\\r\n]+)"(?:[ \t]*;.*)?',
+    rb'content-disposition:[ \t]*form-data[ \t]*;[ \t]*name="([^"\\\r\n]+)"'
+    rb'(?:[ \t]*;[ \t]*filename="[^"\\\r\n]*")?'
+    rb"(?:[ \t]*;[ \t]*filename\*=utf-8'[a-z-]*'[a-z0-9!#$&+.^_`|~%-]*)?",
     re.IGNORECASE,
 )
 _CANNOT_READ = "the form cannot be read for certain"
@@ -112,6 +116,8 @@ def _name(headers: bytes) -> str:
             disposition = _DISPOSITION.fullmatch(line)
             if disposition is None:
                 raise BadRequestBody(_CANNOT_READ)
+            if disposition[1] == b"model" and disposition.end(1) + 1 != len(line):
+                raise BadRequestBody(_CANNOT_READ)  # with a file name, oMLX takes it for a file
             names.append(disposition[1])
     if len(names) != 1:
         raise BadRequestBody(_CANNOT_READ)
