@@ -223,6 +223,8 @@ class FakeOmlx:
     settings_failures: int = 0
     """How often it still fails to show them, whatever that says."""
     guard_from: int | None = None
+    pressure_level: Any = "ok"
+    """What it says about how short of memory it is. None leaves the field out."""
     go_on: asyncio.Event = field(default_factory=asyncio.Event)
     """While `hold` is set, an answer waits for this."""
     hold: bool = False
@@ -496,6 +498,8 @@ class FakeOmlx:
             )
         # "enabled" is also true while the guard is off. Its limits are then 0.
         guard = {"enabled": True, "soft_bytes": self.guard_from or 0, "current_bytes": self.takes}
+        if self.pressure_level is not None:
+            guard["pressure_level"] = self.pressure_level
         answer = {"active_models": {"models": models, "memory_pressure": guard}}
         self.asked += 1
         await asyncio.sleep(self.activity_s)

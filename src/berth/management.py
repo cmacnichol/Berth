@@ -433,6 +433,7 @@ class Management:
                         "name": name,
                         "answers": engine.away is None,
                         "waits_for": engine.away or engine.blocked,
+                        "memory_pressure": engine.memory_pressure,
                         "problems": engine.problems,
                         "others": [
                             {"model": model, "measured_bytes": size}

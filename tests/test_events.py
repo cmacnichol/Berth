@@ -360,6 +360,62 @@ def test_an_engine_that_berth_has_just_begun_to_ask_has_not_gone_away() -> None:
     assert said(berth) == [AWAY, "engine omlx answers again"]
 
 
+HARD = "engine omlx is so short of memory that it can abort requests"
+NOT_YET = "engine omlx has not answered yet"
+
+
+def test_each_change_to_hard_counts_up_on_one_line() -> None:
+    berth = with_omlx()
+    engine_is(berth, memory_pressure="hard")
+    engine_is(berth, memory_pressure="hard", problems=("its own idle timeout is on",))
+    assert said(berth) == [HARD]
+    assert berth.state().events[0].times == 1
+    engine_is(berth, memory_pressure="soft")
+    engine_is(berth, memory_pressure="hard")
+    assert said(berth) == [HARD]
+    one = berth.state().events[0]
+    assert (one.times, one.names, one.alias, one.engine) == (2, (), None, "omlx")
+
+
+def test_soft_and_ok_are_no_events() -> None:
+    berth = with_omlx()
+    engine_is(berth, memory_pressure="soft")
+    engine_is(berth)
+    assert said(berth) == []
+    engine_is(berth, memory_pressure="hard")
+    engine_is(berth, memory_pressure="soft")
+    engine_is(berth)
+    assert said(berth) == [HARD]
+    assert berth.state().events[0].times == 1
+
+
+def test_a_level_at_the_first_answer_is_no_event() -> None:
+    berth = with_omlx(memory_pressure="hard")  # already in what is known when watching begins
+    engine_is(berth, memory_pressure="hard")
+    assert said(berth) == []
+
+    berth = with_omlx(away=NOT_YET)
+    engine_is(berth, memory_pressure="hard")
+    assert said(berth) == []
+    engine_is(berth)
+    engine_is(berth, memory_pressure="hard")
+    assert said(berth) == [HARD]
+
+    berth = with_omlx(away=NOT_YET)
+    engine_is(berth, away=AWAY)  # no answer yet
+    engine_is(berth, memory_pressure="hard")
+    assert said(berth) == [AWAY, "engine omlx answers again"]
+
+
+def test_a_hard_after_an_outage_is_an_event() -> None:
+    berth = with_omlx()
+    engine_is(berth, memory_pressure="hard")
+    engine_is(berth, away=AWAY)
+    engine_is(berth, memory_pressure="hard")
+    [one] = [event for event in berth.state().events if event.text == HARD]
+    assert one.times == 2
+
+
 def test_a_load_that_needs_the_room_of_an_engine_that_is_away_says_why_it_waits() -> None:
     models = [model("chat", 6, engine="omlx"), model("coding", 6)]
     berth = Host(*models, config=host(10, max_gb=8))

@@ -781,7 +781,14 @@ async def test_state_and_unload(files: Files) -> None:
         assert 0 < host_memory["available_bytes"] < host_memory["total_bytes"]  # of this machine
         assert host_memory["keep_free_bytes"] is None
         assert state["engines"] == [
-            {"name": "omlx", "answers": True, "waits_for": None, "problems": [], "others": []}
+            {
+                "name": "omlx",
+                "answers": True,
+                "waits_for": None,
+                "memory_pressure": None,
+                "problems": [],
+                "others": [],
+            }
         ]
         assert state["workloads"][0] == {
             "name": "coding",

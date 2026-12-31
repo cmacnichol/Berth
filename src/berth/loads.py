@@ -643,6 +643,9 @@ class Loads:
         """By multi-model engine, which are the ones with a pool or a maximum."""
         self._in_trouble: set[str] = set()
         """The multi-model engines whose trouble is an event, so that its end is one too."""
+        self._unanswered: set[str] = set()
+        """The multi-model engines that have not answered since Berth began to watch them. What
+        their first answer has is no change."""
         self._removed: frozenset[str] = frozenset()
         self._shut_engines: frozenset[str] = frozenset()
         """Nothing is started on these: see `close_engines`."""
@@ -694,6 +697,7 @@ class Loads:
         multi_model = [name for name in config.engines if name in {*self._rooms, *self._maxima}]
         self._status = {name: self._status.get(name, EngineStatus()) for name in multi_model}
         self._in_trouble &= self._status.keys()
+        self._unanswered &= self._status.keys()
         self._hold_s = config.hold_s
         # A request never waits longer than the hold, so at or above it nothing is ever drained.
         self._drain_after_s = config.drain_after_s if config.drain_after_s < config.hold_s else None
@@ -1297,9 +1301,13 @@ class Loads:
         before = self._status[engine]
         was_away = before.away is not None
         had_trouble = _trouble(before) is not None
-        if not at_start:
+        if at_start:
+            self._unanswered.add(engine)
+        else:
             self._tell_of_engine(engine, before, status)
         self._status[engine] = status
+        if status.away is None:
+            self._unanswered.discard(engine)  # after the telling, which goes by it
         if had_trouble and _trouble(status) is None:
             # It has most likely looked at its folders when it started, or could not say before
             # what it knows.
@@ -1329,6 +1337,10 @@ class Loads:
             self._in_trouble.remove(engine)
             ended = "answers again" if before.away is not None else "can load models again"
             self._events.happened(f"engine {engine} {ended}", engine)
+        hard = now.memory_pressure == "hard" and before.memory_pressure != "hard"
+        if hard and engine not in self._unanswered:
+            text = f"engine {engine} is so short of memory that it can abort requests"
+            self._events.happened(text, engine)
 
     def waits_in(self, engine: str) -> bool:
         """Whether a load waits for room in this multi-model engine."""
