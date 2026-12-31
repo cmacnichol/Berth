@@ -2,7 +2,7 @@
 admin key the management API, which is in `berth.management`. `berth.serve` listens and stops.
 
 Every error has the shape OpenAI clients expect. Request bodies are never logged, and of a request
-only its `model` field is read. One for images or video is also refused when it names adapter
+only its `model` field is read. One for a task of MEDIA_TASKS is also refused when it names adapter
 files. Each request to an inference endpoint is counted once, when it ends: `_count`.
 """
 
@@ -15,7 +15,7 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from berth.answer_facts import VIDEO_PATH, AnswerFacts, Timings
+from berth.answer_facts import TRANSCRIPTIONS_PATH, VIDEO_PATH, AnswerFacts, Timings
 from berth.answers import INVALID, SERVER, STOPPED, error, refusal, sentence, stopped
 from berth.catalog import Catalog
 from berth.entries import Entries
@@ -27,7 +27,6 @@ from berth.forward import (
     new_app,
 )
 from berth.host_config import Engine
-from berth.image_form import ModelPart, find_model_part
 from berth.inventory import MODEL
 from berth.keys import UNNAMED, Access, KeyRing
 from berth.load_runner import LoadRunner, Place, RequestStopped
@@ -35,6 +34,7 @@ from berth.loads import Phase, RequestRefused, UnknownName
 from berth.logs import CODE, REQUEST, RequestNote, from_client, short, where
 from berth.management import ROOT, Management, cross_site
 from berth.model_field import BadRequestBody, ModelField, find_model
+from berth.model_part import ModelPart, find_model_part
 from berth.profile import MEDIA_TASKS, Task
 from berth.sessions import Sessions
 from berth.settings import Addresses
@@ -48,7 +48,11 @@ Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
 CHAT_PATH = "/v1/chat/completions"
 EDITS_PATH = "/v1/images/edits"
-"""The only one that takes a form and not JSON."""
+FORM_PATHS = {
+    EDITS_PATH: ". To edit an image with JSON, send mode: edit to /v1/images/generations",
+    TRANSCRIPTIONS_PATH: "",
+}
+"""Those that take a form and not JSON, each with what else to tell a client that sends none."""
 INFERENCE_PATHS: dict[str, Task] = {
     CHAT_PATH: "chat",
     "/v1/completions": "chat",
@@ -58,6 +62,7 @@ INFERENCE_PATHS: dict[str, Task] = {
     "/v1/images/generations": "images",
     EDITS_PATH: "images",
     VIDEO_PATH: "video",
+    TRANSCRIPTIONS_PATH: "transcription",
 }
 MODELS_PATH = "/v1/models"
 OUTPUT_MODALITIES: dict[Task, str] = {
@@ -359,9 +364,9 @@ class FrontDoor:
         content_type = "application/json"
         model: ModelField | ModelPart
         try:
-            if request.path == EDITS_PATH:
+            if (instead := FORM_PATHS.get(request.path)) is not None:
                 content_type = ",".join(request.headers.getall("Content-Type", []))
-                model = find_model_part(body, content_type)
+                model = find_model_part(body, content_type, instead)
             else:
                 model = find_model(body, adapters=task not in MEDIA_TASKS)
         except BadRequestBody as problem:
@@ -408,13 +413,16 @@ class FrontDoor:
                     place.alias,
                     place.engine,
                 )
-                # The engine does not count these among its requests, and stops by itself when the
-                # client leaves.
-                place.free_at_once = task in MEDIA_TASKS
+                # What comes before a picture is only progress. A transcription is text, and can
+                # come in pieces.
+                gives_text = task not in MEDIA_TASKS or task == "transcription"
+                # The engine does not count the others among its requests, and stops by itself when
+                # the client leaves.
+                place.free_at_once = not gives_text
 
                 def output_came() -> None:
                     place.free_at_once = True
-                    if task not in MEDIA_TASKS:  # what comes before a picture is only progress
+                    if gives_text:
                         place.output_came()
                         if call.first_output_at is None:
                             call.first_output_at = note.seconds

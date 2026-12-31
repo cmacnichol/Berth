@@ -539,7 +539,7 @@ class MlxServeEngine(OneModelEngine):
     """Options of `mlx-serve` for every load of this engine, from its support profile. An engine
     profile's come over them."""
     context_length: ContextLength | None = None
-    """One for images or video has none, and any other needs it."""
+    """One for a task of MEDIA_TASKS has none, and any other needs it."""
     tasks: Annotated[tuple[Task, ...], BeforeValidator(_mlx_serve_tasks)] = ("chat", "embeddings")
 
     support: ClassVar = mlx_serve.PROFILE

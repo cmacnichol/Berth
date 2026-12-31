@@ -150,7 +150,7 @@ class MlxServeProgram:
         `ctx_size` stays what it was asked for. Embeddings have a limit of their own, which it says
         in its list of models, but only for a model that it takes for an embedding model. Any other
         is cut at the same length, the model's own, and its `context_length` says that. A load for
-        images or video has none to ask about."""
+        one of MEDIA_TASKS has none to ask about."""
         if self._load.profile.context_length is None:
             return None
         if self._load.profile.task == "embeddings":
