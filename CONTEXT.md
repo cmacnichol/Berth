@@ -159,6 +159,10 @@ What Berth reports about itself: its workloads, models loaded and loading, engin
 Something that happened to a load or to a multi-model engine, such as an unload with its reason. State has the last 50, for the operator.
 _Avoid_: "log" for that list; "event" for a request
 
+**Recent requests**:
+The requests that ended last, each with its token counts, its times and how it ended. Berth keeps them in memory only, for the operator.
+_Avoid_: "log" or "events" for this list; "usage totals" are sums by hour, which are kept on disk
+
 **Entry**:
 One registered model, model default or workload: what an edit creates, changes or deletes. All entries together have one **version**, which an edit has to name.
 _Avoid_: "revision" for this version; a revision is the catalog's

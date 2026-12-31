@@ -1,7 +1,7 @@
 // The Measurements page: the one that runs, and the last result of each name in one table.
 
 import { call } from "./api.js";
-import { h } from "./dom.js";
+import { h, records } from "./dom.js";
 import { PHASES } from "./state.js";
 import { count, dated, precisely, roughly, sentence, size, speed } from "./words.js";
 
@@ -96,42 +96,15 @@ const perSecond = (value, tokens, cached) => [
   tokens === null ? "" : `${count(tokens, "token")}${cached ? `, ${cached} from its cache` : ""}`,
 ];
 
-// The roles are there because the narrow layout is made of blocks, and a browser then no longer
-// takes the elements for a table. Its style shows `data-label` in place of the header.
-function table(results) {
-  return h(
-    "table",
-    { class: "speeds", role: "table" },
-    h(
-      "thead",
-      { role: "rowgroup" },
-      h(
-        "tr",
-        { role: "row" },
-        ["Name", ...Object.keys(COLUMNS)].map((text) => h("th", { scope: "col", role: "columnheader" }, text)),
-      ),
-    ),
-    h("tbody", { role: "rowgroup" }, results.map(row)),
-  );
-}
+const table = (results) => records(["Name", ...Object.keys(COLUMNS)], results.map(row));
 
-function row(one) {
-  return h(
-    "tr",
-    { role: "row" },
-    h(
-      "th",
-      { scope: "row", role: "rowheader" },
-      one.name,
-      one.alias !== one.name && h("span", { class: "hint" }, one.alias),
-      disturbed(one.other_work),
-    ),
-    Object.entries(COLUMNS).map(([label, shows]) => {
-      const [value, more] = shows(one);
-      return h("td", { role: "cell", "data-label": label }, value, more && h("span", { class: "hint" }, more));
-    }),
-  );
-}
+const row = (one) => [
+  [one.name, one.alias !== one.name && h("span", { class: "hint" }, one.alias), disturbed(one.other_work)],
+  ...Object.values(COLUMNS).map((shows) => {
+    const [value, more] = shows(one);
+    return [value, more && h("span", { class: "hint" }, more)];
+  }),
+];
 
 function disturbed({ in_load: load, on_host: host }) {
   const what = [load && "its load had other requests", host && "other models were at work"];

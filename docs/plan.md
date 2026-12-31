@@ -100,6 +100,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2026-12-31 | The web UI shows the usage totals, the last requests with their token counts and each load's output tokens per second, and the management API the last 1,000 requests, kept in memory only (issue 177). Counts and rates agree with what a client gets from a real `llama-server`, on Linux. Not checked with a real `mlx-serve`, oMLX, Basalt or Splash: [design.md](design.md), "Recent requests" |
 | 2026-12-31 | CrispASR is a new type of one-model engine, for speech and transcription with GGUF models (issue 212): [configuration.md](configuration.md), "The CrispASR support profile", and [design.md](design.md), "CrispASR". It keeps its helper models in a folder below `data_dir`. **Tried with a real one behind Berth, and oMLX with speech and transcription beside it.** |
 | 2026-12-31 | Speech from text: the task `speech` and the endpoint `POST /v1/audio/speech`, on an `mlx-serve` engine of its own or on oMLX (issue 209). The answer is passed on as it comes. **Tests with fake engines only.** [design.md](design.md), "Speech on `mlx-serve` and oMLX" |
 | 2026-12-31 | The task `transcription` and `POST /v1/audio/transcriptions`, on `mlx-serve` and oMLX (issue 210): [http-api.md](http-api.md), "Transcription". Tests with fake engines only. |

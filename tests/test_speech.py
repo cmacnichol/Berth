@@ -383,6 +383,10 @@ async def test_usage_counts_the_request_without_tokens(files: Files, either: Fak
         assert (row["answered"], row["placed"], row["tokens_unknown"]) == (1, 1, 0)
         assert (row["input_tokens"], row["output_tokens"]) == (0, 0)
         assert row["time_to_first_token_requests"] == 0
+        [kept] = (await berth.call("GET", "/api/v1/requests", headers=OPERATOR)).data["requests"]
+        assert (kept["task"], kept["alias"], kept["outcome"]) == ("speech", "speaker", "answered")
+        assert (kept["input_tokens"], kept["output_tokens"]) == (None, None)
+        assert (kept["time_to_first_token_s"], kept["output_tokens_per_s"]) == (None, None)
 
 
 @run_async

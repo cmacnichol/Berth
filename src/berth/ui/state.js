@@ -1,8 +1,8 @@
 // The State page: the memory budget as a quay with the loads moored along it, then each load.
 
 import { call } from "./api.js";
-import { ask, h, list } from "./dom.js";
-import { clock, count, dated, exactly, measuredAt, roughly, size, sized, tokens } from "./words.js";
+import { ask, h, list, records } from "./dom.js";
+import { clock, count, dated, exactly, measuredAt, precisely, roughly, size, sized, speed, tokens } from "./words.js";
 
 export const PHASES = {
   preparing: "Waiting for its files",
@@ -23,7 +23,7 @@ const SO_FAR = {
 const title = (load) =>
   load.names.length ? load.names.join(", ") : `${load.alias} (no name uses this load now)`;
 
-export function statePage({ host, state, entries }, act, endReservation) {
+export function statePage({ host, state, entries, requests }, act, endReservation) {
   // The catalog lists every model it has. Those that no workload uses are on the Models page only.
   const kinds = host.model_source === "catalog" ? ["workloads"] : ["workloads", "models"];
   const unavailable = kinds.flatMap((kind) =>
@@ -56,6 +56,7 @@ export function statePage({ host, state, entries }, act, endReservation) {
             ? ["Berth has no models yet. ", h("a", { id: "add", href: "#/models/new" }, "Register a model")]
             : "Nothing is loaded. A model loads when a request asks for it, or with Load under Workloads or Models.",
         ),
+    recentRequests(requests),
     Object.keys(state.failed).length > 0 && [
       h("h2", null, "Failed at the last load"),
       h("p", { class: "hint" }, "The next request tries again, and so does Load under Workloads or Models."),
@@ -103,6 +104,46 @@ export function statePage({ host, state, entries }, act, endReservation) {
           h("ul", { class: "events" }, state.events.map(eventLine)),
         ]
       : h("p", { class: "empty" }, "None since Berth started."),
+  ];
+}
+
+export const RECENT = 10;
+
+const OUTCOMES = { answered: "Answered", failed: "Failed", refused: "Refused", left: "Client left" };
+
+// `requests` is null until they have been read.
+function recentRequests(requests) {
+  return h(
+    "section",
+    null,
+    h("h2", null, "Recent requests"),
+    h(
+      "p",
+      { class: "hint" },
+      `The last ${RECENT} that ended, newest first. Berth forgets them when it ends. A count is not known when the engine did not say it, and images, video, speech and transcription have none.`,
+    ),
+    requests &&
+      (requests.length > 0
+        ? records(
+            ["Ended", "Client", "Requested model", "Engine", "Outcome", "Took", "Input tokens", "Cached tokens", "Output tokens"],
+            requests.map(requestRecord),
+          )
+        : h("p", { class: "empty" }, "None since Berth started.")),
+  );
+}
+
+function requestRecord(one) {
+  const known = (number) => (number === null ? "Not known" : number.toLocaleString("en"));
+  return [
+    dated(one.ended_at),
+    one.client,
+    one.requested_model,
+    one.engine ?? "Not known",
+    OUTCOMES[one.outcome] ?? one.outcome,
+    precisely(one.total_s),
+    known(one.input_tokens),
+    known(one.cached_tokens),
+    known(one.output_tokens),
   ];
 }
 
@@ -376,6 +417,7 @@ function loadRow(load, engines, act) {
       hasEngine && fact("Measured memory", load.measured ? measuredAt(load.measured) : "Not known"),
       fact("In flight", String(load.in_flight)),
       fact("Queued", String(load.queued)),
+      load.output_tokens_per_s !== null && fact("Output tokens/s", speed(load.output_tokens_per_s)),
       fact("Last request", load.last_request_at ? clock(load.last_request_at) : "None yet"),
       load.phase === "loaded" && !load.draining && fact("Idle unload", idleUnload(load), "idle"),
     ),

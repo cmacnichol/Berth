@@ -477,6 +477,15 @@ async def test_the_totals(files: Files, engine: tuple[FakeOmlx, str, str, Receiv
         # The stream of oMLX says two tokens, and Berth takes none from any transcription.
         assert (row["tokens_unknown"], row["input_tokens"], row["output_tokens"]) == (0, 0, 0)
         assert row["time_to_first_token_requests"] == streams
+        answer = await berth.call("GET", "/api/v1/requests", headers=OPERATOR)
+        kept = [one for one in answer.data["requests"] if one["alias"] == alias]
+        assert [(one["task"], one["outcome"]) for one in kept] == [
+            ("transcription", "answered")
+        ] * 2
+        for one in kept:
+            assert (one["input_tokens"], one["output_tokens"]) == (None, None)
+            assert one["output_tokens_per_s"] is None
+        assert sum(one["time_to_first_token_s"] is not None for one in kept) == streams
 
 
 @run_async

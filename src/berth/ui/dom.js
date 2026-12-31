@@ -92,6 +92,33 @@ export function list(items) {
   return h("ul", null, items.map((item) => h("li", null, item)));
 }
 
+// A table that becomes a block for each row where the columns do not fit. The first cell of a row
+// names it. The roles are there because the narrow layout is made of blocks, and a browser then no
+// longer takes the elements for a table. Its style shows `data-label` in place of the header.
+export function records(columns, rows) {
+  return h(
+    "table",
+    { class: "records", role: "table" },
+    h(
+      "thead",
+      { role: "rowgroup" },
+      h("tr", { role: "row" }, columns.map((text) => h("th", { scope: "col", role: "columnheader" }, text))),
+    ),
+    h(
+      "tbody",
+      { role: "rowgroup" },
+      rows.map(([name, ...cells]) =>
+        h(
+          "tr",
+          { role: "row" },
+          h("th", { scope: "row", role: "rowheader" }, name),
+          cells.map((cell, i) => h("td", { role: "cell", "data-label": columns[i + 1] }, cell)),
+        ),
+      ),
+    ),
+  );
+}
+
 // Puts a text on the clipboard, and resolves to whether it is there. Browsers give a page
 // `navigator.clipboard` only over HTTPS or on the same computer, and can refuse it there too. The
 // older way works without, in a click. It copies what is selected, so `shownIn` is selected for it.

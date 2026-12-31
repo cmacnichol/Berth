@@ -49,15 +49,16 @@ def whole(body: bytes, status: str = "200 OK") -> Script:
     return script
 
 
-def events(*sent: bytes, ends: bool = True) -> Script:
-    """Each in a piece of its own."""
+def events(*sent: bytes, ends: bool = True, pause_s: float = 0.01) -> Script:
+    """Each in a piece of its own, with a pause after it. A clock of Windows moves on only every
+    16 ms, so a test that needs a time above 0 needs a longer pause."""
 
     async def script(engine: FakeEngine, writer: asyncio.StreamWriter) -> None:
         writer.write(STREAM_HEAD)
         for one in sent:
             writer.write(chunk(one))
             await writer.drain()
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(pause_s)
         if ends:
             writer.write(LAST_CHUNK)
             await writer.drain()

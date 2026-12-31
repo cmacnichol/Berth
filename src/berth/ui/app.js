@@ -7,19 +7,25 @@ import { enginePage, enginesPage } from "./engines.js";
 import { measurementsPage } from "./measurements.js";
 import { keysPage } from "./keys.js";
 import { settingsPage } from "./settings.js";
-import { actOn, statePage } from "./state.js";
+import { RECENT, actOn, statePage } from "./state.js";
+import { USAGE_CHOICE, readUsage, usagePage } from "./usage.js";
 import { clock } from "./words.js";
 
 const STATE_EVERY_MS = 2000;
 const FILES_EVERY_MS = 30000; // Reading the entries makes Berth look at the model files again.
+const USAGE_EVERY_MS = 30000; // Berth writes its totals to disk before it answers.
 
 const at = (id) => document.getElementById(id);
-const nothing = () => ({ host: null, state: null, entries: null, settings: null, keys: null, searches: {} });
+const nothing = () => ({
+  ...{ host: null, state: null, entries: null, settings: null, keys: null, searches: {} },
+  ...{ requests: null, usage: null, usageChoice: USAGE_CHOICE },
+});
 const store = nothing(); // `searches`: what the user looks for, by page
 let shown = ""; // what the page was last drawn from
 let entriesAt = 0;
 let entriesFrom; // the time of the catalog's list they were read with
 let hostFrom; // the version of the settings that store.host was read with
+let usageAt = 0;
 let timer;
 let running = 0;
 
@@ -85,6 +91,12 @@ const context = {
     store.searches[page] = { ...store.searches[page], ...given };
     draw();
   },
+  chooseUsage(given) {
+    store.usageChoice = { ...store.usageChoice, ...given };
+    usageAt = 0;
+    draw();
+    refresh();
+  },
 };
 
 function page() {
@@ -102,6 +114,7 @@ function page() {
     if (action === "edit") return { name, draw: () => one(context, entry) };
     return { name, live: true, draw: () => all(context) };
   }
+  if (name === "usage") return { name, live: true, draw: () => usagePage(store, context.chooseUsage) };
   if (name === "measurements") return { name, live: true, draw: () => measurementsPage(store, act) };
   if (name === "settings") return { name, draw: () => settingsPage(context) };
   if (name === "keys") return { name, draw: () => keysPage(context) };
@@ -141,6 +154,7 @@ window.addEventListener("hashchange", () => {
   keepMessage = false;
   open();
   entriesAt = 0;
+  usageAt = 0;
   refresh();
 });
 
@@ -201,7 +215,16 @@ async function refresh() {
     if (state.settings_version !== settings?.version || settings.on_trial) settings = await call("GET", "settings");
     let keys = store.keys;
     if (state.keys_version !== keys?.version) keys = await call("GET", "keys");
+    const { name } = page(); // some things only one page shows
+    let { requests, usage } = store;
+    if (name === "state") ({ requests } = await call("GET", "requests", { query: { limit: RECENT } }));
+    const asked = Date.now();
+    const readsUsage = name === "usage" && asked - usageAt > USAGE_EVERY_MS;
+    if (readsUsage) usage = await readUsage(store.usageChoice);
     if (mine !== running) return; // a later one is under way
+    if (readsUsage) usageAt = asked;
+    store.requests = requests;
+    store.usage = usage;
     store.keys = keys;
     store.settings = settings;
     store.state = state;

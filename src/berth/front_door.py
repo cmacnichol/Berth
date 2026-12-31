@@ -3,13 +3,15 @@ admin key the management API, which is in `berth.management`. `berth.serve` list
 
 Every error has the shape OpenAI clients expect. Request bodies are never logged, and of a request
 only its `model` field is read. One for images, video or sound is also refused when it names
-adapter files. Each request to an inference endpoint is counted once, when it ends: `_count`.
+adapter files. Each request to an inference endpoint is counted once, when it ends: `_count`,
+which adds it to the usage totals and to the recent requests.
 """
 
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import aiohttp
@@ -32,6 +34,7 @@ from berth.forward import (
     forward,
     new_app,
 )
+from berth.history import History
 from berth.host_config import Engine
 from berth.inventory import MODEL
 from berth.keys import UNNAMED, Access, KeyRing
@@ -45,7 +48,7 @@ from berth.profile import MEDIA_TASKS, Task
 from berth.sessions import Sessions
 from berth.settings import Addresses
 from berth.speed import SpeedMeter
-from berth.usage import Ended, Outcome, Usage
+from berth.usage import Ended, Outcome, Usage, as_text
 from berth.web_ui import Page, pages
 
 log = logging.getLogger(__name__)
@@ -128,7 +131,10 @@ class FrontDoor:
         self.sessions = Sessions(Addresses.of(config), keys)
         self._speeds = SpeedMeter(entries, loads, session)
         self._usage = usage or Usage()
-        management = Management(entries, loads, self._speeds, self.sessions, catalog, self._usage)
+        self._history = History()
+        management = Management(
+            entries, loads, self._speeds, self.sessions, catalog, self._usage, self._history
+        )
         self._management = management.routes()
         self._operator = {handler for _, _, handler in self._management}
         self._pages = {path: self._page(page) for path, page in pages().items()}
@@ -349,20 +355,27 @@ class FrontDoor:
         first = call.first_output_at
         if facts.error and not facts.had_output:
             first = None  # what came first was the error
-        self._usage.count(
-            Ended(
-                client=note.client or UNNAMED,
-                requested_model=note.name,
-                alias=alias,
-                revision=revision,
-                engine=engine,
-                task=call.task,
-                outcome=call.outcome or "failed",  # without one Berth itself has failed
-                total_s=note.seconds,
-                wait_s=call.placed_at if place is not None else None,
-                time_to_first_token_s=first - call.placed_at if first is not None else None,
-                tokens=facts.tokens,
-            )
+        total_s = note.seconds
+        ended = Ended(
+            client=note.client or UNNAMED,
+            requested_model=note.name,
+            alias=alias,
+            revision=revision,
+            engine=engine,
+            task=call.task,
+            outcome=call.outcome or "failed",  # without one Berth itself has failed
+            total_s=total_s,
+            wait_s=call.placed_at if place is not None else None,
+            time_to_first_token_s=first - call.placed_at if first is not None else None,
+            tokens=facts.tokens,
+        )
+        self._usage.count(ended)
+        self._history.add(
+            ended,
+            request_id=note.id,
+            ended_at=as_text(datetime.now(UTC)),
+            load_id=place.load_id if place is not None else None,
+            output_s=total_s - first if first is not None else None,
         )
 
     async def _infer(self, request: web.Request, task: Task) -> web.StreamResponse:
