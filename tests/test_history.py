@@ -139,7 +139,7 @@ async def recent(berth: Door, count: int, query: str = "") -> list[dict[str, Any
 
 @run_async
 async def test_a_request_with_counts_and_the_rate_of_its_load(files: Files) -> None:
-    async with door(files, FakeEngine(events(TOKEN, TOKEN, USAGE, DONE))) as berth:
+    async with door(files, FakeEngine(events(TOKEN, TOKEN, USAGE, DONE, pause_s=0.05))) as berth:
         await read_all(berth)
         [record] = await recent(berth, 1)
         [load] = (await berth.state())["loads"]
