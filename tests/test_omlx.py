@@ -1460,6 +1460,9 @@ async def test_a_list_that_does_not_come_counts_as_failing(
         assert omlx.log == ["load small-mlx"]
         monkeypatch.setattr(omlx_module, "LIST_S", usual_s)  # a slow computer needs more
         omlx.list_s = 0
+        # Two questions with the short limit can still be on their way. One that ends after a newer
+        # one worked counts the list as failing again.
+        await asyncio.sleep(0.2)
         await until_engine(berth, waits_for=None)
         assert (await berth.chat("other")).status == 200
 
