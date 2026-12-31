@@ -21,7 +21,7 @@ from test_mlx_serve import get, launcher, loaded, running
 from test_omlx import berth_with
 
 from berth import load_runner as load_runner_module
-from berth.basalt import PROFILE, build_command, option_problem, read_program
+from berth.basalt import PROFILE, build_command, gave_up, option_problem, read_program
 from berth.basalt_program import HOME_NAME, KEY_VARIABLE
 from berth.forward import new_engine_session
 from berth.host_config import BasaltEngine, read_host_config
@@ -71,6 +71,20 @@ def profile(**changes: object) -> EffectiveProfile:
 
 
 # --- The command line and the support profile ---
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (
+            "\x1b[33m[warn]\x1b[0m no memory — running in stub mode.\n",
+            "Basalt could not load the model",
+        ),
+        ("Loading model from somewhere\n", ""),
+    ],
+)
+def test_it_says_when_it_goes_on_without_the_model(output: str, expected: str) -> None:
+    assert gave_up(output) == expected
 
 
 def test_the_command_line() -> None:
@@ -328,7 +342,9 @@ async def test_it_gets_a_home_and_a_key_and_none_of_berths_variables(
     ("how", "expected", "timeout"),
     [
         ("fails", "the engine ended with exit code 1", 20),
-        ("stub", "the engine was not ready within 2 s", 2),
+        ("stub", "Basalt could not load the model", 40),
+        ("stub-split", "Basalt could not load the model", 40),
+        ("stub-chatty", "Basalt could not load the model", 40),
         ("never-ready", "the engine was not ready within 2 s", 2),
     ],
 )
@@ -343,11 +359,13 @@ async def test_a_failed_start_gives_a_reason_without_a_path_or_key(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     add_engine(files, how, start_timeout_s=timeout)
+    began = asyncio.get_running_loop().time()
     async with launcher(files) as opened:
         instance = opened.new_instance(files.check().names["small"])
         key = instance.headers["Authorization"].split()[1]
         with pytest.raises(EngineError) as failed:
             await instance.start()
+    assert asyncio.get_running_loop().time() - began < 15
     assert str(failed.value) == expected
     assert "small-mlx" in caplog.text
     assert key not in caplog.text

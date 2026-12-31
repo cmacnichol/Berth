@@ -5,6 +5,7 @@ keeps there: the whole of Berth with the fake oMLX, as in `test_omlx`. The decis
 import asyncio
 import json
 import logging
+import time
 from contextlib import AsyncExitStack
 from typing import Any
 
@@ -59,7 +60,16 @@ def named_for(*settings: dict[str, Any]) -> list[str]:
 
 
 def remembered(files: Files) -> list[str]:
-    engines = json.loads((files.root / "data" / "omlx-profiles.json").read_text())["engines"]
+    path = files.root / "data" / "omlx-profiles.json"
+    for _ in range(100):
+        try:
+            text = path.read_text()
+            break
+        except PermissionError:  # Windows refuses it while Berth is replacing the file
+            time.sleep(0.01)
+    else:
+        text = path.read_text()
+    engines = json.loads(text)["engines"]
     return engines.get("omlx", {}).get(MODEL, [])
 
 

@@ -503,6 +503,12 @@ class OneModelEngine(_EngineBase):
         what it wrote; none of it is to be repeated."""
         return ""
 
+    def gave_up(self, output: str) -> str:
+        """The reason when the engine says, while it starts, that it goes on without the model and
+        so will not be ready. Else nothing. `output` is what it wrote; none of it is to be
+        repeated."""
+        return ""
+
 
 class LlamaServerEngine(OneModelEngine):
     type: Literal["llama-server"]
@@ -644,6 +650,9 @@ class BasaltEngine(OneModelEngine):
 
     def option_problem(self, name: str, value: Option) -> str | None:
         return basalt.option_problem(name, value)
+
+    def gave_up(self, output: str) -> str:
+        return basalt.gave_up(output)
 
 
 class CrispasrEngine(OneModelEngine):

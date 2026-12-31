@@ -184,7 +184,6 @@ class FakeOmlx:
     """Its list fails for a reason that a scan does not help with."""
     list_s: float = 0
     lists_asked: int = 0
-    lists_given: int = 0
     reload_s: float = 0
     tells_draft_failed: bool = True
     """Off for a version before 0.8.8."""
@@ -233,6 +232,8 @@ class FakeOmlx:
     settings_failures: int = 0
     """How often it still fails to show them, whatever that says."""
     guard_from: int | None = None
+    pressure_level: Any = "ok"
+    """What it says about how short of memory it is. None leaves the field out."""
     go_on: asyncio.Event = field(default_factory=asyncio.Event)
     """While `hold` is set, an answer waits for this."""
     hold: bool = False
@@ -309,7 +310,6 @@ class FakeOmlx:
     async def _list(self, request: web.Request) -> web.Response:
         self.lists_asked += 1
         await asyncio.sleep(self.list_s)
-        self.lists_given += 1
         if self.list_fails or self.lost_config & set(self.known):
             return _detail(500, "Internal server error")
         models: list[dict[str, Any]] = []
@@ -509,6 +509,8 @@ class FakeOmlx:
             )
         # "enabled" is also true while the guard is off. Its limits are then 0.
         guard = {"enabled": True, "soft_bytes": self.guard_from or 0, "current_bytes": self.takes}
+        if self.pressure_level is not None:
+            guard["pressure_level"] = self.pressure_level
         answer = {"active_models": {"models": models, "memory_pressure": guard}}
         self.asked += 1
         await asyncio.sleep(self.activity_s)

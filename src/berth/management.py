@@ -52,7 +52,7 @@ from berth.loads import (
     UnknownName,
 )
 from berth.logs import REQUEST
-from berth.memory import above_gpu_limit, not_given_back
+from berth.memory import gpu_limit_warning, not_given_back
 from berth.model_files import FileProblem, ModelFolders
 from berth.openid_connect import CALLBACK_PATH, FLOW_S, Provider, SignInFailed
 from berth.problems import ConfigError
@@ -168,8 +168,6 @@ class Management:
         self._provider = Provider(
             lambda: entries.checked.sign_in, lambda: entries.keys.sign_in_secret
         )
-        self._gpu_limit = gpu_limit()
-        """As it was when Berth started."""
 
     def routes(self) -> list[tuple[str, str, Handler]]:
         routes: list[tuple[str, str, Handler]] = [
@@ -367,6 +365,7 @@ class Management:
     async def _show_state(self, request: web.Request) -> web.Response:
         caches = await self._loads.prompt_caches()
         measured = await self._loads.measure()  # first, so that all the rest is of one moment
+        limit = gpu_limit()  # each time: an operator may have changed it
         checked = self._entries.checked
         memory = checked.config.memory
         keep = memory.keep_free_gb
@@ -413,9 +412,9 @@ class Management:
                     "total_bytes": measured.host_total,
                     "available_bytes": measured.host_available,
                     "keep_free_bytes": gb_to_bytes(keep) if keep is not None else None,
-                    "gpu_limit_bytes": self._gpu_limit,
-                    "gpu_limit_warning": above_gpu_limit(
-                        gb_to_bytes(memory.budget_gb), self._gpu_limit, measured.host_total
+                    "gpu_limit_bytes": limit,
+                    "gpu_limit_warning": gpu_limit_warning(
+                        gb_to_bytes(memory.budget_gb), limit, measured.host_total
                     ),
                     "not_given_back_bytes": measured.not_given_back,
                     "not_given_back_warning": not_given_back(measured.not_given_back),
@@ -434,6 +433,7 @@ class Management:
                         "name": name,
                         "answers": engine.away is None,
                         "waits_for": engine.away or engine.blocked,
+                        "memory_pressure": engine.memory_pressure,
                         "problems": engine.problems,
                         "others": [
                             {"model": model, "measured_bytes": size}
