@@ -155,6 +155,22 @@ engines:                         # taken over at the first start. The program of
   #   settings: [task, idle_unload_s, resident, memory_gb, options]
   #   start_timeout_s: 300
 
+  # Remove the first "# " of each line below to write down recordings with mlx-serve, also an entry of
+  # its own. A workload or model default has to name it and set task: transcription. Not tried with a
+  # real engine yet.
+  # mlx-serve-transcription:
+  #   type: mlx-serve
+  #   tasks: [transcription]       # chat and embeddings when left out
+  #   program: /usr/local/bin/mlx-serve   # an engine for transcription has no context_length
+  #   options:
+  #     log-level: warn
+  #   ports: 9210-9219
+  #   formats: [mlx]
+  #   overhead_factor: 1.2         # a guess, not measured
+  #   overhead_gb: 2               # a guess. More for long recordings
+  #   settings: [task, idle_unload_s, resident, memory_gb, options]
+  #   start_timeout_s: 300
+
   # Remove the first "# " of each line below to serve MLX models with Basalt, for chat only. A
   # workload or model default has to name it, or the user suggests its type in the catalog.
   # basalt:
