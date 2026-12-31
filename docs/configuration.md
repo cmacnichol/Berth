@@ -6,7 +6,7 @@ What Berth reads: the **host config**, a YAML file installed with the host, and 
 
 | Command | What it does | Exit code |
 |---|---|---|
-| `berth check --config <path>` | Checks the host config, `workloads.json` and, when they are there, `settings.json`, `keys.json` and the [custom options](#custom-options) file, prints each problem, a note when the memory budget is above [the GPU limit of macOS](#the-gpu-limit-of-macos), then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
+| `berth check --config <path>` | Checks the host config, `workloads.json` and, when they are there, `settings.json`, `keys.json` and the [custom options](#custom-options) file, prints each problem, a note when the memory budget is above [the GPU limit of macOS](#the-gpu-limit-of-macos) or that limit is too high, then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
 | `berth serve --config <path>` | Makes the same checks, reads the key files, then listens and serves until it is asked to stop. What it answers is in [http-api.md](http-api.md) | `0` after a stop, `1` when it cannot start |
 | `berth settings --config <path>` | Shows the [settings that Berth keeps](#settings-that-berth-keeps), or what is wrong with them. No key and no path of a program is among them. `--restore` and `--reset-addresses` repair them while Berth is stopped: [When nobody can reach Berth](#when-nobody-can-reach-berth) | `0`, or `1` when something is wrong with them or they cannot be repaired |
 | `berth videos --config <path>` | Runs the converter for clients that want MP4 files, a program of its own beside Berth with its own settings file: [videos.md](videos.md) | `0` after a stop, `1` when it cannot start |
@@ -989,7 +989,7 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 | `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
 | `resident` | `false` | Loaded at start and kept |
 | `memory_gb` | Estimated | The size of the whole load, draft included. Not below the size of its files, except on Splash, where it has to be above `overhead_gb`. Required when the catalog does not know that size |
-| `prompt_cache` | The engine's | `persistent`, `session` or `off`, never more than the engine's. `splash` only. See "The prompt cache of Splash" |
+| `prompt_cache` | The engine's | `persistent`, `session` or `off`, never more than the engine's. `splash` only; other engine types take `off`, which changes nothing there. See "The prompt cache of Splash" |
 | `options` | None | Options of the engine's own. See "Engine options" |
 
 ### Engine options
@@ -1187,13 +1187,18 @@ Berth therefore gives an engine 60 s to stop on macOS before it kills it. After 
 
 ### The GPU limit of macOS
 
-macOS limits how much memory the GPU may use. The setting is `iogpu.wired_limit_mb`, in MiB, and `0` means that none is set. Then the system's own default applies, about three quarters of the memory. Berth reads the setting, once at `berth check` and once when `berth serve` starts, and never changes it.
+macOS limits how much memory the GPU may use. The setting is `iogpu.wired_limit_mb`, in MiB, and `0` means that none is set. Then the system's own default applies, about three quarters of the memory. Berth reads the setting, at `berth check` and, while `berth serve` runs, each time state is asked for, so the State page follows a change without a restart. Berth never changes it.
 
 **When `memory.budget_gb` is above the limit**, `berth check` prints a note with both numbers, and the State page shows the same. With `0` the limit is Berth's estimate from the memory of the host, and the text says so. Models may then not get all of the budget: nobody has seen yet whether the limit counts for all programs together or for each by itself.
 
+**When the limit is above 95 % of the host's memory**, both warn too, whatever the budget is: the system may then kill an engine while a large model loads. The warning gives the highest value in MiB. When the host's memory is not known, there is no such warning.
+
 It is only a warning. Berth loads and unloads as without it, and `berth check` does not fail because of it. To end it, do one of these:
 
-- Lower the memory budget on the Settings page to the number that the warning gives for the GPU.
-- Raise the limit: `sudo sysctl iogpu.wired_limit_mb=<MiB>`. 1 GB of the budget is about 954 MiB. Leave some memory for the system, and restart Berth, which reads the limit again then. The new limit lasts until the Mac restarts.
+- Lower the memory budget on the Settings page to the number that the warning gives for the GPU, when the warning is about the budget.
+- Raise the limit, to at most the highest value that the warning gives: `sudo sysctl iogpu.wired_limit_mb=<MiB>`. 1 GB of the budget is about 954 MiB. The warning does not suggest this when the budget is above that value. The new limit lasts until the Mac restarts.
+- When the limit is too high, lower it with the same command, to at most that value.
+
+When the budget is above a limit that is also too high, do both as the warning says: lower the limit, and the budget to the number it gives.
 
 On Windows and Linux, and when the setting cannot be read, there is no warning.
