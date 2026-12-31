@@ -1468,6 +1468,36 @@ async def test_a_list_that_does_not_come_counts_as_failing(
 
 
 @run_async
+async def test_a_list_that_has_worked_meanwhile_is_asked_for_again(
+    files: Files, omlx: FakeOmlx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A question that ends without an answer says nothing about oMLX once a later one had one."""
+    async with both(files, omlx) as berth:
+        assert (await berth.chat("small")).status == 200
+        looking: list[omlx_module.Omlx] = []
+        look_for = omlx_module.Omlx.look_for
+
+        async def seen(engine: omlx_module.Omlx, load: Any, new_files: bool) -> None:
+            looking.append(engine)
+            await look_for(engine, load, new_files)
+
+        monkeypatch.setattr(omlx_module.Omlx, "look_for", seen)
+        usual_s, before = omlx_module.LIST_S, omlx.lists_asked
+        monkeypatch.setattr(omlx_module, "LIST_S", 3)
+        omlx.list_s = 30
+        waiting = asyncio.create_task(berth.chat("other"))
+        await until(lambda: bool(looking) and omlx.lists_asked > before)
+        await asyncio.sleep(0.1)  # the question of the request's load has arrived too
+        monkeypatch.setattr(omlx_module, "LIST_S", usual_s)
+        omlx.list_s = 0
+        # Ask here: every question of Berth's own can be one of those that hang.
+        await looking[0]._list()
+        assert not waiting.done()
+        assert (await waiting).status == 200
+        assert omlx.log == ["load small-mlx", "unload small-mlx", "load other-mlx"]
+
+
+@run_async
 async def test_a_failing_list_is_shown_before_anybody_asks_for_a_model(
     files: Files, omlx: FakeOmlx
 ) -> None:

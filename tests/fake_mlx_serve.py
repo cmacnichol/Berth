@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import fake_chat
+import fake_speech
 from mlx_serve_form import read_form
 from quick_server import QuickServer
 
@@ -125,6 +126,30 @@ def video(request: dict) -> dict[str, object]:
     }
 
 
+def transcript(
+    form: list[tuple[str, bytes]],
+) -> tuple[int, str | dict[str, object]]:
+    """The status, and a text or JSON. What it hears is the part `heard`, which is no setting of
+    the real one. It knows the times of words only when it `has-times`: by itself the real one has
+    them for some models, and for the others with a second model that Berth does not give it."""
+    fields = dict(form)
+    kind = fields.get("response_format", b"json").decode()
+    if fields.get("stream") == b"true":
+        return 400, "streaming is not supported for this transcription model"
+    if not fields.get("file", b"").startswith(b"RIFF"):
+        return 400, "only WAV is supported"
+    if kind in ("srt", "vtt", "diarized_json") and HOW != "has-times":
+        return 400, f"response_format={kind} needs another model"
+    text = fields.get("heard", b"hello").decode()
+    if kind == "text":
+        return 200, text + "\n"
+    if kind == "srt":
+        return 200, f"1\n00:00:00,000 --> 00:00:01,000\n{text}\n\n"
+    if kind == "verbose_json":
+        return 200, {"task": "transcribe", "language": "en", "duration": 1.0, "text": text}
+    return 200, {"text": text}
+
+
 class Requests:
     """Counted now and then, as the real one does every 2 s: until then it gives the last count.
     `frozen` stops counting once it is ready."""
@@ -132,11 +157,13 @@ class Requests:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.now = 0
+        self.most_at_once = 0
         self.gauges = {"requests_running": 0, "requests_waiting": 0, "live_sampled_ms": 1}
 
     def change(self, by: int) -> None:
         with self.lock:
             self.now += by
+            self.most_at_once = max(self.most_at_once, self.now)
 
     def count(self) -> None:
         while HOW != "frozen":
@@ -203,7 +230,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/metrics.json" and "--metrics" in OPTIONS:
             self.answer(200, {"counters": {}, "gauges": REQUESTS.gauges})
         elif self.path == "/props":
-            asked = int(OPTIONS.get("--ctx-size", MODEL_MAX))  # an engine for images has none
+            asked = int(OPTIONS.get("--ctx-size", MODEL_MAX))  # an engine for media has none
             given = {"n_ctx": min(asked, MODEL_MAX)}
             settings: dict[str, object] = {"ctx_size": asked}
             if HOW != "older":
@@ -236,6 +263,8 @@ class Handler(BaseHTTPRequestHandler):
                 "draft": DRAFT,
                 "images": IMAGES.received,
                 "most_images_at_once": IMAGES.most_at_once,
+                "recordings": RECORDINGS,
+                "most_requests_at_once": REQUESTS.most_at_once,
                 "embeddings_done": EMBEDDINGS.done,
             }
             self.answer(200, seen)
@@ -255,12 +284,22 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 IMAGES.change(-1)
             return
+        if self.path == fake_speech.PATH:
+            IMAGES.change(1)
+            try:
+                self.speak()
+            finally:
+                IMAGES.change(-1)
+            return
         if self.path == "/v1/embeddings":
             self.embed()
             return
         REQUESTS.change(1)
         try:
-            self.work()
+            if self.path == "/v1/audio/transcriptions":
+                self.transcribe()
+            else:
+                self.work()
         finally:
             REQUESTS.change(-1)
 
@@ -316,6 +355,26 @@ class Handler(BaseHTTPRequestHandler):
         ]
         self.answer(200, {"object": "list", "data": data, "model": request["model"]})
 
+    def transcribe(self) -> None:
+        """Among its running requests, unlike an image."""
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        kind = self.headers["Content-Type"]
+        RECORDINGS.append({"type": kind, "body": base64.b64encode(body).decode()})
+        form = read_form(body, kind)
+        time.sleep(float(dict(form).get("wait", 0)))
+        status, said = transcript(form)
+        if status != 200:
+            self.answer(status, {"error": {"message": said, "type": "invalid_request_error"}})
+        elif isinstance(said, dict):
+            self.answer(200, said)
+        else:
+            text = said.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(text)))
+            self.end_headers()
+            self.wfile.write(text)
+
     def make_image(self) -> None:
         body = self.rfile.read(int(self.headers["Content-Length"]))
         kind = self.headers["Content-Type"]
@@ -348,10 +407,46 @@ class Handler(BaseHTTPRequestHandler):
         done.pop("created", None)  # only an answer in one piece has it
         self.wfile.write(event({"type": "complete", **done}))
 
+    def speak(self) -> None:
+        """Queued and counted as a picture is. The real one has no settings `wait` and `fails`."""
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        IMAGES.received.append(
+            {
+                "path": self.path,
+                "type": self.headers["Content-Type"],
+                "body": base64.b64encode(body).decode(),
+            }
+        )
+        request = json.loads(body)
+        refused = fake_speech.refused_by_mlx_serve(request)
+        if "--ctx-size" in OPTIONS:
+            refused = "this model does not speak"
+        if refused is not None:
+            self.answer(400, {"error": {"message": refused, "type": "invalid_request_error"}})
+            return
+        text = request["input"]
+        if not request.get("stream"):
+            time.sleep(request.get("wait", 0))
+            sound = fake_speech.wav(text)
+            if request.get("response_format") == "pcm":
+                self.send(200, "audio/pcm", sound[44:])
+            else:  # also for `mp3`
+                self.send(200, "audio/wav", sound)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.wfile.write(b": keepalive\n\n" + fake_speech.PROGRESS)
+        time.sleep(request.get("wait", 0))
+        last = fake_speech.FAILED if request.get("fails") else fake_speech.complete(text)
+        self.wfile.write(last)
+
     def answer(self, status: int, data: object) -> None:
-        body = json.dumps(data).encode()
+        self.send(status, "application/json", json.dumps(data).encode())
+
+    def send(self, status: int, content_type: str, body: bytes) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -364,6 +459,7 @@ OPTIONS = options()
 REQUESTS = Requests()
 IMAGES = Images()
 EMBEDDINGS = Embeddings()
+RECORDINGS: list[dict[str, str]] = []
 ASKED: list[str] = []
 """What it was asked about itself, other than whether it is ready."""
 POSTS: list[str] = []

@@ -155,6 +155,49 @@ engines:                         # taken over at the first start. The program of
   #   settings: [task, idle_unload_s, resident, memory_gb, options]
   #   start_timeout_s: 300
 
+  # Remove the first "# " of each line below to turn text into speech with mlx-serve, also an entry of
+  # its own. A workload or model default has to name it and set task: speech.
+  # mlx-serve-speech:
+  #   type: mlx-serve
+  #   tasks: [speech]              # chat and embeddings when left out
+  #   program: /usr/local/bin/mlx-serve   # an engine for speech has no context_length
+  #   options:
+  #     log-level: warn
+  #   ports: 9210-9219
+  #   formats: [mlx]
+  #   overhead_factor: 1.2         # a guess, not measured
+  #   overhead_gb: 2               # a guess, not measured
+  #   settings: [task, idle_unload_s, resident, memory_gb, options]
+  #   start_timeout_s: 300
+
+  # Remove the first "# " of each line below to write down recordings with mlx-serve, also an entry of
+  # its own. A workload or model default has to name it and set task: transcription. Not tried with a
+  # real engine yet.
+  # mlx-serve-transcription:
+  #   type: mlx-serve
+  #   tasks: [transcription]       # chat and embeddings when left out
+  #   program: /usr/local/bin/mlx-serve   # an engine for transcription has no context_length
+  #   options:
+  #     log-level: warn
+  #   ports: 9220-9229
+  #   formats: [mlx]
+  #   overhead_factor: 1.2         # a guess, not measured
+  #   overhead_gb: 2               # a guess. More for long recordings
+  #   settings: [task, idle_unload_s, resident, memory_gb, options]
+  #   start_timeout_s: 300
+
+  # Remove the first "# " of each line below for speech and transcription with GGUF models and
+  # CrispASR. A workload or model default has to name it and set task: speech or task: transcription.
+  # crispasr:
+  #   type: crispasr               # one-model: Berth starts one instance per loaded model
+  #   program: /usr/local/bin/crispasr   # the program alone: Berth gives address, port, model and key
+  #   ports: 9230-9239
+  #   formats: [gguf]
+  #   overhead_factor: 1.2
+  #   overhead_gb: 1               # 0.7 GB of files took 1.3 GB with a recording of 3 minutes
+  #   settings: [task, idle_unload_s, resident, memory_gb, options]   # no context_length and no parallel
+  #   start_timeout_s: 300
+
   # Remove the first "# " of each line below to serve MLX models with Basalt, for chat only. A
   # workload or model default has to name it, or the user suggests its type in the catalog.
   # basalt:

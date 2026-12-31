@@ -108,7 +108,7 @@ def test_all_client_facing_settings(files: Files) -> None:
         (
             "engines.llama.type",
             "lm-studio",
-            "engines.llama: type must be llama-server, mlx-serve, omlx, basalt or splash",
+            "engines.llama: type must be llama-server, mlx-serve, omlx, basalt, splash or crispasr",
         ),
         ("engines.llama.ports", "9119-9100", "engines.llama.ports: must be a range of ports"),
         ("engines.llama.ports", "8000-8100", "engines.llama.ports: uses a port that listen"),
@@ -280,6 +280,12 @@ def test_the_engine_for_images_in_the_example_is_valid_too(tmp_path: Path) -> No
 def test_the_engine_for_video_in_the_example_is_valid_too(tmp_path: Path) -> None:
     engine = commented_engine("mlx-serve-video", tmp_path)
     assert engine.tasks == ("video",)
+    assert engine.settings == ["task", "idle_unload_s", "resident", "memory_gb", "options"]
+
+
+def test_the_engine_for_speech_in_the_example_is_valid_too(tmp_path: Path) -> None:
+    engine = commented_engine("mlx-serve-speech", tmp_path)
+    assert engine.tasks == ("speech",)
     assert engine.settings == ["task", "idle_unload_s", "resident", "memory_gb", "options"]
 
 

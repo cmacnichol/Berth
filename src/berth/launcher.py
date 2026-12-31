@@ -2,7 +2,8 @@
 
 The interface is in `berth.instance`. What belongs to one engine type only is behind `Program`:
 `berth.llama_server_program` has it for `llama-server`, `berth.mlx_serve_program` for `mlx-serve`,
-`berth.basalt_program` for Basalt and `berth.splash_program` for Splash.
+`berth.basalt_program` for Basalt, `berth.splash_program` for Splash and `berth.crispasr_program`
+for CrispASR.
 """
 
 import asyncio
@@ -21,8 +22,10 @@ import aiohttp
 import psutil
 
 from berth.basalt_program import BasaltPrograms
+from berth.crispasr_program import CrispasrPrograms
 from berth.host_config import (
     BasaltEngine,
+    CrispasrEngine,
     Engine,
     HostConfig,
     LlamaServerEngine,
@@ -140,6 +143,7 @@ class OneModelLauncher:
             MlxServeEngine: MlxServePrograms(session, config.data_dir),
             BasaltEngine: BasaltPrograms(session, config.data_dir),
             SplashEngine: SplashPrograms(session, config.data_dir),
+            CrispasrEngine: CrispasrPrograms(session, config.data_dir),
         }
         self.data_dir = config.data_dir
         self.file = InstanceFile(config.data_dir)

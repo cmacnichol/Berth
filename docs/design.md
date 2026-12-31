@@ -739,6 +739,9 @@ Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and e
 | `Retry-After` | 10 s after the hold limit and while Berth stops. The catalog's number while it makes the files ready | |
 | `/v1/models` | The OpenAI list plus one object, `berth`, for each name | A client that does not know the object ignores it |
 | The context length in `/v1/models` | `max_model_len` beside `id`, for every name. `null` where Berth has none to give, so also for oMLX. Not chosen: asking oMLX for the length it lists | oMLX gives its own in a field of that name, so a client may know it already. The list calls no engine |
+| What clients find chat models with | `context_length` and `architecture.output_modalities`, as in OpenRouter's model list, beside `max_model_len`. A name that cannot be served has an empty list of outputs. Not chosen: `supported_parameters`, also not as an empty list | OpenCode reads neither `max_model_len` nor `berth`. Berth does not know whether a model calls tools: without the field OpenCode leaves tools on, and an empty list would turn them off (read in its source, 2.6.7) |
+| The words in `output_modalities` | Those that OpenRouter's own list uses for models of one kind: `text`, `image`, `video`, `embeddings` and `rerank` (seen in its list of 803 models on 2026-12-31). A model for speech is `speech` there, and one that writes down speech `transcription`; `audio` is only for chat models that also answer with sound. Berth's tasks `speech` and `transcription` have those words | A client that knows the one list understands the other |
+| All names in one list | Every kind is listed. OpenRouter leaves out what does not answer with text unless the request has `output_modalities` in its query, which Berth ignores | Clients of Berth, the converter for videos among them, find their models in the whole list |
 | Operator endpoints | Under `/api/v1/`, apart from the clients' `/v1/`. An unload names a load by its `id`, not a model | The management API (step 2) goes there too. One name can have two loads at once |
 | Which key opens what | An inference key opens the clients' endpoints and the admin key the operator's, never both. A key that is both opens only the clients' | A key given in the wrong place must not give operator access |
 | The file with the admin key | Read again at most once a second, when a request comes. A file that cannot be read leaves the last keys valid, an empty one lets nobody in | No restart to change a key. Replacing the file must not lock the operator out for a moment |
@@ -750,6 +753,7 @@ Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and e
 | When a streamed answer has begun | With its first output. The status, pings, progress events (`return_progress`) and the opening events of `/v1/responses` do not count | `llama-server` sends all of these before it has read the prompt, and may still be busy with it when a client leaves then. oMLX's empty chunks and its first chat chunk, which has only the role, do not count either |
 | When the last output came (issue 125) | Every piece of a streamed answer is judged by the rule in the row above, to the end of the stream. It costs about 3 µs for each token, where putting in the client's model name costs about 37 µs (measured on Windows) | A model that hangs often still sends pings, so the time of the last byte would hide it. **Not chosen**: reading `stream` in the request to tell an answer that is not streamed from one that has not begun. Berth reads only the model's name, and one sentence can say both |
 | Output of an answer for images | None is counted, streamed or not | What comes before the picture is progress |
+| Output of a transcription | Counted as for chat | It is text, and oMLX can stream it |
 | A request stopped by hand (issue 126) | `400` with the code `request_stopped` when nothing was sent. The connection is cut when something was, also when it was only the status or spaces | OpenAI's client libraries repeat `408`, `409`, `429` and every `5xx` by themselves, which would undo the stop. Of the others, `400` is one that the LLM gateway was seen to pass on with code and message. **Not chosen**: `404`, which reads like an unknown model; `401` and `403`, which read like a wrong key, and `401` makes the gateway leave the key out; `499`, which is no standard status. `400` blames the request, so the message says that nothing is wrong with it. After a part of an answer, an error in the stream could be taken for its end |
 | Stopping | Requests that wait get `503`, running answers get 30 s, then the engine instances are stopped. A second signal skips the 30 s | An answer in progress is not cut off by a restart |
 
@@ -792,6 +796,7 @@ Built on 2026-12-27 (issue 87): hourly totals of requests and tokens, by client,
 | A client that leaves after the last event of a stream | `answered` | It has the whole answer. Some client libraries close the connection at `[DONE]`, a moment before the engine has ended its answer |
 | An error first, and then the client leaves | `failed` | The error came first, and is probably why |
 | A measurement | Not counted | It is Berth's own request, and comes to no endpoint for inference |
+| Tokens of a transcription | Never taken, and not in `tokens_unknown`. The request, its times and how it ended count as any other | By their source `mlx-serve` gives none, and oMLX only in a stream, with an input of 0 for Qwen3-ASR. Sums of these would mean nothing |
 | A request refused because the host is reserved | `refused` | Berth gave the error, and no engine got it |
 | Counts that are not complete | Not known, when the input or the output is missing | Half of them would make the sums wrong without a sign of it. Only a missing count of cached tokens is taken as none |
 | What the measurement reads ("Why Berth measures how fast a model answers") | It keeps a reader of its own | It needs the text of each event, builds objects from every line, and treats a count of 0 as not known. For all answers of all clients that costs too much, and 0 is a count here |
@@ -1132,7 +1137,7 @@ What Berth makes of it:
 - **A key for each instance** (issue 168), random, in the environment and never in an argument. Without one, any program on the host could use the engine past the queue and the budget, and have it load or download models. `--api-key-strict` is needed because the engine otherwise trusts its own host. Seen with a real 26.12.6 on 2026-12-29, for chat, embeddings and images: refused without the key, the client's own keys not passed on, the count of `/metrics.json` read after a client left, a picture made and one changed with a form, and the key in no command line, log or file. Not chosen: `--api-key-file`, which would leave a secret on the disk after a crash.
 - **A list of variables it gets**, where `llama-server` gets all but its own. Their names have no common prefix, and a program that lacks one fails where it is seen, while an option set by accident does not show.
 - **`--no-plugins` is always passed** too, and `--no-drafter` with every load that has no draft. A draft that nobody asked for would be a second model in memory. Berth's estimate counts every file in the model's folder, also those of such a draft.
-- **Chat, embeddings, images or video.** See "Images on `mlx-serve`" and "Video on `mlx-serve`". Rerank is refused with the reason, also when a workload inherits it.
+- **Chat, embeddings, images, video, speech or transcription.** See "Images on `mlx-serve`", "Video on `mlx-serve`", "Speech on `mlx-serve` and oMLX" and "Transcription". Rerank is refused with the reason, also when a workload inherits it.
 - **`drafting` is for a draft model only** (issue 58). MTP and PLD stay as the engine's and the profile's options set them: they load no second model, so there is nothing to count or to choose.
 - **A load fails when the engine does not use its draft**, as on the other engines, and never becomes a load without one. Berth asks once the engine is ready. A Gemma assistant that is loaded but left to each request to ask for counts as not used: it would take memory and make nothing faster. Not chosen: to serve such a load all the same, because the engine names a draft. Nor to put `enable_drafter` into the requests, of which Berth changes only the model's name.
 - **One engine for chat and embeddings** (issue 57). `tasks` has both unless the host config says otherwise, because they need the same settings. Not chosen: chat alone unless given, as before. Each host would have to change its config for what the other engine types do without. One of the two can still be given, such as an engine for embeddings alone with a smaller `overhead_gb`.
@@ -1194,7 +1199,7 @@ What Berth makes of it:
 | A dropped request | Its place is free at once, and Berth does not ask the engine | The engine's count leaves images out, and it stops by itself. At worst the next request waits in the engine for a moment, or an unload ends work that nobody waits for |
 | MLX folder check | A folder without `config.json` is also a model when its `transformer/` and `vae/` each hold a `.safetensors` file | Only names are looked at, as before |
 | OpenAI's edit endpoint | The form is passed on. Berth replaces the part `model` and refuses the parts that name adapters. Not chosen: turning it into JSON | The engine does that already |
-| Which forms | Only those that can be read in one way: nothing before the first part or after the last, the boundary nowhere else, and in each part one `Content-Disposition` with the name first and in quotes. Not chosen: a general form parser | The engine takes the boundary at any place and the first `name=` it finds. Where the two read a form differently, a part that Berth has not seen could name a file. The official `openai` client's forms pass (tried with 3.76.1) |
+| Which forms | Only those that can be read in one way: nothing before the first part or after the last, the boundary nowhere else, and in each part one `Content-Disposition` with the name first and in quotes, and nothing after it but a file name. A backslash in either is refused. Not chosen: a general form parser | `mlx-serve` takes the boundary at any place and the first `name=` it finds. **oMLX takes the last**, so a part with two names could have named a model past Berth (found in the review of pull request 215, before a release had transcription). Where the two read a form differently, a part that Berth has not seen could name a file. The official `openai` client's forms pass (tried with 3.76.1) |
 | Web UI | It sets up workloads for images and makes none | It uses the management API only |
 
 ### Video on `mlx-serve`
@@ -1208,6 +1213,108 @@ Built on 2026-12-28, on the pattern of images, and run with LTX-2.5 on macOS: [2
 | The answer | Passed on as it comes, and never held. Berth reads only its short lines, to see an error. Not chosen: reading it as every other answer is | It has no name of a model to replace. Reading 900 MB took 8 s and stopped every other request for up to 4 s, and Berth held all of it in memory |
 | An MP4, or OpenAI's `/v1/videos` | Neither. A client that needs them asks the converter, below | Berth does not change what the engine answers, and stores no answer |
 | A request that leaves, adapters, one at a time | As for images | The engine does the same |
+
+### Speech on `mlx-serve` and oMLX
+
+Built on 2026-12-31 (issue 209), on the pattern of video. oMLX has run with it since ("CrispASR", below), `mlx-serve` has not. The facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
+
+| Question | `mlx-serve` | oMLX |
+|---|---|---|
+| Is a request counted among those that run? | No, as with images: the count of `/metrics.json` leaves it out | Yes, in `active_requests` of `/admin/api/activity` |
+| A client that leaves | Noticed before the work starts and, with Qwen3-TTS and Ming-3.0-tts, while it runs: the work ends. **Kokoro looks only once, before it starts, and then finishes the sound for nobody** | Without `stream` it finishes the sound. With it, it stops after the piece it is making |
+| At once | One sound. More wait in the engine | One piece of work for the graphics processor. More wait in the engine |
+| The answer | A sound, or events with the whole sound in the last one | A sound, whole or in pieces. No events |
+| An error in a stream | An event with the `type` `error` | The connection is cut |
+| Ready, version, load | As for images: `/health` and `/props` answer | As for every model. The list gives the type `audio_tts` |
+| Settings of the engine | The options for context, cache, drafting and sampling are accepted and do nothing. `w8a8` is for images, video and 3D | None of a model's settings reach it |
+
+What Berth makes of it:
+
+| Question | Choice | Why |
+|---|---|---|
+| Task and endpoint | One task, `speech`, and OpenAI's `POST /v1/audio/speech` | Both engines have that endpoint |
+| Which engine | An `mlx-serve` engine of its own with `tasks: [speech]`, or the oMLX that is there | As for images: a setting that does nothing is refused, and the memory needs numbers of its own |
+| The answer | Passed on as it comes, and neither held nor changed, by the same way as a video. Berth reads only short lines, to see an error | It has no name of a model. oMLX's sound can be played while it comes, so holding it would lose that |
+| Voices, formats and the rest | The engine's. Not chosen: checking or converting them | They differ with each model and version. A converter would need a program such as `ffmpeg` beside Berth |
+| A request that leaves, on `mlx-serve` | Its place is free at once, and Berth does not ask the engine | There is no count to ask for, and the engine mostly stops. At worst, with Kokoro, the next request waits in the engine for the rest of a sound, of at most 4,096 characters, or an unload ends work that nobody waits for. Not chosen: keeping the connection open until the answer, as for embeddings. The engine would then never notice that the client has gone, and the models that can stop would not |
+| The same on oMLX | The place stays taken until oMLX says that it is done, as for chat | It counts the request and goes on. Freeing the place at once would let Berth unload a model that works, or count its memory as idle |
+| Usage | Requests without tokens, as for images | The engines give none |
+| Requests that name adapter files | Refused, as for images | `mlx-serve` reads the same names for speech |
+
+Not included: sound effects, music, changing a sound (`/v1/audio/process` of oMLX), a list of voices, and speech from a chat model.
+
+### Transcription
+
+Built on 2026-12-31 (issue 210) for `mlx-serve` and oMLX, with fake engines. oMLX has run with it since ("CrispASR", below), `mlx-serve` has not. What clients can ask of each engine is in [http-api.md](http-api.md#transcription). What follows was read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
+
+| Question | `mlx-serve` | oMLX |
+|---|---|---|
+| Largest request | 512 MiB for its audio endpoints, so Berth's 128 MB count first. It needs a `Content-Length`, which Berth sends | 100 MB for the recording, a setting (`max_audio_upload_size`). Then `413` |
+| How it reads the form | With the loose reader it has for image edits | With the parser of its web framework |
+| What is in the answer | No `model` and no `usage`, in any format | No `model`. `usage` with tokens only in the last event of a stream, and with seconds in `diarized_json` |
+| Is it among the running requests | Yes, while it writes text. Not while it reads the WAV, computes the sound, or is between two pieces of a recording of over 20 minutes | Yes, but for the moment before a stream in which it reads the file |
+| A client that leaves | It ends the work at the next token. The other pieces of a long recording are still begun, and each is ended soon | A stream ends after the piece it is at. An answer that is not streamed is worked out to its end |
+| Ready, version, load | As for chat: `/health`, `/props`, `--model <folder>` | Listed as `audio_stt`, by the model's architecture. Loads as any other |
+| Second models for times and speakers | Found only in a folder given with `--model-dir`, or the default one in its `HOME`. Berth gives neither | Not used |
+
+| Question | Choice | Why |
+|---|---|---|
+| Task | One of its own, `transcription`, on an `mlx-serve` engine of its own. No context length, no drafting, one request at a time | As for images. A chat model that hears can do it too, but its context length would mean nothing here |
+| The form | Read by the strict reader of image edits, `src/berth/model_part.py`, with every refusal it has, adapters too | `mlx-serve` reads both with the same loose code. The forms of `curl` 8.23.0 and of the `openai` client 3.77.0 pass, also around a recording that has line ends and what looks like a part. A form that contains its own boundary elsewhere does not, and clients pick it at random |
+| A large form | Read and changed in one piece, in memory | For 125 MB, finding `model` took about 15 ms and changing it under 50 ms, and Berth's event loop stood still for 63 ms at most (measured on Windows on 2026-12-31). Forms made to be slow took up to 0.34 s. While it is sent, Berth holds the form about twice |
+| A client that leaves | The place stays taken until the engine says it is done, as for chat, and unlike images. After the first text of a stream it is free at once | Both engines count it. Where one does not for a moment, the next request waits inside it, or an unload ends work nobody waits for |
+| Plain text | Passed on as it comes, without looking for a model's name | What was said can look like JSON |
+| The end of a stream | The event `transcript.text.done` | oMLX sends no `[DONE]`. A client that leaves right after it has its answer |
+| Limits of the engines, such as WAV only | Documented. Not chosen: converting recordings, or refusing what an engine ignores | Berth stays out of what the engine can do, which changes with its versions |
+| The helpers of `mlx-serve` | Not given. Not chosen now: a second model for a load | It would need memory, files from the catalog and a setting of its own |
+
+### CrispASR
+
+Built on 2026-12-31 (issue 212) as the first engine for audio alone, and the first for speech and transcription with GGUF models. The options and helper models are in [configuration.md](configuration.md), "The CrispASR support profile".
+
+#### What CrispASR does
+
+**Read** in the source of 0.8.61 (commit 1c8cfaa), or **seen** in a run of the released build on macOS on 2026-12-31, without Berth.
+
+| Question | Answer | |
+|---|---|---|
+| Start | `crispasr --server -m <file>`. It listens once the model is loaded, and `GET /health` answers without a key | Seen |
+| Key | `CRISPASR_API_KEYS`, for all but `/health` | Seen |
+| Requests at once | One. `--server-workers` loads the model once more for each further transcription | Read |
+| A client that leaves, transcription | It ends between two pieces of the recording. `GET /progress` has `busy` while it works | Read, `busy` seen |
+| A client that leaves, speech | It goes on to the end, and `busy` stays false. The next request waited 11 s | Seen |
+| A streamed answer | Speech as raw samples (`audio/pcm`). It stops when the client leaves. A transcript only on some models, else in one piece | Seen, the stop read |
+| Downloads | A model for punctuation at the start, also without `--auto-download`, and others when a request asks for a feature. Once each, from fixed addresses, without a checksum. It never updates them or itself | The first seen, the rest read |
+| Output | Kokoro prints the sounds of the text unless `--no-prints`. The name of a client's file is always printed | Seen, the way to stop it read |
+| Files a request can name | `voice` only by a name in `--voice-dir`. `lid_model` and `diarize_embedder` can be paths, which it tries to read as a model | Read |
+| Version | Its server does not say | Read |
+
+| Question | Choice | Why |
+|---|---|---|
+| Tasks | Both on one engine, fixed | The command line is the same, and the model decides. On `mlx-serve` they are apart because an engine there also has chat |
+| Downloads of helper models | Left to CrispASR, into a folder below `data_dir`. Not chosen: blocking them, with a proxy address where nothing listens, and having the owner put the files there | They are a few small files from fixed addresses, fetched once, and a request can only ask for the feature. Blocked, Berth would have to keep a list of them that changes with the engine, and a feature would be missing without a word. A program that is trusted to run is trusted with these |
+| Downloads of whole models | Not allowed: no `--auto-download` | Berth serves the files it was given. That is the catalog's work |
+| Punctuation for speech | Off | It would only load a model that does nothing there |
+| Voices | The folder of the model is `--voice-dir` | A voice file belongs to its model, and needs no setting |
+| A client that leaves | Speech: the place is free when the answer is complete, as for embeddings on `mlx-serve`. Transcription: when `/progress` says so | Nothing else tells |
+| The watermark | On. `no-watermark` turns it off, and Berth then also gives `--accept-marking-responsibility` | The operator decides, and the help and the documents say what that means |
+
+#### With real engines behind Berth
+
+On 2026-12-31, on macOS with Apple silicon: a Berth of this commit with CrispASR 0.8.61 and an oMLX 0.8.9 of its own, both on the loopback address. One short sentence, but for the long text.
+
+| | CrispASR | oMLX |
+|---|---|---|
+| Speech, first request with the load | Kokoro 5.6 s (with the download of its dictionary), Supertonic 3.8 s | Kokoro 4.6 s |
+| Speech after that | Kokoro 1.0 s, Supertonic 0.3 s | Kokoro 0.1 s |
+| A long text with `stream: true` | First sound after 0.3 s, all after 9.2 s | After 0.2 s, all after 2.3 s |
+| Transcription with Parakeet, after the load | 0.05 s | 0.04 s |
+| Formats of the transcript | `json`, `verbose_json`, `text` and `srt` as asked | JSON whatever is asked for, and a real stream |
+| M4A | Yes | Only with `ffmpeg` in the `PATH` of oMLX, else `500` |
+| A client that leaves during a long speech | The place was free after 8.6 s | After 2.0 s |
+| Memory, against the estimate with `overhead_gb: 1` | Kokoro 0.65 of 1.17 GB, Supertonic 0.46 of 1.24 GB, Parakeet 0.89 of 1.81 GB. Short sounds only | Not measured |
+
+The recordings of CrispASR's temporary folder were gone after the requests, and neither the text nor the key was in Berth's log. `no-watermark` worked: CrispASR's own detector gave 0.57 for its WAV and 0.96 for the marked ones.
 
 ### The converter for videos
 

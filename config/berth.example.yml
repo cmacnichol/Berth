@@ -16,6 +16,7 @@ programs:
   # mlx-serve: { type: mlx-serve, program: /usr/local/bin/mlx-serve }
   # basalt: { type: basalt, program: /usr/local/bin/basalt }
   # splash: { type: splash, program: /usr/local/bin/splash }
+  # crispasr: { type: crispasr, program: /usr/local/bin/crispasr }
 
 # Engine options that Berth does not offer. NOT SUPPORTED BY BERTH: docs/configuration.md, "Custom options"
 # custom_options_file: /usr/local/etc/berth/custom-options.yml
