@@ -185,6 +185,7 @@ def resolve_profile(
     in `opposites`, the first layer that switches one on decides, and no layer may switch on two.
     An option that is false stays, so that it can undo one that the engine has.
     `prompt_cache` and `drafting` are the engine's, which apply when no layer has the setting.
+    `prompt_cache` is None for an engine type without one, which takes `off` and nothing else.
 
     Returns None and the reasons when the engine cannot be given the result.
     """
@@ -196,6 +197,10 @@ def resolve_profile(
             if value is not None and setting not in values:
                 values[setting] = value
                 origins[setting] = layer.origin
+    # An engine without the setting has nothing to turn off. A model that moved there from Splash
+    # may still say so, and a workload has to be able to undo what its model default says.
+    if prompt_cache is None and values.get("prompt_cache") == "off":
+        del values["prompt_cache"]
 
     reasons = []
     for setting in values:

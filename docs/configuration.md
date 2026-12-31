@@ -989,7 +989,7 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 | `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
 | `resident` | `false` | Loaded at start and kept |
 | `memory_gb` | Estimated | The size of the whole load, draft included. Not below the size of its files, except on Splash, where it has to be above `overhead_gb`. Required when the catalog does not know that size |
-| `prompt_cache` | The engine's | `persistent`, `session` or `off`, never more than the engine's. `splash` only. See "The prompt cache of Splash" |
+| `prompt_cache` | The engine's | `persistent`, `session` or `off`, never more than the engine's. `splash` only; other engine types take `off`, which changes nothing there. See "The prompt cache of Splash" |
 | `options` | None | Options of the engine's own. See "Engine options" |
 
 ### Engine options
