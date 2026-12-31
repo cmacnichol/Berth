@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import fake_chat
+import fake_speech
 from aiohttp import web
 
 KEEPALIVE = (
@@ -26,7 +27,8 @@ ROLE = (
 """Sent before the engine inside is asked, whatever keepalives are set to."""
 TOKEN = b'data: {"id":"c-1","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
 
-ENGINE_TYPES = {"llm": "batched", "vlm": "vlm", "embedding": "embedding", "reranker": "reranker"}
+ENGINE_TYPES = {"llm": "batched", "audio_tts": "audio_tts"}
+ENGINE_TYPES |= {name: name for name in ("vlm", "embedding", "reranker")}
 DFLASH_MODELS = {
     ("batched", "qwen3"),
     ("batched", "qwen3_5"),
@@ -262,7 +264,7 @@ class FakeOmlx:
         app.router.add_post("/admin/api/reload", self._reload)
         app.router.add_post("/admin/api/models/{id}/load", self._load)
         app.router.add_post("/admin/api/models/{id}/unload", self._unload)
-        for path in ("chat/completions", "completions", "embeddings"):
+        for path in ("chat/completions", "completions", "embeddings", "audio/speech"):
             app.router.add_post(f"/v1/{path}", self._infer)
         runner = web.AppRunner(app, handler_cancellation=True, shutdown_timeout=0.05)
         await runner.setup()
@@ -587,6 +589,8 @@ class FakeOmlx:
         self.most_active = max(self.most_active, model.active)
         goes_on_s = 0.0
         try:
+            if request.path == fake_speech.PATH:
+                return await self._speak(request, body, model)
             if self.holds_prompt:
                 await self.go_on.wait()
             # A name that it does not find any more gets the defaults here, and no error. From now
@@ -620,6 +624,30 @@ class FakeOmlx:
             raise
         finally:
             self._in_background(self._end(model, goes_on_s))
+
+    async def _speak(
+        self, request: web.Request, body: dict[str, Any], model: Model
+    ) -> web.StreamResponse:
+        """It is counted among the requests, as every other. None of the model's settings reach it.
+        `cuts` is no setting of the real one: it fails in the middle of a stream."""
+        if model.type != "audio_tts":
+            return _detail(400, f"Model '{model.id}' is not a text-to-speech model")
+        kind = body.get("response_format", "wav")
+        if kind not in fake_speech.OMLX_TYPES or (body.get("stream") and kind != "wav"):
+            return _detail(400, f"Unsupported response_format: {kind}")
+        sound = fake_speech.wav(body["input"])
+        if not body.get("stream"):
+            await self._work()
+            return web.Response(body=sound, content_type=fake_speech.OMLX_TYPES[kind])
+        response = web.StreamResponse(headers={"Content-Type": "audio/wav"})
+        await response.prepare(request)
+        await response.write(sound[:1000])
+        if body.get("cuts") and request.transport is not None:
+            request.transport.close()
+            return response
+        await self._work()
+        await response.write(sound[1000:])
+        return response
 
     # What happens inside.
 

@@ -283,6 +283,12 @@ def test_the_engine_for_video_in_the_example_is_valid_too(tmp_path: Path) -> Non
     assert engine.settings == ["task", "idle_unload_s", "resident", "memory_gb", "options"]
 
 
+def test_the_engine_for_speech_in_the_example_is_valid_too(tmp_path: Path) -> None:
+    engine = commented_engine("mlx-serve-speech", tmp_path)
+    assert engine.tasks == ("speech",)
+    assert engine.settings == ["task", "idle_unload_s", "resident", "memory_gb", "options"]
+
+
 def test_the_mlx_serve_engine_in_the_example_is_valid_too(tmp_path: Path) -> None:
     engine = commented_engine("mlx-serve", tmp_path)
     assert engine.settings == list(engine.known_settings)

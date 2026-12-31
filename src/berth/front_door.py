@@ -2,8 +2,8 @@
 admin key the management API, which is in `berth.management`. `berth.serve` listens and stops.
 
 Every error has the shape OpenAI clients expect. Request bodies are never logged, and of a request
-only its `model` field is read. One for images or video is also refused when it names adapter
-files. Each request to an inference endpoint is counted once, when it ends: `_count`.
+only its `model` field is read. One for images, video or sound is also refused when it names
+adapter files. Each request to an inference endpoint is counted once, when it ends: `_count`.
 """
 
 import asyncio
@@ -15,7 +15,7 @@ from typing import Any
 import aiohttp
 from aiohttp import web
 
-from berth.answer_facts import VIDEO_PATH, AnswerFacts, Timings
+from berth.answer_facts import SPEECH_PATH, VIDEO_PATH, AnswerFacts, Timings
 from berth.answers import INVALID, SERVER, STOPPED, error, refusal, sentence, stopped
 from berth.catalog import Catalog
 from berth.entries import Entries
@@ -58,6 +58,7 @@ INFERENCE_PATHS: dict[str, Task] = {
     "/v1/images/generations": "images",
     EDITS_PATH: "images",
     VIDEO_PATH: "video",
+    SPEECH_PATH: "speech",
 }
 MODELS_PATH = "/v1/models"
 OUTPUT_MODALITIES: dict[Task, str] = {
@@ -408,9 +409,7 @@ class FrontDoor:
                     place.alias,
                     place.engine,
                 )
-                # The engine does not count these among its requests, and stops by itself when the
-                # client leaves.
-                place.free_at_once = task in MEDIA_TASKS
+                place.free_at_once = engine.is_left_at_once(task)
 
                 def output_came() -> None:
                     place.free_at_once = True

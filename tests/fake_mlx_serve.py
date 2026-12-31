@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import fake_chat
+import fake_speech
 from mlx_serve_form import read_form
 from quick_server import QuickServer
 
@@ -255,6 +256,13 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 IMAGES.change(-1)
             return
+        if self.path == fake_speech.PATH:
+            IMAGES.change(1)
+            try:
+                self.speak()
+            finally:
+                IMAGES.change(-1)
+            return
         if self.path == "/v1/embeddings":
             self.embed()
             return
@@ -348,10 +356,46 @@ class Handler(BaseHTTPRequestHandler):
         done.pop("created", None)  # only an answer in one piece has it
         self.wfile.write(event({"type": "complete", **done}))
 
+    def speak(self) -> None:
+        """Queued and counted as a picture is. The real one has no settings `wait` and `fails`."""
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        IMAGES.received.append(
+            {
+                "path": self.path,
+                "type": self.headers["Content-Type"],
+                "body": base64.b64encode(body).decode(),
+            }
+        )
+        request = json.loads(body)
+        refused = fake_speech.refused_by_mlx_serve(request)
+        if "--ctx-size" in OPTIONS:
+            refused = "this model does not speak"
+        if refused is not None:
+            self.answer(400, {"error": {"message": refused, "type": "invalid_request_error"}})
+            return
+        text = request["input"]
+        if not request.get("stream"):
+            time.sleep(request.get("wait", 0))
+            sound = fake_speech.wav(text)
+            if request.get("response_format") == "pcm":
+                self.send(200, "audio/pcm", sound[44:])
+            else:  # also for `mp3`
+                self.send(200, "audio/wav", sound)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.wfile.write(b": keepalive\n\n" + fake_speech.PROGRESS)
+        time.sleep(request.get("wait", 0))
+        last = fake_speech.FAILED if request.get("fails") else fake_speech.complete(text)
+        self.wfile.write(last)
+
     def answer(self, status: int, data: object) -> None:
-        body = json.dumps(data).encode()
+        self.send(status, "application/json", json.dumps(data).encode())
+
+    def send(self, status: int, content_type: str, body: bytes) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

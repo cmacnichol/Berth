@@ -268,7 +268,7 @@ def _reader(
     encodings = ",".join(answer.headers.getall("Content-Encoding", []))
     if encodings.strip().lower() not in ("", "identity"):
         return Untouched()  # Compressed, although Berth asked for it not to be.
-    if facts.of_a_video:
+    if facts.passed_on:
         return PassedOn(facts, streamed)
     return StreamedAnswer(name, facts) if streamed else WholeAnswer(name, facts)
 

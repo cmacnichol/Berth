@@ -3,7 +3,8 @@
 Parsing the body and writing it again would change numbers, spacing and escapes that belong to the
 client and the engine, so the field is found by position and only its value is replaced.
 
-For the one thing that is refused in a request for images or video, all its names are looked at too.
+For the one thing that is refused in a request for images, video or sound, all its names are looked
+at too.
 """
 
 import json

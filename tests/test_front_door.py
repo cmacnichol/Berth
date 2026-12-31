@@ -38,8 +38,8 @@ CHAT = "/v1/chat/completions"
 STATE = "/api/v1/state"
 USER = {"Authorization": "Bearer inference-key"}
 OPERATOR = {"Authorization": "Bearer admin-key"}
-# Those for images and video need an engine for that: tests/test_mlx_serve_images.py and
-# tests/test_mlx_serve_video.py.
+# Those for images, video and speech have tests of their own: tests/test_mlx_serve_images.py,
+# tests/test_mlx_serve_video.py and tests/test_speech.py.
 TEXT_PATHS = {path: task for path, task in INFERENCE_PATHS.items() if task in TEXT_TASKS}
 
 

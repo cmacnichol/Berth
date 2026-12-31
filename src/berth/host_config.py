@@ -405,6 +405,11 @@ class _EngineBase(Strict):
         """
         return False
 
+    def is_left_at_once(self, task: Task) -> bool:
+        """Whether the place of a request for this task is free as soon as its client has left, also
+        before any output: the engine does not count it, and mostly stops by itself."""
+        return False
+
     def cache_bytes(self, profile: EffectiveProfile) -> int:
         """Memory that the options of the engine and of the profile let it take for a cache, on
         top of the model. 0 where Berth does not know of one: `overhead_gb` has to cover that."""
@@ -539,7 +544,7 @@ class MlxServeEngine(OneModelEngine):
     """Options of `mlx-serve` for every load of this engine, from its support profile. An engine
     profile's come over them."""
     context_length: ContextLength | None = None
-    """One for images or video has none, and any other needs it."""
+    """One for images, video or sound has none, and any other needs it."""
     tasks: Annotated[tuple[Task, ...], BeforeValidator(_mlx_serve_tasks)] = ("chat", "embeddings")
 
     support: ClassVar = mlx_serve.PROFILE
@@ -568,6 +573,9 @@ class MlxServeEngine(OneModelEngine):
 
     def finishes_unseen(self, task: Task) -> bool:
         return task == "embeddings"
+
+    def is_left_at_once(self, task: Task) -> bool:
+        return task in MEDIA_TASKS
 
     def option_problem(self, name: str, value: Option) -> str | None:
         return mlx_serve.PROFILE.problem(name, value)
