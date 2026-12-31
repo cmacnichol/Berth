@@ -932,7 +932,7 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 - **Parallel requests.** Basalt reserves memory for each running request by its prompt and its `max_tokens`, 65536 at most when it sets none, and answers `503` at once when there is no room, also under memory pressure or heat. With `parallel` above 1, a lower `max-tokens` lets more requests run at once. Read in its source.
 - **No `/v1/completions`.** Basalt has chat completions and responses only. Berth refuses the request with `400` before it loads anything.
 - A request's `Origin` header is not passed on, because Basalt refuses one that is not its own.
-- **A model that Basalt cannot load** can leave it running without one. The load then ends when `start_timeout_s` does, and the log has what Basalt printed.
+- **A model that Basalt cannot load** can leave it running without one ("stub mode"). Berth reads that in what Basalt prints while it starts, stops it, and the load fails at once with `Basalt could not load the model`. The log has what Basalt printed. When a Basalt words this differently, the load ends only when `start_timeout_s` does.
 
 ## Models and workloads file
 

@@ -17,6 +17,10 @@ LISTEN_HOST = "127.0.0.1"
 CACHE = "prompt-cache-mb"
 """The limit of the prompt cache, which Berth counts for each load. An engine has to give one."""
 
+_STUB_MODE = "running in stub mode"
+"""How the line ends in which it says that it goes on without the model. What is before it is its
+error text, which can hold a path."""
+
 # As the first argument, each makes the program do something else. Berth gives `serve` itself.
 _SUBCOMMANDS = ("serve", "chat", "app", "models", "list", "compose", "launch", "cluster", "bench")
 
@@ -97,6 +101,12 @@ def read_program(text: str) -> tuple[str, ...]:
     if len(words) > 1 and words[-1] in _SUBCOMMANDS:
         raise ValueError("must be the program alone, without a command of Basalt")
     return words
+
+
+def gave_up(output: str) -> str:
+    """The reason when `output`, of an engine instance that is starting, says that Basalt goes on
+    without the model: it is then never ready. Else nothing. Read in the source of 0.25.0."""
+    return "Basalt could not load the model" if _STUB_MODE in output else ""
 
 
 def option_problem(name: str, value: Option) -> str | None:

@@ -1370,7 +1370,7 @@ The seven other families, pictures in a request, LoRA, two Splash processes at o
 | Start | `basalt serve --model-path <folder> --host 127.0.0.1 --port <port> --rest`. `--rest` leaves out MCP on stdin | Seen, `--rest` read |
 | Model name | With `--model-path` alone it knows the model by the folder's path, and another name got `400`. With `--pin-model` every request is served by the loaded model, whatever it names, and none loads or switches one | `400` seen, the pin read |
 | Health | `GET /v1/health/ready`: `503` while it loads, then `200`, without a key | `200` seen, `503` read |
-| A model that does not load | It can go on without one ("stub mode"), and is then never ready | Read |
+| A model that does not load | It can go on without one ("stub mode"), says so in a line on stderr that ends in "running in stub mode.", and is then never ready. Its health answer is the same as while it loads | Read |
 | Running requests | `activeRequests` in `GET /api/v1/stats` | Field seen, not tried with a request running |
 | Version | `version` in `GET /api/v1/health` | Read |
 | Home folder | It ignores `HOME` and asks macOS for the account's home. `CFFIXED_USER_HOME` moves it | Seen |
@@ -1394,6 +1394,7 @@ What Berth makes of it, decided by the owner on 2026-12-24 and with the support 
 | Prompt cache | The engine has to limit it, and Berth counts the limit for each load | Otherwise one load can take half of the GPU's memory |
 | Key | A random one for each engine instance, in the environment | The admin routes can download and load models |
 | Context length | No setting | Berth does not show a limit that it cannot enforce |
+| A model it cannot load | The load fails as soon as Basalt's line about stub mode is read, with fixed words of Berth's. `start_timeout_s` stays for a Basalt that words it differently (issue 172) | The health answer does not tell, and the rest of the line can hold a path. Not chosen: checking the model folder before Basalt starts |
 | `parallel` | A load setting, passed as `--max-concurrent` | Basalt has room for so many. It can still answer `503` at once, by its source: it reserves memory for each request by its prompt and `max_tokens`, and refuses under memory pressure or heat. A lower `max-tokens` makes `parallel` above 1 more usable |
 | `/v1/completions` | Refused with `400` before a load | Basalt does not have it, so a client would wait for the load and then get `404` |
 | `Origin` | Not passed on to this engine. The other engines still get it | Basalt refuses a browser's |
@@ -1456,7 +1457,7 @@ Gemma 4 E2B, `parallel` 2, `prompt-cache-mb` 2048.
 | Requests | Two at once ran at once. Eight long ones two at a time, `max_tokens` 4000: no `503`. **How often it answers `503` under memory pressure or with long prompts is still open** |
 | A client that leaves | A streamed answer stopped within 0.1 s, and within 4 s while the prompt was read. **One that is not streamed is generated to its end** (25 s). Berth keeps its place until Basalt counts it no more, as for `llama-server` |
 | **A very long prompt** | **504,516 tokens were answered, not refused with `413`**, in 160 s, with a footprint of 18.3 GB at the most where 10.4 GB were reserved, and 4.8 GB after it (issue 171) |
-| A folder that is no model for it | An image model leaves it in stub mode, and the load fails after `start_timeout_s` (issue 172). An embedding model that is a causal language model loads and answers nonsense |
+| A folder that is no model for it | An image model leaves it in stub mode, and the load failed after `start_timeout_s`. Berth now fails it when Basalt says so (issue 172), which has not been tried with a real one. An embedding model that is a causal language model loads and answers nonsense |
 | Memory | Footprint 3.2 GB loaded, 4.8 GB after twelve prompts of 14,000 tokens, 5.9 GB after two of 54,000 at once. Reserved 10.4 GB. With `no-wired-limit` the same |
 | Unload | When idle, by hand, and after a running answer |
 | Berth is killed | **Basalt keeps running.** The next start of Berth ends it |
