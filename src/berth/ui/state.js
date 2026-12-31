@@ -190,13 +190,19 @@ function catalogNotice(catalog) {
   );
 }
 
+const SHORT_OF_MEMORY = {
+  soft: "It is short of memory (soft): it lets no new requests begin and unloads idle models.",
+  hard: "It is short of memory (hard): it lets no new requests begin, unloads idle models and can also abort requests.",
+};
+
 // Only for an engine whose process is not Berth's, and only when something is wrong with it.
 function engineNotice(engine) {
-  if (!engine.waits_for && !engine.problems.length) return null;
+  if (!engine.waits_for && !engine.problems.length && !engine.memory_pressure) return null;
   return h(
     "section",
-    { class: engine.waits_for ? "notice bad" : "notice attention" },
+    { class: engine.waits_for || engine.memory_pressure === "hard" ? "notice bad" : "notice attention" },
     h("h2", null, `Engine ${engine.name}`),
+    engine.memory_pressure && h("p", { class: "reason" }, SHORT_OF_MEMORY[engine.memory_pressure]),
     engine.waits_for && [
       h("p", { class: "reason" }, engine.waits_for),
       h(

@@ -222,6 +222,7 @@ A load has `measured` beside `size_bytes`: `null` when it is not known, else `by
 |---|---|
 | `answers` | Whether Berth can use it. When not, requests for its models wait up to the hold limit |
 | `waits_for` | What keeps Berth from loading anything there now, or `null`: the engine does not answer or does not accept the key, it has a model in memory that Berth did not load, or it cannot list its models. In the last case requests for models that are not loaded are refused at once |
+| `memory_pressure` | `soft` or `hard` while the engine says that it is short of memory, else `null`: also when it does not say, and while it does not answer. At `soft` oMLX lets no new requests begin and unloads idle models. At `hard` it can also abort requests. Berth looks every 2 s, so a shorter spell can be missed. It is only shown: what Berth loads, unloads, holds or refuses does not go by it |
 | `problems` | Settings of the engine that act beside Berth ([configuration.md](configuration.md), "Setting up oMLX"), and why names that differ only in request settings take turns there now ("Engine options on oMLX" on the same page) |
 | `others` | The models it has in memory that Berth did not load, each with `model`, the engine's name for it, and `measured_bytes`, or `null` when that is not known. Nothing is reserved for them |
 
