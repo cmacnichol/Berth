@@ -32,6 +32,7 @@ The second candidate for 1.0 with a tag. This section is what is new since `1.0.
 | It concerns | What to do |
 |---|---|
 | A host config with `openid_connect` | **Look at it before you update.** `1.0.0rc2` took it over at its first start and did not use it after that. Now it counts again, before what is set in the web UI. Take it out to go on with what is set there |
+| A launchd service | Nothing to change, but know this: **macOS gives Berth at most 60 s to stop**, since 26.4 and whatever `ExitTimeOut` says. It is the same with `1.0.0rc2`, whose documents said that 150 helps. Only an engine that hangs during an answer needs longer: it is then left running until the next start of Berth, which takes 60 s longer ([As a service on macOS](docs/configuration.md#as-a-service-on-macos)) |
 | Every other host config | Nothing. The engines for speech and transcription are only there when you add them |
 
 From a build before `1.0.0rc2`, see also "Coming from an earlier build" in the section of [1.0.0rc2](#100rc2-2026-12-29).
@@ -48,16 +49,16 @@ Follow [Go back](docs/configuration.md#go-back). A Berth that uses nothing of wh
 
 ### Not checked with a real engine
 
-New in this candidate, and only checked with the stand-ins of the tests, or only in part. The list of [1.0.0rc2](#100rc2-2026-12-29) still holds for the rest.
+The built package of this candidate was installed alone on macOS 27.2.1 on 2026-12-31. It started with the settings of a `1.0.0rc2`, and that went back to its files. What follows is new and has only been checked with the stand-ins of the tests, or only in part. The list of [1.0.0rc2](#100rc2-2026-12-29) still holds for the rest.
 
-- **Speech and transcription on `mlx-serve`**: neither has run with a real one. On CrispASR 0.8.61 and oMLX 0.8.9 both have, on macOS, but no recording of more than a few seconds.
-- **Token counts and rates on the Usage and State pages** are right with a real `llama-server`, on Linux. Not checked with `mlx-serve`, oMLX, Basalt or Splash.
-- **A model folder that Basalt cannot load**: that the load fails at once and leaves no process behind.
+- **Speech and transcription on `mlx-serve`**: neither has run with a real one. On CrispASR 0.8.61 and oMLX 0.8.9 both have, on macOS, with a recording of up to 4 minutes.
+- **Token counts and rates on the Usage and State pages** are right with a real `llama-server` and `mlx-serve` 26.12.6. Not checked with oMLX, Basalt or Splash.
+- **A model folder that Basalt cannot load** failed after 0.5 s and left no process, with Basalt 0.24.0. Not tried with 0.25.0, which the support profile is made from.
 - **An oMLX that is short of memory**: the notice at `soft` and at `hard`.
-- **The GPU limit of macOS**: the warning about a limit above 95 % of the memory, and that a change shows without a restart.
-- **Unloading on macOS**, which came with `1.0.0rc2`: how late the system counts the memory of a large model as free, and whether that memory comes back after its engine was killed.
+- **The GPU limit of macOS**: the warning about a limit above 95 % of the memory, and that a change shows without a restart. Berth reads the limit right, and `berth check` warned about a budget above it.
+- **Memory after an engine was killed on macOS**: all of it came back, in one run each with 2 GB on `llama-server` and 22 GB on `mlx-serve`. Not tried with a larger model.
 - **`context_length` from a real ModelHarbor**: the two have not run together with it.
-- **Generated keys in Safari and Firefox.** They were tried in Chromium.
+- **Generated keys in Safari and Firefox.** They were tried in Chromium. The web UI as a whole has not been opened in Safari.
 
 ## 1.0.0rc2 (2026-12-29)
 
@@ -139,7 +140,7 @@ Builds from before 2026-12-27 say version `0.0.1`, and those from then on `1.0.0
 | 2026-12-28 or earlier | `engines` in the host config | Nothing has to be done. The first start takes them over into `settings.json`, and from then on only the program of each counts there: use the Engines page. Before you take an engine out of the host config, give its program in [`programs`](docs/configuration.md#programs). A build from before needs the engines in the host config, and refuses `programs` and `custom_options_file` |
 | 2026-12-28 or earlier | `listen`, `public_url`, `trusted_proxies`, `ui` and `usage_keep_days` in the host config | Nothing has to be done. The first start takes them over into `settings.json`, and from then on a change in the host config has no effect: use the Settings page, or `berth settings` on the host when no page can be opened |
 | 2026-12-28 or earlier | `keys.inference_file`, `catalog.token_file`, and `admin_key_file` or `admin_key_env` of an oMLX | Nothing has to be done. The first start takes the keys over into `keys.json` in `data_dir`. **From then on a key that is taken out of its file still works: remove it on the Keys page.** A script that writes these files has to use the [management API](docs/http-api.md#keys) instead. Then take the settings out of the host config and delete the files, but not `keys.admin_file`. Before you go back to such a build, bring the files up to date ([Go back](docs/configuration.md#go-back)) |
-| 2026-12-29 or earlier, also `1.0.0rc1` | A launchd service | Set `ExitTimeOut` to 150, as the example now does. Berth can need more than 100 s to stop, and with 90 launchd may kill it first and leave engines running |
+| 2026-12-29 or earlier, also `1.0.0rc1` | A launchd service | Set `ExitTimeOut` to at least 60. The example has 150, but macOS 26.4 and later give 60 s at most ([As a service on macOS](docs/configuration.md#as-a-service-on-macos)) |
 | 2026-12-28 or earlier | A `splash` engine | It now keeps prompts and replies on disk, unencrypted. Give the engine `prompt_cache: off` if it must not. Allow systemd more than 60 s to stop Berth, as the example now does with 90 |
 | 2026-12-27 or earlier | A model or workload with options for `llama-server` | An option that is not in the list, also `cache-disk`, `log-prompts-dir`, `slot-save-path` and `lora`, makes it unavailable, and so does a number written as text, one above the option's maximum, or `cpu-moe` together with `n-cpu-moe`: `berth check` names them |
 | 2026-12-23 or earlier | Each `llama-server` engine | Berth adds `cache-ram`, 2048 MiB when left out, to the size of each chat load: check that your models still fit the budget ([The prompt cache of `llama-server`](docs/configuration.md#the-prompt-cache-of-llama-server)) |
@@ -190,7 +191,7 @@ Not tried either: on macOS a start at boot, the steps that install the package a
 ### Known limits
 
 - **A load's size is an estimate from its files.** A long context and long prompts in parallel can take more than Berth reserves. On `llama-server`, embeddings and rerank with a long context take many times the size of a small model. Give such a model a `memory_gb`. The State page shows what each load really takes.
-- On macOS, the free memory that the system reports can stay too low after a `llama-server` has ended. `memory.keep_free_gb` then holds loads back without need.
+- On macOS, the free memory that the system reports can stay too low after a `llama-server` has ended: 4.4 GB too low, 4 minutes after a model of 35 GB was unloaded. `memory.keep_free_gb` then holds loads back without need.
 - **oMLX writes requests to `/v1/responses` and their answers to disk by default**, and has no setting against it ([What engines keep of requests](docs/configuration.md#what-engines-keep-of-requests)).
 - Through an LLM gateway, `Retry-After` and Berth's reason for a `503` may not reach the client. The one that was tried drops both. On a route with a fallback it asks that after any error, also when you have stopped the request in Berth.
 - Basalt has no `/v1/completions`; Berth refuses it for a model on Basalt.
