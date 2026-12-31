@@ -16,11 +16,12 @@ Every request needs `Authorization: Bearer <key>`, or for the management API a b
 | `POST /v1/images/generations` | `images` |
 | `POST /v1/images/edits` | `images` |
 | `POST /v1/video/generations` | `video` |
+| `POST /v1/audio/speech` | `speech` |
 | `GET /v1/models` | |
 
 The `model` field names a workload or an alias. Berth replaces it with the name the engine knows and passes the rest of the request on as it is. No status is sent before the engine answers.
 
-In the answer, `model` is the name from the request again, whatever the engine put there: at the top level, and directly inside `response` as in the events of `/v1/responses`. An answer without the field gets none, and everything else stays as the engine sent it. An answer that is not JSON, or that the engine compressed although Berth asks it not to, is passed on unchanged. `Content-Length` is left out when the length is not known in time.
+In the answer, `model` is the name from the request again, whatever the engine put there: at the top level, and directly inside `response` as in the events of `/v1/responses`. An answer without the field gets none, and everything else stays as the engine sent it. An answer that is not JSON, such as a sound, or that the engine compressed although Berth asks it not to, is passed on unchanged. `Content-Length` is left out when the length is not known in time.
 
 While the host is reserved, only requests with the header `X-Berth-Reservation` and the id of that reservation are taken: "[Reserving the host](#reserving-the-host)". The header does not reach the engine. At any other time it means nothing.
 
@@ -28,7 +29,7 @@ Every answer from an engine, an error too, has the header `Berth-Alias` with the
 
 `/v1/models` is the OpenAI list with every workload and alias, except those that the operator hides ([configuration.md](configuration.md#the-model-list)). A hidden name still answers. Each entry has four fields more.
 
-`max_model_len` is the context length of that name: the tokens for one request, prompt and answer together, whatever the number of requests in parallel. For embeddings on `mlx-serve` it is for one input ([configuration.md](configuration.md), "The `mlx-serve` support profile"). It is what the name's engine profile asks for, with the defaults filled in. While the model is loaded and its engine gives less, it is that lower number. It is `null` when `ready` is `false`, for images, and for a model on oMLX, whose context length Berth does not set.
+`max_model_len` is the context length of that name: the tokens for one request, prompt and answer together, whatever the number of requests in parallel. For embeddings on `mlx-serve` it is for one input ([configuration.md](configuration.md), "The `mlx-serve` support profile"). It is what the name's engine profile asks for, with the defaults filled in. While the model is loaded and its engine gives less, it is that lower number. It is `null` when `ready` is `false`, for images, video and speech, and for a model on oMLX, whose context length Berth does not set.
 
 `context_length` is always the same as `max_model_len`, and `architecture` is an object with `output_modalities`, a list of what the name answers with. They have the names and shape of OpenRouter's model list, for clients that find their models with it:
 
@@ -39,6 +40,7 @@ Every answer from an engine, an error too, has the header `Berth-Alias` with the
 | `rerank` | `["rerank"]` |
 | `images` | `["image"]` |
 | `video` | `["video"]` |
+| `speech` | `["speech"]` |
 | Any whose `ready` is `false` | `[]` |
 
 Berth gives none of the other fields of that list, such as `supported_parameters`, because it does not know them. OpenCode 2.x, for example, finds the chat models by itself with this provider in its configuration:
@@ -57,14 +59,14 @@ Berth gives none of the other fields of that list, such as `supported_parameters
 
 OpenCode takes a context length of `null` for 200,000 tokens. Set the limit of such a model there by hand.
 
-Berth goes by the task of the name's engine profile, and that is `chat` when none is set. So the alias of a model for embeddings or images is listed as one for chat until its model default says otherwise. `model_list.hide_without_workload` leaves all aliases out ([configuration.md](configuration.md#the-model-list)).
+Berth goes by the task of the name's engine profile, and that is `chat` when none is set. So the alias of a model for embeddings, images or speech is listed as one for chat until its model default says otherwise. `model_list.hide_without_workload` leaves all aliases out ([configuration.md](configuration.md#the-model-list)).
 
 `berth` is an object:
 
 | Field | Value |
 |---|---|
 | `kind` | `workload` or `alias` |
-| `task` | `chat`, `embeddings`, `rerank`, `images` or `video`; `null` when the name cannot be served |
+| `task` | `chat`, `embeddings`, `rerank`, `images`, `video` or `speech`; `null` when the name cannot be served |
 | `ready` | Whether the name can be served. When it is `false`, a request gets the reason |
 | `load` | `unloaded`, `preparing` (the catalog makes its files ready), `waiting` (for room in memory), `loading`, `loaded`, `unknown` or `unloading`. `unknown` means that Berth had loaded the model in an engine that it cannot use now, so it cannot tell whether the model is still in memory. Requests wait up to the hold limit |
 
@@ -128,6 +130,27 @@ On a Mac with an M5 Max and 128 GB, with the 8-bit model loaded:
 | 1280x704, 10 seconds | 325 s | 96 GB | 870 MB |
 
 A client that leaves ends the work within seconds, and its place in Berth is free at once. Requests that name adapter files are refused as for images.
+
+### Speech
+
+`POST /v1/audio/speech` turns text into sound, with a model on `mlx-serve` or oMLX. Berth passes the request on, `model` aside, and the answer as it comes. It converts nothing: which voices and formats there are is up to the engine and its model, and what the engine refuses goes to the client as the engine says it. **None of this has run with a real engine.** The facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9.
+
+| | OpenAI | `mlx-serve` | oMLX |
+|---|---|---|---|
+| `voice` | Required, a name of OpenAI's | A name of the model's own, such as `af_heart` for Kokoro. Some models need none | The same |
+| A voice to copy | Not in the request | `ref_audio`, a WAV as base64, with Qwen3-TTS and Ming-3.0-tts. `ref_text`, what is said in it, counts for Ming only | `ref_audio` as base64, up to 20 MB, and `ref_text`, for models that can |
+| How to speak | `instructions` | `instructions` for some Qwen3-TTS models, `instruction` for Ming | `instructions`, for models that can |
+| `response_format` | `mp3` when left out | **WAV, whatever is asked for.** With `pcm`, the samples without a header. Ming refuses all but `wav` | `wav` when left out, `mp3`, `opus`, `flac` or `pcm`. Others are refused |
+| `stream: true` | Not a field of this endpoint | Events with the `type` `progress`, `complete` or `error`. **The whole sound comes as base64 WAV in `data` of `complete`**, so a stream shows progress and is not heard earlier. Not with `pcm` | One WAV that comes in pieces, as `audio/wav` and without events. A client can play it while it comes. Only with `wav` |
+| `stream_format` | `audio` or `sse` | Not read: use `stream` | Not read: use `stream` |
+
+The `Content-Type` is the engine's: `audio/wav`, `audio/pcm` and, from oMLX, `audio/mpeg`, `audio/ogg` or `audio/flac`. **A client that expects MP3 without asking gets WAV.**
+
+An error after a stream has begun is an event with the `type` `error` on `mlx-serve`. On oMLX the connection is cut, and so is the client's.
+
+When a client leaves, its place is free at once on `mlx-serve`. On oMLX it stays taken until oMLX has finished the sound, or with `stream: true` the piece it is making.
+
+Requests that name adapter files are refused as for images. Berth has no list of voices, `GET /v1/audio/voices`.
 
 ## With the admin key: the management API
 
@@ -210,7 +233,7 @@ A phase the load has not been in is `null`, the current one has the time so far,
 | `stopped` | `true` when the request was stopped by hand |
 | `measurement` | `true` for a [measurement](#measuring-how-fast-a-name-answers), which is Berth's own request and has no client. Its `id` is the measurement's |
 
-Only output counts for `last_output_s`: the status, pings, comments, progress and empty chunks do not. An answer that is not streamed has no output until it is complete, and one for images or video never has any, streamed or not, because all that comes before the result is progress. Berth does not know beforehand whether an answer will be streamed, so `null` does not say which it is. A client that reads slowly holds the output back too, and `last_output_s` then goes on.
+Only output counts for `last_output_s`: the status, pings, comments, progress and empty chunks do not. An answer that is not streamed has no output until it is complete, and one for images, video or speech never has any, streamed or not. For most of these all that comes before the result is progress. Berth does not know beforehand whether an answer will be streamed, so `null` does not say which it is. A client that reads slowly holds the output back too, and `last_output_s` then goes on.
 
 The list has no text of a request or an answer, no address and no key.
 
@@ -294,7 +317,7 @@ What was asked for is over when the load is `loading`, when `cancel` takes it ba
 `POST requests/<id>/stop` ends one request of `running_requests`. It needs no body. The answer is `202` with the request as it is in state, now `stopped`. It does not wait for the engine.
 
 - **What the client gets**: when nothing of an answer was sent yet, a `400` with `code: request_stopped`. Otherwise Berth cuts the connection, so that the answer does not look complete. A stream that has sent only its status or pings counts as begun, and so does an answer of oMLX that takes over 2 s.
-- **What the engine and the place do** is the same as when a client leaves. A stream with output, and a request for images or video, free the place at once. For any other the place stays taken until the engine is done, and state shows the request with `stopped` and `client_left`.
+- **What the engine and the place do** is the same as when a client leaves. A stream with output, and a request for images, video or, on `mlx-serve`, speech, free the place at once. For any other the place stays taken until the engine is done, and state shows the request with `stopped` and `client_left`.
 - Other requests of the load, the queue and the model are left alone. An unload or reload that waited for this request goes on.
 - A measurement can be stopped in this way too. It then ends without a result.
 
@@ -315,7 +338,7 @@ What was asked for is over when the load is `loading`, when `cancel` takes it ba
 | Status | `code` | When |
 |---|---|---|
 | `400` | `invalid_body` | The body has the wrong form. `reasons` lists what is wrong |
-| `400` | `wrong_task` | The name is for embeddings, rerank, images or video |
+| `400` | `wrong_task` | The name is not for chat |
 | `404` | `measurement_not_found` | For `cancel`: no measurement with this id is running |
 | `409` | `already_measuring` | Another one is running. There is one at a time |
 | `409` | `not_possible` | The context length of the name is below 2,048 tokens |
@@ -420,7 +443,7 @@ A row has `start`, the columns named in `by`, and the numbers. A column that is 
 | `answered`, `failed`, `refused`, `left` | Requests by how they ended: the next table |
 | `placed` | Requests that got a place in a load |
 | `input_tokens`, `cached_tokens`, `output_tokens` | Tokens, as the engines count them. The cached ones are part of the input. An answer that a client left or that failed counts with what it had said by then |
-| `tokens_unknown` | Requests with a place whose answer gave no counts, however they ended. Images and video have no tokens and are not in it |
+| `tokens_unknown` | Requests with a place whose answer gave no counts, however they ended. Images, video and speech have no tokens and are not in it |
 | `wait_s` | Sum over the `placed` requests, from the arrival to the place, loading included. So the average wait is `wait_s / placed` |
 | `time_to_first_token_s`, `time_to_first_token_requests` | Sum over the streamed answers that had output, from the place to the first of it, and how many these are. What counts as output is the same as for `last_output_s` |
 | `total_s` | Sum over the `answered` requests, from the arrival to the end. So the average time is `total_s / answered` |
@@ -610,7 +633,7 @@ Berth's own errors have the shape OpenAI clients expect: `{"error": {"message", 
 | Status | `code` | When |
 |---|---|---|
 | `400` | None | The body is not a JSON object with one `model` name, or cannot be decompressed. On the edits endpoint: it is not a form with one part `model` that Berth can read for certain |
-| `400` | None | A request for images or video names adapter files |
+| `400` | None | A request for images, video or speech names adapter files |
 | `400` | `wrong_task` | The model is for another task than the endpoint |
 | `400` | `no_such_endpoint` | The model's engine does not have the endpoint: Basalt has no `/v1/completions`. Nothing is loaded |
 | `400` | `request_stopped` | The user stopped this request by hand, before any of its answer was sent. Nothing is wrong with the request |

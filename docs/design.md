@@ -737,7 +737,7 @@ Built on 2026-12-22 (issue 6). `src/berth/front_door.py` has the endpoints and e
 | `/v1/models` | The OpenAI list plus one object, `berth`, for each name | A client that does not know the object ignores it |
 | The context length in `/v1/models` | `max_model_len` beside `id`, for every name. `null` where Berth has none to give, so also for oMLX. Not chosen: asking oMLX for the length it lists | oMLX gives its own in a field of that name, so a client may know it already. The list calls no engine |
 | What clients find chat models with | `context_length` and `architecture.output_modalities`, as in OpenRouter's model list, beside `max_model_len`. A name that cannot be served has an empty list of outputs. Not chosen: `supported_parameters`, also not as an empty list | OpenCode reads neither `max_model_len` nor `berth`. Berth does not know whether a model calls tools: without the field OpenCode leaves tools on, and an empty list would turn them off (read in its source, 2.6.7) |
-| The words in `output_modalities` | Those that OpenRouter's own list uses for models of one kind: `text`, `image`, `video`, `embeddings` and `rerank` (seen in its list of 803 models on 2026-12-31). A model for speech is `speech` there, and one that writes down speech `transcription`; `audio` is only for chat models that also answer with sound. Berth has no task for either, so it lists none | A client that knows the one list understands the other |
+| The words in `output_modalities` | Those that OpenRouter's own list uses for models of one kind: `text`, `image`, `video`, `embeddings` and `rerank` (seen in its list of 803 models on 2026-12-31). A model for speech is `speech` there, and one that writes down speech `transcription`; `audio` is only for chat models that also answer with sound, so Berth does not use it | A client that knows the one list understands the other |
 | All names in one list | Every kind is listed. OpenRouter leaves out what does not answer with text unless the request has `output_modalities` in its query, which Berth ignores | Clients of Berth, the converter for videos among them, find their models in the whole list |
 | Operator endpoints | Under `/api/v1/`, apart from the clients' `/v1/`. An unload names a load by its `id`, not a model | The management API (step 2) goes there too. One name can have two loads at once |
 | Which key opens what | An inference key opens the clients' endpoints and the admin key the operator's, never both. A key that is both opens only the clients' | A key given in the wrong place must not give operator access |
@@ -1131,7 +1131,7 @@ What Berth makes of it:
 - **A key for each instance** (issue 168), random, in the environment and never in an argument. Without one, any program on the host could use the engine past the queue and the budget, and have it load or download models. `--api-key-strict` is needed because the engine otherwise trusts its own host. Seen with a real 26.12.6 on 2026-12-29, for chat, embeddings and images: refused without the key, the client's own keys not passed on, the count of `/metrics.json` read after a client left, a picture made and one changed with a form, and the key in no command line, log or file. Not chosen: `--api-key-file`, which would leave a secret on the disk after a crash.
 - **A list of variables it gets**, where `llama-server` gets all but its own. Their names have no common prefix, and a program that lacks one fails where it is seen, while an option set by accident does not show.
 - **`--no-plugins` is always passed** too, and `--no-drafter` with every load that has no draft. A draft that nobody asked for would be a second model in memory. Berth's estimate counts every file in the model's folder, also those of such a draft.
-- **Chat, embeddings, images or video.** See "Images on `mlx-serve`" and "Video on `mlx-serve`". Rerank is refused with the reason, also when a workload inherits it.
+- **Chat, embeddings, images, video or speech.** See "Images on `mlx-serve`", "Video on `mlx-serve`" and "Speech on `mlx-serve` and oMLX". Rerank is refused with the reason, also when a workload inherits it.
 - **`drafting` is for a draft model only** (issue 58). MTP and PLD stay as the engine's and the profile's options set them: they load no second model, so there is nothing to count or to choose.
 - **A load fails when the engine does not use its draft**, as on the other engines, and never becomes a load without one. Berth asks once the engine is ready. A Gemma assistant that is loaded but left to each request to ask for counts as not used: it would take memory and make nothing faster. Not chosen: to serve such a load all the same, because the engine names a draft. Nor to put `enable_drafter` into the requests, of which Berth changes only the model's name.
 - **One engine for chat and embeddings** (issue 57). `tasks` has both unless the host config says otherwise, because they need the same settings. Not chosen: chat alone unless given, as before. Each host would have to change its config for what the other engine types do without. One of the two can still be given, such as an engine for embeddings alone with a smaller `overhead_gb`.
@@ -1207,6 +1207,35 @@ Built on 2026-12-28, on the pattern of images, and run with LTX-2.5 on macOS: [2
 | The answer | Passed on as it comes, and never held. Berth reads only its short lines, to see an error. Not chosen: reading it as every other answer is | It has no name of a model to replace. Reading 900 MB took 8 s and stopped every other request for up to 4 s, and Berth held all of it in memory |
 | An MP4, or OpenAI's `/v1/videos` | Neither. A client that needs them asks the converter, below | Berth does not change what the engine answers, and stores no answer |
 | A request that leaves, adapters, one at a time | As for images | The engine does the same |
+
+### Speech on `mlx-serve` and oMLX
+
+Built on 2026-12-31 (issue 209), on the pattern of video. **Nothing here has run with a real engine.** The facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
+
+| Question | `mlx-serve` | oMLX |
+|---|---|---|
+| Is a request counted among those that run? | No, as with images: the count of `/metrics.json` leaves it out | Yes, in `active_requests` of `/admin/api/activity` |
+| A client that leaves | Noticed before the work starts and, with Qwen3-TTS and Ming-3.0-tts, while it runs: the work ends. **Kokoro looks only once, before it starts, and then finishes the sound for nobody** | Without `stream` it finishes the sound. With it, it stops after the piece it is making |
+| At once | One sound. More wait in the engine | One piece of work for the graphics processor. More wait in the engine |
+| The answer | A sound, or events with the whole sound in the last one | A sound, whole or in pieces. No events |
+| An error in a stream | An event with the `type` `error` | The connection is cut |
+| Ready, version, load | As for images: `/health` and `/props` answer | As for every model. The list gives the type `audio_tts` |
+| Settings of the engine | The options for context, cache, drafting and sampling are accepted and do nothing. `w8a8` is for images, video and 3D | None of a model's settings reach it |
+
+What Berth makes of it:
+
+| Question | Choice | Why |
+|---|---|---|
+| Task and endpoint | One task, `speech`, and OpenAI's `POST /v1/audio/speech` | Both engines have that endpoint |
+| Which engine | An `mlx-serve` engine of its own with `tasks: [speech]`, or the oMLX that is there | As for images: a setting that does nothing is refused, and the memory needs numbers of its own |
+| The answer | Passed on as it comes, and neither held nor changed, by the same way as a video. Berth reads only short lines, to see an error | It has no name of a model. oMLX's sound can be played while it comes, so holding it would lose that |
+| Voices, formats and the rest | The engine's. Not chosen: checking or converting them | They differ with each model and version. A converter would need a program such as `ffmpeg` beside Berth |
+| A request that leaves, on `mlx-serve` | Its place is free at once, and Berth does not ask the engine | There is no count to ask for, and the engine mostly stops. At worst, with Kokoro, the next request waits in the engine for the rest of a sound, of at most 4,096 characters, or an unload ends work that nobody waits for. Not chosen: keeping the connection open until the answer, as for embeddings. The engine would then never notice that the client has gone, and the models that can stop would not |
+| The same on oMLX | The place stays taken until oMLX says that it is done, as for chat | It counts the request and goes on. Freeing the place at once would let Berth unload a model that works, or count its memory as idle |
+| Usage | Requests without tokens, as for images | The engines give none |
+| Requests that name adapter files | Refused, as for images | `mlx-serve` reads the same names for speech |
+
+Not included: sound effects, music, changing a sound (`/v1/audio/process` of oMLX), a list of voices, and speech from a chat model.
 
 ### The converter for videos
 

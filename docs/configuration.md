@@ -268,6 +268,8 @@ Berth stores no request and no answer. Each engine has rules of its own, and Ber
 
 The files of oMLX and its log line for a `422` were seen with a real one. The rest was read in the source: `llama-server` of commit 1d113fe07, `mlx-serve` of 9b6e8e1 and oMLX 0.8.9.
 
+**Speech**: oMLX writes a voice that a client sends as `ref_audio` to a temporary file and deletes it after the answer. `mlx-serve` writes no file. Its output, which Berth throws away, names a voice that Kokoro does not have, and the text only at `debug`, which Berth does not offer. Read in the source of 0.8.9 and 26.12.6, not tried.
+
 **Basalt** writes prompts and replies to disk by default, in its session log. Berth always turns that log off, keeps the prompt cache in memory, and offers no option that changes either. Basalt's own log, `.basalt/logs/app.log` in its home folder below `data_dir`, has what it prints: the lines that were looked at hold counts and sizes, which is no proof for all of them. Berth does not empty that file. Read in the source of 0.25.0, not seen with Berth. Whether Basalt keeps requests to `/v1/responses` anywhere was not looked into.
 
 **The files with `/v1/responses` on oMLX** are in the folder `response-state` inside its cache folder, which is `cache` under its `--base-path` unless it was given another.
@@ -589,15 +591,15 @@ Berth [keeps the engines itself](#settings-that-berth-keeps). In the host config
 | `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve` and `basalt` only `mlx` |
 | `overhead_factor` | All | Required | Memory used for each byte of model file. 1 or more |
 | `overhead_gb` | All | `0`, on `splash` `2` | Memory a load takes whatever its size, in GB. 0 or more. See "Memory" |
-| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`, `basalt` no `context_length`, `drafting` or `gpu_layers`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images or video has no `context_length` and `parallel` either |
-| `tasks` | `mlx-serve` | `[chat, embeddings]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`, or `[video]`. Images and video each need an engine of their own: see "An `mlx-serve` engine for images" and the one for video after it. `mlx-serve` has no rerank. |
+| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`, `basalt` no `context_length`, `drafting` or `gpu_layers`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images, video or speech has no `context_length` and `parallel` either |
+| `tasks` | `mlx-serve` | `[chat, embeddings]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`, `[video]` or `[speech]`. These three each need an engine of their own: see "An `mlx-serve` engine for images" and those for video and speech after it. `mlx-serve` has no rerank. |
 | `program` | `llama-server`, `mlx-serve`, `basalt`, `splash` | Required | The program, such as `/usr/local/bin/llama-server`, without options or a command. A path with a space needs quotes of its own: `program: '"/opt/my engines/llama-server"'`. On the Engines page it is a name from [Programs](#programs), and no path |
 | `options` | `llama-server`, `mlx-serve`, `basalt`, `splash` | None. `basalt` has to give `prompt-cache-mb` | Options of the engine for every load of it, from its support profile, below |
 | `prompt_cache` | `splash` | `persistent` | What is kept of prompts on disk: `persistent`, `session` or `off`. **`persistent` keeps prompts and replies unencrypted.** See "The prompt cache of Splash" |
 | `prompt_cache_gb` | `splash` | `34.359738368`, which is 32 GiB | The most one engine instance keeps there, in GB. 0.001 or more |
 | `prompt_cache_daily_writes_gb` | `splash` | No limit | The most one engine instance writes there a day, in GB. 0.001 or more |
 | `ports` | One-model | Required | Range for its engine instances, such as `9100-9119` |
-| `context_length.default`, `context_length.max` | `llama-server`, `mlx-serve` | Required | Tokens for one request. Not on an engine for images or video. `basalt` has no such setting |
+| `context_length.default`, `context_length.max` | `llama-server`, `mlx-serve` | Required | Tokens for one request. Not on an engine for images, video or speech. `basalt` has no such setting |
 | `start_timeout_s` | All | `300` | How long a load may take. Above 0. May be longer than `hold_s` |
 | `endpoint` | `omlx` | Required | Loopback URL |
 | `admin_key_file` | `omlx` | None | A file with oMLX's main key and nothing else, at the first start. [Berth keeps the key](#keys-that-berth-keeps). Used for its admin endpoints and for every request forwarded to it |
@@ -637,6 +639,8 @@ Berth attaches to an oMLX that the service manager keeps running. Of its setting
 | SpecPrefill, per model | Off | It loads a second model that Berth does not count. The load fails with that reason |
 | Lightning MTP, per model | Off, unless you want it. oMLX turns it on by itself for models that can | The model drafts with parts of itself where drafting is off in Berth, shown as a problem. It cannot be used together with a draft |
 
+For models that speak there is more to install: "[Speech on oMLX](#speech-on-omlx)" below.
+
 For drafting, oMLX also has to be **0.8.8 or newer**, and the draft has to be in one of its model folders. It has two kinds, and Berth sees which one a draft is: DFlash, for some model types, and VLM MTP, for models oMLX runs as vision models. Another model cannot be a draft there. When oMLX could not start a vision model as one, it runs it as text only and may then take no draft: drafting fails with that reason until the model starts and oMLX has reloaded its models.
 
 **Before each load Berth sets the model's DFlash and VLM MTP switches and draft in oMLX**, when they differ from what the load needs. oMLX saves that, so what was set there by hand is replaced, and an oMLX profile applied to the model may be detached or updated. Set drafting in Berth, not there.
@@ -650,6 +654,14 @@ When ModelHarbor's agent also lists this oMLX, its entry there needs `front_door
 A model folder that is put there while oMLX runs is found only by a rescan, which unloads everything. Berth asks for one when a request needs it and oMLX has nothing in memory; otherwise the request fails with that reason, and unloading its models lets the next one through. For a model the catalog has put there, Berth unloads the others itself: idle ones at once, busy ones once their answers are done. It never does that to a `resident` one: then the request fails, and nothing else is unloaded, until that is unloaded by hand. When oMLX still does not find the model, its folder is most likely not one that oMLX looks in: check that oMLX's model folders are those of the catalog's serving tier. Berth does not unload the others again for the same files, so restart oMLX after changing its folders ([design.md](design.md), "Emptying oMLX for a new model").
 
 When Berth says that oMLX **cannot list its models**, look in oMLX's model folders for one whose files are missing, or are links to nothing, and in oMLX's own log. Berth loads nothing there meanwhile. It has oMLX scan the folders again once, when nothing is in memory; after repairing or removing the folder, restart oMLX if the list does not come back.
+
+#### Speech on oMLX
+
+A model that oMLX lists with the type `audio_tts` can be used with `task: speech`, by a workload or its model default. The engine needs no other setting. **It has not been run with a real oMLX**: this was read in the source of 0.8.9.
+
+- **oMLX needs its part for audio**, which its package has as the extra `audio`: `omlx[audio]`. Without it oMLX still lists such models, but cannot load them and has no endpoint for them.
+- **The engine options do nothing for speech.** oMLX passes none of a model's settings to one that speaks. Leave them out: a load setting would only make a second load.
+- With `parallel` above 1, requests can wait inside oMLX.
 
 ### The `llama-server` support profile
 
@@ -777,7 +789,7 @@ mlx-serve:
 | `max-tokens` | 1 or more | What is left of the context window, or 4096 when that is not known | The longest answer of a request that sets none |
 | `temp` | 0 to 2 | The model's own, else 1 | Temperature of a request that sets none |
 | `reasoning-budget` | -1 or more | -1, no limit | Tokens a model may think for. `0` turns thinking off |
-| `no-w8a8`, `w8a8` | `true`, one of the two | `w8a8` on an M5 with 64 GB or more | For models for images and video |
+| `no-w8a8`, `w8a8` | `true`, one of the two | `w8a8` on an M5 with 64 GB or more | For models for images and video. It does nothing for speech |
 
 The names and values were read in the documentation of `mlx-serve` at commit 9b6e8e1. The State page shows that commit beside the version that runs.
 
@@ -812,6 +824,15 @@ The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which B
 - **The answer is not a file that can be played**, and is large: [http-api.md](http-api.md), "Video". For clients that need an MP4, such as Open WebUI, there is [the converter](videos.md).
 - **Memory.** Berth's estimate for the 8-bit LTX-2.5 is the size of its files, 64 GB. That covered 4 seconds at 1280x704 (62 GB at most), but not 2 seconds at 1920x1088 (64.5 GB) or **10 seconds at 1280x704, which took 96 GB**. Clients choose the size and Berth does not look at it, so give the model a `memory_gb` for the largest video you want to allow. It cannot be below the size of the files.
 - **Time.** A request takes the graphics processor for as long as the video takes, and a client has to wait that long: [http-api.md](http-api.md) has examples. The hold limit is only for the time before a request reaches the engine, so a second one can get `503` while a long video is made.
+
+#### An `mlx-serve` engine for speech
+
+`tasks: [speech]` makes it an engine that says a text aloud. **It has not been run with a real engine**: what follows was read in the source of `mlx-serve` 26.12.6. It is an entry of its own, without a `context_length`, and without `context_length`, `parallel` and `drafting` among its `settings`. A workload or model default has to name it and set `task: speech`. The [example host config](../config/berth.first-start.example.yml) has one.
+
+- It loads Qwen3-TTS, Kokoro and Ming-3.0-tts by their folders. What a client can ask of each is in [http-api.md](http-api.md#speech).
+- It makes one sound at a time. Further requests for the same load wait in Berth.
+- **Of the options only `log-level` does something for speech.** The engine accepts the others and does not use them.
+- **Memory.** The `overhead_factor` and `overhead_gb` of the example are guesses. Compare the estimate with what the State page shows for the engine, and give the model a `memory_gb` when it takes more.
 
 #### The Splash support profile
 
@@ -980,9 +1001,9 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 
 | Setting | Default | Value |
 |---|---|---|
-| `task` | `chat` | `chat`, `embeddings`, `rerank`, `images` or `video`. On `mlx-serve` only those in the engine's `tasks`, which can never have `rerank`, and `images` and `video` nowhere else |
-| `context_length` | The engine's | Tokens one request gets, prompt and answer together. For embeddings on `mlx-serve`, tokens each input gets. Up to the engine's maximum. One-model engines only, not on Basalt and not for images or video |
-| `parallel` | `1` | Requests at once, 1 to 256. Not for images and video, which are made one at a time |
+| `task` | `chat` | `chat`, `embeddings`, `rerank`, `images`, `video` or `speech`. On `mlx-serve` only those in the engine's `tasks`, which can never have `rerank`. `images` and `video` nowhere else, and `speech` also on oMLX |
+| `context_length` | The engine's | Tokens one request gets, prompt and answer together. For embeddings on `mlx-serve`, tokens each input gets. Up to the engine's maximum. One-model engines only, not on Basalt and not for images, video or speech |
+| `parallel` | `1` | Requests at once, 1 to 256. Not for images and video, nor for speech on `mlx-serve`, which are made one at a time |
 | `drafting` | `false`, on `splash` `true` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX", for `mlx-serve` "The `mlx-serve` support profile" |
 | `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts that work with the engine count for that ([hook-contract.md](hook-contract.md), "Which draft"). Allowed where `drafting` is |
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |
