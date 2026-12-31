@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from aiohttp import web
@@ -24,11 +24,11 @@ from berth import loads as loads_module
 from berth.doubts import FILE_NAME, Doubts
 from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
-from berth.front_door import INFERENCE_PATHS, FrontDoor
+from berth.front_door import INFERENCE_PATHS, OUTPUT_MODALITIES, FrontDoor
 from berth.hooks import Hooks
 from berth.instance import EngineError, Measured
 from berth.load_runner import LoadRunner
-from berth.profile import TEXT_TASKS
+from berth.profile import TEXT_TASKS, Task
 from berth.resolve import Resolved
 from berth.serve import catalog_of
 from berth.usage import Usage
@@ -38,8 +38,8 @@ CHAT = "/v1/chat/completions"
 STATE = "/api/v1/state"
 USER = {"Authorization": "Bearer inference-key"}
 OPERATOR = {"Authorization": "Bearer admin-key"}
-# Those for images and video need an engine for that: tests/test_mlx_serve_images.py and
-# tests/test_mlx_serve_video.py.
+# Those for images, video and speech have tests of their own: tests/test_mlx_serve_images.py,
+# tests/test_mlx_serve_video.py and tests/test_speech.py.
 TEXT_PATHS = {path: task for path, task in INFERENCE_PATHS.items() if task in TEXT_TASKS}
 
 
@@ -693,9 +693,39 @@ async def test_the_model_list_leaves_out_what_is_hidden(
 
 async def context_lengths(berth: Door) -> dict[str, int | None]:
     listed = (await berth.call("GET", "/v1/models")).data["data"]
-    fields = {"id", "object", "created", "owned_by", "max_model_len", "berth"}
+    fields = {"id", "object", "created", "owned_by", "max_model_len", "context_length"}
+    fields |= {"architecture", "berth"}
     assert all(set(model) == fields for model in listed)
+    # The same number under the name that other clients read.
+    assert all(model["context_length"] == model["max_model_len"] for model in listed)
     return {model["id"]: model["max_model_len"] for model in listed}
+
+
+def test_every_task_has_a_type_in_the_model_list() -> None:
+    assert set(OUTPUT_MODALITIES) == set(get_args(Task))
+
+
+@run_async
+async def test_the_model_list_says_what_each_name_answers_with(files: Files) -> None:
+    files.store["workloads"] |= {
+        "search": {"alias": "coder", "profile": {"task": "embeddings"}},
+        "order": {"alias": "coder", "profile": {"task": "rerank"}},
+        "broken": {"alias": "gone"},
+        # Its task is known, but it cannot be served.
+        "too-long": {"alias": "coder", "profile": {"context_length": 65536}},
+    }
+    async with door(files, FakeEngine(echo)) as berth:
+        listed = (await berth.call("GET", "/v1/models")).data["data"]
+        assert {model["id"]: model["architecture"] for model in listed} == {
+            **{
+                name: {"output_modalities": ["text"]}
+                for name in ("coding", "chat", "coder", "small")
+            },
+            "search": {"output_modalities": ["embeddings"]},
+            "order": {"output_modalities": ["rerank"]},
+            "broken": {"output_modalities": []},
+            "too-long": {"output_modalities": []},
+        }
 
 
 @run_async
@@ -781,7 +811,14 @@ async def test_state_and_unload(files: Files) -> None:
         assert 0 < host_memory["available_bytes"] < host_memory["total_bytes"]  # of this machine
         assert host_memory["keep_free_bytes"] is None
         assert state["engines"] == [
-            {"name": "omlx", "answers": True, "waits_for": None, "problems": [], "others": []}
+            {
+                "name": "omlx",
+                "answers": True,
+                "waits_for": None,
+                "memory_pressure": None,
+                "problems": [],
+                "others": [],
+            }
         ]
         assert state["workloads"][0] == {
             "name": "coding",

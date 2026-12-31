@@ -16,52 +16,100 @@ from test_web_ui import part
 
 from berth import cli, management, processes
 from berth.cli import main
-from berth.memory import above_gpu_limit
+from berth.memory import gpu_limit_warning
 
 GB = 1_000_000_000
 MIB = 1024 * 1024
 MAC = 128 * 1024 * MIB
 """The memory of a Mac with 128 GB, as its maker counts them: 137.4 GB in Berth's."""
+HIGHEST = 124_518
+"""95 % of MAC in whole MiB."""
 
 
 # --- When there is a warning, and what it says ---
 
 
 def test_a_budget_above_the_limit_names_both_numbers_and_what_to_change() -> None:
-    warning = above_gpu_limit(110 * GB, 102_400 * MIB, MAC)
+    warning = gpu_limit_warning(110 * GB, 102_400 * MIB, MAC)
     assert warning == (
         "The memory budget is 110 GB, and macOS lets the GPU use 107.3 GB (iogpu.wired_limit_mb is "
         "102400). Models may not get all of the budget. Lower memory.budget_gb, "
-        "or raise iogpu.wired_limit_mb."
+        "or raise iogpu.wired_limit_mb to at most 124518."
     )
 
 
 def test_a_budget_of_the_number_shown_is_not_above_the_limit() -> None:
     """In GB, 102400 MiB are 107.37: rounded as usual that would be more than the limit."""
-    assert above_gpu_limit(107_300_000_000, 102_400 * MIB, MAC) is None
-    assert above_gpu_limit(107_400_000_000, 102_400 * MIB, MAC) is not None
+    assert gpu_limit_warning(107_300_000_000, 102_400 * MIB, MAC) is None
+    assert gpu_limit_warning(107_400_000_000, 102_400 * MIB, MAC) is not None
 
 
 @pytest.mark.parametrize("budget", [1, 102_400 * MIB])
 def test_a_limit_at_or_above_the_budget_is_fine(budget: int) -> None:
-    assert above_gpu_limit(budget, 102_400 * MIB, MAC) is None
-    assert above_gpu_limit(budget, 102_400 * MIB, None) is None
+    assert gpu_limit_warning(budget, 102_400 * MIB, MAC) is None
+    assert gpu_limit_warning(budget, 102_400 * MIB, None) is None
 
 
 def test_without_a_limit_the_default_of_the_system_is_an_estimate() -> None:
-    warning = above_gpu_limit(110 * GB, 0, MAC)
+    warning = gpu_limit_warning(110 * GB, 0, MAC)
     assert warning == (
         "The memory budget is 110 GB, and no limit for the GPU is set on this Mac "
         "(iogpu.wired_limit_mb is 0). Then the default of macOS applies, about three quarters of "
         "the memory. Berth estimates that at 103 GB here. Models may not get all of the budget. "
-        "Lower memory.budget_gb, or set iogpu.wired_limit_mb."
+        "Lower memory.budget_gb, or set iogpu.wired_limit_mb to at most 124518."
     )
-    assert above_gpu_limit(103 * GB, 0, MAC) is None
-    assert above_gpu_limit(110 * GB, 0, None) is None  # of how much is not known
+    assert gpu_limit_warning(103 * GB, 0, MAC) is None
+    assert gpu_limit_warning(110 * GB, 0, None) is None  # of how much is not known
 
 
 def test_a_limit_that_is_not_known_is_no_reason_to_warn() -> None:
-    assert above_gpu_limit(10**15, None, MAC) is None
+    assert gpu_limit_warning(10**15, None, MAC) is None
+
+
+@pytest.mark.parametrize(("limit", "verb"), [(102_400 * MIB, "raise"), (0, "set")])
+def test_up_to_the_highest_value_raising_is_advised(limit: int, verb: str) -> None:
+    warning = gpu_limit_warning(HIGHEST * MIB, limit, MAC)
+    assert warning is not None
+    assert warning.endswith(f"or {verb} iogpu.wired_limit_mb to at most 124518.")
+
+
+@pytest.mark.parametrize(
+    ("budget", "limit"),
+    [
+        (HIGHEST * MIB + 1, 102_400 * MIB),
+        (HIGHEST * MIB + 1, 0),
+        (600 * GB, 102_400 * MIB),
+        (HIGHEST * MIB + 1, HIGHEST * MIB),
+    ],
+)
+def test_above_the_highest_value_only_a_lower_budget_is_advised(budget: int, limit: int) -> None:
+    warning = gpu_limit_warning(budget, limit, MAC)
+    assert warning is not None and warning.endswith(" Lower memory.budget_gb.")
+    assert "or raise" not in warning and "or set" not in warning
+
+
+def test_a_limit_above_the_highest_value_is_warned_of() -> None:
+    assert gpu_limit_warning(GB, HIGHEST * MIB, MAC) is None
+    assert gpu_limit_warning(GB, (HIGHEST + 1) * MIB, MAC) is not None
+    assert gpu_limit_warning(GB, 130_000 * MIB, MAC) == (
+        "iogpu.wired_limit_mb is 130000, which is above 95 % of the memory of this Mac. "
+        "The system may then kill an engine while a large model loads. "
+        "Lower iogpu.wired_limit_mb to at most 124518."
+    )
+    assert gpu_limit_warning(140 * GB, 130_000 * MIB, MAC) == (
+        "The memory budget is 140 GB, and macOS lets the GPU use 136.3 GB "
+        "(iogpu.wired_limit_mb is 130000). Models may not get all of the budget. "
+        "The limit is also above 95 % of the memory of this Mac, and the system may then kill "
+        "an engine while a large model loads. Lower iogpu.wired_limit_mb to at most 124518, "
+        "and memory.budget_gb to at most 130.5 GB."
+    )
+
+
+def test_without_the_memory_of_the_host_there_is_no_highest_value() -> None:
+    assert gpu_limit_warning(GB, 10**9 * MIB, None) is None
+    warning = gpu_limit_warning(110 * GB, 102_400 * MIB, None)
+    assert warning is not None
+    assert warning.endswith("Lower memory.budget_gb, or raise iogpu.wired_limit_mb.")
 
 
 # --- Reading it ---
@@ -193,6 +241,23 @@ def test_check_prints_it_as_a_note(
 
 
 @pytest.mark.usefixtures("no_child")
+@pytest.mark.parametrize("problem", [False, True])
+def test_check_warns_of_a_limit_that_is_too_high(
+    files: Files,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    problem: bool,
+) -> None:
+    files.host["memory"]["budget_gb"] = 1
+    if problem:
+        files.store["workloads"]["broken"] = {"alias": "gone"}
+    use(monkeypatch, 130_000 * MIB)
+    assert main(["check", "--config", str(files.write())]) == (1 if problem else 0)
+    [note] = [line for line in capsys.readouterr().out.splitlines() if line.startswith("note: ")]
+    assert note == f"note: {gpu_limit_warning(GB, 130_000 * MIB, MAC)}"
+
+
+@pytest.mark.usefixtures("no_child")
 def test_check_when_the_system_says_nothing_of_its_memory(
     files: Files, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -219,15 +284,17 @@ async def test_state_has_the_limit_and_the_warning_and_loads_go_on(
     monkeypatch.setattr(management, "gpu_limit", read)
     files.host["memory"]["budget_gb"] = 1
     async with door(files, FakeEngine(echo)) as berth:
+        monkeypatch.setattr(berth.loads, "_host_memory", lambda: (MAC, MAC // 2))
         assert (await berth.chat()).status == 200
+        assert reads == []  # no model request reads it
         state = await berth.state()
         assert state["host_memory"]["gpu_limit_bytes"] == MIB
-        assert state["host_memory"]["gpu_limit_warning"] == above_gpu_limit(GB, MIB, None)
+        assert state["host_memory"]["gpu_limit_warning"] == gpu_limit_warning(GB, MIB, MAC)
         # It is no part of any decision: the load is larger than the limit.
         [load] = state["loads"]
         assert (load["phase"], load["size_bytes"] > MIB) == ("loaded", True)
         assert state["memory"][0]["capacity_bytes"] == 996_000_000
-    assert reads == [1]  # when Berth starts, and for no request
+    assert reads == [1]  # once for each state, and for no request
 
 
 @pytest.mark.parametrize("limit", [None, 0, 100 * GB])
@@ -237,8 +304,33 @@ async def test_state_without_a_reason_to_warn(
 ) -> None:
     monkeypatch.setattr(management, "gpu_limit", lambda: limit)
     async with door(files, FakeEngine(echo)) as berth:
+        monkeypatch.setattr(berth.loads, "_host_memory", lambda: (MAC, MAC // 2))
         host = (await berth.state())["host_memory"]
         assert (host["gpu_limit_bytes"], host["gpu_limit_warning"]) == (limit, None)
+
+
+@run_async
+async def test_state_follows_a_change_of_the_limit(
+    files: Files, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    limit: list[int | None] = [MIB]
+    monkeypatch.setattr(management, "gpu_limit", lambda: limit[0])
+    files.host["memory"]["budget_gb"] = 1
+    async with door(files, FakeEngine(echo)) as berth:
+        monkeypatch.setattr(berth.loads, "_host_memory", lambda: (MAC, MAC // 2))
+        for value, warns in [
+            (MIB, True),
+            (102_400 * MIB, False),
+            (130_000 * MIB, True),
+            (HIGHEST * MIB, False),
+            (None, False),
+            (MIB, True),
+        ]:
+            limit[0] = value
+            host = (await berth.state())["host_memory"]
+            assert host["gpu_limit_bytes"] == value
+            assert host["gpu_limit_warning"] == gpu_limit_warning(GB, value, MAC)
+            assert (host["gpu_limit_warning"] is not None) == warns
 
 
 @pytest.mark.parametrize("missing", [0, 38 * GB])

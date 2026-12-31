@@ -107,7 +107,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.refused():
             return
         elif self.path == "/v1/health/ready":
-            loading = HOW in ("never-ready", "stub") or time.monotonic() < READY_AT
+            loading = HOW == "never-ready" or HOW.startswith("stub") or time.monotonic() < READY_AT
             status = {"status": "loading" if loading else "ready"}
             self.answer(503 if loading else 200, status)
         elif self.path == "/api/v1/health":
@@ -187,6 +187,18 @@ if HOW == "fails":
     print("[error] cannot load", MODEL / "config.json", file=sys.stderr)
     print("with key", KEY, "in", HOME / ".basalt", file=sys.stderr, flush=True)
     sys.exit(1)
-if HOW == "stub":
-    print("[warn] not enough memory — running in stub mode.", file=sys.stderr, flush=True)
+if HOW.startswith("stub"):
+    # The line of the real one: a coloured tag, its error text, which can hold a path, and this end.
+    why = f"cannot load {MODEL / 'config.json'} with key {KEY} in {HOME / '.basalt'}"
+    line = f"\x1b[33m[warn]\x1b[0m {why} — running in stub mode.\n"
+    if HOW == "stub-split":  # so that the words arrive in two reads
+        cut = line.index("stub mode") + 4
+        sys.stderr.write(line[:cut])
+        sys.stderr.flush()
+        time.sleep(0.3)
+        line = line[cut:]
+    if HOW == "stub-chatty":  # more after it than Berth keeps of the output
+        line += f"more about {MODEL.name}\n" * 500
+    sys.stderr.write(line)
+    sys.stderr.flush()
 QuickServer((OPTIONS["--host"], int(OPTIONS["--port"])), Handler).serve_forever()

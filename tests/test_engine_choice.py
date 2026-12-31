@@ -105,6 +105,8 @@ def test_a_suggested_engine_has_to_serve_the_task(
         "embeddings": ("quick", "catalog"),
         "rerank": ("omlx", "host"),
         "video": ("omlx", "host"),
+        "speech": ("omlx", "host"),
+        "transcription": ("omlx", "host"),
     }
     files.store["model_defaults"]["small"] = {"profile": {"task": "images"}}
     assert chosen(files, catalog) == ("pictures", "catalog")
@@ -201,6 +203,8 @@ def test_a_suggested_engine_is_used_when_the_default_one_is_ruled_out(
         "rerank": None,  # quick does not serve it, and the default engine is ruled out
         "images": None,
         "video": None,
+        "speech": None,
+        "transcription": None,
     }
 
 

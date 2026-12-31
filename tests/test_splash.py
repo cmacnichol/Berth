@@ -885,6 +885,25 @@ def test_a_profile_needs_the_engine_to_allow_the_setting(files: Files) -> None:
     assert "does not allow the setting prompt_cache" in reasons(files.check())
 
 
+@pytest.mark.parametrize(("own", "default"), [("off", None), ("off", "persistent"), (None, "off")])
+def test_off_is_no_problem_for_an_engine_without_a_prompt_cache(
+    files: Files, own: str | None, default: str | None
+) -> None:
+    coding = files.store["workloads"]["coding"]  # on `llama-server`
+    coding["profile"] = {"prompt_cache": own} if own else {}
+    profile = {"prompt_cache": default} if default else {}
+    files.store["model_defaults"] = {coding["alias"]: {"profile": profile}}
+    assert files.check().names["coding"].profile.prompt_cache is None
+
+
+@pytest.mark.parametrize("asked", ["persistent", "session"])
+def test_an_engine_without_a_prompt_cache_is_not_asked_for_one(files: Files, asked: str) -> None:
+    files.store["workloads"]["coding"]["profile"] = {"prompt_cache": asked}
+    checked = files.check()
+    assert "does not allow the setting prompt_cache (workload coding)" in reasons(checked)
+    assert "coding" not in checked.names
+
+
 def test_names_that_differ_in_the_prompt_cache_need_loads_of_their_own(files: Files) -> None:
     add_engine(files)
     chat = files.check().names["chat"]

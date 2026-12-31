@@ -6,7 +6,7 @@ What Berth reads: the **host config**, a YAML file installed with the host, and 
 
 | Command | What it does | Exit code |
 |---|---|---|
-| `berth check --config <path>` | Checks the host config, `workloads.json` and, when they are there, `settings.json`, `keys.json` and the [custom options](#custom-options) file, prints each problem, a note when the memory budget is above [the GPU limit of macOS](#the-gpu-limit-of-macos), then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
+| `berth check --config <path>` | Checks the host config, `workloads.json` and, when they are there, `settings.json`, `keys.json` and the [custom options](#custom-options) file, prints each problem, a note when the memory budget is above [the GPU limit of macOS](#the-gpu-limit-of-macos) or that limit is too high, then who shares the memory budget when an oMLX does, then what each name would get. Starts no engine and opens no listener | `0` when there is no problem, `1` when there is one, `2` for a wrong command line |
 | `berth serve --config <path>` | Makes the same checks, reads the key files, then listens and serves until it is asked to stop. What it answers is in [http-api.md](http-api.md) | `0` after a stop, `1` when it cannot start |
 | `berth settings --config <path>` | Shows the [settings that Berth keeps](#settings-that-berth-keeps), or what is wrong with them. No key and no path of a program is among them. `--restore` and `--reset-addresses` repair them while Berth is stopped: [When nobody can reach Berth](#when-nobody-can-reach-berth) | `0`, or `1` when something is wrong with them or they cannot be repaired |
 | `berth videos --config <path>` | Runs the converter for clients that want MP4 files, a program of its own beside Berth with its own settings file: [videos.md](videos.md) | `0` after a stop, `1` when it cannot start |
@@ -268,7 +268,13 @@ Berth stores no request and no answer. Each engine has rules of its own, and Ber
 
 The files of oMLX and its log line for a `422` were seen with a real one. The rest was read in the source: `llama-server` of commit 1d113fe07, `mlx-serve` of 9b6e8e1 and oMLX 0.8.9.
 
+**Speech**: oMLX writes a voice that a client sends as `ref_audio` to a temporary file and deletes it after the answer. `mlx-serve` writes no file. Its output, which Berth throws away, names a voice that Kokoro does not have, and the text only at `debug`, which Berth does not offer. Read in the source of 0.8.9 and 26.12.6, not tried.
+
+**Recordings to write down** (read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9, not tried): `mlx-serve` keeps them in memory only. **oMLX writes each to a temporary file** and deletes it when it has answered. One can stay behind when oMLX is killed meanwhile. Neither logs what was said or the name of the client's file.
+
 **Basalt** writes prompts and replies to disk by default, in its session log. Berth always turns that log off, keeps the prompt cache in memory, and offers no option that changes either. Basalt's own log, `.basalt/logs/app.log` in its home folder below `data_dir`, has what it prints: the lines that were looked at hold counts and sizes, which is no proof for all of them. Berth does not empty that file. Read in the source of 0.25.0, not seen with Berth. Whether Basalt keeps requests to `/v1/responses` anywhere was not looked into.
+
+**CrispASR** writes each recording to a temporary file and deletes it once it is read. Its output names the client's file and, when a voice is copied, the voice. Berth throws that away. Read in the source of 0.8.61.
 
 **The files with `/v1/responses` on oMLX** are in the folder `response-state` inside its cache folder, which is `cache` under its `--base-path` unless it was given another.
 
@@ -585,19 +591,19 @@ Berth [keeps the engines itself](#settings-that-berth-keeps). In the host config
 
 | Setting | Engine type | Default | Value |
 |---|---|---|---|
-| `type` | All | Required | `llama-server`, `mlx-serve`, `basalt` or `splash` (one-model engines), or `omlx` (a multi-model engine) |
-| `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve` and `basalt` only `mlx` |
+| `type` | All | Required | `llama-server`, `mlx-serve`, `basalt`, `splash` or `crispasr` (one-model engines), or `omlx` (a multi-model engine) |
+| `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve` and `basalt` only `mlx`, for `crispasr` only `gguf` |
 | `overhead_factor` | All | Required | Memory used for each byte of model file. 1 or more |
 | `overhead_gb` | All | `0`, on `splash` `2` | Memory a load takes whatever its size, in GB. 0 or more. See "Memory" |
-| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`, `basalt` no `context_length`, `drafting` or `gpu_layers`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images or video has no `context_length` and `parallel` either |
-| `tasks` | `mlx-serve` | `[chat, embeddings]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`, or `[video]`. Images and video each need an engine of their own: see "An `mlx-serve` engine for images" and the one for video after it. `mlx-serve` has no rerank. |
-| `program` | `llama-server`, `mlx-serve`, `basalt`, `splash` | Required | The program, such as `/usr/local/bin/llama-server`, without options or a command. A path with a space needs quotes of its own: `program: '"/opt/my engines/llama-server"'`. On the Engines page it is a name from [Programs](#programs), and no path |
-| `options` | `llama-server`, `mlx-serve`, `basalt`, `splash` | None. `basalt` has to give `prompt-cache-mb` | Options of the engine for every load of it, from its support profile, below |
+| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`, `basalt` no `context_length`, `drafting` or `gpu_layers`, and `crispasr` only `task`, which it needs, `idle_unload_s`, `resident`, `memory_gb` and `options`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images, video, speech or transcription has no `context_length` and `parallel` either |
+| `tasks` | `mlx-serve` | `[chat, embeddings]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`, `[video]`, `[speech]` or `[transcription]`. Each of these four needs an engine of its own: see "An `mlx-serve` engine for images" and those after it. `mlx-serve` has no rerank. |
+| `program` | `llama-server`, `mlx-serve`, `basalt`, `splash`, `crispasr` | Required | The program, such as `/usr/local/bin/llama-server`, without options or a command. A path with a space needs quotes of its own: `program: '"/opt/my engines/llama-server"'`. On the Engines page it is a name from [Programs](#programs), and no path |
+| `options` | `llama-server`, `mlx-serve`, `basalt`, `splash`, `crispasr` | None. `basalt` has to give `prompt-cache-mb` | Options of the engine for every load of it, from its support profile, below |
 | `prompt_cache` | `splash` | `persistent` | What is kept of prompts on disk: `persistent`, `session` or `off`. **`persistent` keeps prompts and replies unencrypted.** See "The prompt cache of Splash" |
 | `prompt_cache_gb` | `splash` | `34.359738368`, which is 32 GiB | The most one engine instance keeps there, in GB. 0.001 or more |
 | `prompt_cache_daily_writes_gb` | `splash` | No limit | The most one engine instance writes there a day, in GB. 0.001 or more |
 | `ports` | One-model | Required | Range for its engine instances, such as `9100-9119` |
-| `context_length.default`, `context_length.max` | `llama-server`, `mlx-serve` | Required | Tokens for one request. Not on an engine for images or video. `basalt` has no such setting |
+| `context_length.default`, `context_length.max` | `llama-server`, `mlx-serve` | Required | Tokens for one request. Not on an engine for images, video, speech or transcription. `basalt` and `crispasr` have no such setting |
 | `start_timeout_s` | All | `300` | How long a load may take. Above 0. May be longer than `hold_s` |
 | `endpoint` | `omlx` | Required | Loopback URL |
 | `admin_key_file` | `omlx` | None | A file with oMLX's main key and nothing else, at the first start. [Berth keeps the key](#keys-that-berth-keeps). Used for its admin endpoints and for every request forwarded to it |
@@ -637,6 +643,8 @@ Berth attaches to an oMLX that the service manager keeps running. Of its setting
 | SpecPrefill, per model | Off | It loads a second model that Berth does not count. The load fails with that reason |
 | Lightning MTP, per model | Off, unless you want it. oMLX turns it on by itself for models that can | The model drafts with parts of itself where drafting is off in Berth, shown as a problem. It cannot be used together with a draft |
 
+For models that speak there is more to install: "[Speech on oMLX](#speech-on-omlx)" below.
+
 For drafting, oMLX also has to be **0.8.8 or newer**, and the draft has to be in one of its model folders. It has two kinds, and Berth sees which one a draft is: DFlash, for some model types, and VLM MTP, for models oMLX runs as vision models. Another model cannot be a draft there. When oMLX could not start a vision model as one, it runs it as text only and may then take no draft: drafting fails with that reason until the model starts and oMLX has reloaded its models.
 
 **Before each load Berth sets the model's DFlash and VLM MTP switches and draft in oMLX**, when they differ from what the load needs. oMLX saves that, so what was set there by hand is replaced, and an oMLX profile applied to the model may be detached or updated. Set drafting in Berth, not there.
@@ -650,6 +658,14 @@ When ModelHarbor's agent also lists this oMLX, its entry there needs `front_door
 A model folder that is put there while oMLX runs is found only by a rescan, which unloads everything. Berth asks for one when a request needs it and oMLX has nothing in memory; otherwise the request fails with that reason, and unloading its models lets the next one through. For a model the catalog has put there, Berth unloads the others itself: idle ones at once, busy ones once their answers are done. It never does that to a `resident` one: then the request fails, and nothing else is unloaded, until that is unloaded by hand. When oMLX still does not find the model, its folder is most likely not one that oMLX looks in: check that oMLX's model folders are those of the catalog's serving tier. Berth does not unload the others again for the same files, so restart oMLX after changing its folders ([design.md](design.md), "Emptying oMLX for a new model").
 
 When Berth says that oMLX **cannot list its models**, look in oMLX's model folders for one whose files are missing, or are links to nothing, and in oMLX's own log. Berth loads nothing there meanwhile. It has oMLX scan the folders again once, when nothing is in memory; after repairing or removing the folder, restart oMLX if the list does not come back.
+
+#### Speech on oMLX
+
+A model that oMLX lists with the type `audio_tts` can be used with `task: speech`, by a workload or its model default. The engine needs no other setting. **It has not been run with a real oMLX**: this was read in the source of 0.8.9.
+
+- **oMLX needs its part for audio**, which its package has as the extra `audio`: `omlx[audio]`. Without it oMLX still lists such models, but cannot load them and has no endpoint for them.
+- **The engine options do nothing for speech.** oMLX passes none of a model's settings to one that speaks. Leave them out: a load setting would only make a second load.
+- With `parallel` above 1, requests can wait inside oMLX.
 
 ### The `llama-server` support profile
 
@@ -777,7 +793,7 @@ mlx-serve:
 | `max-tokens` | 1 or more | What is left of the context window, or 4096 when that is not known | The longest answer of a request that sets none |
 | `temp` | 0 to 2 | The model's own, else 1 | Temperature of a request that sets none |
 | `reasoning-budget` | -1 or more | -1, no limit | Tokens a model may think for. `0` turns thinking off |
-| `no-w8a8`, `w8a8` | `true`, one of the two | `w8a8` on an M5 with 64 GB or more | For models for images and video |
+| `no-w8a8`, `w8a8` | `true`, one of the two | `w8a8` on an M5 with 64 GB or more | For models for images and video. It does nothing for speech |
 
 The names and values were read in the documentation of `mlx-serve` at commit 9b6e8e1. The State page shows that commit beside the version that runs.
 
@@ -812,6 +828,25 @@ The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which B
 - **The answer is not a file that can be played**, and is large: [http-api.md](http-api.md), "Video". For clients that need an MP4, such as Open WebUI, there is [the converter](videos.md).
 - **Memory.** Berth's estimate for the 8-bit LTX-2.5 is the size of its files, 64 GB. That covered 4 seconds at 1280x704 (62 GB at most), but not 2 seconds at 1920x1088 (64.5 GB) or **10 seconds at 1280x704, which took 96 GB**. Clients choose the size and Berth does not look at it, so give the model a `memory_gb` for the largest video you want to allow. It cannot be below the size of the files.
 - **Time.** A request takes the graphics processor for as long as the video takes, and a client has to wait that long: [http-api.md](http-api.md) has examples. The hold limit is only for the time before a request reaches the engine, so a second one can get `503` while a long video is made.
+
+#### An `mlx-serve` engine for speech
+
+`tasks: [speech]` makes it an engine that says a text aloud. **It has not been run with a real engine**: what follows was read in the source of `mlx-serve` 26.12.6. It is an entry of its own, without a `context_length`, and without `context_length`, `parallel` and `drafting` among its `settings`. A workload or model default has to name it and set `task: speech`. The [example host config](../config/berth.first-start.example.yml) has one.
+
+- It loads Qwen3-TTS, Kokoro and Ming-3.0-tts by their folders. What a client can ask of each is in [http-api.md](http-api.md#speech).
+- It makes one sound at a time. Further requests for the same load wait in Berth.
+- **Of the options only `log-level` does something for speech.** The engine accepts the others and does not use them.
+- **Memory.** The `overhead_factor` and `overhead_gb` of the example are guesses. Compare the estimate with what the State page shows for the engine, and give the model a `memory_gb` when it takes more.
+
+#### An `mlx-serve` engine for transcription
+
+`tasks: [transcription]` makes it an engine that writes down recordings. As one for images it is an entry of its own, without `context_length`, `parallel` and `drafting`, and does one request at a time. A workload has to name it and set `task: transcription`. The [example host config](../config/berth.first-start.example.yml) has one. **Nothing of this has run with a real engine**: what follows was read in the source of `mlx-serve` 26.12.6.
+
+- **Models**: Qwen3-ASR, Nemotron 3.5 Transcribe, and LFM3-Audio and other chat models that hear. Leave the option `no-vision` out: it also drops the part of a model that hears, and every request then gets `400`.
+- **It gets one model and no helpers.** `mlx-serve` can use a second model for the times of words and a third for who speaks, but only finds them in a folder of models, which Berth does not give it. What clients then cannot ask for is in [http-api.md](http-api.md#transcription).
+- **Memory.** `overhead_gb` has to cover the longest recording you expect. How much that takes was not measured.
+
+**On oMLX** no engine of its own is needed: a model that oMLX lists as `audio_stt` gets a workload or model default with `task: transcription`. oMLX has to be installed with its extra `audio`, and needs `ffmpeg` for some formats, in the `PATH` of its service: without it M4A got `500`, while WAV and MP3 worked. Seen with Parakeet on 0.8.9 from Homebrew, which had the audio part already.
 
 #### The Splash support profile
 
@@ -932,7 +967,62 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 - **Parallel requests.** Basalt reserves memory for each running request by its prompt and its `max_tokens`, 65536 at most when it sets none, and answers `503` at once when there is no room, also under memory pressure or heat. With `parallel` above 1, a lower `max-tokens` lets more requests run at once. Read in its source.
 - **No `/v1/completions`.** Basalt has chat completions and responses only. Berth refuses the request with `400` before it loads anything.
 - A request's `Origin` header is not passed on, because Basalt refuses one that is not its own.
-- **A model that Basalt cannot load** can leave it running without one. The load then ends when `start_timeout_s` does, and the log has what Basalt printed.
+- **A model that Basalt cannot load** can leave it running without one ("stub mode"). Berth reads that in what Basalt prints while it starts, stops it, and the load fails at once with `Basalt could not load the model`. The log has what Basalt printed. When a Basalt words this differently, the load ends only when `start_timeout_s` does.
+
+#### The CrispASR support profile
+
+[CrispASR](https://github.com/CrispStrobe/CrispASR) is an engine for audio, with GGUF models. Berth uses it for `speech` and `transcription`, one process for each loaded model. One engine entry serves both: the model decides which it can do. It was written against the source of 0.8.61, which has releases every week or two.
+
+```yaml
+crispasr:
+  type: crispasr
+  program: /usr/local/bin/crispasr
+  ports: 9230-9239
+  formats: [gguf]
+  overhead_factor: 1.2
+  overhead_gb: 1
+  settings: [task, idle_unload_s, resident, memory_gb, options]
+```
+
+A workload or model default has to name the engine and set `task: speech` or `task: transcription`.
+
+| Option | Value | Left out | What it does |
+|---|---|---|---|
+| `backend` | A name such as `kokoro` | Found by what the model file says it is | The kind of model, for a file that CrispASR does not recognise |
+| `voice` | A name, not a path | The model's own default, if it has one | The voice for requests that name none |
+| `language` | A language such as `en` | `auto` | The language of requests that name none. Some models need one |
+| `tts-steps` | 1 to 100 | The model's own | Steps for speech, on models that work in steps |
+| `tts-max-input-chars` | A whole number, 0 or more | 4096 | The longest text of one request for speech. `0` means no limit |
+| `threads` | 1 to 512 | 4, or fewer on a small processor | Threads of the processor, for what does not run on the GPU |
+| `no-watermark` | `true` | Speech carries an inaudible mark | Leaves the mark out of WAV and MP3. See "Marks in speech" below |
+
+- **Voices** are built into some models. Others, such as Kokoro, have a file for each voice: put it in the folder of the model, and ask for it by its name without the ending. Berth does not count its size.
+- **Marks in speech.** CrispASR marks speech so that software can tell that it was made by AI, which the EU's AI Act asks for: with an inaudible sound, and in WAV and MP3 with a signed note (C2PA) in the file. `no-watermark` leaves out the sound in WAV and MP3 only. **You then take on the duty to say that the speech was made by AI**, where the law asks for it. AAC, Opus, PCM and streams always have the sound, and the note cannot be turned off here.
+- **One request at a time.** When a client leaves, CrispASR ends a transcription soon, but makes speech to its end. The place stays taken until then.
+- **A key for each engine instance**, random, in `CRISPASR_API_KEYS`, and **a home of its own**: `crispasr-home` in `data_dir`.
+- **Models that need a second file**, such as a codec, are not supported yet.
+
+##### Helper models of CrispASR
+
+For some features CrispASR uses a small second model. **It downloads one by itself when it is first needed**, from an address that is fixed in the program, into `crispasr-home/helper-models` in `data_dir`. For most models and requests none is needed.
+
+| File | Size | Downloaded when |
+|---|---|---|
+| `fireredpunc-q4_k.gguf` | 58 MB | A model for transcription that writes no punctuation of its own starts: FireRed-ASR, wav2vec 2.0, Canary-Qwen, Higgs or Ark. Not Parakeet, Whisper, Canary, Cohere, Qwen3-ASR, Voxtral and most others |
+| `ggml-silero-v6.3.0.bin` | 0.9 MB | A request has `vad=true`, which cuts a recording at its silences |
+| `pyannote-seg-3.0.gguf` | 6 MB | A request has `diarize=true` with `diarize_method=pyannote`. The method used when none is named needs no model |
+| `wespeaker-resnet34-lm.gguf` | 24 MB | The same with `foxnose`, and `diarize_embedder=auto` |
+| `Nemotron-3-Diarization.q8_0.gguf` | 107 MB | The same with `sortformer` |
+
+- **Kokoro also gets a pronunciation dictionary** for the language it speaks, into `crispasr-home/.cache/crispasr`: 6 MB for English, 7 to 36 MB for German, French, Spanish and Russian. Without it words can sound wrong.
+- **Once each.** CrispASR does not look for newer versions, of these files or of itself. To get a file again, delete it and unload the model.
+- **They come from Hugging Face and GitHub over HTTPS**, most from the account of CrispASR's author. CrispASR checks no checksum.
+- **What needs one first waits for it**, a request or the start of the model. When a download fails, the feature is left out and the request is answered all the same. On a host without internet access, put the files there yourself, under these names.
+- **A client cannot choose what is downloaded**, only ask for the features in the table.
+- **Never downloaded**: whole models, and `ggml-tiny.bin`, which finds the language for models that cannot. For those, set `language`.
+- Their memory is not counted, so `overhead_gb` has to cover it.
+
+This was read in the source of 0.8.61. The files for `vad` and the three `diarize_method`s and the English dictionary were also seen to arrive behind Berth, on macOS on 2026-12-31.
 
 ## Models and workloads file
 
@@ -980,16 +1070,16 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 
 | Setting | Default | Value |
 |---|---|---|
-| `task` | `chat` | `chat`, `embeddings`, `rerank`, `images` or `video`. On `mlx-serve` only those in the engine's `tasks`, which can never have `rerank`, and `images` and `video` nowhere else |
-| `context_length` | The engine's | Tokens one request gets, prompt and answer together. For embeddings on `mlx-serve`, tokens each input gets. Up to the engine's maximum. One-model engines only, not on Basalt and not for images or video |
-| `parallel` | `1` | Requests at once, 1 to 256. Not for images and video, which are made one at a time |
+| `task` | `chat` | `chat`, `embeddings`, `rerank`, `images`, `video`, `speech` or `transcription`. On `mlx-serve` only those in the engine's `tasks`, which can never have `rerank`. `images` and `video` nowhere else, and `speech` and `transcription` also on oMLX |
+| `context_length` | The engine's | Tokens one request gets, prompt and answer together. For embeddings on `mlx-serve`, tokens each input gets. Up to the engine's maximum. One-model engines only, not on Basalt and not for images, video, speech or transcription |
+| `parallel` | `1` | Requests at once, 1 to 256. Not for images and video, nor for speech and transcription on `mlx-serve`, which are done one at a time |
 | `drafting` | `false`, on `splash` `true` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX", for `mlx-serve` "The `mlx-serve` support profile" |
 | `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts that work with the engine count for that ([hook-contract.md](hook-contract.md), "Which draft"). Allowed where `drafting` is |
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |
 | `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
 | `resident` | `false` | Loaded at start and kept |
 | `memory_gb` | Estimated | The size of the whole load, draft included. Not below the size of its files, except on Splash, where it has to be above `overhead_gb`. Required when the catalog does not know that size |
-| `prompt_cache` | The engine's | `persistent`, `session` or `off`, never more than the engine's. `splash` only. See "The prompt cache of Splash" |
+| `prompt_cache` | The engine's | `persistent`, `session` or `off`, never more than the engine's. `splash` only; other engine types take `off`, which changes nothing there. See "The prompt cache of Splash" |
 | `options` | None | Options of the engine's own. See "Engine options" |
 
 ### Engine options
@@ -1187,13 +1277,18 @@ Berth therefore gives an engine 60 s to stop on macOS before it kills it. After 
 
 ### The GPU limit of macOS
 
-macOS limits how much memory the GPU may use. The setting is `iogpu.wired_limit_mb`, in MiB, and `0` means that none is set. Then the system's own default applies, about three quarters of the memory. Berth reads the setting, once at `berth check` and once when `berth serve` starts, and never changes it.
+macOS limits how much memory the GPU may use. The setting is `iogpu.wired_limit_mb`, in MiB, and `0` means that none is set. Then the system's own default applies, about three quarters of the memory. Berth reads the setting, at `berth check` and, while `berth serve` runs, each time state is asked for, so the State page follows a change without a restart. Berth never changes it.
 
 **When `memory.budget_gb` is above the limit**, `berth check` prints a note with both numbers, and the State page shows the same. With `0` the limit is Berth's estimate from the memory of the host, and the text says so. Models may then not get all of the budget: nobody has seen yet whether the limit counts for all programs together or for each by itself.
 
+**When the limit is above 95 % of the host's memory**, both warn too, whatever the budget is: the system may then kill an engine while a large model loads. The warning gives the highest value in MiB. When the host's memory is not known, there is no such warning.
+
 It is only a warning. Berth loads and unloads as without it, and `berth check` does not fail because of it. To end it, do one of these:
 
-- Lower the memory budget on the Settings page to the number that the warning gives for the GPU.
-- Raise the limit: `sudo sysctl iogpu.wired_limit_mb=<MiB>`. 1 GB of the budget is about 954 MiB. Leave some memory for the system, and restart Berth, which reads the limit again then. The new limit lasts until the Mac restarts.
+- Lower the memory budget on the Settings page to the number that the warning gives for the GPU, when the warning is about the budget.
+- Raise the limit, to at most the highest value that the warning gives: `sudo sysctl iogpu.wired_limit_mb=<MiB>`. 1 GB of the budget is about 954 MiB. The warning does not suggest this when the budget is above that value. The new limit lasts until the Mac restarts.
+- When the limit is too high, lower it with the same command, to at most that value.
+
+When the budget is above a limit that is also too high, do both as the warning says: lower the limit, and the budget to the number it gives.
 
 On Windows and Linux, and when the setting cannot be read, there is no warning.

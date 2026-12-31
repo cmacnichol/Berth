@@ -117,8 +117,9 @@ class Place:
     output_came: Callable[[], None]
     """Call this each time the engine has sent output. State says how long ago the last was."""
     free_at_once: bool = False
-    """Set this once a streamed answer has begun, and for images and video from the start. If the
-    client then leaves, the place is free at once. Until it is set, the engine is asked first."""
+    """Set this once a streamed answer has begun, and from the start for what the engine does not
+    count, such as images. If the client then leaves, the place is free at once. Until it is set,
+    the engine is asked first."""
     goes_on: Awaitable[None] | None = None
     """Set this when the client has left and the engine cannot say when it is done. It ends then,
     and the place is taken until that."""

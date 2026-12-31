@@ -99,7 +99,7 @@ def test_an_engine_can_be_for_one_of_them(
         ({"tasks": ["rerank"]}, "engines.quick.tasks: must be chat, embeddings or both"),
         ({"tasks": ["chat", "rerank"]}, "mlx-serve has no rerank"),
         ({"tasks": ["embeddings", "embeddings"]}, "engines.quick.tasks: must be chat, embeddings"),
-        ({"tasks": ["embeddings", "images"]}, "Images and video each need an engine of their own"),
+        ({"tasks": ["embeddings", "images"]}, "Each of these four needs an engine of its own"),
         (
             {"tasks": ["embeddings"], "settings": ["memory_gb"]},
             "engines.quick.settings: must contain task: without it nothing can ask for embeddings",

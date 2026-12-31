@@ -42,7 +42,7 @@ def test_the_command_line() -> None:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"tasks": ["images", "video"]}, "Images and video each need an engine of their own"),
+        ({"tasks": ["images", "video"]}, "Each of these four needs an engine of its own"),
         (
             {"context_length": {"default": 4096, "max": 8192}},
             "engines.pictures.context_length: is not for an engine for video",
@@ -67,6 +67,9 @@ def test_an_engine_for_images_makes_no_video(files: Files) -> None:
 @run_async
 async def test_a_video_and_what_the_engine_got(files: Files, films: FakeOmlx) -> None:
     async with opened(files, films) as berth:
+        listed = (await berth.call("GET", "/v1/models")).data["data"]
+        [film] = [one for one in listed if one["id"] == "draw"]
+        assert film["architecture"] == {"output_modalities": ["video"]}
         answer = await draw(berth, path=VIDEO_PATH, num_frames=25)
         assert answer.status == 200
         assert (answer.data["format"], answer.data["audio_format"]) == ("rgb8", "pcm_s16le")

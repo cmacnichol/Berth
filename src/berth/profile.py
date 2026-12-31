@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-Task = Literal["chat", "embeddings", "rerank", "images", "video"]
+Task = Literal["chat", "embeddings", "rerank", "images", "video", "speech", "transcription"]
 
 PromptCache = Literal["off", "session", "persistent"]
 """What an engine keeps of prompts on disk, from the least to the most: nothing, what it needs while
@@ -38,8 +38,8 @@ Name = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*
 
 ALL_TASKS: tuple[Task, ...] = get_args(Task)
 TEXT_TASKS: tuple[Task, ...] = ("chat", "embeddings", "rerank")
-MEDIA_TASKS: tuple[Task, ...] = ("images", "video")
-"""These have no context and no tokens, and one request at a time."""
+MEDIA_TASKS: tuple[Task, ...] = ("images", "video", "speech", "transcription")
+"""These have no context and no tokens that Berth counts, and one request at a time."""
 ALL_SETTINGS: tuple[EngineSetting, ...] = get_args(EngineSetting)
 
 MAX_PARALLEL = 256  # llama.cpp's LLAMA_MAX_SEQ
@@ -185,6 +185,7 @@ def resolve_profile(
     in `opposites`, the first layer that switches one on decides, and no layer may switch on two.
     An option that is false stays, so that it can undo one that the engine has.
     `prompt_cache` and `drafting` are the engine's, which apply when no layer has the setting.
+    `prompt_cache` is None for an engine type without one, which takes `off` and nothing else.
 
     Returns None and the reasons when the engine cannot be given the result.
     """
@@ -196,6 +197,10 @@ def resolve_profile(
             if value is not None and setting not in values:
                 values[setting] = value
                 origins[setting] = layer.origin
+    # An engine without the setting has nothing to turn off. A model that moved there from Splash
+    # may still say so, and a workload has to be able to undo what its model default says.
+    if prompt_cache is None and values.get("prompt_cache") == "off":
+        del values["prompt_cache"]
 
     reasons = []
     for setting in values:

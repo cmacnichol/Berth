@@ -1460,8 +1460,41 @@ async def test_a_list_that_does_not_come_counts_as_failing(
         assert omlx.log == ["load small-mlx"]
         monkeypatch.setattr(omlx_module, "LIST_S", usual_s)  # a slow computer needs more
         omlx.list_s = 0
+        # Two questions with the short limit can still be on their way. One that ends after a newer
+        # one worked counts the list as failing again.
+        await asyncio.sleep(0.2)
         await until_engine(berth, waits_for=None)
         assert (await berth.chat("other")).status == 200
+
+
+@run_async
+async def test_a_list_that_has_worked_meanwhile_is_asked_for_again(
+    files: Files, omlx: FakeOmlx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A question that ends without an answer says nothing about oMLX once a later one had one."""
+    async with both(files, omlx) as berth:
+        assert (await berth.chat("small")).status == 200
+        looking: list[omlx_module.Omlx] = []
+        look_for = omlx_module.Omlx.look_for
+
+        async def seen(engine: omlx_module.Omlx, load: Any, new_files: bool) -> None:
+            looking.append(engine)
+            await look_for(engine, load, new_files)
+
+        monkeypatch.setattr(omlx_module.Omlx, "look_for", seen)
+        usual_s, before = omlx_module.LIST_S, omlx.lists_asked
+        monkeypatch.setattr(omlx_module, "LIST_S", 3)
+        omlx.list_s = 30
+        waiting = asyncio.create_task(berth.chat("other"))
+        await until(lambda: bool(looking) and omlx.lists_asked > before)
+        await asyncio.sleep(0.1)  # the question of the request's load has arrived too
+        monkeypatch.setattr(omlx_module, "LIST_S", usual_s)
+        omlx.list_s = 0
+        # Ask here: every question of Berth's own can be one of those that hang.
+        await looking[0]._list()
+        assert not waiting.done()
+        assert (await waiting).status == 200
+        assert omlx.log == ["load small-mlx", "unload small-mlx", "load other-mlx"]
 
 
 @run_async
@@ -1918,6 +1951,82 @@ async def test_a_key_from_the_environment(
 # --- What the operator sees ---
 
 
+HARD = "engine omlx is so short of memory that it can abort requests"
+
+
+async def texts(berth: Door) -> list[str]:
+    return [event["text"] for event in (await berth.state())["events"]]
+
+
+@run_async
+async def test_state_has_the_level_while_omlx_is_short_of_memory(
+    files: Files, omlx: FakeOmlx
+) -> None:
+    async with both(files, omlx) as berth:
+        # Answered once: a level at the first answer would be no event.
+        await until_engine(berth, answers=True, memory_pressure=None)
+        for level in ("soft", "hard"):
+            omlx.pressure_level = level
+            engine = await until_engine(berth, memory_pressure=level)
+            assert (engine["answers"], engine["waits_for"], engine["problems"]) == (True, None, [])
+        omlx.pressure_level = "ok"
+        await until_engine(berth, memory_pressure=None)
+        assert await texts(berth) == [HARD]
+
+
+@run_async
+async def test_an_omlx_that_does_not_answer_has_no_level(files: Files, omlx: FakeOmlx) -> None:
+    omlx.pressure_level = "hard"
+    async with both(files, omlx) as berth:
+        await until_engine(berth, answers=True, memory_pressure="hard")
+        omlx.silent = True
+        await until_engine(berth, answers=False, memory_pressure=None)
+        omlx.silent = False
+
+
+@run_async
+async def test_a_level_at_the_first_look_is_shown_and_no_event(
+    files: Files, omlx: FakeOmlx
+) -> None:
+    omlx.pressure_level = "hard"
+    async with both(files, omlx) as berth:
+        await until_engine(berth, answers=True, memory_pressure="hard")
+        assert await texts(berth) == []
+
+
+@pytest.mark.parametrize(
+    "level", [None, "ok", "critical", 2], ids=["missing", "ok", "word", "number"]
+)
+@run_async
+async def test_a_missing_or_unknown_level_is_none(files: Files, omlx: FakeOmlx, level: Any) -> None:
+    omlx.pressure_level = level
+    omlx.guard_from = 1_000_000_000  # read from the same answer, which shows that the rest still is
+    async with both(files, omlx) as berth:
+        assert (await berth.chat("small")).status == 200
+        async with asyncio.timeout(5):
+            while not (engine := await engine_of(berth))["problems"]:
+                await asyncio.sleep(0.01)
+        assert "memory guard" in engine["problems"][0]
+        assert (
+            engine["answers"],
+            engine["waits_for"],
+            engine["memory_pressure"],
+        ) == (True, None, None)
+
+
+@pytest.mark.parametrize("level", ["ok", "soft", "hard"])
+@run_async
+async def test_requests_and_loads_are_the_same_at_every_level(
+    files: Files, omlx: FakeOmlx, level: str
+) -> None:
+    omlx.pressure_level = level
+    async with both(files, omlx) as berth:
+        await until_engine(berth, answers=True)
+        assert (await berth.chat("small")).status == 200
+        assert (await berth.chat("other")).status == 200  # only one fits the pool
+        assert omlx.log == ["load small-mlx", "unload small-mlx", "load other-mlx"]
+
+
 @run_async
 async def test_settings_of_omlx_that_act_beside_berth(
     files: Files, omlx: FakeOmlx, caplog: pytest.LogCaptureFixture
@@ -1957,6 +2066,7 @@ async def test_an_omlx_that_is_set_up_well_has_no_problems(
             "name": "omlx",
             "answers": True,
             "waits_for": None,
+            "memory_pressure": None,
             "problems": [],
             "others": [],
         }
@@ -2368,7 +2478,14 @@ async def test_the_operator_gets_no_path_of_such_a_model(
         await omlx.load_from_outside("other-mlx")
         omlx.known["other-mlx"].active = 1  # so it stays
         engine = await until_engine(berth, others=[{"model": "other-mlx", "measured_bytes": 1_000}])
-        assert set(engine) == {"name", "answers", "waits_for", "problems", "others"}
+        assert set(engine) == {
+            "name",
+            "answers",
+            "waits_for",
+            "memory_pressure",
+            "problems",
+            "others",
+        }
         assert await others_of(berth) == [other(files, "other-mlx")]
 
 

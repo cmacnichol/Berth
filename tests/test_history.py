@@ -18,6 +18,7 @@ from test_usage_counts import COUNTS, DONE, TOKEN, USAGE, events, read_all, whol
 
 from berth.answer_facts import Tokens
 from berth.history import History, Page
+from berth.profile import MEDIA_TASKS
 from berth.usage import BadQuestion, Ended
 
 pytestmark = pytest.mark.usefixtures("quick_questions")
@@ -69,8 +70,8 @@ def test_the_limit_order_and_pages() -> None:
 
 @pytest.mark.parametrize(
     "other",
-    [{"wait_s": None}, {"task": "images"}, {"task": "video"}, {"tokens": None}],
-    ids=["no engine got it", "images", "video", "not said"],
+    [{"wait_s": None}, *({"task": task} for task in MEDIA_TASKS), {"tokens": None}],
+    ids=["no engine got it", *MEDIA_TASKS, "not said"],
 )
 def test_unknown_counts_are_not_0(other: dict[str, Any]) -> None:
     history = History()

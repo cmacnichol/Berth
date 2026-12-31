@@ -5,11 +5,12 @@ from typing import Any
 
 import pytest
 
-from berth import basalt, llama_server, mlx_serve, omlx_options, splash
+from berth import basalt, crispasr, llama_server, mlx_serve, omlx_options, splash
 from berth.profile import EngineProfile, Layer, resolve_profile
 from berth.support import LARGEST_WHOLE, SupportProfile
 
 COMMAND_LINES = [llama_server.PROFILE, mlx_serve.PROFILE, basalt.PROFILE, splash.PROFILE]
+COMMAND_LINES.append(crispasr.PROFILE)
 
 
 @pytest.mark.parametrize("support", [*COMMAND_LINES, omlx_options.PROFILE], ids=lambda p: p.engine)

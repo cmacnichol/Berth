@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Any
 
 import fake_chat
+import fake_speech
 from aiohttp import web
+from mlx_serve_form import read_form
 
 KEEPALIVE = (
     b'data: {"id":"c-1","object":"chat.completion.chunk","created":1,"model":"m",'
@@ -26,7 +28,9 @@ ROLE = (
 """Sent before the engine inside is asked, whatever keepalives are set to."""
 TOKEN = b'data: {"id":"c-1","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
 
-ENGINE_TYPES = {"llm": "batched", "vlm": "vlm", "embedding": "embedding", "reranker": "reranker"}
+TRANSCRIBE = "/v1/audio/transcriptions"
+ENGINE_TYPES = {"llm": "batched", "audio_tts": "audio_tts", "audio_stt": "stt"}
+ENGINE_TYPES |= {name: name for name in ("vlm", "embedding", "reranker")}
 DFLASH_MODELS = {
     ("batched", "qwen3"),
     ("batched", "qwen3_5"),
@@ -179,6 +183,7 @@ class FakeOmlx:
     list_fails: bool = False
     """Its list fails for a reason that a scan does not help with."""
     list_s: float = 0
+    lists_asked: int = 0
     reload_s: float = 0
     tells_draft_failed: bool = True
     """Off for a version before 0.8.8."""
@@ -189,6 +194,10 @@ class FakeOmlx:
     log: list[str] = field(default_factory=list)
     """Loads and unloads that happened, and rescans."""
     received: list[tuple[dict[str, Any], dict[str, str]]] = field(default_factory=list)
+    recordings: list[tuple[bytes, str]] = field(default_factory=list)
+    """Each form with a recording, and its content type."""
+    names_model: bool = False
+    """While set, an answer to a recording has the model's name. The real one has none."""
     used: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     """The model that answered each of these, and the settings for the answer that were not its
     defaults."""
@@ -223,6 +232,8 @@ class FakeOmlx:
     settings_failures: int = 0
     """How often it still fails to show them, whatever that says."""
     guard_from: int | None = None
+    pressure_level: Any = "ok"
+    """What it says about how short of memory it is. None leaves the field out."""
     go_on: asyncio.Event = field(default_factory=asyncio.Event)
     """While `hold` is set, an answer waits for this."""
     hold: bool = False
@@ -262,7 +273,8 @@ class FakeOmlx:
         app.router.add_post("/admin/api/reload", self._reload)
         app.router.add_post("/admin/api/models/{id}/load", self._load)
         app.router.add_post("/admin/api/models/{id}/unload", self._unload)
-        for path in ("chat/completions", "completions", "embeddings"):
+        audio = ("audio/speech", "audio/transcriptions")
+        for path in ("chat/completions", "completions", "embeddings", *audio):
             app.router.add_post(f"/v1/{path}", self._infer)
         runner = web.AppRunner(app, handler_cancellation=True, shutdown_timeout=0.05)
         await runner.setup()
@@ -296,6 +308,7 @@ class FakeOmlx:
         return web.json_response(said, status=self.version_status)
 
     async def _list(self, request: web.Request) -> web.Response:
+        self.lists_asked += 1
         await asyncio.sleep(self.list_s)
         if self.list_fails or self.lost_config & set(self.known):
             return _detail(500, "Internal server error")
@@ -496,6 +509,8 @@ class FakeOmlx:
             )
         # "enabled" is also true while the guard is off. Its limits are then 0.
         guard = {"enabled": True, "soft_bytes": self.guard_from or 0, "current_bytes": self.takes}
+        if self.pressure_level is not None:
+            guard["pressure_level"] = self.pressure_level
         answer = {"active_models": {"models": models, "memory_pressure": guard}}
         self.asked += 1
         await asyncio.sleep(self.activity_s)
@@ -563,9 +578,15 @@ class FakeOmlx:
         return web.json_response({"status": "ok"})
 
     async def _infer(self, request: web.Request) -> web.StreamResponse:
-        if request.content_type != "application/json":
+        if request.path == TRANSCRIBE:
+            sent, kind = await request.read(), request.headers["Content-Type"]
+            self.recordings.append((sent, kind))
+            fields = {name: data for name, data in read_form(sent, kind) if name != "file"}
+            body = {name: data.decode() for name, data in fields.items()}
+        elif request.content_type != "application/json":
             return _detail(422, "body: Input should be a valid dictionary")
-        body = await request.json()
+        else:
+            body = await request.json()
         model, profile = self._find(body["model"])
         if model is None and self.model_fallback:
             model = next(iter(self.known.values()))  # and nothing in its answer says so
@@ -587,6 +608,8 @@ class FakeOmlx:
         self.most_active = max(self.most_active, model.active)
         goes_on_s = 0.0
         try:
+            if request.path == fake_speech.PATH:
+                return await self._speak(request, body, model)
             if self.holds_prompt:
                 await self.go_on.wait()
             # A name that it does not find any more gets the defaults here, and no error. From now
@@ -597,6 +620,8 @@ class FakeOmlx:
             self.used.append(
                 (model.id, {n: v for n, v in gets.items() if v is not FOR_A_REQUEST[n]})
             )
+            if request.path == TRANSCRIBE:
+                return await self._transcribe(request, body)
             if body.get("stream"):
                 response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
                 await response.prepare(request)
@@ -620,6 +645,51 @@ class FakeOmlx:
             raise
         finally:
             self._in_background(self._end(model, goes_on_s))
+
+    async def _speak(
+        self, request: web.Request, body: dict[str, Any], model: Model
+    ) -> web.StreamResponse:
+        """It is counted among the requests, as every other. None of the model's settings reach it.
+        `cuts` is no setting of the real one: it fails in the middle of a stream."""
+        if model.type != "audio_tts":
+            return _detail(400, f"Model '{model.id}' is not a text-to-speech model")
+        kind = body.get("response_format", "wav")
+        if kind not in fake_speech.OMLX_TYPES or (body.get("stream") and kind != "wav"):
+            return _detail(400, f"Unsupported response_format: {kind}")
+        sound = fake_speech.wav(body["input"])
+        if not body.get("stream"):
+            await self._work()
+            return web.Response(body=sound, content_type=fake_speech.OMLX_TYPES[kind])
+        response = web.StreamResponse(headers={"Content-Type": "audio/wav"})
+        await response.prepare(request)
+        await response.write(sound[:1000])
+        if body.get("cuts") and request.transport is not None:
+            request.transport.close()
+            return response
+        await self._work()
+        await response.write(sound[1000:])
+        return response
+
+    async def _transcribe(self, request: web.Request, form: dict[str, str]) -> web.StreamResponse:
+        """It hears `hello you`. `response_format` changes nothing here: the real one looks at it
+        only for `diarized_json`. A stream begins with its first text, and has no `[DONE]`."""
+        named = {"model": form["model"]} if self.names_model else {}
+        if form.get("stream") != "true":
+            await self._work()
+            whole = {"text": "hello you", "language": "en", "duration": 1.0, "segments": []}
+            return web.json_response(named | whole)
+        if self.holds_prompt:
+            await self.go_on.wait()
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        for text in ("hello", " you"):
+            delta = {"type": "transcript.text.delta", "delta": text} | named
+            await response.write(b"data: " + json.dumps(delta).encode() + b"\n\n")
+        await self._work()
+        usage = {"type": "tokens", "input_tokens": 0, "output_tokens": 2, "total_tokens": 2}
+        done = {"type": "transcript.text.done", "text": "hello you", "usage": usage} | named
+        await response.write(b"data: " + json.dumps(done).encode() + b"\n\n")
+        return response
 
     # What happens inside.
 

@@ -81,9 +81,10 @@ class Untouched:
 
 
 class PassedOn:
-    """For an answer that has no name to replace and can be very large: a video. Everything goes out
-    as it comes. What it says about itself is read from the short lines only, which an error is.
-    Holding all of it would take its size in memory, and reading it would stop Berth for seconds.
+    """For an answer that has no name to replace: a video, which can be very large, or speech, which
+    can be played while it comes. Everything goes out as it comes. What it says about itself is read
+    from the short lines only, which an error is. Holding all of it would take its size in memory,
+    and reading a long one would stop Berth for seconds.
     """
 
     unchanged = True

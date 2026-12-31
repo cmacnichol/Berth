@@ -24,7 +24,7 @@ from pydantic import (
     model_validator,
 )
 
-from berth import basalt, llama_server, mlx_serve, omlx_options, splash
+from berth import basalt, crispasr, llama_server, mlx_serve, omlx_options, splash
 from berth.problems import ConfigError, Problem, from_validation
 from berth.profile import (
     ALL_SETTINGS,
@@ -185,12 +185,13 @@ def _engine_options(
     return options
 
 
-OneModelType = Literal["llama-server", "mlx-serve", "basalt", "splash"]
+OneModelType = Literal["llama-server", "mlx-serve", "basalt", "splash", "crispasr"]
 _READ_PROGRAM: dict[OneModelType, Callable[[str], tuple[str, ...]]] = {
     "llama-server": llama_server.read_program,
     "mlx-serve": mlx_serve.read_program,
     "basalt": basalt.read_program,
     "splash": splash.read_program,
+    "crispasr": crispasr.read_program,
 }
 
 
@@ -216,6 +217,10 @@ def _basalt_options(options: dict[str, Option] | None) -> dict[str, Option] | No
     return _engine_options(basalt.PROFILE, basalt.option_problem, options)
 
 
+def _crispasr_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
+    return _engine_options(crispasr.PROFILE, crispasr.option_problem, options)
+
+
 def _splash_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
     return _engine_options(splash.PROFILE, splash.PROFILE.problem, options)
 
@@ -227,10 +232,11 @@ def _prompt_cache(value: Any) -> Any:
 
 def _mlx_serve_tasks(value: Any) -> tuple[Task, ...]:
     text = (["chat", "embeddings"], ["embeddings", "chat"], ["chat"], ["embeddings"])
-    if value not in (*text, ["images"], ["video"]):
+    if value not in (*text, *([task] for task in MEDIA_TASKS)):
         raise ValueError(
-            "must be chat, embeddings or both, or [images], or [video]. Images and video each need "
-            "an engine of their own, with other settings, and mlx-serve has no rerank"
+            "must be chat, embeddings or both, or [images], [video], [speech] or [transcription]. "
+            "Each of these four needs an engine of its own, with other settings, and mlx-serve has "
+            "no rerank"
         )
     return tuple(value)
 
@@ -404,6 +410,11 @@ class _EngineBase(Strict):
         """
         return False
 
+    def is_left_at_once(self, task: Task) -> bool:
+        """Whether the place of a request for this task is free as soon as its client has left, also
+        before any output: the engine does not count it, and mostly stops by itself."""
+        return False
+
     def cache_bytes(self, profile: EffectiveProfile) -> int:
         """Memory that the options of the engine and of the profile let it take for a cache, on
         top of the model. 0 where Berth does not know of one: `overhead_gb` has to cover that."""
@@ -492,6 +503,12 @@ class OneModelEngine(_EngineBase):
         what it wrote; none of it is to be repeated."""
         return ""
 
+    def gave_up(self, output: str) -> str:
+        """The reason when the engine says, while it starts, that it goes on without the model and
+        so will not be ready. Else nothing. `output` is what it wrote; none of it is to be
+        repeated."""
+        return ""
+
 
 class LlamaServerEngine(OneModelEngine):
     type: Literal["llama-server"]
@@ -538,7 +555,7 @@ class MlxServeEngine(OneModelEngine):
     """Options of `mlx-serve` for every load of this engine, from its support profile. An engine
     profile's come over them."""
     context_length: ContextLength | None = None
-    """One for images or video has none, and any other needs it."""
+    """One for images, video or sound has none, and any other needs it."""
     tasks: Annotated[tuple[Task, ...], BeforeValidator(_mlx_serve_tasks)] = ("chat", "embeddings")
 
     support: ClassVar = mlx_serve.PROFILE
@@ -567,6 +584,9 @@ class MlxServeEngine(OneModelEngine):
 
     def finishes_unseen(self, task: Task) -> bool:
         return task == "embeddings"
+
+    def is_left_at_once(self, task: Task) -> bool:
+        return task in MEDIA_TASKS and task != "transcription"  # which it counts
 
     def option_problem(self, name: str, value: Option) -> str | None:
         return mlx_serve.PROFILE.problem(name, value)
@@ -630,6 +650,43 @@ class BasaltEngine(OneModelEngine):
 
     def option_problem(self, name: str, value: Option) -> str | None:
         return basalt.option_problem(name, value)
+
+    def gave_up(self, output: str) -> str:
+        return basalt.gave_up(output)
+
+
+class CrispasrEngine(OneModelEngine):
+    """CrispASR, for speech and transcription with GGUF models. The model decides which of them it
+    can do."""
+
+    type: Literal["crispasr"]
+    known_formats: ClassVar = ("gguf",)
+    formats: Annotated[list[Literal["gguf"]], Field(min_length=1)]
+    program: Annotated[tuple[str, ...], _program_of("crispasr")]
+    options: Annotated[Options, AfterValidator(_crispasr_options)] = None
+    """Options of CrispASR for every load of this engine, from its support profile. An engine
+    profile's come over them."""
+    context_length: ContextLength | None = None
+    """Not a setting of this engine type: here only to be refused with the reason."""
+
+    support: ClassVar = crispasr.PROFILE
+    blocked_options_from: ClassVar = crispasr.PROFILE.made_from
+    known_settings: ClassVar = ("task", "idle_unload_s", "resident", "memory_gb", "options")
+    tasks: ClassVar[tuple[Task, ...]] = ("speech", "transcription")
+
+    @property
+    def context(self) -> ContextLimits | None:
+        return None
+
+    @property
+    def listen_host(self) -> str:
+        return crispasr.LISTEN_HOST
+
+    def finishes_unseen(self, task: Task) -> bool:
+        return task == "speech"  # it says only whether it transcribes
+
+    def option_problem(self, name: str, value: Option) -> str | None:
+        return crispasr.option_problem(name, value)
 
 
 class SplashEngine(OneModelEngine):
@@ -738,7 +795,7 @@ class StoredOmlx(_EngineBase):
         for name in ALL_SETTINGS
         if name not in ("context_length", "gpu_layers", "prompt_cache")
     )
-    tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
+    tasks: ClassVar[tuple[Task, ...]] = (*TEXT_TASKS, "speech", "transcription")
 
     @model_validator(mode="after")
     def _pool_or_maximum(self) -> Self:
@@ -785,7 +842,7 @@ class OmlxEngine(StoredOmlx):
 LogLevel = Literal["info", "debug"]
 
 Engine = Annotated[
-    LlamaServerEngine | MlxServeEngine | BasaltEngine | SplashEngine | OmlxEngine,
+    LlamaServerEngine | MlxServeEngine | BasaltEngine | SplashEngine | CrispasrEngine | OmlxEngine,
     Field(discriminator="type"),
 ]
 
@@ -806,12 +863,16 @@ class StoredBasalt(BasaltEngine):
     program: EngineName
 
 
+class StoredCrispasr(CrispasrEngine):
+    program: EngineName
+
+
 class StoredSplash(SplashEngine):
     program: EngineName
 
 
 StoredEngine = Annotated[
-    StoredLlamaServer | StoredMlxServe | StoredBasalt | StoredSplash | StoredOmlx,
+    StoredLlamaServer | StoredMlxServe | StoredBasalt | StoredSplash | StoredCrispasr | StoredOmlx,
     Field(discriminator="type"),
 ]
 STORED_ENGINES: dict[str, type[_EngineBase]] = {
@@ -820,6 +881,7 @@ STORED_ENGINES: dict[str, type[_EngineBase]] = {
     "omlx": StoredOmlx,
     "basalt": StoredBasalt,
     "splash": StoredSplash,
+    "crispasr": StoredCrispasr,
 }
 """By type."""
 
@@ -991,7 +1053,7 @@ def conflicts(config: HostConfig) -> list[tuple[str, str]]:
         elif model_format not in engine.formats:
             found.append((where, f"engine {name} does not serve {model_format}"))
     for name, engine in config.engines.items():
-        if isinstance(engine, MlxServeEngine):
+        if isinstance(engine, MlxServeEngine | CrispasrEngine):
             found += [(f"engines.{name}.{at}", why) for at, why in _task_conflicts(engine)]
     return found + _port_conflicts(config)
 
@@ -1027,11 +1089,13 @@ _NOT_FOR: dict[Task, tuple[EngineSetting, ...]] = {
     "embeddings": ("drafting",),
     "images": ("context_length", "parallel", "drafting"),
     "video": ("context_length", "parallel", "drafting"),
+    "speech": ("context_length", "parallel", "drafting"),
+    "transcription": ("context_length", "parallel", "drafting"),
 }
 """Settings that would do nothing on an engine for this task alone."""
 
 
-def _task_conflicts(engine: MlxServeEngine) -> list[tuple[str, str]]:
+def _task_conflicts(engine: MlxServeEngine | CrispasrEngine) -> list[tuple[str, str]]:
     """What the engine has and its task does not, or the other way round."""
     found = []
     # One for chat and embeddings is as one for chat.

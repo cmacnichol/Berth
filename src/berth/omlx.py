@@ -31,6 +31,7 @@ from berth.instance import (
     InUse,
     LoadsWait,
     Measured,
+    MemoryPressure,
     NeedsEmptyEngine,
     OtherModel,
     profile_key,
@@ -88,8 +89,10 @@ _TASKS: dict[str, Task] = {
     "vlm": "chat",
     "embedding": "embeddings",
     "reranker": "rerank",
+    "audio_tts": "speech",
+    "audio_stt": "transcription",
 }
-"""What oMLX uses its model types for. It has others, for audio, that Berth does not serve."""
+"""What oMLX uses its model types for. It has others that Berth does not serve."""
 
 
 class _Away(Exception):
@@ -229,6 +232,7 @@ class Omlx:
         """One broken model folder is enough for that. Nothing can be loaded then, while all else
         goes on, so no other call shows it."""
         self._list_read: float | None = None
+        self._lists_given = 0
         self._rescans = 0
         self._rescanned_in_vain = False
         """The list has not worked since the last rescan, so another one is not worth it."""
@@ -354,7 +358,7 @@ class Omlx:
         before = set(self._models)
         asked = _now()
         try:
-            here, guard_from, used = await self._in_memory()
+            here, guard_from, used, pressure = await self._in_memory()
             if self._settings_read is None or asked >= self._settings_read + SETTINGS_EVERY_S:
                 self._settings_problems = await self._check_settings()
                 self._model_problems = await self._check_models()
@@ -400,6 +404,7 @@ class Omlx:
             blocked=self._blocked(),
             refuses=self._refuses(),
             problems=problems,
+            memory_pressure=pressure,
             may_have_others=self.may_have_others,
         )
         self._report(status, lost)
@@ -839,13 +844,16 @@ class Omlx:
 
     async def _list(self) -> list[Listed]:
         """What oMLX has in its model folders. When that fails, it may rescan them once, because a
-        broken folder is left out then. Only if that does not help, the failure is reported."""
-        rescans = self._rescans
+        broken folder is left out then. Only if that does not help, the failure is reported.
+
+        Several ask at once. A question that fails after another has had its answer says nothing
+        about oMLX as it is now, so it is asked again."""
+        rescans, given = self._rescans, self._lists_given
         try:
             try:
                 models = await self._ask_list()
             except _NoAnswer:
-                if not await self._rescan_for_list(rescans):
+                if self._lists_given == given and not await self._rescan_for_list(rescans):
                     raise
                 models = await self._ask_list()
         except _NoAnswer:
@@ -903,6 +911,7 @@ class Omlx:
         self._list_read = _now()
         self._list_fails, self._rescanning = fails, False
         if not fails:
+            self._lists_given += 1
             self._rescanned_in_vain = False
         self.report_list()
 
@@ -1006,7 +1015,9 @@ class Omlx:
             raise EngineError(str(away)) from None
         return sum(one.working_on for one in here if one.id == name)
 
-    async def _in_memory(self) -> tuple[list[_InMemory], int | None, int | None]:
+    async def _in_memory(
+        self,
+    ) -> tuple[list[_InMemory], int | None, int | None, MemoryPressure | None]:
         """What `_ask_in_memory` gives. What comes of it is kept for `_others`, whoever asks."""
         self._questions += 1
         question = self._questions
@@ -1027,9 +1038,11 @@ class Omlx:
         if inside.question > self._inside.question:
             self._inside = inside
 
-    async def _ask_in_memory(self) -> tuple[list[_InMemory], int | None, int | None]:
+    async def _ask_in_memory(
+        self,
+    ) -> tuple[list[_InMemory], int | None, int | None, MemoryPressure | None]:
         """The models loaded or loading, from how many bytes its memory guard unloads some, and how
-        many its process has now.
+        many its process has now, and how short of memory it says it is.
 
         With the guard off it says "enabled" all the same, and gives 0, which means no limit.
         """
@@ -1041,7 +1054,10 @@ class Omlx:
             here = [_in_memory(one) for one in active["models"]]
             guard = active.get("memory_pressure") or {}
             guard_from = (int(guard["soft_bytes"]) or None) if guard.get("enabled") else None
-            return here, guard_from, _size(guard.get("current_bytes"))
+            level = guard.get("pressure_level")
+            # Read with the guard off too: it says `ok` then. Any other word means no level.
+            pressure: MemoryPressure | None = level if level in ("soft", "hard") else None
+            return here, guard_from, _size(guard.get("current_bytes")), pressure
         except (KeyError, TypeError, AttributeError, ValueError):
             raise self._unclear() from None
 

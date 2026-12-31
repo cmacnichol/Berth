@@ -31,6 +31,11 @@ class NeedsEmptyEngine(EngineError):
     """The start can work only once the engine has no other model in memory. Nothing was started."""
 
 
+MemoryPressure = Literal["soft", "hard"]
+"""How short of memory a multi-model engine says it is. From `soft` on it begins no new request and
+unloads idle models, and at `hard` it can also abort requests."""
+
+
 @dataclass(frozen=True)
 class EngineStatus:
     """What Berth sees of a multi-model engine, whose process is not Berth's.
@@ -47,6 +52,9 @@ class EngineStatus:
     refused at once instead of held."""
     problems: tuple[str, ...] = ()
     """Its own settings that can act beside Berth, for the operator."""
+    memory_pressure: MemoryPressure | None = None
+    """None when it is not short of memory, does not say, or does not answer. It is shown and told
+    in events, and nothing is decided by it."""
     may_have_others: bool = False
     """It has a model in memory that Berth did not load, or nobody can say that it has none. What
     it takes is then not known, so in a shared budget its whole maximum counts."""

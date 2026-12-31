@@ -120,7 +120,7 @@ function recentRequests(requests) {
     h(
       "p",
       { class: "hint" },
-      `The last ${RECENT} that ended, newest first. Berth forgets them when it ends. A count is not known when the engine did not say it, and images and video have none.`,
+      `The last ${RECENT} that ended, newest first. Berth forgets them when it ends. A count is not known when the engine did not say it, and images, video, speech and transcription have none.`,
     ),
     requests &&
       (requests.length > 0
@@ -231,13 +231,19 @@ function catalogNotice(catalog) {
   );
 }
 
+const SHORT_OF_MEMORY = {
+  soft: "It is short of memory (soft): it lets no new requests begin and unloads idle models.",
+  hard: "It is short of memory (hard): it lets no new requests begin, unloads idle models and can also abort requests.",
+};
+
 // Only for an engine whose process is not Berth's, and only when something is wrong with it.
 function engineNotice(engine) {
-  if (!engine.waits_for && !engine.problems.length) return null;
+  if (!engine.waits_for && !engine.problems.length && !engine.memory_pressure) return null;
   return h(
     "section",
-    { class: engine.waits_for ? "notice bad" : "notice attention" },
+    { class: engine.waits_for || engine.memory_pressure === "hard" ? "notice bad" : "notice attention" },
     h("h2", null, `Engine ${engine.name}`),
+    engine.memory_pressure && h("p", { class: "reason" }, SHORT_OF_MEMORY[engine.memory_pressure]),
     engine.waits_for && [
       h("p", { class: "reason" }, engine.waits_for),
       h(
@@ -256,7 +262,7 @@ function engineNotice(engine) {
   );
 }
 
-// Only on a Mac whose GPU may not use all of the memory budget. The text is that of `berth check`.
+// Only on a Mac, when the GPU limit calls for a warning. The text is that of `berth check`.
 function gpuLimitNotice({ gpu_limit_warning: warning }) {
   if (warning === null) return null;
   return h("section", { class: "notice attention" }, h("h2", null, "GPU limit"), h("p", null, warning));
