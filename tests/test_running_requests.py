@@ -82,7 +82,9 @@ async def test_two_names_of_one_load_are_told_apart_and_have_the_ids_of_the_log(
             assert (first["name"], second["name"]) == ("coding", "coder")
             assert first["endpoint"] == f"POST {CHAT}"
             assert second["endpoint"] == "POST /v1/completions"  # not as it was sent
-            assert 0 <= second["age_s"] < second["age_s"] + 0.2 <= first["age_s"] < 10
+            assert 0 <= second["age_s"] < first["age_s"] < 10
+            # They were asked 0.2 s apart. Windows' clock steps by 16 ms, so less can be measured.
+            assert first["age_s"] - second["age_s"] >= 0.15
             for one in (first, second):
                 assert one["last_output_s"] is None
                 assert one["client_left"] is False

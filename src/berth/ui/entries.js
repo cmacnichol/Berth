@@ -263,6 +263,10 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
     : (engine?.tasks ?? []);
   const allowed = (setting) =>
     engine?.settings.includes(setting === "draft" ? "drafting" : setting) ?? false;
+  // Only Splash has this setting. Elsewhere `off` can be saved, and undoes the model default's.
+  const noCache = engine !== undefined && !engine.prompt_cache;
+  const cache = () => values.prompt_cache || fallback?.profile?.prompt_cache;
+  const cacheInTheWay = noCache && Boolean(cache()) && cache() !== "off";
   // The task is what finds an engine, so it can be chosen when there is none for this one.
   const offered = (setting) =>
     allowed(setting) || (setting === "task" && automatic && tasks.length > 0);
@@ -270,6 +274,7 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
   function inherited(setting) {
     const given = fallback?.profile?.[setting];
     if (given !== undefined) return `As the model default: ${plain(setting, given)}`;
+    if (!offered(setting)) return "Left out";
     const value =
       setting === "context_length"
         ? engine?.context_length?.default
@@ -292,7 +297,8 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
       "aria-describedby": `${id}-hint`,
       oninput: (event) => {
         values[setting] = event.target.value;
-        if (setting === "task") redraw(); // another task can mean another engine
+        // Another task can mean another engine, and what is said about the cache depends on it.
+        if (setting === "task" || setting === "prompt_cache") redraw();
       },
     };
     const options = {
@@ -302,7 +308,9 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
       ]),
       drafting: [["true", "on"], ["false", "off"]],
       resident: [["true", "yes"], ["false", "no"]],
-      prompt_cache: ["persistent", "session", "off"].map((one) => [one, one]),
+      prompt_cache: ["persistent", "session", "off"]
+        .filter((one) => !noCache || one === "off" || one === values.prompt_cache)
+        .map((one) => [one, one]),
       draft: [
         ...new Set([...Object.keys(model?.drafts ?? {}), values.draft].filter(Boolean)),
       ].map((one) => [one, one]),
@@ -346,6 +354,11 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
     if (setting === "task" && offered(setting) && !engine?.tasks.includes(task)) {
       const why = engine ? `${name} cannot serve ${task}.` : `There is no engine for ${task} by default.`;
       return `${why} Choose ${tasks.join(" or ")} to save.`;
+    }
+    if (setting === "prompt_cache" && noCache) {
+      return cacheInTheWay
+        ? `${name} does not have this setting. Choose off to save.`
+        : `${name} does not have this setting, so off changes nothing.`;
     }
     if (!allowed(setting) && values[setting]) {
       return `${name ?? "This engine"} does not allow this. Leave it out to save.`;
@@ -395,7 +408,10 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
           : ""),
     ),
     Object.keys(SETTINGS)
-      .filter((setting) => offered(setting) || values[setting])
+      .filter(
+        (setting) =>
+          offered(setting) || values[setting] || (setting === "prompt_cache" && cacheInTheWay),
+      )
       .filter((setting) => setting !== "draft" || Object.keys(model?.drafts ?? {}).length || values.draft)
       .map((setting) => field(`f-${setting}`, SETTINGS[setting].label, control(setting), hint(setting))),
   ];
