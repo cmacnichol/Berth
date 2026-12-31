@@ -394,7 +394,8 @@ def test_a_resident_load_keeps_out_the_models_other_load_on_a_multi_model_engine
         ({"memory_gb": 0}, "memory_gb: input should be greater than 0"),
         (
             {"task": "translate"},
-            "task: input should be 'chat', 'embeddings', 'rerank', 'images' or 'video'",
+            "task: input should be 'chat', 'embeddings', 'rerank', 'images', 'video', 'speech' or "
+            "'transcription'",
         ),
         ({"args": "--host 0.0.0.0"}, "args: is not a known setting"),
         ({"options": ["--threads"]}, "options: must be a group of options"),

@@ -12,6 +12,8 @@ const TASKS = {
   embeddings: "Embeddings",
   images: "Images",
   video: "Video",
+  speech: "Speech",
+  transcription: "Transcription",
 };
 const CACHES = {
   persistent: "persistent: also after the model is unloaded",
@@ -147,7 +149,7 @@ const asForm = (engine) => ({
 });
 
 const needsContext = (values) =>
-  !["omlx", "basalt"].includes(values.type) && !["images", "video"].includes(values.tasks);
+  !["omlx", "basalt"].includes(values.type) && !["images", "video", "speech", "transcription"].includes(values.tasks);
 
 function asEngine(values, { settings: has, formats, profile_settings: known }) {
   const number = (text) => (text.trim() === "" ? null : Number(text));
@@ -294,7 +296,7 @@ export function enginePage(context, name) {
       has("ports") && field("f-ports", "Ports", text("ports", { required: true, placeholder: "9100-9119" }), "A range on this host for the engine instances, one port for each loaded model. No other engine may use it."),
       type.formats.length > 1 &&
         ticks("formats", "Model formats", type.formats.map((one) => [one, FORMATS[one]]), "Which models it can be given."),
-      has("tasks") && field("f-tasks", "Tasks", choice("tasks", TASKS, redraw), "Images and video each need an engine of their own."),
+      has("tasks") && field("f-tasks", "Tasks", choice("tasks", TASKS, redraw), "Images, video, speech and transcription each need an engine of their own."),
       needsContext(values) && [
         field("f-context_default", "Default context length", input("context_default", { min: 1, step: 1, required: true }), "Tokens for one request, when the workload and the model say nothing."),
         field("f-context_max", "Longest context length", input("context_max", { min: 1, step: 1, required: true }), "A workload or model that asks for more is not served."),

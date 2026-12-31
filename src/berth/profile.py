@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-Task = Literal["chat", "embeddings", "rerank", "images", "video"]
+Task = Literal["chat", "embeddings", "rerank", "images", "video", "speech", "transcription"]
 
 PromptCache = Literal["off", "session", "persistent"]
 """What an engine keeps of prompts on disk, from the least to the most: nothing, what it needs while
@@ -38,7 +38,7 @@ Name = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@-]*
 
 ALL_TASKS: tuple[Task, ...] = get_args(Task)
 TEXT_TASKS: tuple[Task, ...] = ("chat", "embeddings", "rerank")
-MEDIA_TASKS: tuple[Task, ...] = ("images", "video")
+MEDIA_TASKS: tuple[Task, ...] = ("images", "video", "speech", "transcription")
 """These have no context and no tokens, and one request at a time."""
 ALL_SETTINGS: tuple[EngineSetting, ...] = get_args(EngineSetting)
 

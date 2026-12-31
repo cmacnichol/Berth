@@ -227,10 +227,11 @@ def _prompt_cache(value: Any) -> Any:
 
 def _mlx_serve_tasks(value: Any) -> tuple[Task, ...]:
     text = (["chat", "embeddings"], ["embeddings", "chat"], ["chat"], ["embeddings"])
-    if value not in (*text, ["images"], ["video"]):
+    if value not in (*text, *([task] for task in MEDIA_TASKS)):
         raise ValueError(
-            "must be chat, embeddings or both, or [images], or [video]. Images and video each need "
-            "an engine of their own, with other settings, and mlx-serve has no rerank"
+            "must be chat, embeddings or both, or [images], [video], [speech] or [transcription]. "
+            "Each of these four needs an engine of its own, with other settings, and mlx-serve has "
+            "no rerank"
         )
     return tuple(value)
 
@@ -738,7 +739,7 @@ class StoredOmlx(_EngineBase):
         for name in ALL_SETTINGS
         if name not in ("context_length", "gpu_layers", "prompt_cache")
     )
-    tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
+    tasks: ClassVar[tuple[Task, ...]] = (*TEXT_TASKS, "speech", "transcription")
 
     @model_validator(mode="after")
     def _pool_or_maximum(self) -> Self:
@@ -1027,6 +1028,8 @@ _NOT_FOR: dict[Task, tuple[EngineSetting, ...]] = {
     "embeddings": ("drafting",),
     "images": ("context_length", "parallel", "drafting"),
     "video": ("context_length", "parallel", "drafting"),
+    "speech": ("context_length", "parallel", "drafting"),
+    "transcription": ("context_length", "parallel", "drafting"),
 }
 """Settings that would do nothing on an engine for this task alone."""
 

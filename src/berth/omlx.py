@@ -88,8 +88,10 @@ _TASKS: dict[str, Task] = {
     "vlm": "chat",
     "embedding": "embeddings",
     "reranker": "rerank",
+    "audio_tts": "speech",
+    "audio_stt": "transcription",
 }
-"""What oMLX uses its model types for. It has others, for audio, that Berth does not serve."""
+"""What oMLX uses its model types for. It has others that Berth does not serve."""
 
 
 class _Away(Exception):

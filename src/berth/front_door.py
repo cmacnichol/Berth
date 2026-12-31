@@ -66,6 +66,8 @@ OUTPUT_MODALITIES: dict[Task, str] = {
     "rerank": "rerank",
     "images": "image",
     "video": "video",
+    "speech": "speech",
+    "transcription": "transcription",
 }
 """What a name of each task answers with, in the words of OpenRouter's model list. Clients that read
 that list take a name for a chat model when it answers with text."""

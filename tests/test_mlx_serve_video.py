@@ -42,7 +42,7 @@ def test_the_command_line() -> None:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"tasks": ["images", "video"]}, "Images and video each need an engine of their own"),
+        ({"tasks": ["images", "video"]}, "Each of these four needs an engine of its own"),
         (
             {"context_length": {"default": 4096, "max": 8192}},
             "engines.pictures.context_length: is not for an engine for video",
