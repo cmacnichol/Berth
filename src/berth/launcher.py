@@ -272,6 +272,8 @@ class OneModelInstance:
         self._watcher: asyncio.Task[None] | None = None
         self._reader: asyncio.Task[None] | None = None
         self._output: bytes | None = b""
+        self._gave_up = ""
+        """Why the engine will not be ready, when it has said so."""
         self._context_cut_to: int | None = None
         self._changing_process = False
         """While the first process is stopped to start another, which `start` does itself."""
@@ -468,13 +470,15 @@ class OneModelInstance:
 
     async def _until_ready(self) -> None:
         assert self._process is not None and self._port is not None
-        while not self._stop_asked and not self._ended.done():
+        while not self._stop_asked and not self._ended.done() and not self._gave_up:
             # Another program may have taken the port just before the engine could.
             if await self._program.is_ready(self.url) and listens_on(self._process.pid, self._port):
                 if self._stop_asked or self._ended.done():
                     break
                 return
             await asyncio.wait({self._ended}, timeout=_POLL_S)
+        if self._gave_up:
+            raise EngineError(self._gave_up)
         reason = self._ended.result() if self._ended.done() else None
         if reason and reason.endswith(("exit code 1", "exit code 2")):
             assert self._reader is not None
@@ -511,11 +515,15 @@ class OneModelInstance:
             self._ended.set_result(reason)
 
     async def _read_output(self, process: asyncio.subprocess.Process) -> None:
-        """Read everything, or the engine would stop once the pipe is full. Keep only the start."""
+        """Read everything, or the engine would stop once the pipe is full. Keep only the end."""
         assert process.stdout is not None
         while data := await process.stdout.read(65536):
             if self._output is not None:
-                self._output = (self._output + data)[-_KEPT_OUTPUT:]
+                output = self._output + data
+                # Before the cut, so that what comes after it cannot push it out.
+                text = output.decode("utf-8", "replace")
+                self._gave_up = self._gave_up or self._engine.gave_up(text)
+                self._output = output[-_KEPT_OUTPUT:]
 
     async def _log_output(self) -> None:
         """For a failed start only. No request has reached the engine yet, so it quotes none."""
