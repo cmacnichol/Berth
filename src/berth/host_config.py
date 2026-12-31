@@ -575,7 +575,7 @@ class MlxServeEngine(OneModelEngine):
         return task == "embeddings"
 
     def is_left_at_once(self, task: Task) -> bool:
-        return task in MEDIA_TASKS
+        return task in MEDIA_TASKS and task != "transcription"  # which it counts
 
     def option_problem(self, name: str, value: Option) -> str | None:
         return mlx_serve.PROFILE.problem(name, value)

@@ -1,4 +1,5 @@
-"""Read and replace the `model` part of an image edit form, leaving every other byte as is.
+"""Read and replace the `model` part of a form, leaving every other byte as is: that of an image
+edit, or of a recording to transcribe. `berth.model_field` does the same for JSON.
 
 `mlx-serve` reads the form itself, more loosely than the standard (RFC 7578): it takes the boundary
 wherever it stands, and ignores what it does not know. Berth routes by the form and refuses parts in
@@ -40,16 +41,16 @@ class ModelPart:
         value = name.encode()
         if self.delimiter in value:
             raise BadRequestBody("the boundary of the form is a part of the model's name")
-        return body[: self.start] + value + body[self.end :]
+        # In one step: the form can be over 100 MB, and each copy stops everything else.
+        whole = memoryview(body)
+        return b"".join((whole[: self.start], value, whole[self.end :]))
 
 
-def find_model_part(body: bytes, content_type: str) -> ModelPart:
-    """Raises BadRequestBody, also for a form that names adapter files."""
+def find_model_part(body: bytes, content_type: str, instead: str = "") -> ModelPart:
+    """Raises BadRequestBody, also for a form that names adapter files. `instead` is what to tell a
+    client that has sent no form."""
     if not content_type.strip().lower().startswith("multipart/form-data"):
-        raise BadRequestBody(
-            "this endpoint takes a multipart form. To edit an image with JSON, send mode: edit to "
-            "/v1/images/generations"
-        )
+        raise BadRequestBody(f"this endpoint takes a multipart form{instead}")
     boundary = _CONTENT_TYPE.fullmatch(content_type.strip())
     if boundary is None:
         raise BadRequestBody("the Content-Type of the form has no boundary that Berth can use")

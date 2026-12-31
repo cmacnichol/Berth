@@ -1,12 +1,12 @@
-"""Reading the form of an image edit, against a copy of how `mlx-serve` reads it."""
+"""Reading a form with a picture or a recording, against a copy of how `mlx-serve` reads it."""
 
 import random
 
 import pytest
 from mlx_serve_form import read_form
 
-from berth.image_form import find_model_part
 from berth.model_field import BadRequestBody
+from berth.model_part import find_model_part
 
 KIND = "multipart/form-data; boundary=XyZ"
 PICTURE = bytes(range(256)) + b"\r\n--Xy\r\n\r\n--"
@@ -83,9 +83,9 @@ def test_forms_that_are_refused_without_quoting_them(body: bytes, reason: str) -
 @pytest.mark.parametrize(
     ("kind", "reason"),
     [
-        ("", "mode: edit"),
-        ("application/json", "mode: edit"),
-        ("application/x-www-form-urlencoded", "mode: edit"),
+        ("", "takes a multipart form$"),
+        ("application/json", "takes a multipart form$"),
+        ("application/x-www-form-urlencoded", "takes a multipart form$"),
         ("multipart/form-data", "no boundary"),
         ("multipart/form-data; boundary=", "no boundary"),
         ("multipart/form-data; boundary=" + "x" * 71, "no boundary"),

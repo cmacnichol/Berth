@@ -28,6 +28,7 @@ Timings = Literal["llama-server", "mlx-serve"]
 
 VIDEO_PATH = "/v1/video/generations"
 SPEECH_PATH = "/v1/audio/speech"
+TRANSCRIPTIONS_PATH = "/v1/audio/transcriptions"
 _MAX_BYTES = 64 * 1024
 """Of a `usage` or `timings`. They take a few hundred. A longer one is not read."""
 _MAX_COUNT = 1_000_000_000
@@ -38,8 +39,9 @@ _COUNTS = {
     *("prompt_n", "cache_n", "cached_n", "predicted_n"),
 }
 _NULL = b"null"
-_LAST_EVENTS = (b'"response.completed"', b'"response.incomplete"')
-"""Of a stream of `/v1/responses`. The third, `response.failed`, brings an error."""
+_LAST_EVENTS = (b'"response.completed"', b'"response.incomplete"', b'"transcript.text.done"')
+"""Of a stream of `/v1/responses`, whose third, `response.failed`, brings an error, and of one of
+`/v1/audio/transcriptions`, which has no `[DONE]`."""
 
 # Events that are no output, whenever they come. An engine sends them while it still reads the
 # prompt. `llama-server`: its progress, when the request asks for that, and the first two of
@@ -97,6 +99,11 @@ class AnswerFacts:
         """The answer has no name of a model in it, and goes to the client as it comes. A video can
         be a gigabyte in one event, and speech is a sound that a client may play while it comes."""
         return self._path in (VIDEO_PATH, SPEECH_PATH)
+
+    @property
+    def of_a_transcription(self) -> bool:
+        """The answer can be plain text."""
+        return self._path == TRANSCRIPTIONS_PATH
 
     def add(self, name: bytes, value: bytes | bytearray, streamed: bool) -> None:
         """One field directly in the answer or in an event of it, or directly in the `response` of
