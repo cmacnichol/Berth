@@ -812,6 +812,8 @@ Built on 2026-12-31 (issue 177): the last 1,000 requests, each with its token co
 | The rate | Output tokens less one, over the time from the first output to the end. For chat requests answered in a stream, with counts | It is the inverse of the time per output token of the metrics (issue 88). The time without streaming is not known. **Not chosen**: an average over requests |
 | The rate of a load | That of its last request that has one. Kept beside the scheduler, by the load's id | The scheduler stays as it is: nothing it decides depends on a rate |
 
+**Seen on 2026-12-31** on Linux, CPU only, with conda-forge's `llama-server` 1.2.0-dev (package 13842) and two small models with random weights, one for chat and one for embeddings. The counts were those that the client got, streamed with and without `stream_options.include_usage`, not streamed, and for embeddings. The rate was within 0.1 % of the client's own clock. When a client left in the middle of a stream, the counts were not known, because this engine sends them with the last event. They were known when the request had `timings_per_token`.
+
 ## How loads are scheduled
 
 Built on 2026-12-22 (issue 4). `src/berth/loads.py` makes every decision and is pure: it is told what happened and the time, and answers what to start, stop, forward and refuse. `src/berth/load_runner.py` carries that out in tasks of its own. The rules are in the table under "Decisions"; these are the choices made where the table left room:
