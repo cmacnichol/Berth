@@ -359,10 +359,11 @@ def given_drafts(files: Files) -> set[str | None]:
 
 
 async def until_served(berth: Door, name: str) -> None:
-    """With a hold that can be shorter than the start of an engine."""
+    """With a hold that can be shorter than the start of an engine, or end just as it is ready:
+    the reason then no longer says that the model is loading."""
     async with asyncio.timeout(20):
         while (answer := await berth.chat(name)).status != 200:
-            assert "is still loading" in answer.message
+            assert answer.error == (503, "model_not_ready")
 
 
 DRAFT = {"alias": "quick-draft", "revision": "quick-draft@" + "b" * 40, "role": "draft"}

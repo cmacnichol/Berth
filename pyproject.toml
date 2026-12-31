@@ -1,6 +1,6 @@
 [project]
 name = "berth"
-version = "1.0.0rc2"
+version = "1.0.0rc3"
 description = "Front door for local inference engines: loads the model a request names, holds the request until it is ready, and keeps loaded models inside a memory budget"
 readme = "README.md"
 license = "MIT"

@@ -2,23 +2,63 @@
 
 What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT.md) defines the terms. The reasons are in [docs/design.md](docs/design.md), and every change by date is in [docs/plan.md](docs/plan.md), "What changed".
 
-## Unreleased
+## 1.0.0rc3 (2026-12-31)
 
-- **The Keys page makes keys for you.** The form for a new inference key has a random one in it, with a Copy button, and **Generate** makes one when you replace an inference key or set the catalog's token. After saving it stays on the page until you dismiss it or leave: copy it before that, because Berth cannot show it again ([Keys that Berth keeps](docs/configuration.md#keys-that-berth-keeps)). A key of your own still works. Nothing has to change in a host config.
-- **The web UI shows how Berth is used.** A new Usage page shows the hourly totals of tokens and requests. The State page lists the last 10 requests with their input and output tokens, and each load the output tokens per second of its last streamed chat request. The management API gives the last 1,000 requests with `GET /api/v1/requests` ([Recent requests](docs/http-api.md#recent-requests)). Berth keeps them in memory only and forgets them when it ends. **Whoever has the admin key can now see which client sent which request and when.** Nothing has to change in a host config.
-- **A client such as OpenCode 2.x can find the chat models by itself**, with their context length: each name in `/v1/models` also has `context_length` and `architecture.output_modalities`, as in OpenRouter's model list ([the fields, and what to set in OpenCode](docs/http-api.md#with-an-inference-key)). The other fields are as before, and no host config needs a change.
-- **Speech from text**, at OpenAI's `POST /v1/audio/speech`, with `mlx-serve` or oMLX: a model with the new task `speech`. On `mlx-serve` it needs an engine of its own with `tasks: [speech]` ([An `mlx-serve` engine for speech](docs/configuration.md#an-mlx-serve-engine-for-speech)), and an oMLX needs its part for audio ([Speech on oMLX](docs/configuration.md#speech-on-omlx)). The sound reaches the client as the engine makes it ([what differs from OpenAI](docs/http-api.md#speech)). Nothing has to change in a config without it. **It has only been tested with stand-ins for the engines**, not with a real one.
-- **Recordings to text**: the task `transcription` and OpenAI's endpoint `POST /v1/audio/transcriptions`, for a model on oMLX or on an `mlx-serve` engine of its own with `tasks: [transcription]` ([what a request may ask](docs/http-api.md#transcription), [the engine](docs/configuration.md#an-mlx-serve-engine-for-transcription)). `/v1/models` gives such names `transcription` in `output_modalities`. It has run with a real oMLX, but not with a real `mlx-serve`. Nothing changes for a host without such a model.
-- **The management API shows the length each model of the catalog was made for**, as `context_length`, when the catalog sends it. It changes no load. ModelHarbor does not send it yet ([its issue 449](https://github.com/cmacnichol/ModelHarbor/issues/449)).
-- **OpenID Connect can be set up in the host config alone**, for example by a script: `openid_connect` there now goes before the web UI at every start, and the new `client_secret_file` names a file with the client secret ([OpenID Connect in the host config](docs/configuration.md#openid-connect-in-the-host-config), with [examples](docs/configuration.md#openid-connect-examples) for Keycloak, Authentik and a Docker secret). **Look at your host config before you update**: an `openid_connect` that was left in it after the first start counts again. Take it out to go on with what is set in the web UI.
-- **CrispASR**, an engine for speech and transcription with GGUF models: add an engine of type `crispasr` ([The CrispASR support profile](docs/configuration.md#the-crispasr-support-profile)). It reads M4A, FLAC and MP3, writes MP3, AAC and Opus, and gives subtitles. For a few features it downloads a small helper model by itself, once ([which](docs/configuration.md#helper-models-of-crispasr)). Its speech carries an inaudible mark that says it was made by AI, which `no-watermark` leaves out of WAV and MP3. Nothing has to change in a config without one. An earlier build does not start with `type: crispasr`: take the engine out before you go back.
-- **The State page says when an oMLX is short of memory**, with what that means: at `soft` it lets no new requests begin and unloads idle models, and at `hard` it can also abort requests. State in the management API has `memory_pressure` for each such engine, and a change to `hard` is a recent event. Berth loads and answers as before. No host config needs a change. Not seen yet with a real oMLX.
-- **A model that Basalt cannot load now fails at once**, with `Basalt could not load the model`, and not only after `start_timeout_s`. No host config needs a change. Not tried with a real Basalt yet.
+The second candidate for 1.0 with a tag. This section is what is new since `1.0.0rc2`. What 1.0 does as a whole is in the section of [1.0.0rc2](#100rc2-2026-12-29).
+
+**One kind of host config needs a look before you update**: one that still has `openid_connect`. See "Coming from 1.0.0rc2".
+
+### New
+
+- **Speech from text**, at OpenAI's `POST /v1/audio/speech`: a model with the new task `speech`, on CrispASR, oMLX or `mlx-serve`. On `mlx-serve` it needs an engine of its own with `tasks: [speech]` ([An `mlx-serve` engine for speech](docs/configuration.md#an-mlx-serve-engine-for-speech)), and an oMLX needs its part for audio ([Speech on oMLX](docs/configuration.md#speech-on-omlx)). The sound reaches the client as the engine makes it ([what differs from OpenAI](docs/http-api.md#speech)).
+- **Recordings to text**, at OpenAI's `POST /v1/audio/transcriptions`: the task `transcription`, on CrispASR, oMLX, or an `mlx-serve` engine of its own with `tasks: [transcription]` ([what a request may ask](docs/http-api.md#transcription), [the engine](docs/configuration.md#an-mlx-serve-engine-for-transcription)). `/v1/models` gives such names `transcription` in `output_modalities`.
+- **CrispASR**, an engine for speech and transcription with GGUF models: add an engine of type `crispasr` ([The CrispASR support profile](docs/configuration.md#the-crispasr-support-profile)). It reads M4A, FLAC and MP3, writes MP3, AAC and Opus, and gives subtitles. For a few features it downloads a small helper model by itself, once ([which](docs/configuration.md#helper-models-of-crispasr)). Its speech carries an inaudible mark that says it was made by AI, which `no-watermark` leaves out of WAV and MP3.
+- **The web UI shows how Berth is used.** A new Usage page shows the hourly totals of tokens and requests. The State page lists the last 10 requests with their input and output tokens, and each load the output tokens per second of its last streamed chat request. The management API gives the last 1,000 requests with `GET /api/v1/requests` ([Recent requests](docs/http-api.md#recent-requests)). Berth keeps them in memory only and forgets them when it ends. **Whoever has the admin key can now see which client sent which request and when.**
+- **The Keys page makes keys for you.** The form for a new inference key has a random one in it, with a Copy button, and **Generate** makes one when you replace an inference key or set the catalog's token. After saving it stays on the page until you dismiss it or leave: copy it before that, because Berth cannot show it again ([Keys that Berth keeps](docs/configuration.md#keys-that-berth-keeps)). A key of your own still works.
+- **A client such as OpenCode 2.x can find the chat models by itself**, with their context length: each name in `/v1/models` also has `context_length` and `architecture.output_modalities`, as in OpenRouter's model list ([the fields, and what to set in OpenCode](docs/http-api.md#with-an-inference-key)). The other fields are as before.
+- **OpenID Connect can be set up in the host config alone**, for example by a script: `openid_connect` there now goes before the web UI at every start, and the new `client_secret_file` names a file with the client secret ([OpenID Connect in the host config](docs/configuration.md#openid-connect-in-the-host-config), with [examples](docs/configuration.md#openid-connect-examples) for Keycloak, Authentik and a Docker secret).
+- **The State page says when an oMLX is short of memory**, with what that means: at `soft` it lets no new requests begin and unloads idle models, and at `hard` it can also abort requests. State in the management API has `memory_pressure` for each such engine, and a change to `hard` is a recent event. Berth loads and answers as before.
+- **The management API shows the length each model of the catalog was made for**, as `context_length`, when the catalog sends it. It changes no load. ModelHarbor sends it since its `1.0.0rc6`.
+
+### Changed and fixed
+
 - **The warning about the GPU limit of macOS gives a highest value to set**, 95 % of the host's memory, and suggests raising the limit only when that helps. `berth check` and the State page also warn when the limit is above that value. Berth now reads the limit again while it runs, so a change needs no restart. It is still only a warning ([The GPU limit of macOS](docs/configuration.md#the-gpu-limit-of-macos)).
+- **A model that Basalt cannot load now fails at once**, with `Basalt could not load the model`, and not only after `start_timeout_s`.
 - **Fixed**: with oMLX, a request could get `503` although oMLX had recovered, when an older question for its models ran into its time limit just then.
-- **Before you go back to 1.0.0rc2 with speech or transcription in use**, take the workloads and model defaults with `task: speech` or `task: transcription` out, and an engine with `tasks: [speech]` or `tasks: [transcription]`: that build refuses them.
-- **Before you go back to 1.0.0rc2**, take `client_secret_file` out of the host config, or it does not start, and set the client secret on the Keys page. While `settings.json` has an `openid_connect`, also `null`, that build ignores the one in the host config: set the provider on the Settings page.
-- **Fixed: a model or workload moved from Splash to another engine could not be saved with its prompt cache set to `off`.** Every engine now takes `off`, and one that has no such setting ignores it. A workload can also undo a `persistent` of its model default that way.
+- **Fixed**: a model or workload moved from Splash to another engine could not be saved with its prompt cache set to `off`. Every engine now takes `off`, and one that has no such setting ignores it. A workload can also undo a `persistent` of its model default that way.
+
+### Coming from 1.0.0rc2
+
+| It concerns | What to do |
+|---|---|
+| A host config with `openid_connect` | **Look at it before you update.** `1.0.0rc2` took it over at its first start and did not use it after that. Now it counts again, before what is set in the web UI. Take it out to go on with what is set there |
+| A launchd service | Nothing to change, but know this: **macOS gives Berth at most 60 s to stop**, since 26.4 and whatever `ExitTimeOut` says. It is the same with `1.0.0rc2`, whose documents said that 150 helps. Only an engine that hangs during an answer needs longer: it is then left running until the next start of Berth, which takes 60 s longer ([As a service on macOS](docs/configuration.md#as-a-service-on-macos)) |
+| Every other host config | Nothing. The engines for speech and transcription are only there when you add them |
+
+From a build before `1.0.0rc2`, see also "Coming from an earlier build" in the section of [1.0.0rc2](#100rc2-2026-12-29).
+
+### Before you go back to 1.0.0rc2
+
+Follow [Go back](docs/configuration.md#go-back). A Berth that uses nothing of what is new here can go back as it is. Otherwise do this, the parts in the web UI while `1.0.0rc3` still runs:
+
+- **Workloads and model defaults with `task: speech` or `task: transcription`**: delete them. `1.0.0rc2` does not start with one.
+- **A program of type `crispasr`** in `programs` of the host config: take it out. `1.0.0rc2` does not start with it.
+- **An engine of type `crispasr`, or one with `tasks: [speech]` or `tasks: [transcription]`**: remove it on the Engines page. `1.0.0rc2` starts with one, but names it as a problem and does not use it. The folder `crispasr-home` in `data_dir` can be deleted.
+- **`prompt_cache: off` for a model or workload on an engine other than Splash**: take it out. In `1.0.0rc2` it makes the name unavailable.
+- **OpenID Connect in the host config**: take `client_secret_file` out. `1.0.0rc2` goes by what is set in the web UI and ignores the provider in the host config, so sign in there with the admin key and set the provider on the Settings page and the client secret on the Keys page.
+
+### Not checked with a real engine
+
+The built package of this candidate was installed alone on macOS 27.2.1 on 2026-12-31. It started with the settings of a `1.0.0rc2`, and that went back to its files. What follows is new and has only been checked with the stand-ins of the tests, or only in part. The list of [1.0.0rc2](#100rc2-2026-12-29) still holds for the rest.
+
+- **Speech and transcription on `mlx-serve`**: neither has run with a real one. On CrispASR 0.8.61 and oMLX 0.8.9 both have, on macOS, with a recording of up to 4 minutes.
+- **Token counts and rates on the Usage and State pages** are right with a real `llama-server` and `mlx-serve` 26.12.6. Not checked with oMLX, Basalt or Splash.
+- **A model folder that Basalt cannot load** failed after 0.5 s and left no process, with Basalt 0.24.0. Not tried with 0.25.0, which the support profile is made from.
+- **An oMLX that is short of memory**: the notice at `soft` and at `hard`.
+- **The GPU limit of macOS**: the warning about a limit above 95 % of the memory, and that a change shows without a restart. Berth reads the limit right, and `berth check` warned about a budget above it.
+- **Memory after an engine was killed on macOS**: all of it came back, in one run each with 2 GB on `llama-server` and 22 GB on `mlx-serve`. Not tried with a larger model.
+- **`context_length` from a real ModelHarbor**: the two have not run together with it.
+- **Generated keys in Safari and Firefox.** They were tried in Chromium. The web UI as a whole has not been opened in Safari.
 
 ## 1.0.0rc2 (2026-12-29)
 
@@ -100,7 +140,7 @@ Builds from before 2026-12-27 say version `0.0.1`, and those from then on `1.0.0
 | 2026-12-28 or earlier | `engines` in the host config | Nothing has to be done. The first start takes them over into `settings.json`, and from then on only the program of each counts there: use the Engines page. Before you take an engine out of the host config, give its program in [`programs`](docs/configuration.md#programs). A build from before needs the engines in the host config, and refuses `programs` and `custom_options_file` |
 | 2026-12-28 or earlier | `listen`, `public_url`, `trusted_proxies`, `ui` and `usage_keep_days` in the host config | Nothing has to be done. The first start takes them over into `settings.json`, and from then on a change in the host config has no effect: use the Settings page, or `berth settings` on the host when no page can be opened |
 | 2026-12-28 or earlier | `keys.inference_file`, `catalog.token_file`, and `admin_key_file` or `admin_key_env` of an oMLX | Nothing has to be done. The first start takes the keys over into `keys.json` in `data_dir`. **From then on a key that is taken out of its file still works: remove it on the Keys page.** A script that writes these files has to use the [management API](docs/http-api.md#keys) instead. Then take the settings out of the host config and delete the files, but not `keys.admin_file`. Before you go back to such a build, bring the files up to date ([Go back](docs/configuration.md#go-back)) |
-| 2026-12-29 or earlier, also `1.0.0rc1` | A launchd service | Set `ExitTimeOut` to 150, as the example now does. Berth can need more than 100 s to stop, and with 90 launchd may kill it first and leave engines running |
+| 2026-12-29 or earlier, also `1.0.0rc1` | A launchd service | Set `ExitTimeOut` to at least 60. The example has 150, but macOS 26.4 and later give 60 s at most ([As a service on macOS](docs/configuration.md#as-a-service-on-macos)) |
 | 2026-12-28 or earlier | A `splash` engine | It now keeps prompts and replies on disk, unencrypted. Give the engine `prompt_cache: off` if it must not. Allow systemd more than 60 s to stop Berth, as the example now does with 90 |
 | 2026-12-27 or earlier | A model or workload with options for `llama-server` | An option that is not in the list, also `cache-disk`, `log-prompts-dir`, `slot-save-path` and `lora`, makes it unavailable, and so does a number written as text, one above the option's maximum, or `cpu-moe` together with `n-cpu-moe`: `berth check` names them |
 | 2026-12-23 or earlier | Each `llama-server` engine | Berth adds `cache-ram`, 2048 MiB when left out, to the size of each chat load: check that your models still fit the budget ([The prompt cache of `llama-server`](docs/configuration.md#the-prompt-cache-of-llama-server)) |
@@ -144,14 +184,14 @@ Berth has run on macOS with `llama-server` 1.2.0 (build 13368), `mlx-serve` 26.1
 - **Client names.**
 - **Some drafts**: MTP, DFlash and Eagle3 drafts on `llama-server`, and on `mlx-serve` DFlash drafts and any draft for a mixture-of-experts model.
 - **Rerank on oMLX.** With `llama-server`, rerank and inputs over 2048 tokens have run on Windows, and not on macOS or Linux.
-- **A request during an update of its model**, with a real ModelHarbor. Berth holds it when ModelHarbor is from 2026-12-26 or later. When two workloads use the model with other load settings, Berth can unload the older revision for the second one. That has no effect until ModelHarbor supports it ([its issue 368](https://github.com/cmacnichol/ModelHarbor/issues/368)).
+- **A request during an update of its model**, with a real ModelHarbor. Berth holds it when ModelHarbor is from 2026-12-26 or later. When two workloads use the model with other load settings, Berth can unload the older revision for the second one. ModelHarbor supports that since its `1.0.0rc2` ([its issue 368](https://github.com/cmacnichol/ModelHarbor/issues/368)), and the two have not run together with it.
 
 Not tried either: on macOS a start at boot, the steps that install the package as a service, and the web UI in Safari itself. On any system, signing in through a real reverse proxy with HTTPS.
 
 ### Known limits
 
 - **A load's size is an estimate from its files.** A long context and long prompts in parallel can take more than Berth reserves. On `llama-server`, embeddings and rerank with a long context take many times the size of a small model. Give such a model a `memory_gb`. The State page shows what each load really takes.
-- On macOS, the free memory that the system reports can stay too low after a `llama-server` has ended. `memory.keep_free_gb` then holds loads back without need.
+- On macOS, the free memory that the system reports can stay too low after a `llama-server` has ended: 4.4 GB too low, 4 minutes after a model of 35 GB was unloaded. `memory.keep_free_gb` then holds loads back without need.
 - **oMLX writes requests to `/v1/responses` and their answers to disk by default**, and has no setting against it ([What engines keep of requests](docs/configuration.md#what-engines-keep-of-requests)).
 - Through an LLM gateway, `Retry-After` and Berth's reason for a `503` may not reach the client. The one that was tried drops both. On a route with a fallback it asks that after any error, also when you have stopped the request in Berth.
 - Basalt has no `/v1/completions`; Berth refuses it for a model on Basalt.
