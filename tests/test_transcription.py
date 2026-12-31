@@ -454,7 +454,9 @@ async def test_the_engine_is_kept_through_the_management_api(
 def test_the_engines_page_knows_the_task_and_asks_for_no_context() -> None:
     script = SCRIPTS["engines.js"]
     assert '  transcription: "Transcription",' in script
-    [without] = [line for line in script.splitlines() if '"basalt"].includes(values.type)' in line]
+    [without] = [
+        line for line in script.splitlines() if '"crispasr"].includes(values.type)' in line
+    ]
     assert '"transcription"' in without
 
 

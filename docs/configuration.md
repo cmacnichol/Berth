@@ -274,6 +274,8 @@ The files of oMLX and its log line for a `422` were seen with a real one. The re
 
 **Basalt** writes prompts and replies to disk by default, in its session log. Berth always turns that log off, keeps the prompt cache in memory, and offers no option that changes either. Basalt's own log, `.basalt/logs/app.log` in its home folder below `data_dir`, has what it prints: the lines that were looked at hold counts and sizes, which is no proof for all of them. Berth does not empty that file. Read in the source of 0.25.0, not seen with Berth. Whether Basalt keeps requests to `/v1/responses` anywhere was not looked into.
 
+**CrispASR** writes each recording to a temporary file and deletes it once it is read. Its output names the client's file and, when a voice is copied, the voice. Berth throws that away. Read in the source of 0.8.61.
+
 **The files with `/v1/responses` on oMLX** are in the folder `response-state` inside its cache folder, which is `cache` under its `--base-path` unless it was given another.
 
 - **A client prevents them with `store: false` in each request.** Berth passes it on. It works for the memory of `mlx-serve` too. What the client gives up is in [http-api.md](http-api.md#continuing-a-response). Requests to `/v1/chat/completions` never get such a file.
@@ -589,19 +591,19 @@ Berth [keeps the engines itself](#settings-that-berth-keeps). In the host config
 
 | Setting | Engine type | Default | Value |
 |---|---|---|---|
-| `type` | All | Required | `llama-server`, `mlx-serve`, `basalt` or `splash` (one-model engines), or `omlx` (a multi-model engine) |
-| `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve` and `basalt` only `mlx` |
+| `type` | All | Required | `llama-server`, `mlx-serve`, `basalt`, `splash` or `crispasr` (one-model engines), or `omlx` (a multi-model engine) |
+| `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve` and `basalt` only `mlx`, for `crispasr` only `gguf` |
 | `overhead_factor` | All | Required | Memory used for each byte of model file. 1 or more |
 | `overhead_gb` | All | `0`, on `splash` `2` | Memory a load takes whatever its size, in GB. 0 or more. See "Memory" |
-| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`, `basalt` no `context_length`, `drafting` or `gpu_layers`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images, video, speech or transcription has no `context_length` and `parallel` either |
+| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`, `basalt` no `context_length`, `drafting` or `gpu_layers`, and `crispasr` only `task`, which it needs, `idle_unload_s`, `resident`, `memory_gb` and `options`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images, video, speech or transcription has no `context_length` and `parallel` either |
 | `tasks` | `mlx-serve` | `[chat, embeddings]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`, `[video]`, `[speech]` or `[transcription]`. Each of these four needs an engine of its own: see "An `mlx-serve` engine for images" and those after it. `mlx-serve` has no rerank. |
-| `program` | `llama-server`, `mlx-serve`, `basalt`, `splash` | Required | The program, such as `/usr/local/bin/llama-server`, without options or a command. A path with a space needs quotes of its own: `program: '"/opt/my engines/llama-server"'`. On the Engines page it is a name from [Programs](#programs), and no path |
-| `options` | `llama-server`, `mlx-serve`, `basalt`, `splash` | None. `basalt` has to give `prompt-cache-mb` | Options of the engine for every load of it, from its support profile, below |
+| `program` | `llama-server`, `mlx-serve`, `basalt`, `splash`, `crispasr` | Required | The program, such as `/usr/local/bin/llama-server`, without options or a command. A path with a space needs quotes of its own: `program: '"/opt/my engines/llama-server"'`. On the Engines page it is a name from [Programs](#programs), and no path |
+| `options` | `llama-server`, `mlx-serve`, `basalt`, `splash`, `crispasr` | None. `basalt` has to give `prompt-cache-mb` | Options of the engine for every load of it, from its support profile, below |
 | `prompt_cache` | `splash` | `persistent` | What is kept of prompts on disk: `persistent`, `session` or `off`. **`persistent` keeps prompts and replies unencrypted.** See "The prompt cache of Splash" |
 | `prompt_cache_gb` | `splash` | `34.359738368`, which is 32 GiB | The most one engine instance keeps there, in GB. 0.001 or more |
 | `prompt_cache_daily_writes_gb` | `splash` | No limit | The most one engine instance writes there a day, in GB. 0.001 or more |
 | `ports` | One-model | Required | Range for its engine instances, such as `9100-9119` |
-| `context_length.default`, `context_length.max` | `llama-server`, `mlx-serve` | Required | Tokens for one request. Not on an engine for images, video, speech or transcription. `basalt` has no such setting |
+| `context_length.default`, `context_length.max` | `llama-server`, `mlx-serve` | Required | Tokens for one request. Not on an engine for images, video, speech or transcription. `basalt` and `crispasr` have no such setting |
 | `start_timeout_s` | All | `300` | How long a load may take. Above 0. May be longer than `hold_s` |
 | `endpoint` | `omlx` | Required | Loopback URL |
 | `admin_key_file` | `omlx` | None | A file with oMLX's main key and nothing else, at the first start. [Berth keeps the key](#keys-that-berth-keeps). Used for its admin endpoints and for every request forwarded to it |
@@ -844,7 +846,7 @@ The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which B
 - **It gets one model and no helpers.** `mlx-serve` can use a second model for the times of words and a third for who speaks, but only finds them in a folder of models, which Berth does not give it. What clients then cannot ask for is in [http-api.md](http-api.md#transcription).
 - **Memory.** `overhead_gb` has to cover the longest recording you expect. How much that takes was not measured.
 
-**On oMLX** no engine of its own is needed: a model that oMLX lists as `audio_stt` gets a workload or model default with `task: transcription`. oMLX has to be installed with its extra `audio`, and needs `ffmpeg` for some formats. Not tried with a real one either.
+**On oMLX** no engine of its own is needed: a model that oMLX lists as `audio_stt` gets a workload or model default with `task: transcription`. oMLX has to be installed with its extra `audio`, and needs `ffmpeg` for some formats, in the `PATH` of its service: without it M4A got `500`, while WAV and MP3 worked. Seen with Parakeet on 0.8.9 from Homebrew, which had the audio part already.
 
 #### The Splash support profile
 
@@ -966,6 +968,61 @@ Berth gives these itself, so none of them is a setting: `serve --rest`, `--host 
 - **No `/v1/completions`.** Basalt has chat completions and responses only. Berth refuses the request with `400` before it loads anything.
 - A request's `Origin` header is not passed on, because Basalt refuses one that is not its own.
 - **A model that Basalt cannot load** can leave it running without one. The load then ends when `start_timeout_s` does, and the log has what Basalt printed.
+
+#### The CrispASR support profile
+
+[CrispASR](https://github.com/CrispStrobe/CrispASR) is an engine for audio, with GGUF models. Berth uses it for `speech` and `transcription`, one process for each loaded model. One engine entry serves both: the model decides which it can do. It was written against the source of 0.8.61, which has releases every week or two.
+
+```yaml
+crispasr:
+  type: crispasr
+  program: /usr/local/bin/crispasr
+  ports: 9230-9239
+  formats: [gguf]
+  overhead_factor: 1.2
+  overhead_gb: 1
+  settings: [task, idle_unload_s, resident, memory_gb, options]
+```
+
+A workload or model default has to name the engine and set `task: speech` or `task: transcription`.
+
+| Option | Value | Left out | What it does |
+|---|---|---|---|
+| `backend` | A name such as `kokoro` | Found by what the model file says it is | The kind of model, for a file that CrispASR does not recognise |
+| `voice` | A name, not a path | The model's own default, if it has one | The voice for requests that name none |
+| `language` | A language such as `en` | `auto` | The language of requests that name none. Some models need one |
+| `tts-steps` | 1 to 100 | The model's own | Steps for speech, on models that work in steps |
+| `tts-max-input-chars` | A whole number, 0 or more | 4096 | The longest text of one request for speech. `0` means no limit |
+| `threads` | 1 to 512 | 4, or fewer on a small processor | Threads of the processor, for what does not run on the GPU |
+| `no-watermark` | `true` | Speech carries an inaudible mark | Leaves the mark out of WAV and MP3. See "Marks in speech" below |
+
+- **Voices** are built into some models. Others, such as Kokoro, have a file for each voice: put it in the folder of the model, and ask for it by its name without the ending. Berth does not count its size.
+- **Marks in speech.** CrispASR marks speech so that software can tell that it was made by AI, which the EU's AI Act asks for: with an inaudible sound, and in WAV and MP3 with a signed note (C2PA) in the file. `no-watermark` leaves out the sound in WAV and MP3 only. **You then take on the duty to say that the speech was made by AI**, where the law asks for it. AAC, Opus, PCM and streams always have the sound, and the note cannot be turned off here.
+- **One request at a time.** When a client leaves, CrispASR ends a transcription soon, but makes speech to its end. The place stays taken until then.
+- **A key for each engine instance**, random, in `CRISPASR_API_KEYS`, and **a home of its own**: `crispasr-home` in `data_dir`.
+- **Models that need a second file**, such as a codec, are not supported yet.
+
+##### Helper models of CrispASR
+
+For some features CrispASR uses a small second model. **It downloads one by itself when it is first needed**, from an address that is fixed in the program, into `crispasr-home/helper-models` in `data_dir`. For most models and requests none is needed.
+
+| File | Size | Downloaded when |
+|---|---|---|
+| `fireredpunc-q4_k.gguf` | 58 MB | A model for transcription that writes no punctuation of its own starts: FireRed-ASR, wav2vec 2.0, Canary-Qwen, Higgs or Ark. Not Parakeet, Whisper, Canary, Cohere, Qwen3-ASR, Voxtral and most others |
+| `ggml-silero-v6.3.0.bin` | 0.9 MB | A request has `vad=true`, which cuts a recording at its silences |
+| `pyannote-seg-3.0.gguf` | 6 MB | A request has `diarize=true` with `diarize_method=pyannote`. The method used when none is named needs no model |
+| `wespeaker-resnet34-lm.gguf` | 24 MB | The same with `foxnose`, and `diarize_embedder=auto` |
+| `Nemotron-3-Diarization.q8_0.gguf` | 107 MB | The same with `sortformer` |
+
+- **Kokoro also gets a pronunciation dictionary** for the language it speaks, into `crispasr-home/.cache/crispasr`: 6 MB for English, 7 to 36 MB for German, French, Spanish and Russian. Without it words can sound wrong.
+- **Once each.** CrispASR does not look for newer versions, of these files or of itself. To get a file again, delete it and unload the model.
+- **They come from Hugging Face and GitHub over HTTPS**, most from the account of CrispASR's author. CrispASR checks no checksum.
+- **What needs one first waits for it**, a request or the start of the model. When a download fails, the feature is left out and the request is answered all the same. On a host without internet access, put the files there yourself, under these names.
+- **A client cannot choose what is downloaded**, only ask for the features in the table.
+- **Never downloaded**: whole models, and `ggml-tiny.bin`, which finds the language for models that cannot. For those, set `language`.
+- Their memory is not counted, so `overhead_gb` has to cover it.
+
+This was read in the source of 0.8.61. The files for `vad` and the three `diarize_method`s and the English dictionary were also seen to arrive behind Berth, on macOS on 2026-12-31.
 
 ## Models and workloads file
 

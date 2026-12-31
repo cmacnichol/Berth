@@ -135,7 +135,7 @@ A client that leaves ends the work within seconds, and its place in Berth is fre
 
 ### Speech
 
-`POST /v1/audio/speech` turns text into sound, with a model on `mlx-serve` or oMLX. Berth passes the request on, `model` aside, and the answer as it comes. It converts nothing: which voices and formats there are is up to the engine and its model, and what the engine refuses goes to the client as the engine says it. **None of this has run with a real engine.** The facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9.
+`POST /v1/audio/speech` turns text into sound, with a model on `mlx-serve`, oMLX or CrispASR. Berth passes the request on, `model` aside, and the answer as it comes. It converts nothing: which voices and formats there are is up to the engine and its model, and what the engine refuses goes to the client as the engine says it. **oMLX 0.8.9 and CrispASR 0.8.61 have run behind Berth on macOS (2026-12-31), `mlx-serve` has not.** The facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9.
 
 | | OpenAI | `mlx-serve` | oMLX |
 |---|---|---|---|
@@ -152,11 +152,13 @@ An error after a stream has begun is an event with the `type` `error` on `mlx-se
 
 When a client leaves, its place is free at once on `mlx-serve`. On oMLX it stays taken until oMLX has finished the sound, or with `stream: true` the piece it is making.
 
+**CrispASR** answers in `wav` when the request names no format, or in `mp3`, `aac`, `opus`, `pcm` or `f32`, and refuses others with `400`. `voice` is a name of the model's own or of a voice file beside it. A copied voice needs `consent_attestation` in the request. With `stream: true` the sound comes in pieces as `audio/pcm`, without a header, so a client can play it early. A field that is there with the value `null` can fail with `500`. The place of a client that left stays taken until the sound is complete, or until the stream ends.
+
 Requests that name adapter files are refused as for images. Berth has no list of voices, `GET /v1/audio/voices`.
 
 ### Transcription
 
-A recording goes in as OpenAI's multipart form, and its text comes back. Berth replaces the value of the part `model` and passes on every other byte. It takes the forms that `curl` and the `openai` client write, and refuses any that can be read in more than one way, and any that names adapter files, as for a picture. **Nothing of this has run with a real engine.** The table is what the source says of `mlx-serve` 26.12.6 and oMLX 0.8.9.
+A recording goes in as OpenAI's multipart form, and its text comes back. Berth replaces the value of the part `model` and passes on every other byte. It takes the forms that `curl` and the `openai` client write, and refuses any that can be read in more than one way, and any that names adapter files, as for a picture. **oMLX 0.8.9 and CrispASR 0.8.61 have run behind Berth on macOS (2026-12-31), `mlx-serve` has not.** The table is what the source says of `mlx-serve` 26.12.6 and oMLX 0.8.9.
 
 | | `mlx-serve` | oMLX |
 |---|---|---|
@@ -175,6 +177,7 @@ A recording goes in as OpenAI's multipart form, and its text comes back. Berth r
 - An answer in plain text reaches the client as the engine sent it. Neither engine puts a model's name into an answer.
 - One recording is worked on at a time, and others wait in Berth. An answer that is not streamed sends nothing until it is complete, so a client or proxy needs a time limit longer than the work takes.
 - When the client leaves, the place stays taken until the engine says that it is done. A stream that has sent text frees it at once.
+- **CrispASR** takes WAV, MP3, FLAC and M4A, and gives `json`, `verbose_json`, `text`, `srt`, `vtt` and `diarized_json`. With `stream: true` a model that cannot stream answers in one piece. `vad`, `diarize` and punctuation can need a [helper model](configuration.md#helper-models-of-crispasr), which the engine downloads at the first such request. `diarize=true` labels who speaks in `srt`, `vtt` and `diarized_json`; `diarize_method=foxnose` also needs `diarize_embedder=auto`.
 - `/v1/audio/translations` and transcribing while somebody speaks (`/v1/realtime`) are not there.
 
 ## With the admin key: the management API

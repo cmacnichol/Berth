@@ -108,7 +108,7 @@ def test_all_client_facing_settings(files: Files) -> None:
         (
             "engines.llama.type",
             "lm-studio",
-            "engines.llama: type must be llama-server, mlx-serve, omlx, basalt or splash",
+            "engines.llama: type must be llama-server, mlx-serve, omlx, basalt, splash or crispasr",
         ),
         ("engines.llama.ports", "9119-9100", "engines.llama.ports: must be a range of ports"),
         ("engines.llama.ports", "8000-8100", "engines.llama.ports: uses a port that listen"),

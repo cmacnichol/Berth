@@ -409,7 +409,7 @@ async def test_an_engine_that_lost_its_program_holds_up_no_other_edit(files: Fil
 async def test_what_a_form_has_to_know(files: Files) -> None:
     async with door(files, FakeEngine(echo)) as berth:
         types = (await Manager(berth).call("GET", "host")).data["engine_types"]
-        assert set(types) == {"llama-server", "mlx-serve", "omlx", "basalt", "splash"}
+        assert set(types) == {"llama-server", "mlx-serve", "omlx", "basalt", "splash", "crispasr"}
         assert types["mlx-serve"]["formats"] == ["mlx"]
         assert "tasks" in types["mlx-serve"]["settings"]
         assert "endpoint" in types["omlx"]["settings"]

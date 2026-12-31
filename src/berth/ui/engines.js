@@ -119,10 +119,11 @@ const START = {
 
 function fresh(type, { formats, profile_settings: settings }) {
   const engine = { ...START, type, formats: [...formats], settings: [...settings] };
-  if (type === "llama-server") engine.formats = ["gguf"];
+  if (["llama-server", "crispasr"].includes(type)) engine.formats = ["gguf"];
   if (type === "omlx") engine.formats = ["mlx"];
   if (type === "basalt") engine.options = { "prompt-cache-mb": 2048 }; // it needs a limit
   if (type === "splash") engine.overhead_gb = 2;
+  if (type === "crispasr") engine.overhead_gb = 1; // a long recording needs it beside the model
   return engine;
 }
 
@@ -149,7 +150,7 @@ const asForm = (engine) => ({
 });
 
 const needsContext = (values) =>
-  !["omlx", "basalt"].includes(values.type) && !["images", "video", "speech", "transcription"].includes(values.tasks);
+  !["omlx", "basalt", "crispasr"].includes(values.type) && !["images", "video", "speech", "transcription"].includes(values.tasks);
 
 function asEngine(values, { settings: has, formats, profile_settings: known }) {
   const number = (text) => (text.trim() === "" ? null : Number(text));

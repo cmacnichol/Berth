@@ -1212,7 +1212,7 @@ Built on 2026-12-28, on the pattern of images, and run with LTX-2.5 on macOS: [2
 
 ### Speech on `mlx-serve` and oMLX
 
-Built on 2026-12-31 (issue 209), on the pattern of video. **Nothing here has run with a real engine.** The facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
+Built on 2026-12-31 (issue 209), on the pattern of video. oMLX has run with it since ("CrispASR", below), `mlx-serve` has not. The facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
 
 | Question | `mlx-serve` | oMLX |
 |---|---|---|
@@ -1241,7 +1241,7 @@ Not included: sound effects, music, changing a sound (`/v1/audio/process` of oML
 
 ### Transcription
 
-Built on 2026-12-31 (issue 210) for `mlx-serve` and oMLX, **with fake engines only. No real engine has written down a recording for Berth.** What clients can ask of each engine is in [http-api.md](http-api.md#transcription). What follows was read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
+Built on 2026-12-31 (issue 210) for `mlx-serve` and oMLX, with fake engines. oMLX has run with it since ("CrispASR", below), `mlx-serve` has not. What clients can ask of each engine is in [http-api.md](http-api.md#transcription). What follows was read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
 
 | Question | `mlx-serve` | oMLX |
 |---|---|---|
@@ -1263,6 +1263,54 @@ Built on 2026-12-31 (issue 210) for `mlx-serve` and oMLX, **with fake engines on
 | The end of a stream | The event `transcript.text.done` | oMLX sends no `[DONE]`. A client that leaves right after it has its answer |
 | Limits of the engines, such as WAV only | Documented. Not chosen: converting recordings, or refusing what an engine ignores | Berth stays out of what the engine can do, which changes with its versions |
 | The helpers of `mlx-serve` | Not given. Not chosen now: a second model for a load | It would need memory, files from the catalog and a setting of its own |
+
+### CrispASR
+
+Built on 2026-12-31 (issue 212) as the first engine for audio alone, and the first for speech and transcription with GGUF models. The options and helper models are in [configuration.md](configuration.md), "The CrispASR support profile".
+
+#### What CrispASR does
+
+**Read** in the source of 0.8.61 (commit 1c8cfaa), or **seen** in a run of the released build on macOS on 2026-12-31, without Berth.
+
+| Question | Answer | |
+|---|---|---|
+| Start | `crispasr --server -m <file>`. It listens once the model is loaded, and `GET /health` answers without a key | Seen |
+| Key | `CRISPASR_API_KEYS`, for all but `/health` | Seen |
+| Requests at once | One. `--server-workers` loads the model once more for each further transcription | Read |
+| A client that leaves, transcription | It ends between two pieces of the recording. `GET /progress` has `busy` while it works | Read, `busy` seen |
+| A client that leaves, speech | It goes on to the end, and `busy` stays false. The next request waited 11 s | Seen |
+| A streamed answer | Speech as raw samples (`audio/pcm`). It stops when the client leaves. A transcript only on some models, else in one piece | Seen, the stop read |
+| Downloads | A model for punctuation at the start, also without `--auto-download`, and others when a request asks for a feature. Once each, from fixed addresses, without a checksum. It never updates them or itself | The first seen, the rest read |
+| Output | Kokoro prints the sounds of the text unless `--no-prints`. The name of a client's file is always printed | Seen, the way to stop it read |
+| Files a request can name | `voice` only by a name in `--voice-dir`. `lid_model` and `diarize_embedder` can be paths, which it tries to read as a model | Read |
+| Version | Its server does not say | Read |
+
+| Question | Choice | Why |
+|---|---|---|
+| Tasks | Both on one engine, fixed | The command line is the same, and the model decides. On `mlx-serve` they are apart because an engine there also has chat |
+| Downloads of helper models | Left to CrispASR, into a folder below `data_dir`. Not chosen: blocking them, with a proxy address where nothing listens, and having the owner put the files there | They are a few small files from fixed addresses, fetched once, and a request can only ask for the feature. Blocked, Berth would have to keep a list of them that changes with the engine, and a feature would be missing without a word. A program that is trusted to run is trusted with these |
+| Downloads of whole models | Not allowed: no `--auto-download` | Berth serves the files it was given. That is the catalog's work |
+| Punctuation for speech | Off | It would only load a model that does nothing there |
+| Voices | The folder of the model is `--voice-dir` | A voice file belongs to its model, and needs no setting |
+| A client that leaves | Speech: the place is free when the answer is complete, as for embeddings on `mlx-serve`. Transcription: when `/progress` says so | Nothing else tells |
+| The watermark | On. `no-watermark` turns it off, and Berth then also gives `--accept-marking-responsibility` | The operator decides, and the help and the documents say what that means |
+
+#### With real engines behind Berth
+
+On 2026-12-31, on macOS with Apple silicon: a Berth of this commit with CrispASR 0.8.61 and an oMLX 0.8.9 of its own, both on the loopback address. One short sentence, but for the long text.
+
+| | CrispASR | oMLX |
+|---|---|---|
+| Speech, first request with the load | Kokoro 5.6 s (with the download of its dictionary), Supertonic 3.8 s | Kokoro 4.6 s |
+| Speech after that | Kokoro 1.0 s, Supertonic 0.3 s | Kokoro 0.1 s |
+| A long text with `stream: true` | First sound after 0.3 s, all after 9.2 s | After 0.2 s, all after 2.3 s |
+| Transcription with Parakeet, after the load | 0.05 s | 0.04 s |
+| Formats of the transcript | `json`, `verbose_json`, `text` and `srt` as asked | JSON whatever is asked for, and a real stream |
+| M4A | Yes | Only with `ffmpeg` in the `PATH` of oMLX, else `500` |
+| A client that leaves during a long speech | The place was free after 8.6 s | After 2.0 s |
+| Memory, against the estimate with `overhead_gb: 1` | Kokoro 0.65 of 1.17 GB, Supertonic 0.46 of 1.24 GB, Parakeet 0.89 of 1.81 GB. Short sounds only | Not measured |
+
+The recordings of CrispASR's temporary folder were gone after the requests, and neither the text nor the key was in Berth's log. `no-watermark` worked: CrispASR's own detector gave 0.57 for its WAV and 0.96 for the marked ones.
 
 ### The converter for videos
 

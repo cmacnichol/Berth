@@ -24,7 +24,7 @@ from pydantic import (
     model_validator,
 )
 
-from berth import basalt, llama_server, mlx_serve, omlx_options, splash
+from berth import basalt, crispasr, llama_server, mlx_serve, omlx_options, splash
 from berth.problems import ConfigError, Problem, from_validation
 from berth.profile import (
     ALL_SETTINGS,
@@ -185,12 +185,13 @@ def _engine_options(
     return options
 
 
-OneModelType = Literal["llama-server", "mlx-serve", "basalt", "splash"]
+OneModelType = Literal["llama-server", "mlx-serve", "basalt", "splash", "crispasr"]
 _READ_PROGRAM: dict[OneModelType, Callable[[str], tuple[str, ...]]] = {
     "llama-server": llama_server.read_program,
     "mlx-serve": mlx_serve.read_program,
     "basalt": basalt.read_program,
     "splash": splash.read_program,
+    "crispasr": crispasr.read_program,
 }
 
 
@@ -214,6 +215,10 @@ def _mlx_serve_options(options: dict[str, Option] | None) -> dict[str, Option] |
 
 def _basalt_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
     return _engine_options(basalt.PROFILE, basalt.option_problem, options)
+
+
+def _crispasr_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
+    return _engine_options(crispasr.PROFILE, crispasr.option_problem, options)
 
 
 def _splash_options(options: dict[str, Option] | None) -> dict[str, Option] | None:
@@ -641,6 +646,40 @@ class BasaltEngine(OneModelEngine):
         return basalt.option_problem(name, value)
 
 
+class CrispasrEngine(OneModelEngine):
+    """CrispASR, for speech and transcription with GGUF models. The model decides which of them it
+    can do."""
+
+    type: Literal["crispasr"]
+    known_formats: ClassVar = ("gguf",)
+    formats: Annotated[list[Literal["gguf"]], Field(min_length=1)]
+    program: Annotated[tuple[str, ...], _program_of("crispasr")]
+    options: Annotated[Options, AfterValidator(_crispasr_options)] = None
+    """Options of CrispASR for every load of this engine, from its support profile. An engine
+    profile's come over them."""
+    context_length: ContextLength | None = None
+    """Not a setting of this engine type: here only to be refused with the reason."""
+
+    support: ClassVar = crispasr.PROFILE
+    blocked_options_from: ClassVar = crispasr.PROFILE.made_from
+    known_settings: ClassVar = ("task", "idle_unload_s", "resident", "memory_gb", "options")
+    tasks: ClassVar[tuple[Task, ...]] = ("speech", "transcription")
+
+    @property
+    def context(self) -> ContextLimits | None:
+        return None
+
+    @property
+    def listen_host(self) -> str:
+        return crispasr.LISTEN_HOST
+
+    def finishes_unseen(self, task: Task) -> bool:
+        return task == "speech"  # it says only whether it transcribes
+
+    def option_problem(self, name: str, value: Option) -> str | None:
+        return crispasr.option_problem(name, value)
+
+
 class SplashEngine(OneModelEngine):
     """Berth runs one process per model, for chat, and always with a draft."""
 
@@ -794,7 +833,7 @@ class OmlxEngine(StoredOmlx):
 LogLevel = Literal["info", "debug"]
 
 Engine = Annotated[
-    LlamaServerEngine | MlxServeEngine | BasaltEngine | SplashEngine | OmlxEngine,
+    LlamaServerEngine | MlxServeEngine | BasaltEngine | SplashEngine | CrispasrEngine | OmlxEngine,
     Field(discriminator="type"),
 ]
 
@@ -815,12 +854,16 @@ class StoredBasalt(BasaltEngine):
     program: EngineName
 
 
+class StoredCrispasr(CrispasrEngine):
+    program: EngineName
+
+
 class StoredSplash(SplashEngine):
     program: EngineName
 
 
 StoredEngine = Annotated[
-    StoredLlamaServer | StoredMlxServe | StoredBasalt | StoredSplash | StoredOmlx,
+    StoredLlamaServer | StoredMlxServe | StoredBasalt | StoredSplash | StoredCrispasr | StoredOmlx,
     Field(discriminator="type"),
 ]
 STORED_ENGINES: dict[str, type[_EngineBase]] = {
@@ -829,6 +872,7 @@ STORED_ENGINES: dict[str, type[_EngineBase]] = {
     "omlx": StoredOmlx,
     "basalt": StoredBasalt,
     "splash": StoredSplash,
+    "crispasr": StoredCrispasr,
 }
 """By type."""
 
@@ -1000,7 +1044,7 @@ def conflicts(config: HostConfig) -> list[tuple[str, str]]:
         elif model_format not in engine.formats:
             found.append((where, f"engine {name} does not serve {model_format}"))
     for name, engine in config.engines.items():
-        if isinstance(engine, MlxServeEngine):
+        if isinstance(engine, MlxServeEngine | CrispasrEngine):
             found += [(f"engines.{name}.{at}", why) for at, why in _task_conflicts(engine)]
     return found + _port_conflicts(config)
 
@@ -1042,7 +1086,7 @@ _NOT_FOR: dict[Task, tuple[EngineSetting, ...]] = {
 """Settings that would do nothing on an engine for this task alone."""
 
 
-def _task_conflicts(engine: MlxServeEngine) -> list[tuple[str, str]]:
+def _task_conflicts(engine: MlxServeEngine | CrispasrEngine) -> list[tuple[str, str]]:
     """What the engine has and its task does not, or the other way round."""
     found = []
     # One for chat and embeddings is as one for chat.

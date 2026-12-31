@@ -24,9 +24,9 @@ Kind = Literal[
     "choice",
     "size",
     "JSON object",  # given as text, because an option has one value
+    "text",  # which each engine type checks itself, because what it may say differs
     # For oMLX, where false is a value and leaves nothing out: `berth.omlx_options` checks them.
     "true or false",
-    "text",
     "JSON list",
 ]
 
