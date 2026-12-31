@@ -1199,4 +1199,6 @@ It is only a warning. Berth loads and unloads as without it, and `berth check` d
 - Raise the limit, to at most the highest value that the warning gives: `sudo sysctl iogpu.wired_limit_mb=<MiB>`. 1 GB of the budget is about 954 MiB. The warning does not suggest this when the budget is above that value. The new limit lasts until the Mac restarts.
 - When the limit is too high, lower it with the same command, to at most that value.
 
+When the budget is above a limit that is also too high, do both as the warning says: lower the limit, and the budget to the number it gives.
+
 On Windows and Linux, and when the setting cannot be read, there is no warning.
