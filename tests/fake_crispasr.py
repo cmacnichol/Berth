@@ -51,7 +51,10 @@ class Handler(BaseHTTPRequestHandler):
             requests = [base64.b64encode(one).decode() for one in REQUESTS]
             environment = dict(os.environ)
             seen = {"arguments": ARGUMENTS, "environment": environment, "requests": requests}
-            self.answer(200, seen | {"done": len(DONE)})
+            self.answer(200, seen | {"done": len(DONE), "busy": len(BUSY)})
+        elif self.path == "/finish":  # likewise: it goes on with what it held
+            FINISH.set()
+            self.answer(200, {})
         elif self.path == "/health":
             self.answer(200, {"status": "ok", "backend": "fake"})
         elif self.refused():
@@ -75,18 +78,23 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/v1/audio/transcriptions":
                 BUSY.append(1)
                 try:
-                    time.sleep(1 if b"slowly" in body else 0)
+                    self.hold(b"slowly" in body)
                 finally:
                     BUSY.pop()
                 self.transcribe(body)
             DONE.append(1)
+
+    def hold(self, held: bool) -> None:
+        """Works on until a test asks for `/finish`, however slow the computer is."""
+        if held:
+            FINISH.wait(30)
 
     def speak(self, request: dict) -> None:
         if not request.get("input"):
             self.answer(400, {"error": {"message": "missing or empty 'input' field"}})
             return
         if not request.get("stream"):
-            time.sleep(request.get("wait", 0))
+            self.hold(request.get("held", False))
             kind = {"mp3": "audio/mpeg", "opus": "audio/ogg"}.get(
                 request.get("response_format", "wav"), "audio/wav"
             )
@@ -98,7 +106,7 @@ class Handler(BaseHTTPRequestHandler):
         for _ in range(3):
             self.wfile.write(wav(request["input"])[44:])
             self.wfile.flush()
-            time.sleep(request.get("wait", 0))
+            self.hold(request.get("held", False))
 
     def transcribe(self, body: bytes) -> None:
         if b"\r\n\r\nsrt\r\n" in body:
@@ -130,6 +138,7 @@ ONE_AT_A_TIME = threading.Lock()
 REQUESTS: list[bytes] = []
 BUSY: list[int] = []
 DONE: list[int] = []
+FINISH = threading.Event()
 if HOW == "fails":
     print("crispasr-server: cannot detect backend from", OPTIONS["-m"], file=sys.stderr)
     sys.exit(1)

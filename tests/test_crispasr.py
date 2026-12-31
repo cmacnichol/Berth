@@ -13,7 +13,7 @@ from conftest import Files, reasons
 from fake_omlx import FakeOmlx
 from fake_speech import wav
 from serving import run_async
-from test_front_door import OPERATOR
+from test_front_door import OPERATOR, Door
 from test_host_config import commented_engine
 from test_launcher import free_ports
 from test_management import Manager
@@ -67,9 +67,18 @@ def audio(files: Files, omlx: FakeOmlx, cleaned: None) -> FakeOmlx:
     return omlx
 
 
-async def seen(files: Files) -> Any:
+async def ask(files: Files, path: str) -> Any:
     command = running(files)[0].cmdline()  # a venv on Windows starts two
-    return await get(f"http://127.0.0.1:{command[command.index('--port') + 1]}/seen")
+    return await get(f"http://127.0.0.1:{command[command.index('--port') + 1]}{path}")
+
+
+async def seen(files: Files) -> Any:
+    return await ask(files, "/seen")
+
+
+async def finish(files: Files) -> None:
+    """The engine goes on with what it held."""
+    await ask(files, "/finish")
 
 
 # --- The command line and the support profile ---
@@ -280,12 +289,22 @@ async def test_speech_and_transcripts_from_one_engine(files: Files, audio: FakeO
 
 @run_async
 async def test_a_streamed_sound_comes_as_it_is_made(files: Files, audio: FakeOmlx) -> None:
-    async with both(files, audio) as berth, asked(berth, stream=True, wait=0.5) as answer:
+    async with both(files, audio) as berth, asked(berth, stream=True, held=True) as answer:
         assert answer.headers["Content-Type"] == "audio/pcm"
         piece = wav(TEXT)[44:]
         assert await answer.content.readexactly(len(piece)) == piece
         assert (await seen(files))["done"] == 0  # the rest is still to be made
+        await finish(files)
         assert await answer.read() == piece * 2
+
+
+async def until_left(berth: Door) -> None:
+    async with asyncio.timeout(8):
+        while True:
+            [load] = (await berth.state())["loads"]
+            if [one["client_left"] for one in load["running_requests"]] == [True]:
+                return
+            await asyncio.sleep(0.02)
 
 
 @run_async
@@ -295,15 +314,16 @@ async def test_speech_keeps_its_place_until_the_engine_is_done(
     """It goes on when the client has left, and does not say so."""
     async with both(files, audio) as berth:
         await speak(berth)
-        leaving = asyncio.create_task(speak(berth, wait=1.5))
-        await until(lambda: in_flight(berth) == [1])
-        while len((await seen(files))["requests"]) < 2:
-            await asyncio.sleep(0.02)
+        leaving = asyncio.create_task(speak(berth, held=True))
+        async with asyncio.timeout(8):
+            while len((await seen(files))["requests"]) < 2:
+                await asyncio.sleep(0.02)
         leaving.cancel()
-        await asyncio.sleep(0.4)
-        [load] = (await berth.state())["loads"]
-        assert [one["client_left"] for one in load["running_requests"]] == [True]
+        await until_left(berth)
+        await asyncio.sleep(0.4)  # in which nothing may free the place
+        assert in_flight(berth) == [1]
         assert (await seen(files))["done"] == 1
+        await finish(files)
         await until(lambda: in_flight(berth) == [0])
         assert (await seen(files))["done"] == 2
 
@@ -315,11 +335,14 @@ async def test_a_transcription_keeps_its_place_while_the_engine_is_busy(
     async with both(files, audio) as berth:
         await send(berth, form())
         leaving = asyncio.create_task(send(berth, form(prompt="slowly")))
-        while len((await seen(files))["requests"]) < 2:
-            await asyncio.sleep(0.02)
+        async with asyncio.timeout(8):
+            while not (await seen(files))["busy"]:
+                await asyncio.sleep(0.02)
         leaving.cancel()
-        await asyncio.sleep(0.4)
+        await until_left(berth)
+        await asyncio.sleep(0.4)  # in which Berth asks the engine
         assert in_flight(berth) == [1]
+        await finish(files)
         await until(lambda: in_flight(berth) == [0])
 
 
