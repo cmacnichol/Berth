@@ -26,9 +26,38 @@ While the host is reserved, only requests with the header `X-Berth-Reservation` 
 
 Every answer from an engine, an error too, has the header `Berth-Alias` with the alias of the load that answered, also when the request named that alias. Berth's own errors do not have it. A character outside visible ASCII, and `%`, would be percent-encoded; the aliases Berth accepts have none.
 
-`/v1/models` is the OpenAI list with every workload and alias, except those that the operator hides ([configuration.md](configuration.md#the-model-list)). A hidden name still answers. Each entry has two fields more.
+`/v1/models` is the OpenAI list with every workload and alias, except those that the operator hides ([configuration.md](configuration.md#the-model-list)). A hidden name still answers. Each entry has four fields more.
 
 `max_model_len` is the context length of that name: the tokens for one request, prompt and answer together, whatever the number of requests in parallel. For embeddings on `mlx-serve` it is for one input ([configuration.md](configuration.md), "The `mlx-serve` support profile"). It is what the name's engine profile asks for, with the defaults filled in. While the model is loaded and its engine gives less, it is that lower number. It is `null` when `ready` is `false`, for images, and for a model on oMLX, whose context length Berth does not set.
+
+`context_length` is always the same as `max_model_len`, and `architecture` is an object with `output_modalities`, a list of what the name answers with. They have the names and shape of OpenRouter's model list, for clients that find their models with it:
+
+| Name | `output_modalities` |
+|---|---|
+| `chat` | `["text"]` |
+| `embeddings` | `["embeddings"]` |
+| `rerank` | `["rerank"]` |
+| `images` | `["image"]` |
+| `video` | `["video"]` |
+| Any whose `ready` is `false` | `[]` |
+
+Berth gives none of the other fields of that list, such as `supported_parameters`, because it does not know them. OpenCode 2.x, for example, finds the chat models by itself with this provider in its configuration:
+
+```json
+{
+  "providers": {
+    "berth": {
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "http://berth.example.lan:8080/v1", "apiKey": "{env:BERTH_API_KEY}" },
+      "discovery": { "format": "openrouter" }
+    }
+  }
+}
+```
+
+OpenCode takes a context length of `null` for 200,000 tokens. Set the limit of such a model there by hand.
+
+Berth goes by the task of the name's engine profile, and that is `chat` when none is set. So the alias of a model for embeddings or images is listed as one for chat until its model default says otherwise. `model_list.hide_without_workload` leaves all aliases out ([configuration.md](configuration.md#the-model-list)).
 
 `berth` is an object:
 

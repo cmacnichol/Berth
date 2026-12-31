@@ -693,9 +693,35 @@ async def test_the_model_list_leaves_out_what_is_hidden(
 
 async def context_lengths(berth: Door) -> dict[str, int | None]:
     listed = (await berth.call("GET", "/v1/models")).data["data"]
-    fields = {"id", "object", "created", "owned_by", "max_model_len", "berth"}
+    fields = {"id", "object", "created", "owned_by", "max_model_len", "context_length"}
+    fields |= {"architecture", "berth"}
     assert all(set(model) == fields for model in listed)
+    # The same number under the name that other clients read.
+    assert all(model["context_length"] == model["max_model_len"] for model in listed)
     return {model["id"]: model["max_model_len"] for model in listed}
+
+
+@run_async
+async def test_the_model_list_says_what_each_name_answers_with(files: Files) -> None:
+    files.store["workloads"] |= {
+        "search": {"alias": "coder", "profile": {"task": "embeddings"}},
+        "order": {"alias": "coder", "profile": {"task": "rerank"}},
+        "broken": {"alias": "gone"},
+        # Its task is known, but it cannot be served.
+        "too-long": {"alias": "coder", "profile": {"context_length": 65536}},
+    }
+    async with door(files, FakeEngine(echo)) as berth:
+        listed = (await berth.call("GET", "/v1/models")).data["data"]
+        assert {model["id"]: model["architecture"] for model in listed} == {
+            **{
+                name: {"output_modalities": ["text"]}
+                for name in ("coding", "chat", "coder", "small")
+            },
+            "search": {"output_modalities": ["embeddings"]},
+            "order": {"output_modalities": ["rerank"]},
+            "broken": {"output_modalities": []},
+            "too-long": {"output_modalities": []},
+        }
 
 
 @run_async

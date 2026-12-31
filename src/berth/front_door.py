@@ -60,6 +60,15 @@ INFERENCE_PATHS: dict[str, Task] = {
     VIDEO_PATH: "video",
 }
 MODELS_PATH = "/v1/models"
+OUTPUT_MODALITIES: dict[Task, str] = {
+    "chat": "text",
+    "embeddings": "embeddings",
+    "rerank": "rerank",
+    "images": "image",
+    "video": "video",
+}
+"""What a name of each task answers with, in the words of OpenRouter's model list. Clients that read
+that list take a name for a chat model when it answers with text."""
 
 _READING = ("GET", "HEAD")
 
@@ -467,6 +476,7 @@ class FrontDoor:
                 if load.phase is Phase.LOADED and load.context_cut_to and name in lengths:
                     lengths[name] = load.context_cut_to
         ready = {name for name in names if name not in state.rejected}
+        outputs = {name: [OUTPUT_MODALITIES[names[name].profile.task]] for name in ready}
         # A workload hides an alias of the same name. One that the catalog no longer lists is still
         # served while it is loaded.
         aliases = () if hide.hide_without_workload else (*checked.models, *names)
@@ -477,6 +487,8 @@ class FrontDoor:
                 "created": 0,  # The field is required. Berth does not know.
                 "owned_by": "berth",
                 "max_model_len": lengths.get(name),
+                "context_length": lengths.get(name),
+                "architecture": {"output_modalities": outputs.get(name, [])},
                 "berth": {
                     "kind": "workload" if name in workloads else "alias",
                     "task": names[name].profile.task if name in names else None,
