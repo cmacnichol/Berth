@@ -12,10 +12,9 @@ from berth.host_config import Engine, HostConfig, read_host_config, read_yaml
 from berth.llama_server import PROFILE as LLAMA_SERVER
 from berth.memory import load_size
 from berth.problems import ConfigError
-from berth.processes import GIVEN_BACK_S, MACOS_STOP_TIMEOUT_S
 from berth.resolve import check
-from berth.serve import CUT_OFF_S, FINISH_S
 from berth.settings import not_set_up
+from berth.stopping import MACOS_WHOLE_S
 from berth.units import gb_to_bytes
 from berth.workloads_file import Workload, WorkloadsFile
 
@@ -316,8 +315,8 @@ def test_the_example_adds_nothing_where_nothing_was_measured(example: HostConfig
 def test_the_example_service_gives_berth_time_to_stop() -> None:
     example = REPOSITORY / "config" / "berth.launchd.example.plist"
     service = plistlib.loads(example.read_bytes())
-    longest = MACOS_STOP_TIMEOUT_S + GIVEN_BACK_S
-    assert service["ExitTimeOut"] > FINISH_S + 2 * CUT_OFF_S + longest
+    # macOS gives no more, whatever is there.
+    assert service["ExitTimeOut"] == 60 > MACOS_WHOLE_S
     assert service["ProgramArguments"][1:3] == ["serve", "--config"]
 
 

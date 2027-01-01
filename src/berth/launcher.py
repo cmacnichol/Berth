@@ -64,6 +64,7 @@ from berth.processes import (
 from berth.resolve import Resolved
 from berth.splash_program import CACHE_NAME as SPLASH_CACHE
 from berth.splash_program import SplashPrograms
+from berth.stopping import KILL_S, Stop
 
 log = logging.getLogger(__name__)
 
@@ -137,7 +138,11 @@ class OneModelLauncher:
     uses the data folder. Leaving stops every engine instance.
     """
 
-    def __init__(self, config: HostConfig, session: aiohttp.ClientSession) -> None:
+    def __init__(
+        self, config: HostConfig, session: aiohttp.ClientSession, stop: Stop | None = None
+    ) -> None:
+        """`stop` says when Berth is asked to stop, and how long that may take."""
+        self.stop = stop or Stop()
         self._programs: dict[type[OneModelEngine], Programs] = {
             LlamaServerEngine: LlamaServerPrograms(session),
             MlxServeEngine: MlxServePrograms(session, config.data_dir),
@@ -155,11 +160,14 @@ class OneModelLauncher:
         """By engine, from the last instance that gave one."""
         self._not_given_back = 0
         self._asking: set[asyncio.Task[None]] = set()
+        self._looking: asyncio.Task[None] | None = None
+        """For the memory of what an earlier Berth left and this one had to kill."""
         self._open = False
 
     async def __aenter__(self) -> Self:
         await self.file.take_over()
-        self.add_not_given_back(self.file.not_given_back)
+        if self.file.killed is not None:
+            self._looking = asyncio.create_task(self.look_for_memory(self.file.killed))
         self._open = True
         _look_for_left_cache(self._engines, self.data_dir)
         return self
@@ -171,10 +179,11 @@ class OneModelLauncher:
         trace: TracebackType | None,
     ) -> None:
         self._open = False
-        for task in self._asking:
+        tasks = [*self._asking, *([self._looking] if self._looking else [])]
+        for task in tasks:
             task.cancel()
         try:
-            await asyncio.gather(*self._asking, return_exceptions=True)
+            await asyncio.gather(*tasks, return_exceptions=True)
             await asyncio.gather(*(instance.stop() for instance in self._instances))
         finally:
             self.file.release()
@@ -209,10 +218,23 @@ class OneModelLauncher:
     def not_given_back(self) -> int:
         return self._not_given_back
 
-    def add_not_given_back(self, missing: int) -> None:
+    async def look_for_memory(self, before: Killed) -> None:
+        """Until the memory of what was killed is back, or has had its time. Not while Berth stops:
+        nobody would read what comes of it."""
+        now = asyncio.get_running_loop().time
+        until = now() + GIVEN_BACK_S
+        while (missing := before.missing()) and now() < until:
+            if self.stop.asked.is_set():
+                return
+            await asyncio.sleep(_POLL_S)
         self._not_given_back += missing
         if warning := not_given_back(missing):
             log.warning("%s", warning)
+
+    async def looked_for_left_over(self) -> None:
+        """Wait with a start until then: what it takes would look like memory that is missing."""
+        if self._looking is not None:
+            await asyncio.wait({self._looking})
 
     def ask_version(self, engine: str, program: Program, url: str) -> None:
         """Nobody waits for the answer. When it has no version, the last one stays."""
@@ -304,6 +326,7 @@ class OneModelInstance:
             raise RuntimeError("an engine instance is started once")
         self._start_called = True
         try:
+            await self._launcher.looked_for_left_over()
             if self._stop_asked:
                 raise EngineError("the engine was stopped before it was started")
             self._launcher.begin(self)
@@ -341,28 +364,41 @@ class OneModelInstance:
             self._end(None)
 
     async def _stop_process(self) -> None:
-        """All who call this wait for the same stop, until its memory has been looked for. It goes
-        on when one of them is cancelled, so the process has its time to stop only once."""
+        """All who call this wait for the same stop, until its memory has been looked for, which is
+        left out while Berth stops. It goes on when one of them is cancelled, so the process has its
+        time to stop only once."""
         if self._stopping is None:
             self._stopping = asyncio.create_task(self._stop_and_look())
         await asyncio.shield(self._stopping)
 
     async def _stop_and_look(self) -> None:
         assert self._process is not None and self._watcher is not None
+        now, berth = asyncio.get_running_loop().time, self._launcher.stop
         self._signal(force=False)
         needed = self._engine.stop_timeout_s(self._load.profile)
-        done, _ = await asyncio.wait({self._watcher}, timeout=max(STOP_TIMEOUT_S, needed or 0))
-        if done:
+        until = now() + max(STOP_TIMEOUT_S, needed or 0)
+        # Berth may be asked to stop during this, and then there can be less time.
+        while not self._watcher.done() and (left := min(until, berth.kill_at) - now()) > 0:
+            await asyncio.wait({self._watcher}, timeout=min(left, _POLL_S))
+        if self._watcher.done():
             return
         log.warning("the engine of %s did not stop and is killed", self._load.alias)
         before = None
-        with suppress(psutil.Error):
-            process = psutil.Process(self._process.pid)
-            before = await asyncio.to_thread(before_a_kill, [process])
+        if not berth.asked.is_set():
+            with suppress(psutil.Error):
+                process = psutil.Process(self._process.pid)
+                before = await asyncio.to_thread(before_a_kill, [process])
         self._signal(force=True)
-        await asyncio.wait({self._watcher})
-        if before is not None:
-            await self._look_for_its_memory(before)
+        killed = now()
+        while not self._watcher.done() and now() < max(killed, berth.kill_at) + KILL_S:
+            await asyncio.wait({self._watcher}, timeout=_POLL_S)
+        if not self._watcher.done():
+            # It stays on file, so the next start tries again.
+            log.error("the engine of %s is still there and uses memory", self._load.alias)
+            self._end(None)
+        elif before is not None:
+            # Until it is back, the load counts as in memory.
+            await self._launcher.look_for_memory(before)
 
     def _signal(self, *, force: bool) -> None:
         assert self._process is not None
@@ -370,14 +406,6 @@ class OneModelInstance:
         if self._process.returncode is None:
             with suppress(psutil.Error):
                 stop_tree(psutil.Process(self._process.pid), force=force)
-
-    async def _look_for_its_memory(self, before: Killed) -> None:
-        """Until it is back, the load counts as in memory."""
-        now = asyncio.get_running_loop().time
-        until = now() + GIVEN_BACK_S
-        while (missing := before.missing()) and now() < until:
-            await asyncio.sleep(_POLL_S)
-        self._launcher.add_not_given_back(missing)
 
     async def wait_exited(self) -> str | None:
         return await asyncio.shield(self._ended)

@@ -2,6 +2,12 @@
 
 What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT.md) defines the terms. The reasons are in [docs/design.md](docs/design.md), and every change by date is in [docs/plan.md](docs/plan.md), "What changed".
 
+## Unreleased
+
+- **On macOS, Berth stops within about 50 s and leaves no engine running**, also when an engine hangs during an answer. launchd gives a service 60 s at most, and Berth could need more than 100 s: it was then ended first, and the engine kept its memory until the next start. Running answers now get 15 s there instead of 30 s, and engines the rest. Unloading a model while Berth runs on is as before, and so are Linux and Windows ([Stopping](docs/configuration.md#stopping)).
+- **On macOS, a start that finds an engine left behind by an earlier Berth answers after about 10 s**, not 60 s, when that engine hangs. A model on a one-model engine may wait up to 10 s more, until Berth knows whether the memory came back.
+- No host config needs a change. `ExitTimeOut` in the launchd example is now 60, the most that macOS gives. A higher number in an installed service does no harm.
+
 ## 1.0.0rc3 (2026-12-31)
 
 The second candidate for 1.0 with a tag. This section is what is new since `1.0.0rc2`. What 1.0 does as a whole is in the section of [1.0.0rc2](#100rc2-2026-12-29).

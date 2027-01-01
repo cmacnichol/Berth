@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import socket
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
@@ -24,6 +25,7 @@ from test_resolve import link
 from berth import hooks as hooks_module
 from berth import load_runner as load_runner_module
 from berth import omlx as omlx_module
+from berth import stopping as stopping_module
 from berth.engines import Engines
 from berth.entries import Entries
 from berth.forward import new_engine_session, new_runner
@@ -2102,6 +2104,26 @@ async def test_berth_serve_with_omlx(files: Files, omlx: FakeOmlx) -> None:
         stop.ask()
         await task
         assert omlx.log == ["load small-mlx", "unload small-mlx"]
+
+
+@run_async
+async def test_an_omlx_that_does_not_unload_has_only_the_time_that_berth_has_to_stop(
+    files: Files, omlx: FakeOmlx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(stopping_module, "WHOLE_S", 2)
+    files.store["workloads"]["chat"]["profile"] = {"resident": True}
+    async with omlx.running():
+        files.host["engines"]["omlx"]["endpoint"] = omlx.url
+        files.host["listen"] = f"127.0.0.1:{free_port()}"
+        stop, listening = Stop(), asyncio.Event()
+        task = asyncio.create_task(run(files.check(), "berth.yml", stop, listening.set))
+        await listening.wait()
+        await until(lambda: omlx.in_memory() == ["small-mlx"])
+        omlx.slow_to_unload = True
+        began = time.monotonic()
+        stop.ask()
+        await task
+        assert time.monotonic() - began < 5  # STOP_S is 10
 
 
 @pytest.mark.parametrize("text", ["", "two words", "\u00e9"])
