@@ -82,9 +82,13 @@ def model(
     engine: str = "llama",
     revision: str | None = None,
     draft: str | None = None,
+    resident: bool = False,
     **settings: Any,
 ) -> Resolved:
-    """What `name` gets, with files of `gb` GB and no overhead."""
+    """What `name` gets, with files of `gb` GB and no overhead. `resident` is short for
+    `keep_loaded="always"`."""
+    if resident:
+        settings["keep_loaded"] = "always"
     alias = alias or name
     profile = EffectiveProfile(
         **{
@@ -95,7 +99,7 @@ def model(
             "draft": draft,
             "gpu_layers": None,
             "idle_unload_s": 900,
-            "resident": False,
+            "keep_loaded": "no",
             "memory_gb": None,
         }
         | settings

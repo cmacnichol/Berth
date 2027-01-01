@@ -171,6 +171,7 @@ async def test_what_the_entries_show(files: Files) -> None:
                 "gpu_layers": None,
                 "idle_unload_s": 900,
                 "resident": False,
+                "keep_loaded": "no",
                 "prompt_cache": None,
                 "options": {},
                 "custom_options": [],

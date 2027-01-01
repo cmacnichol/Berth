@@ -55,7 +55,7 @@ How much text one request may use, prompt and answer together. It is per request
 _Avoid_: using it for an engine's total across parallel requests
 
 **Engine profile**:
-The load settings for one model on one engine: context length, requests in parallel, whether drafting is on and with which draft, idle unload time, the resident mark, engine options. Kept in Berth, by a workload or as a model's default.
+The load settings for one model on one engine: context length, requests in parallel, whether drafting is on and with which draft, idle unload time, whether it is kept loaded, engine options. Kept in Berth, by a workload or as a model's default.
 
 **Inventory**:
 The catalog's list of every model Berth may serve, by alias: format, size, the context length the model was made for, dependencies, matching drafts and whether the files are on the serving tier. It holds no workloads. Berth keeps the last one it received.
@@ -94,7 +94,7 @@ What an engine instance is started from, such as `llama-server`, by a name that 
 _Avoid_: "command"
 
 **Load setting**:
-A setting in an engine profile that the engine is given when it loads the model, such as context length. Two profiles that differ in one need separate loads. Idle unload time, the resident mark and request settings are not load settings.
+A setting in an engine profile that the engine is given when it loads the model, such as context length. Two profiles that differ in one need separate loads. Idle unload time, `keep_loaded` and request settings are not load settings.
 
 **Request setting**:
 An engine option of oMLX, such as `temperature`, that it can use for some requests to a loaded model and not for others, so names that differ only in these share a load. Which options are, is a fixed list. With a draft they are load settings, and also while oMLX cannot be given them for each request.
@@ -147,8 +147,12 @@ _Avoid_: "pool" for this
 A mark in an engine profile: the model is loaded when Berth starts and is never unloaded for room or idleness.
 _Avoid_: "pinned" (in the catalog that is a storage policy)
 
+**Kept loaded when possible**:
+A mark in an engine profile, `keep_loaded: when_possible`: the model is loaded when Berth starts and is not unloaded for idleness, but only in room that no other model needs. It is the last to be evicted, and comes back by itself once there is room again. It takes nothing from other models for good.
+_Avoid_: "resident" for this, which is a promise; "pinned"
+
 **Evict**:
-To unload an idle model so another fits. Least recently used first; never a resident model, never one with a request in flight.
+To unload an idle model so another fits. Least recently used first, and those that are kept loaded when possible after all others; never a resident model, never one with a request in flight.
 
 **Drain**:
 To stop giving a busy model new requests so that it becomes idle and can be evicted, unloaded or reloaded. Running requests finish; new ones queue. Never done to a resident model to make room.

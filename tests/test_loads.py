@@ -155,7 +155,7 @@ class Host:
             waits = one.queued and self.loads.find(one.id).asked_for  # type: ignore[union-attr]
             busy = one.in_flight or waits or one.draining
             idle = one.reported is Phase.LOADED and not busy
-            assert (one.unloads_in_s is not None) == (idle and not one.resident)
+            assert (one.unloads_in_s is not None) == (idle and one.keep_loaded == "no")
         self.looks += looks
         for load in looks if self.answers_looks else []:
             alias = load.given.alias
@@ -1051,7 +1051,7 @@ def test_names_that_share_a_load_have_the_time_of_the_longest() -> None:
     assert berth.load("a").unloads_in_s == 250
     berth.rename(short)
     assert berth.load("a").unloads_in_s == 10
-    berth.rename(short, replace(long, profile=replace(long.profile, resident=True)))
+    berth.rename(short, replace(long, profile=replace(long.profile, keep_loaded="always")))
     assert berth.load("a").unloads_in_s is None
     berth.rename(short, long)
     assert berth.load("a").unloads_in_s == 250
@@ -2100,15 +2100,16 @@ def test_random_events_in_a_shared_budget(seed: int) -> None:
     """Two engines that share the budget, one of which goes away and has models of others. Checks
     each decision, and that in the end everybody has an answer."""
     chance = random.Random(seed)
+    kept = {"keep_loaded": "when_possible"} if seed % 2 else {}
     models = [
-        model("a", 7),
+        model("a", 7, **kept),
         model("b", 5, parallel=2),
         model("c", 12, idle_unload_s=60),
         model("r", 1, resident=True),
         pooled("m", 6),
         pooled("e", 6, alias="m", task="embeddings"),
-        pooled("n", 4, parallel=2),
-        pooled("new", 5),
+        pooled("n", 4, parallel=2, **kept),
+        pooled("new", 5, **kept),
         pooled("q", 1, resident=True),
     ]
     keep_free = chance.choice([None, 1, 1])
@@ -2199,7 +2200,8 @@ def test_random_events_in_a_shared_budget(seed: int) -> None:
     assert not [one for one in late if isinstance(berth.refused.get(one), HoldExpired)]
     berth.wait(2000)
     berth.settle()
-    assert sorted(berth.phases()) == ["q", "r"]
+    there = [one.alias for one in berth.state().loads if one.keep_loaded != "when_possible"]
+    assert sorted(there) == ["q", "r"]
 
 
 # --- The host's free memory ---

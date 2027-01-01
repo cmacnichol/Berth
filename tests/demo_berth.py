@@ -98,7 +98,7 @@ WORKLOADS: dict[str, dict[str, Any]] = {
     "coding": {"alias": "qwen3-coder-30b-q5"},
     "code-review": {"alias": "qwen3-coder-30b-q5", "profile": {"idle_unload_s": 3600}},
     "deep-think": {"alias": "llama-3.3-70b-q4", "profile": {"context_length": 65536}},
-    "vision": {"alias": "gemma-3-27b-q4", "profile": {"idle_unload_s": 7200}},
+    "vision": {"alias": "gemma-3-27b-q4", "profile": {"keep_loaded": "when_possible"}},
     "quick-answers": {
         "alias": "phi-4-14b-q4",
         "profile": {
@@ -109,7 +109,7 @@ WORKLOADS: dict[str, dict[str, Any]] = {
     },
     "search-embeddings": {
         "alias": "minilm-l6-f16",
-        "profile": {"task": "embeddings", "context_length": 512, "resident": True},
+        "profile": {"task": "embeddings", "context_length": 512, "keep_loaded": "always"},
     },
     "search-rerank": {
         "alias": "bge-reranker-v2-m3-q8",
@@ -252,7 +252,7 @@ def write_berths_files(
                 "overhead_gb": 1.2,
                 "settings": [
                     *("task", "parallel", "drafting", "idle_unload_s"),
-                    *("resident", "memory_gb", "options"),
+                    *("keep_loaded", "memory_gb", "options"),
                 ],
             },
             "llama-server": {
@@ -263,7 +263,7 @@ def write_berths_files(
                 "overhead_factor": 1.2,
                 "settings": [
                     *("task", "context_length", "parallel", "drafting", "gpu_layers"),
-                    *("idle_unload_s", "resident", "memory_gb", "options"),
+                    *("idle_unload_s", "keep_loaded", "memory_gb", "options"),
                 ],
                 "context_length": {"default": 16384, "max": 131072},
             },
@@ -276,7 +276,7 @@ def write_berths_files(
                 "formats": ["mlx"],
                 "overhead_factor": 1.2,
                 "overhead_gb": 8,
-                "settings": ["task", "idle_unload_s", "resident", "memory_gb", "options"],
+                "settings": ["task", "idle_unload_s", "keep_loaded", "memory_gb", "options"],
             },
         },
     }

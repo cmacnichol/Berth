@@ -493,7 +493,7 @@ class Omlx:
         ]
         found += [
             f"{model.id} is pinned in oMLX, which loads it without Berth; unpin it there and use "
-            "resident in Berth"
+            "keep_loaded in Berth"
             for model in here
             if model.pinned
         ]

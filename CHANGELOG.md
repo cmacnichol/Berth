@@ -6,6 +6,7 @@ What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT
 
 ### New
 
+- **A model can be kept loaded unless its memory is needed**: the new setting `keep_loaded` of a workload or model default has the values `no`, `when_possible` and `always`. `always` is what `resident: true` was. With `when_possible` the model is loaded when Berth starts if there is room, is not unloaded for idleness, is the last to go when others need memory, and comes back by itself once there has been room for it for `drain_after_s` (30 s). Nothing is unloaded for that, and it makes no other workload unavailable. The State page says why such a model is not loaded now ([Keeping a model loaded](docs/configuration.md#keeping-a-model-loaded)). Not yet run with a real engine.
 - **A GGUF model whose per-layer embedding ("n-gram") table is a file of its own** can be served from the catalog, on a `llama-server` engine ([what it is given](docs/configuration.md#the-llama-server-support-profile)). On any other engine it is unavailable, with the reason. Berth now tells the catalog which kinds of files it knows, and the catalog has to know this one too: until ModelHarbor has its issue 378, it lists no such model. The table counts in full in the memory budget. Not yet run with a real model. No host config needs a change.
 - **A speech model on CrispASR can have its codec in a file of its own**, such as Qwen3-TTS or Orpheus. Name it at the field "Codec" of a registered model, or link it in the catalog, which needs ModelHarbor's issue 471. It may be in another folder, and counts in the memory budget ([what it is given](docs/configuration.md#the-crispasr-support-profile)). Not yet heard from a real model: the Qwen3-TTS files of `Serveurperso/Qwen3-TTS-GGUF` are not made for CrispASR, and Berth says so when one fails to load.
 - **A voice folder for CrispASR**, `voices` in `data_dir`, for voice files and for recordings of people whose voice is copied. Only Berth's account can read it, and Berth opens and changes nothing in it ([Voices of CrispASR](docs/configuration.md#voices-of-crispasr)).
@@ -28,9 +29,19 @@ What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT
 |---|---|
 | Voice files for CrispASR beside a model, such as Kokoro's | **Move them into `voices` in `data_dir`.** Berth makes the folder at its start. Beside the model they are not found by their name any more |
 | A speech model on CrispASR with its codec copied beside it | Name the codec at the field "Codec" of the model. Without that, Qwen3-TTS, Orpheus, Zonos and Chatterbox are unavailable |
-| Going back to `1.0.0rc3` | First empty the field "Codec" of every registered model: `1.0.0rc3` does not start with one. Voice files go back beside their models |
+| `resident` in a workload, a model default, an export or an engine's `settings` | Nothing. `true` is read as `keep_loaded: always` and `false` as `no`, and an engine that allows `resident` allows `keep_loaded`. Berth writes the new name when something is edited |
+| A program that reads the entries, the settings or `GET /api/v1/host` | They have `keep_loaded` where they had `resident`: in a `profile`, in an engine's `settings` and in `setting_defaults`. Each load in state, `served` of an entry, and the state that the catalog reads have both. What a program sends may still be `resident` |
 | An `mlx-serve` engine for speech with `overhead_gb: 2` from the example | Set it to 12.5 on the Engines page. That covers Kokoro at normal speed, for texts of any length up to the 4,096 characters that were tried. The model then counts as 12.9 GB, so check that the memory budget has room. Slower speech needs a `memory_gb` ([An `mlx-serve` engine for speech](docs/configuration.md#an-mlx-serve-engine-for-speech)) |
 | An `mlx-serve` engine for transcription with `overhead_gb: 2` from the example | Set it to 7. That covers `Qwen3-ASR-0.6B-8bit` for recordings of up to 4 minutes, and counts as 8.2 GB. Longer ones need a `memory_gb` ([An `mlx-serve` engine for transcription](docs/configuration.md#an-mlx-serve-engine-for-transcription)) |
+
+### Before you go back to 1.0.0rc3
+
+Follow [Go back](docs/configuration.md#go-back). `1.0.0rc3` does not know `keep_loaded`. It does not start with a `workloads.json` that has it, and does not use an engine in `settings.json` that allows it. Berth has written it when an entry or the settings were edited, or when this was the first version that ran here. With Berth stopped, search both files in `data_dir`:
+
+- **`workloads.json`**: replace `"keep_loaded": "always"` with `"resident": true` and `"keep_loaded": "no"` with `"resident": false`, and take out `"keep_loaded": "when_possible"`, with the comma that is then too many.
+- **The codec of a registered model**: take out `"codec"` in the `files` of each, with the comma that is then too many, or empty the field "Codec" before you stop Berth. `1.0.0rc3` does not start with one.
+- **`settings.json`**: replace `"keep_loaded"` with `"resident"` in the `settings` of each engine. The host config too, if you wrote it there.
+- **Voice files for CrispASR** go back beside their models.
 
 ## 1.0.0rc3 (2026-12-31)
 

@@ -2,7 +2,7 @@
 
 import { call } from "./api.js";
 import { ask, h, list, records } from "./dom.js";
-import { clock, count, dated, exactly, measuredAt, precisely, roughly, size, sized, speed, tokens } from "./words.js";
+import { clock, count, dated, exactly, KEPT, measuredAt, precisely, roughly, sentence, size, sized, speed, tokens } from "./words.js";
 
 export const PHASES = {
   preparing: "Waiting for its files",
@@ -56,6 +56,7 @@ export function statePage({ host, state, entries, requests }, act, endReservatio
             ? ["Berth has no models yet. ", h("a", { id: "add", href: "#/models/new" }, "Register a model")]
             : "Nothing is loaded. A model loads when a request asks for it, or with Load under Workloads or Models.",
         ),
+    state.not_loaded.length > 0 && notLoaded(state.not_loaded),
     recentRequests(requests),
     Object.keys(state.failed).length > 0 && [
       h("h2", null, "Failed at the last load"),
@@ -104,6 +105,27 @@ export function statePage({ host, state, entries, requests }, act, endReservatio
           h("ul", { class: "events" }, state.events.map(eventLine)),
         ]
       : h("p", { class: "empty" }, "None since Berth started."),
+  ];
+}
+
+// Models that are to be kept loaded when possible, and are not now.
+function notLoaded(models) {
+  return [
+    h("h2", null, "Not loaded now"),
+    h("p", { class: "hint" }, "These are kept loaded when possible. Berth unloads nothing to load one of them again, unless a request asks for it."),
+    h(
+      "ul",
+      { class: "rows" },
+      models.map((one) =>
+        h(
+          "li",
+          null,
+          h("h3", null, title(one)),
+          h("p", null, `${one.alias} on ${one.engine}, ${sized(one)}`),
+          h("p", null, sentence(one.reason)),
+        ),
+      ),
+    ),
   ];
 }
 
@@ -181,7 +203,7 @@ function reservationNotice({ for: holder, until }, end) {
     h(
       "p",
       { class: "hint" },
-      "Other new requests are refused meanwhile. Berth loads resident models, and those to be reloaded, once it is over.",
+      "Other new requests are refused meanwhile. Berth loads the models that are kept loaded, and those to be reloaded, once it is over.",
     ),
     h(
       "p",
@@ -395,7 +417,7 @@ function loadRow(load, engines, act) {
       "h3",
       { id: id("load"), tabindex: "-1" },
       title(load),
-      load.resident && [" ", h("span", { class: "kind" }, "resident")],
+      KEPT[load.keep_loaded] && [" ", h("span", { class: "kind" }, KEPT[load.keep_loaded])],
     ),
     h(
       "dl",
@@ -466,8 +488,9 @@ function cacheOf({ setting, used_bytes: used, limit_bytes: limit, persistent, of
   return used === null || limit === null ? kept : `${kept}: ${size(used)} of ${size(limit)}`;
 }
 
-function idleUnload({ resident, unloads_in_s: left }) {
-  if (resident) return "Never, it is resident";
+function idleUnload({ keep_loaded: keep, unloads_in_s: left }) {
+  if (keep === "always") return "Never, it is resident";
+  if (keep === "when_possible") return "No, only when its memory is needed";
   return left === null ? "Not while it is busy" : `In ${roughly(left)} without a request`;
 }
 

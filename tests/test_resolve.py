@@ -44,7 +44,7 @@ def test_workloads_and_aliases_resolve(files: Files) -> None:
         draft=None,
         gpu_layers=None,
         idle_unload_s=900,
-        resident=False,
+        keep_loaded="no",
         memory_gb=None,
     )
     assert (coding.size.size, coding.size.stated) == (1_500_000, False)

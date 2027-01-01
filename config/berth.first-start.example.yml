@@ -76,7 +76,7 @@ engines:                         # taken over at the first start. The program of
     # memory_max_gb: 60          # in place of the pool: share the budget with the others, up to this
     overhead_factor: 1.15
     overhead_gb: 1.2             # added once for each load. Rests on four models on one oMLX 0.8.8 (docs/design.md)
-    settings: [task, parallel, drafting, idle_unload_s, resident, memory_gb, options]   # Berth applies parallel itself
+    settings: [task, parallel, drafting, idle_unload_s, keep_loaded, memory_gb, options]   # Berth applies parallel itself
     start_timeout_s: 300         # for one load
     # What oMLX itself has to be set to: docs/configuration.md, "Setting up oMLX".
 
@@ -89,7 +89,7 @@ engines:                         # taken over at the first start. The program of
     ports: 9100-9119
     formats: [gguf]
     overhead_factor: 1.2         # Berth adds the prompt cache, cache-ram, to each chat load by itself
-    settings: [task, context_length, parallel, drafting, gpu_layers, idle_unload_s, resident, memory_gb, options]
+    settings: [task, context_length, parallel, drafting, gpu_layers, idle_unload_s, keep_loaded, memory_gb, options]
     context_length: { default: 16384, max: 131072 }   # for one request
     start_timeout_s: 300         # may exceed hold_s: the client gets 503 and the load carries on
 
@@ -105,7 +105,7 @@ engines:                         # taken over at the first start. The program of
   #   formats: [mlx]
   #   overhead_factor: 1.1         # with the next line, enough for three chat models of 1 to 16 GB with
   #   overhead_gb: 5               # two prompts of 27,000 tokens at once and the prefix cache above (docs/design.md)
-  #   settings: [task, context_length, parallel, drafting, idle_unload_s, resident, memory_gb, options]   # task: chat or embeddings
+  #   settings: [task, context_length, parallel, drafting, idle_unload_s, keep_loaded, memory_gb, options]   # task: chat or embeddings
   #   context_length: { default: 16384, max: 131072 }   # for one request, whatever parallel is
   #   start_timeout_s: 300         # the first start of a model after an update of mlx-serve takes longer
 
@@ -118,7 +118,7 @@ engines:                         # taken over at the first start. The program of
   #   formats: [gguf, mlx]
   #   overhead_factor: 1.2
   #   overhead_gb: 2               # what its processes take beside --max-memory
-  #   settings: [task, context_length, parallel, drafting, idle_unload_s, resident, memory_gb, prompt_cache, options]
+  #   settings: [task, context_length, parallel, drafting, idle_unload_s, keep_loaded, memory_gb, prompt_cache, options]
   #   context_length: { default: 16384, max: 131072 }   # for one request, whatever parallel is
   #   prompt_cache: persistent     # keeps prompts and replies UNENCRYPTED in data_dir; session or off keep less
   #   prompt_cache_gb: 34.36       # 32 GiB, the default, for each running instance
@@ -138,7 +138,7 @@ engines:                         # taken over at the first start. The program of
   #   formats: [mlx]
   #   overhead_factor: 1.2         # a guess, not measured
   #   overhead_gb: 8               # a guess, for pictures of up to about 1024x1024. More for larger ones
-  #   settings: [task, idle_unload_s, resident, memory_gb, options]
+  #   settings: [task, idle_unload_s, keep_loaded, memory_gb, options]
   #   start_timeout_s: 300
 
   # Remove the first "# " of each line below to make video with sound with mlx-serve, also an entry of
@@ -152,7 +152,7 @@ engines:                         # taken over at the first start. The program of
   #   ports: 9200-9209
   #   formats: [mlx]
   #   overhead_factor: 1           # long or large videos need a memory_gb for the model: docs/configuration.md
-  #   settings: [task, idle_unload_s, resident, memory_gb, options]
+  #   settings: [task, idle_unload_s, keep_loaded, memory_gb, options]
   #   start_timeout_s: 300
 
   # Remove the first "# " of each line below to turn text into speech with mlx-serve, also an entry of
@@ -169,7 +169,7 @@ engines:                         # taken over at the first start. The program of
   #   formats: [mlx]
   #   overhead_factor: 1.2
   #   overhead_gb: 12.5            # measured with Kokoro: any length of text, at normal speed
-  #   settings: [task, idle_unload_s, resident, memory_gb, options]
+  #   settings: [task, idle_unload_s, keep_loaded, memory_gb, options]
   #   start_timeout_s: 300
 
   # Remove the first "# " of each line below to write down recordings with mlx-serve, also an entry of
@@ -186,7 +186,7 @@ engines:                         # taken over at the first start. The program of
   #   formats: [mlx]
   #   overhead_factor: 1.2
   #   overhead_gb: 7               # measured with Qwen3-ASR-0.6B: recordings of up to 4 minutes
-  #   settings: [task, idle_unload_s, resident, memory_gb, options]
+  #   settings: [task, idle_unload_s, keep_loaded, memory_gb, options]
   #   start_timeout_s: 300
 
   # Remove the first "# " of each line below for speech and transcription with GGUF models and
@@ -198,7 +198,7 @@ engines:                         # taken over at the first start. The program of
   #   formats: [gguf]
   #   overhead_factor: 1.2
   #   overhead_gb: 1               # 0.7 GB of files took 1.3 GB with a recording of 3 minutes
-  #   settings: [task, idle_unload_s, resident, memory_gb, options]   # no context_length and no parallel
+  #   settings: [task, idle_unload_s, keep_loaded, memory_gb, options]   # no context_length and no parallel
   #   start_timeout_s: 300
 
   # Remove the first "# " of each line below to serve MLX models with Basalt, for chat only. A
@@ -212,5 +212,5 @@ engines:                         # taken over at the first start. The program of
   #   formats: [mlx]
   #   overhead_factor: 1.2         # a guess
   #   overhead_gb: 4               # enough for a small model. Each request running at once has a KV cache of its own
-  #   settings: [task, parallel, idle_unload_s, resident, memory_gb, options]   # no context_length
+  #   settings: [task, parallel, idle_unload_s, keep_loaded, memory_gb, options]   # no context_length
   #   start_timeout_s: 300
