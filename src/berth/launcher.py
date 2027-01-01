@@ -543,7 +543,10 @@ class OneModelInstance:
         """File names say enough about what went wrong. Paths do not go into the log."""
         load = self._load
         draft = load.draft.path if load.draft else None
-        files = (load.model, load.real_model, load.projector, draft, load.real_draft)
+        files = (
+            *(load.model, load.real_model, draft, load.real_draft),
+            *load.needed_files.values(),
+        )
         folders = [path.parent for path in (*files, Path(self._engine.program_path)) if path]
         for path in (*folders, self._launcher.data_dir):
             if path.is_absolute():

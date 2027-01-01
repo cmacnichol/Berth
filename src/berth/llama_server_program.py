@@ -16,6 +16,7 @@ import aiohttp
 from berth.forward import is_ready
 from berth.host_config import LlamaServerEngine
 from berth.instance import EngineError
+from berth.inventory import PLE, PROJECTOR
 from berth.llama_server import build_command
 from berth.resolve import Resolved
 from berth.versions import version_in
@@ -60,7 +61,8 @@ class LlamaServerProgram:
             port=port,
             alias=load.alias,
             model=load.model,
-            projector=load.projector,
+            projector=load.needed_files.get(PROJECTOR),
+            table=load.needed_files.get(PLE),
             draft=self._draft,
             profile=load.profile,
             simple_draft=self._simple_draft,

@@ -2297,7 +2297,8 @@ def _files(resolved: Resolved) -> tuple[Hashable, ...]:
     update replaces files in place, and the path of a file may not be known."""
     if resolved.revisions:
         return tuple(sorted(resolved.revisions.items()))
-    return (resolved.real_model, resolved.projector, resolved.draft, resolved.real_draft)
+    needed = tuple(sorted(resolved.needed_files.items()))
+    return (resolved.real_model, needed, resolved.draft, resolved.real_draft)
 
 
 def _have_other_revisions(one: Resolved, other: Resolved) -> bool:

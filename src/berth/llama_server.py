@@ -285,6 +285,14 @@ def prompt_cache_bytes(
     return mib(_cache_ram(profile, engine_options))
 
 
+def _one_of_a_list(path: Path) -> str:
+    """For an option that takes a comma-separated list of files, with quotes as in CSV."""
+    text = str(path)
+    if "," in text or '"' in text:
+        return '"' + text.replace('"', '""') + '"'
+    return text
+
+
 def build_command(
     program: Sequence[str],
     *,
@@ -296,8 +304,10 @@ def build_command(
     profile: EffectiveProfile,
     engine_options: Mapping[str, Option] | None = None,
     simple_draft: bool = False,
+    table: Path | None = None,
 ) -> list[str]:
-    """The arguments that start one engine instance.
+    """The arguments that start one engine instance. `table` is the file with the model's per-layer
+    embeddings, when they are not in the model's own.
 
     `simple_draft` is for a draft that is an ordinary smaller model. The engine finds out by itself
     only about the kinds made for one model (MTP and DFlash), and else does not use the draft.
@@ -335,6 +345,8 @@ def build_command(
         command += ["--n-gpu-layers", str(profile.gpu_layers)]
     if projector is not None:
         command += ["--mmproj", str(projector)]
+    if table is not None:
+        command += ["--ple", _one_of_a_list(table)]
     if draft is not None:
         command += ["--model-draft", str(draft)]
         if simple_draft:

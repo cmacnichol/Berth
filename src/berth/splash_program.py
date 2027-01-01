@@ -18,6 +18,7 @@ import aiohttp
 
 from berth.host_config import SplashEngine
 from berth.instance import EngineError, PromptCacheState
+from berth.inventory import PROJECTOR
 from berth.plain_text import plain
 from berth.profile import PromptCache
 from berth.resolve import Resolved
@@ -76,7 +77,7 @@ class SplashProgram:
             engine_options=self._engine.options,
             port=port,
             model=load.model,
-            projector=load.projector,
+            projector=load.needed_files.get(PROJECTOR),
             draft=load.draft.path if load.draft else None,
             # What is reserved for the load, less what the processes take beside the cap.
             max_memory=max(1, load.size.size - gb_to_bytes(self._engine.overhead_gb)),

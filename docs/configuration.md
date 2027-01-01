@@ -750,9 +750,12 @@ Berth gives these itself, so none of them is a setting: `--host 127.0.0.1`, `--p
 | `task: rerank` | `--rerank --batch-size <context_length> --ubatch-size <context_length>` |
 | `gpu_layers` | `--n-gpu-layers <value>` |
 | Projector | `--mmproj <path>` |
+| Per-layer embedding table in a file of its own | `--ple <path>`, in quotes as in CSV when the path has a comma or a quotation mark |
 | Draft, with `drafting` on | `--model-draft <path>`, and `--spec-type draft-simple` when the engine does not use the draft without it |
 
 For embeddings and rerank, `llama-server` has to read one input in a single batch, so both batch sizes are what one request gets. `batch-size` and `ubatch-size` of the engine do not change that; those of a model's engine profile do. A large batch takes more memory, up to many times the size of a small model, and Berth's estimate does not have it ([design.md](design.md), "Measured memory"). Give such a model the context length its inputs need, not the engine's default, and a `memory_gb` when that is long. Berth gives these two tasks `--cache-ram 0` whatever `cache-ram` says: they have no use for the prompt cache, and older versions of `llama-server` fill it all the same.
+
+**A model whose per-layer embedding table is a file of its own** (a split build, with an "n-gram" or "engram" table) is served from the catalog only, and by `llama-server` only. By its source, `llama-server` has `--ple` since v1.0.0. An older one ends at the start. With the local model source there is no setting for the table.
 
 An ordinary smaller model as a draft needs `--spec-type`, and Berth learns it by starting the engine without it first. The first load with such a draft after each start of Berth therefore takes about twice as long.
 
@@ -1251,7 +1254,7 @@ Not offered, with the reason that Berth gives:
 
 ### Memory
 
-A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. A chat load on `llama-server` also counts its prompt cache: the profile's option `cache-ram`, else the engine's, else 2048 MiB. A load on Basalt counts it too: the option `prompt-cache-mb` of the profile, else of the engine. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
+A load counts as `memory_gb`, or as the bytes of its files (model, projector, per-layer embedding table, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. A chat load on `llama-server` also counts its prompt cache: the profile's option `cache-ram`, else the engine's, else 2048 MiB. A load on Basalt counts it too: the option `prompt-cache-mb` of the profile, else of the engine. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
 
 - Resident loads must fit together: in the pool of an `omlx` that has one, otherwise in the budget less all pools. Those of an `omlx` with `memory_max_gb` must also fit in that.
 - Any other load must fit in what the resident ones leave.

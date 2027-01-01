@@ -457,6 +457,22 @@ async def test_an_update_waits_until_every_load_is_released(
 
 
 @run_async
+async def test_the_table_of_a_split_build_is_shown_and_let_go_with_its_model(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack
+) -> None:
+    catalog.artifacts["coder"].table = ("table.gguf", 200_000)
+    async with stack:
+        berth = await start(stack, files, catalog)
+        assert (await berth.chat()).status == 200
+        given = berth.launcher.instances[0].load
+        assert given.needed_files == {"ple": catalog.root / "table.gguf"}
+        [load] = (await state(berth))["loaded"]
+        assert load["dependencies"] == [{"alias": "coder", "revision": f"coder@{A}", "role": "ple"}]
+        assert await release(berth, "coder") == RELEASED
+        assert berth.launcher.alive() == []
+
+
+@run_async
 async def test_a_resident_model_is_not_released(
     files: Files, catalog: FakeCatalog, stack: AsyncExitStack
 ) -> None:
