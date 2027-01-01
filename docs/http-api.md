@@ -154,7 +154,7 @@ An error after a stream has begun is an event with the `type` `error` on `mlx-se
 
 When a client leaves, its place is free at once on `mlx-serve`. On oMLX it stays taken until oMLX has finished the sound, or with `stream: true` the piece it is making.
 
-**CrispASR** answers in `wav` when the request names no format, or in `mp3`, `aac`, `opus`, `pcm` or `f32`, and refuses others with `400`. `voice` is a name of the model's own or of a voice file beside it. A copied voice needs `consent_attestation` in the request. With `stream: true` the sound comes in pieces as `audio/pcm`, without a header, so a client can play it early. A field that is there with the value `null` can fail with `500`. The place of a client that left stays taken until the sound is complete, or until the stream ends.
+**CrispASR** answers in `wav` when the request names no format, or in `mp3`, `aac`, `opus`, `pcm` or `f32`, and refuses others with `400`. `voice` is a name of the model's own, or of a file in Berth's [voice folder](configuration.md#voices-of-crispasr), without a path and without its ending. Berth refuses any other with `400`, and a file there that is a link to somewhere else. A copied voice needs `consent_attestation` in the request. Berth passes it on and never adds it. With `stream: true` the sound comes in pieces as `audio/pcm`, without a header, so a client can play it early. A field that is there with the value `null` can fail with `500`. The place of a client that left stays taken until the sound is complete, or until the stream ends.
 
 Requests that name adapter files are refused as for images. Berth has no list of voices, `GET /v1/audio/voices`.
 
@@ -328,7 +328,7 @@ A load has `measured` beside `size_bytes`: `null` when it is not known, else `by
 | `problem` | Why not, or `null` |
 | `inventory_at` | When the catalog made the inventory in use, or `null` when there is none |
 
-For a load of the catalog's, `revisions` names the exact revision of each file it was given, by role, and `dependencies` the alias of each file its model always needs, such as `mmproj` (a projector) or `ple` (a per-layer embedding table). One in the model's own files has the model's alias. They stay as they are when the alias moves. While its phase is `preparing`, the load has `preparing` with `done_bytes`, `total_bytes` and `problem`, each `null` when not known. It takes no memory yet.
+For a load of the catalog's, `revisions` names the exact revision of each file it was given, by role, and `dependencies` the alias of each file its model always needs, such as `mmproj` (a projector), `ple` (a per-layer embedding table) or `codec` (that of a speech model). One in the model's own files has the model's alias. They stay as they are when the alias moves. While its phase is `preparing`, the load has `preparing` with `done_bytes`, `total_bytes` and `problem`, each `null` when not known. It takes no memory yet.
 
 A load has `waits_for` while its phase is `waiting`, else `null`: what it waits for, such as room in the budget, free memory on the host, or that its engine can look for a new model only once the others there are unloaded. The loads that are drained for either have `draining` as `room`.
 

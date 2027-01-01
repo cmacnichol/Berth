@@ -86,7 +86,7 @@ async def test_the_questions_are_what_the_catalog_takes(files: Files, catalog: F
         {"alias": "coder", "draft": None, "request_id": "id-2"},
     ]
     assert [set(said.split(",")) for said in catalog.roles] == [
-        {"model", "mmproj", "draft", "ple"}
+        {"model", "mmproj", "draft", "ple", "codec"}
     ] * 2
     for headers in catalog.headers:
         assert headers["Authorization"] == f"Bearer {TOKEN}"

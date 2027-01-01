@@ -18,8 +18,10 @@ import aiohttp
 from berth.crispasr import build_command
 from berth.host_config import CrispasrEngine
 from berth.instance import EngineError
+from berth.inventory import CODEC
 from berth.resolve import Resolved
 from berth.versions import version_in_text
+from berth.voices import FOLDER, LEADS_OUT, leads_out, make_folder
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +45,7 @@ _SAYS_VERSION = re.compile(r"^\s*version\s*: (\d[\w.+-]*)\s*$", re.MULTILINE | r
 class CrispasrPrograms:
     def __init__(self, session: aiohttp.ClientSession, data_dir: Path) -> None:
         self.session = session
+        self.data_dir = data_dir
         self.home = data_dir / HOME_NAME
         self.helpers = self.home / HELPERS
         """Where the engine keeps the small models that some features need. It downloads one when it
@@ -91,12 +94,27 @@ class CrispasrProgram:
             engine_options=self._engine.options,
             port=port,
             model=load.model,
+            codec=load.needed_files.get(CODEC),
             helpers=self._programs.helpers,
+            voices=self._programs.data_dir / FOLDER,
             profile=load.profile,
         )
 
     def environment(self) -> dict[str, str]:
-        return self._programs.environment() | {KEY_VARIABLE: self._key}
+        """Also makes the home folder, in it the one for helper models, and the voice folder."""
+        environment = self._programs.environment()
+        if self._load.profile.task == "speech":
+            self._look_at_voices()
+        return environment | {KEY_VARIABLE: self._key}
+
+    def _look_at_voices(self) -> None:
+        try:
+            folder = make_folder(self._programs.data_dir)
+        except OSError as error:
+            log.error("the voice folder cannot be used: %s", error.strerror)
+            raise EngineError("the voice folder in data_dir cannot be used") from None
+        if any(leads_out(folder, name) for name in self._engine.private_words(self._load.profile)):
+            raise EngineError(LEADS_OUT)
 
     async def is_ready(self, url: str) -> bool:
         """It listens once the model is loaded."""

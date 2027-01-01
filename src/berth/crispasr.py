@@ -6,13 +6,14 @@ process.
 """
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from berth.command_template import added_options, split_command
 from berth.profile import EffectiveProfile, Option
 from berth.support import SupportOption, SupportProfile
 from berth.versions import MadeFrom
+from berth.voices import is_name
 
 LISTEN_HOST = "127.0.0.1"
 UNMARKED = "no-watermark"
@@ -43,7 +44,7 @@ PROFILE = SupportProfile(
             "text",
             "the model's own default, if it has one",
             "The voice for requests that name none: one that is built into the model, or the name "
-            "of a voice file beside the model, without its ending",
+            "of a file in Berth's voice folder, without its ending",
         ),
         SupportOption(
             "language",
@@ -102,11 +103,39 @@ PROFILE = SupportProfile(
 )
 
 _NAMES = {
-    # The engine takes a voice for a path, so nothing that could lead out of the model's folder.
-    "voice": (re.compile(r"(?![.~])[^/\\\x00-\x1f\x7f]{1,128}"), "a name, not a path"),
     "backend": (re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"), "a name such as kokoro"),
     "language": (re.compile(r"[A-Za-z]{2,8}([_-][A-Za-z0-9]{2,8})*"), "a language such as en"),
 }
+
+
+_NEEDS_CODEC = re.compile(
+    r"qwen3[-_]?tts|orpheus|chatterbox|kartoffelbox|zonos(?![-_]?3)", re.IGNORECASE
+)
+"""The kinds of model that need a codec as a file of its own, as their names are written. Without
+it Qwen3-TTS does not start, and the others start and then fail on each request."""
+
+
+def needs_codec(backend: Option, names: Iterable[str]) -> bool:
+    """Whether a model for speech is of a kind that is known to need a codec: by the option
+    `backend`, or without it by the `names` it goes by, as Berth opens no model file."""
+    given = [backend] if isinstance(backend, str) else names
+    return any(_NEEDS_CODEC.search(name) for name in given)
+
+
+def failure_note(output: str) -> str:
+    """Why CrispASR ended while it was starting, as far as what it wrote says. Its words are not
+    repeated: they hold paths."""
+    text = output.lower()
+    if "no codec model found" in text or "no codec found" in text:
+        return "The model needs a codec, a file of its own, and it has none"
+    if "failed to load codec" in text:
+        return (
+            "CrispASR cannot use the codec with this model. It may be of another model, or made "
+            "for another program"
+        )
+    if "required tensor missing" in text or "failed to load talker" in text:
+        return "CrispASR cannot read the model's file. It may be made for another program"
+    return ""
 
 
 def read_program(text: str) -> tuple[str, ...]:
@@ -125,6 +154,10 @@ def read_program(text: str) -> tuple[str, ...]:
 
 def option_problem(name: str, value: Option) -> str | None:
     """Why this option cannot be given with this value, or None."""
+    if name == "voice" and value is not False:
+        if isinstance(value, str) and is_name(value):
+            return None
+        return "must be a name as text, without a path and without the ending of a file"
     if name in _NAMES and value is not False:
         pattern, wanted = _NAMES[name]
         taken = isinstance(value, str) and pattern.fullmatch(value)
@@ -137,20 +170,24 @@ def build_command(
     *,
     port: int,
     model: Path,
+    codec: Path | None,
     helpers: Path,
+    voices: Path,
     profile: EffectiveProfile,
     engine_options: Mapping[str, Option] | None = None,
 ) -> list[str]:
     """The arguments that start one engine instance. `helpers` is the folder where it keeps
-    the small models that some features need."""
+    the small models that some features need, and `voices` the one where it looks for a voice."""
     if profile.task not in ("speech", "transcription"):
         raise ValueError(f"Berth does not use CrispASR for {profile.task}")
     command = [*program, "--server", "-m", str(model), "--host", LISTEN_HOST, "--port", str(port)]
+    if codec is not None:
+        command += ["--codec-model", str(codec)]
     # Without the last one, some models print the sounds of the text that they speak.
     command += ["--cache-dir", str(helpers), "--no-prints"]
     if profile.task == "speech":
         # Else it downloads and loads a model for punctuation, which only transcripts use.
-        command += ["--punc-model", "none", "--voice-dir", str(model.parent)]
+        command += ["--punc-model", "none", "--voice-dir", str(voices)]
     options = PROFILE.merge(engine_options, dict(profile.options))
     unmarked = options.pop(UNMARKED, False)
     command += added_options(list(options.items()))

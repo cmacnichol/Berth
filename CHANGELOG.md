@@ -7,9 +7,13 @@ What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT
 ### New
 
 - **A GGUF model whose per-layer embedding ("n-gram") table is a file of its own** can be served from the catalog, on a `llama-server` engine ([what it is given](docs/configuration.md#the-llama-server-support-profile)). On any other engine it is unavailable, with the reason. Berth now tells the catalog which kinds of files it knows, and the catalog has to know this one too: until ModelHarbor has its issue 378, it lists no such model. The table counts in full in the memory budget. Not yet run with a real model. No host config needs a change.
+- **A speech model on CrispASR can have its codec in a file of its own**, such as Qwen3-TTS or Orpheus. Name it at the field "Codec" of a registered model, or link it in the catalog, which needs ModelHarbor's issue 471. It may be in another folder, and counts in the memory budget ([what it is given](docs/configuration.md#the-crispasr-support-profile)). Not yet heard from a real model: the Qwen3-TTS files of `Serveurperso/Qwen3-TTS-GGUF` are not made for CrispASR, and Berth says so when one fails to load.
+- **A voice folder for CrispASR**, `voices` in `data_dir`, for voice files and for recordings of people whose voice is copied. Only Berth's account can read it, and Berth opens and changes nothing in it ([Voices of CrispASR](docs/configuration.md#voices-of-crispasr)).
 
 ### Changed and fixed
 
+- **On CrispASR, `voice` can only name one voice**, in a request or an engine profile. Berth refuses a path, the ending of a file and a link that leads out of the voice folder. The model itself is no longer listed as a voice.
+- **A speech model that is known to need a codec and has none is unavailable, with the reason.** Until now Orpheus, Zonos and Chatterbox loaded without it and then failed on each request.
 - **A wrong client name for an inference key now says what is wrong with it**, such as a space: on the Keys page at the field "Client" before anything is sent, and in the answer of the management API, which no longer begins with `key:`. A key file of the host config gives the same reasons. What a name may have is as before. The Keys page no longer cuts a name after 40 characters, but refuses it.
 - **On macOS, Berth stops within about 50 s and leaves no engine running**, also when an engine hangs during an answer. launchd gives a service 60 s at most, and Berth could need more than 100 s: it was then ended first, and the engine kept its memory until the next start. Running answers now get 15 s there instead of 30 s, and engines the rest. Unloading a model while Berth runs on is as before, and so are Linux and Windows ([Stopping](docs/configuration.md#stopping)).
 - **On macOS, a start that finds an engine left behind by an earlier Berth answers after about 10 s**, not 60 s, when that engine hangs. A model on a one-model engine may wait up to 10 s more, until Berth knows whether the memory came back.
@@ -22,6 +26,9 @@ What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT
 
 | It concerns | What to do |
 |---|---|
+| Voice files for CrispASR beside a model, such as Kokoro's | **Move them into `voices` in `data_dir`.** Berth makes the folder at its start. Beside the model they are not found by their name any more |
+| A speech model on CrispASR with its codec copied beside it | Name the codec at the field "Codec" of the model. Without that, Qwen3-TTS, Orpheus, Zonos and Chatterbox are unavailable |
+| Going back to `1.0.0rc3` | First empty the field "Codec" of every registered model: `1.0.0rc3` does not start with one. Voice files go back beside their models |
 | An `mlx-serve` engine for speech with `overhead_gb: 2` from the example | Set it to 12.5 on the Engines page. That covers Kokoro at normal speed, for texts of any length up to the 4,096 characters that were tried. The model then counts as 12.9 GB, so check that the memory budget has room. Slower speech needs a `memory_gb` ([An `mlx-serve` engine for speech](docs/configuration.md#an-mlx-serve-engine-for-speech)) |
 | An `mlx-serve` engine for transcription with `overhead_gb: 2` from the example | Set it to 7. That covers `Qwen3-ASR-0.6B-8bit` for recordings of up to 4 minutes, and counts as 8.2 GB. Longer ones need a `memory_gb` ([An `mlx-serve` engine for transcription](docs/configuration.md#an-mlx-serve-engine-for-transcription)) |
 
