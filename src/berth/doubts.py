@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Self
 
 from berth.catalog import Copying, Ready
-from berth.inventory import DRAFT, MODEL, PROJECTOR
+from berth.inventory import DRAFT, MODEL
 from berth.resolve import Resolved
 from berth.workloads_file import replace_file
 
@@ -203,8 +203,8 @@ def _parts(load: Resolved) -> Iterator[tuple[str, str, str]]:
 
 
 def _has_path(load: Resolved, role: str) -> bool:
-    if role == PROJECTOR:
-        return load.projector is not None
+    if role in load.dependencies:
+        return role in load.needed_files
     if role == DRAFT:
         return load.draft is not None and load.draft.path is not None
     return load.model is not None  # the inventory has the model's other files with it

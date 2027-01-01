@@ -18,8 +18,27 @@ from berth.problems import ConfigError
 from berth.profile import Name
 from berth.workloads_file import parse, replace_file
 
-MODEL, PROJECTOR, DRAFT = "model", "mmproj", "draft"
-"""The roles of files that Berth can give to an engine, as the catalog names them."""
+MODEL, PROJECTOR, DRAFT, PLE = "model", "mmproj", "draft", "ple"
+
+
+@dataclass(frozen=True)
+class NeededRole:
+    """What Berth knows of a file that a model always needs beside its own. Each is one GGUF file
+    of a GGUF model."""
+
+    called: str
+    """In a reason, for people."""
+    only_on: tuple[str, ...] | None = None
+    """The engine types that can be given it. None: no engine is ruled out for it."""
+
+
+NEEDED_ROLES = {
+    PROJECTOR: NeededRole("projector"),
+    PLE: NeededRole("per-layer embedding table", only_on=("llama-server",)),
+}
+ROLES = (MODEL, *NEEDED_ROLES, DRAFT)
+"""The roles of files that Berth can give to an engine, as the catalog names them. Berth tells the
+catalog these with each question."""
 
 
 class InventoryProblem(Exception):
@@ -64,7 +83,7 @@ def read_answer[T: Answer](data: bytes, form: type[T], hook: str) -> T:
     """Raises ConfigError. Its text can go to a client, so it repeats no name that only the catalog
     has put there: where a role belongs there could be a path."""
     names = {name for one in Answer.__subclasses__() for name in one.model_fields}
-    return parse(data, form, hook, names | {MODEL, PROJECTOR, DRAFT})
+    return parse(data, form, hook, names | {*ROLES})
 
 
 class Dependency(Answer):

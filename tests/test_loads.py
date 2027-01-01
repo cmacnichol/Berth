@@ -397,7 +397,7 @@ def test_registered_models_have_no_revision() -> None:
 def test_a_request_counts_for_every_artifact_of_its_load() -> None:
     coder = replace(
         model("a", revision="r1", draft="d"),
-        projector=MODELS / "eyes.gguf",
+        needed_files={"mmproj": MODELS / "eyes.gguf"},
         dependencies={"mmproj": "eyes"},
         revisions={"model": "a@r1", "mmproj": "eyes@r7", "draft": "d@r2"},
     )

@@ -325,7 +325,7 @@ A load has `measured` beside `size_bytes`: `null` when it is not known, else `by
 | `problem` | Why not, or `null` |
 | `inventory_at` | When the catalog made the inventory in use, or `null` when there is none |
 
-For a load of the catalog's, `revisions` names the exact revision of each file it was given, by role, and `dependencies` the alias of each file its model always needs. They stay as they are when the alias moves. While its phase is `preparing`, the load has `preparing` with `done_bytes`, `total_bytes` and `problem`, each `null` when not known. It takes no memory yet.
+For a load of the catalog's, `revisions` names the exact revision of each file it was given, by role, and `dependencies` the alias of each file its model always needs, such as `mmproj` (a projector) or `ple` (a per-layer embedding table). One in the model's own files has the model's alias. They stay as they are when the alias moves. While its phase is `preparing`, the load has `preparing` with `done_bytes`, `total_bytes` and `problem`, each `null` when not known. It takes no memory yet.
 
 A load has `waits_for` while its phase is `waiting`, else `null`: what it waits for, such as room in the budget, free memory on the host, or that its engine can look for a new model only once the others there are unloaded. The loads that are drained for either have `draining` as `room`.
 

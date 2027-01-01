@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -169,6 +170,24 @@ async def test_start_use_and_stop(host: Host, monkeypatch: pytest.MonkeyPatch) -
     # Leaving the launcher stops what still runs.
     assert await second.wait_exited() is None
     assert host.running() == []
+
+
+@run_async
+async def test_the_files_that_a_model_needs_reach_the_engine_as_they_are(host: Host) -> None:
+    folder = host.files.root / "other, folder"
+    needed = {"mmproj": folder / "eyes.gguf", "ple": folder / "table.gguf"}
+    async with host.launcher() as launcher:
+        load = replace(host.files.check().names["coder"], needed_files=needed)
+        instance = launcher.new_instance(load)
+        await instance.start()
+        arguments = (await ask(instance, "/seen"))["arguments"]
+        assert arguments[arguments.index("--mmproj") + 1] == str(needed["mmproj"])
+        # A list for this engine, so a path with a comma is in quotes.
+        assert arguments[arguments.index("--ple") + 1] == f'"{needed["ple"]}"'
+        # And their folders stay out of the log.
+        assert instance._without_folders(f"no {needed['ple']}").endswith("table.gguf")
+        assert "other, folder" not in instance._without_folders(f"no {needed['ple']}")
+        await instance.stop()
 
 
 @run_async

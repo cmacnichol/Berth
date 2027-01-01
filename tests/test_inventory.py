@@ -251,7 +251,7 @@ def test_the_size_is_that_of_every_part_the_load_uses(files: Files, catalog: Fak
     catalog.artifacts["coder"].drafts.append("quick")
     plain = cached(files, catalog).names["coding"]
     assert plain.size.size == 1_300_000 * 1.5
-    assert plain.projector == catalog.root / "eyes.gguf"
+    assert plain.needed_files == {"mmproj": catalog.root / "eyes.gguf"}
     assert plain.dependencies == {"mmproj": "eyes"}
     assert set(plain.revisions) == {"model", "mmproj"}
 
@@ -302,6 +302,9 @@ def test_paths_are_used_only_when_every_role_has_one(files: Files, catalog: Fake
             "it needs part as its adapter, which Berth cannot give an",
         ),
         ({"format": "mlx", "needs": [("mmproj", "part")]}, "only a gguf model has a separate"),
+        ({"format": "mlx", "table": ("t.gguf", 1)}, "has a separate per-layer embedding table"),
+        ({"needs": [("ple", "part")], "table": ("t.gguf", 1)}, "lists more than one per-layer"),
+        ({"needs": [("draft", "part")]}, "it needs part as its draft, which Berth cannot give an"),
         ({"bytes": 20_000_000}, "needs 0.03 GB and the resident models leave"),
     ],
 )
@@ -316,6 +319,68 @@ def test_a_model_that_cannot_be_served(
     assert expected in " ".join(checked.reasons("models", "coder"))
     assert [str(one) for one in checked.problems if "models.coder" in str(one)] == []
     assert "chat" in checked.names
+
+
+# --- A file of its own for the per-layer embedding table ---
+
+
+def test_a_split_build(files: Files, catalog: FakeCatalog) -> None:
+    """The table is in the model's own files, so it has the model's alias and revision."""
+    coder = catalog.artifacts["coder"]
+    catalog.put("eyes", "eyes.gguf", listed=False, bytes=300_000)
+    coder.needs = [("mmproj", "eyes")]
+    coder.table = ("ngram/table-00002-of-00002.gguf", 2_000_000)  # one file, whatever its name says
+    coding = cached(files, catalog).names["coding"]
+    assert coding.has_files
+    assert coding.needed_files == {
+        "mmproj": catalog.root / "eyes.gguf",
+        "ple": catalog.root / "ngram/table-00002-of-00002.gguf",
+    }
+    assert coding.aliases == {"model": "coder", "mmproj": "eyes", "ple": "coder"}
+    assert coding.revisions["ple"] == coding.revisions["model"]
+    assert coding.size.size == 3_300_000 * 1.5
+
+    coder.on_tier = False
+    coding = cached(files, catalog).names["coding"]
+    assert not coding.has_files and coding.needed_files == {}
+
+    # Below the size of all files, the table's included.
+    files.store["workloads"]["coding"]["profile"] = {"memory_gb": 0.002}
+    assert "memory_gb 0.002 is below the size of the files" in reasons(cached(files, catalog))
+
+
+@pytest.mark.parametrize("path", ["table.safetensors", "ngram"])
+def test_a_table_that_is_no_gguf_file(files: Files, catalog: FakeCatalog, path: str) -> None:
+    catalog.artifacts["coder"].table = (path, 1)
+    assert not cached(files, catalog).names["coding"].has_files
+
+
+@pytest.mark.parametrize("engine", ["splash", "crispasr", "omlx"])
+def test_only_llama_server_is_given_a_table(
+    files: Files, catalog: FakeCatalog, engine: str
+) -> None:
+    catalog.artifacts["coder"].table = ("table.gguf", 1)
+    workload = files.store["workloads"]["coding"] = {"alias": "coder", "engine": engine}
+    if engine == "crispasr":
+        workload["profile"] = {"task": "speech"}
+    if engine == "omlx":
+        files.host["engines"]["omlx"]["formats"] = ["mlx", "gguf"]
+    else:
+        files.host["engines"][engine] = {
+            "type": engine,
+            "program": files.path("program"),
+            "ports": "9300-9309",
+            "formats": ["gguf"],
+            "overhead_factor": 1.2,
+            "settings": ["task", "context_length"] if engine == "splash" else ["task"],
+        } | ({"context_length": {"default": 4096, "max": 32768}} if engine == "splash" else {})
+    checked = cached(files, catalog)
+    [reason] = checked.rejected["coding"]
+    assert reason == (
+        "it needs its per-layer embedding table as a file of its own, which Berth can give to "
+        f"llama-server only; engine {engine} is of type {engine}"
+    )
+    assert "coder" in checked.names  # on the host's default engine
 
 
 # --- Drafts ---

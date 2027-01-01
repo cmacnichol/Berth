@@ -31,6 +31,7 @@ from berth.host_config import (
 from berth.inventory import (
     DRAFT,
     MODEL,
+    NEEDED_ROLES,
     PROJECTOR,
     CatalogDraft,
     CatalogModel,
@@ -102,7 +103,6 @@ class Resolved:
     """`model` with links followed and names as they are on disk, from when it was last checked.
     This tells models apart: two paths to the same files are one model. A path of the catalog's is
     taken as it is."""
-    projector: Path | None
     draft: DraftFile | None
     size: Size
     revisions: Mapping[str, str] = field(default_factory=dict)
@@ -112,6 +112,9 @@ class Resolved:
     """The draft's path, as `real_model` is the model's."""
     dependencies: Mapping[str, str] = field(default_factory=dict)
     """The catalog's alias of each file the model always needs, by role. The draft is not one."""
+    needed_files: Mapping[str, Path] = field(default_factory=dict)
+    """The path of each of those, by role, as far as they are known. A registered model has its
+    projector here and no `dependencies`."""
     format: ModelFormat | None = None
     draft_format: ModelFormat | None = None
     """What the draft is when the engine wants another kind than the model's `format`."""
@@ -133,7 +136,7 @@ class Resolved:
     def has_files(self) -> bool:
         return (
             self.model is not None
-            and (self.projector is not None or PROJECTOR not in self.dependencies)
+            and all(role in self.needed_files for role in self.dependencies)
             and (self.draft is None or self.draft.path is not None)
         )
 
@@ -182,17 +185,20 @@ def with_files(load: Resolved, files: Mapping[str, Path]) -> Resolved:
     for role in roles:
         if role not in files:
             raise ValueError(f"it gives no path for the {role}")
-        kind = "gguf" if role == PROJECTOR else load.format
-        if role == DRAFT:
-            kind = load.draft_format or kind
-        if kind is None or not can_be(files[role], kind):
+        if role in load.dependencies:
+            # One file, so a number in its name, as a shard has, means nothing.
+            kind, fits = "gguf", files[role].suffix.lower() == ".gguf"
+        else:
+            kind = (load.draft_format if role == DRAFT else None) or load.format
+            fits = kind is not None and can_be(files[role], kind)
+        if not fits:
             raise ValueError(f"its path for the {role} is not one of a {kind} model")
     draft = None if load.draft is None else DraftFile(load.draft.alias, files[DRAFT])
     return replace(
         load,
         model=files[MODEL],
         real_model=files[MODEL],
-        projector=files.get(PROJECTOR) if PROJECTOR in load.dependencies else None,
+        needed_files={role: files[role] for role in load.dependencies},
         draft=draft,
         real_draft=draft.path if draft is not None else None,
     )
@@ -204,7 +210,7 @@ def with_paths_of(load: Resolved, ready: Resolved) -> Resolved:
         load,
         model=ready.model,
         real_model=ready.real_model,
-        projector=ready.projector,
+        needed_files=ready.needed_files,
         draft=ready.draft,
         real_draft=ready.real_draft,
     )
@@ -213,7 +219,7 @@ def with_paths_of(load: Resolved, ready: Resolved) -> Resolved:
 def without_files(load: Resolved) -> Resolved:
     """The same load when its paths may no longer be right, so that the catalog is asked."""
     draft = None if load.draft is None else DraftFile(load.draft.alias, None)
-    return replace(load, model=None, real_model=None, projector=None, draft=draft, real_draft=None)
+    return replace(load, model=None, real_model=None, needed_files={}, draft=draft, real_draft=None)
 
 
 Section = Literal["models", "model_defaults", "workloads"]
@@ -716,13 +722,15 @@ class _Resolver:
             profile=effective,
             model=model.files.model,
             real_model=self._measured[model.files.model, model.format].real,
-            projector=model.files.projector,
             draft=draft,
             size=size,
             real_draft=(
                 self._measured[draft.path, engine.draft_format(model.format)].real
                 if draft
                 else None
+            ),
+            needed_files=(
+                {PROJECTOR: model.files.projector} if model.files.projector is not None else {}
             ),
             format=model.format,
             draft_format=engine.draft_format(model.format),
@@ -875,14 +883,20 @@ def _of_the_catalog(
     answer; otherwise prepare gives them."""
     dependencies: dict[str, Dependency] = {}
     for needed in model.dependencies:
-        if needed.role != PROJECTOR:
+        role = NEEDED_ROLES.get(needed.role)
+        if role is None:
             raise _CannotServe(
                 f"it needs {needed.alias} as its {needed.role}, which Berth cannot give an engine"
             )
         if model.format != "gguf":
-            raise _CannotServe("only a gguf model has a separate projector")
+            raise _CannotServe(f"only a gguf model has a separate {role.called}")
+        if role.only_on is not None and engine.type not in role.only_on:
+            raise _CannotServe(
+                f"it needs its {role.called} as a file of its own, which Berth can give to "
+                f"{' and '.join(role.only_on)} only; engine {engine_name} is of type {engine.type}"
+            )
         if needed.role in dependencies:
-            raise _CannotServe("the catalog lists several projectors for it")
+            raise _CannotServe(f"the catalog lists more than one {role.called} for it")
         dependencies[needed.role] = needed
 
     chosen = _choose(profile, [draft.alias for draft in model.drafts], _usable(model, engine))
@@ -916,7 +930,6 @@ def _of_the_catalog(
         profile=profile,
         model=None,
         real_model=None,
-        projector=None,
         draft=DraftFile(draft.alias, None) if draft is not None else None,
         size=size,
         revisions=revisions,

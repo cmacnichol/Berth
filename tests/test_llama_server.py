@@ -35,6 +35,7 @@ def build(
     draft: Path | None = None,
     simple_draft: bool = False,
     engine_options: dict | None = None,
+    table: Path | None = None,
     **changes: object,
 ) -> list[str]:
     return build_command(
@@ -47,6 +48,7 @@ def build(
         profile=profile(**changes),
         engine_options=engine_options,
         simple_draft=simple_draft,
+        table=table,
     )
 
 
@@ -67,6 +69,13 @@ def test_a_plain_profile() -> None:
         ({"gpu_layers": "all"}, ["--n-gpu-layers", "all"]),
         ({"projector": Path("p.gguf")}, ["--mmproj", "p.gguf"]),
         ({"draft": Path("d.gguf")}, ["--model-draft", "d.gguf"]),
+        ({"table": Path("t a.gguf")}, ["--ple", "t a.gguf"]),
+        ({"table": Path("t,1.gguf")}, ["--ple", '"t,1.gguf"']),
+        ({"table": Path('a"b.gguf')}, ["--ple", '"a""b.gguf"']),
+        (
+            {"projector": Path("p.gguf"), "table": Path("t.gguf")},
+            ["--mmproj", "p.gguf", "--ple", "t.gguf"],
+        ),
     ],
 )
 def test_optional_settings_follow_what_every_load_has(changes: dict, added: list[str]) -> None:

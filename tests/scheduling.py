@@ -111,7 +111,6 @@ def model(
         profile=profile,
         model=folder / f"{alias}.gguf",
         real_model=folder / f"{alias}.gguf",
-        projector=None,
         draft=None if draft is None else DraftFile(draft, folder / f"{draft}.gguf"),
         size=load_size(round(gb * GB), 1, 0, profile.memory_gb),
         revisions=revisions,

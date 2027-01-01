@@ -19,6 +19,7 @@ from pydantic import Field
 
 from berth.host_config import Catalog as CatalogConfig
 from berth.inventory import (
+    ROLES,
     Answer,
     Bytes,
     Inventory,
@@ -49,6 +50,10 @@ RETRY_S = 5.0
 LONGEST_REASON = 300
 
 NO_ANSWER = "the catalog does not answer"
+
+_KNOWN_ROLES = f"?roles={','.join(ROLES)}"
+"""With both questions, so that the catalog offers no model that needs another role. In the query:
+the catalog refuses a body with a field more, and an older one ignores a query."""
 
 
 class NoAnswer(Exception):
@@ -199,7 +204,7 @@ class Catalog:
             url = self._config.url
             try:
                 status, data = await self._call(
-                    "GET", "/v1/inventory", INVENTORY_S, LONGEST_INVENTORY
+                    "GET", f"/v1/inventory{_KNOWN_ROLES}", INVENTORY_S, LONGEST_INVENTORY
                 )
                 if status != 200:
                     raise _unlisted(status)
@@ -226,7 +231,9 @@ class Catalog:
         }
         limit_s = PREPARE_WITH_CACHE_S if load.has_files else PREPARE_S
         try:
-            status, data = await self._call("POST", "/v1/prepare", limit_s, LONGEST_ANSWER, body)
+            status, data = await self._call(
+                "POST", f"/v1/prepare{_KNOWN_ROLES}", limit_s, LONGEST_ANSWER, body
+            )
             answer = _read_prepare(status, data, self._aliases.union(load.aliases.values()))
         except NoAnswer as problem:
             self._note("prepare", str(problem))

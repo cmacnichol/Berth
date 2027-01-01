@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +35,9 @@ class Artifact:
     """What the model was made for. None is a catalog that does not send it."""
     needs: list[tuple[str, str]] = field(default_factory=list)
     """The role and alias of what it always needs."""
+    table: tuple[str, int] | None = None
+    """The path and size of its per-layer embedding table, when that is a file of its own. It is one
+    of the model's files, so it has the model's alias and revision."""
     drafts: list[str] = field(default_factory=list)
     refusal: str | None = None
     """Why prepare cannot make it ready, though it may be listed."""
@@ -61,6 +64,10 @@ class FakeCatalog:
         """`inventory` and `prepare <alias> <draft>`, in the order they came."""
         self.bodies: list[dict[str, Any]] = []
         self.headers: list[dict[str, str]] = []
+        self.roles: list[str | None] = []
+        """What came with each question, whether or not this catalog reads it."""
+        self.reads_roles = True
+        """False is a catalog from before the role `ple`."""
         self.service_is_down = False
         self.answers: dict[str, web.Response | None] = {}
         """By hook, an answer it gives instead of its own. None is no answer at all."""
@@ -109,6 +116,10 @@ class FakeCatalog:
         if hook is None:
             return _error(404, "only /ready is served here")
         raw = await request.read()
+        self.roles.append(request.query.get("roles"))
+        known = frozenset({"model", "mmproj", "draft"})
+        if self.reads_roles and "roles" in request.query:
+            known = frozenset(request.query["roles"].split(","))
         if hook == "inventory":
             self.asked.append(hook)
         if hook in self.answers and (hook == "inventory" or self.answers[hook] is None):
@@ -118,7 +129,7 @@ class FakeCatalog:
         if hook == "inventory":
             if self.service_is_down:
                 return _error(502, "catalog is not reachable")
-            return _json(200, self.inventory())
+            return _json(200, self.inventory(known))
         if request.content_type != "application/json":
             return _error(415, "the body must be application/json")
         try:
@@ -135,7 +146,7 @@ class FakeCatalog:
             return _error(502, "catalog is not reachable")
         if body["alias"] in self.artifacts and self.artifacts[body["alias"]].silent:
             await asyncio.sleep(60)
-        return _json(*self.prepare(body["alias"], body["draft"]))
+        return _json(*self.prepare(body["alias"], body["draft"], known))
 
     async def _instead(self, hook: str) -> web.Response:
         answer = self.answers[hook]
@@ -147,16 +158,27 @@ class FakeCatalog:
 
     # The service.
 
-    def inventory(self) -> dict[str, Any]:
+    def _needs(self, one: Artifact) -> list[tuple[str, Artifact]]:
+        needs = [(role, self.artifacts[alias]) for role, alias in one.needs]
+        if one.table is not None:
+            path, size = one.table
+            needs.append(("ple", replace(one, path=path, bytes=size)))
+        return needs
+
+    def inventory(self, known: frozenset[str] | None = None) -> dict[str, Any]:
+        """Without the models that need a role which is not `known`. None is all of them."""
         self._made += 1
+        listed = [self.artifacts[alias] for alias in sorted(self.listed)]
+        if known is not None:
+            listed = [one for one in listed if all(role in known for role, _ in self._needs(one))]
         return {
             "host": "ai-01",
             "generated_at": GENERATED.format(self._made % 60),
-            "models": [self._model(self.artifacts[alias]) for alias in sorted(self.listed)],
+            "models": [self._model(one) for one in listed],
         }
 
     def _model(self, one: Artifact) -> dict[str, Any]:
-        needs = [(role, self.artifacts[alias]) for role, alias in one.needs]
+        needs = self._needs(one)
         ready = one.on_tier and all(needed.on_tier for _, needed in needs)
         files = {"model": self.file(one)} | {role: self.file(needed) for role, needed in needs}
         return {
@@ -193,14 +215,19 @@ class FakeCatalog:
             ],
         }
 
-    def prepare(self, alias: str, draft: str | None) -> tuple[int, dict[str, Any]]:
+    def prepare(
+        self, alias: str, draft: str | None, known: frozenset[str]
+    ) -> tuple[int, dict[str, Any]]:
         one = self.artifacts.get(alias)
         if one is None:
             return 409, {"state": "refused", "reason": f"unknown alias '{alias}'"}
         if draft is not None and draft not in one.drafts:
             reason = f"'{draft}' is not a draft that matches {alias}"
             return 409, {"state": "refused", "reason": reason}
-        parts = {"model": one} | {role: self.artifacts[needed] for role, needed in one.needs}
+        parts = {"model": one} | dict(self._needs(one))
+        if unknown := parts.keys() - known:
+            reason = f"it needs a role that the front door does not know: {min(unknown)}"
+            return 409, {"state": "refused", "reason": reason}
         if draft is not None:
             parts["draft"] = self.artifacts[draft]
         for part in parts.values():

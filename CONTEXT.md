@@ -191,7 +191,14 @@ A copy of an artifact's files on one storage tier whose checksums the catalog ha
 A storage tier, usually on a network share, that holds copies ready to be brought to the serving tier.
 
 **Dependency**:
-Another artifact a model needs to serve, such as a draft model or a vision projector. It is loaded with the model and is not served under its own name.
+Another artifact a model needs to serve, such as a draft model, a vision projector or a per-layer embedding table. It is loaded with the model and is not served under its own name.
+
+**Per-layer embedding table**:
+A part of some GGUF models, also called an n-gram or engram table. In a **split build** it is a file of its own, and the model does not load without it.
+_Avoid_: "shard" for that file
+
+**Role**:
+What a file is to the model it is loaded with: the model itself, a projector, a per-layer embedding table or a draft. Berth tells the catalog which roles it knows.
 
 **Retired**, **removed**, **superseded**:
 States in which the catalog will not serve an artifact: kept only on the archive, deleted from every tier, or replaced by a newer revision.

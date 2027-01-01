@@ -168,6 +168,35 @@ async def test_a_restart_and_requests_while_the_catalog_is_away(
     assert files.cache.read_bytes() == kept
 
 
+@run_async
+async def test_a_split_build_while_the_catalog_is_away(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack
+) -> None:
+    catalog.artifacts["coder"].table = ("table.gguf", 200_000)
+    async with stack:
+        await start(stack, files, catalog)
+        await until_cached(files, catalog)
+    catalog.service_is_down = True
+    async with AsyncExitStack() as later:
+        await later.enter_async_context(catalog.running())
+        berth = await later.enter_async_context(door(files, FakeEngine(echo)))
+        assert (await berth.chat()).status == 200
+        given = berth.launcher.instances[0].load
+        assert given.needed_files == {"ple": catalog.root / "table.gguf"}
+
+
+@run_async
+async def test_a_catalog_from_before_the_roles_answers_and_lists_no_split_build(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack
+) -> None:
+    catalog.reads_roles = False
+    catalog.put("split", "split.gguf", table=("table.gguf", 200_000))
+    async with stack:
+        berth = await start(stack, files, catalog)
+        assert "split" not in (await entries(berth))["models"]
+        assert (await berth.chat()).status == 200
+
+
 @pytest.mark.parametrize("change", ["moved", "copying"])
 @run_async
 async def test_a_file_the_catalog_was_replacing_is_not_loaded_after_a_restart(
@@ -480,8 +509,8 @@ async def test_a_bad_inventory_changes_nothing(
         assert source is not None
         good = catalog.inventory
 
-        def without_a_revision() -> dict[str, Any]:
-            whole = good()
+        def without_a_revision(known: frozenset[str] | None = None) -> dict[str, Any]:
+            whole = good(known)
             whole["models"] = whole["models"][:1]
             del whole["models"][0]["revision"]
             return whole
