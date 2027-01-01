@@ -1229,7 +1229,7 @@ Built on 2026-12-28, on the pattern of images, and run with LTX-2.5 on macOS: [2
 
 ### Speech on `mlx-serve` and oMLX
 
-Built on 2026-12-31 (issue 209), on the pattern of video. oMLX has run with it since ("CrispASR", below), `mlx-serve` has not. The facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
+Built on 2026-12-31 (issue 209), on the pattern of video. Both have run with it since: oMLX ("CrispASR", below) and `mlx-serve` ("Speech and transcription with a real `mlx-serve`", below). The facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
 
 | Question | `mlx-serve` | oMLX |
 |---|---|---|
@@ -1258,7 +1258,7 @@ Not included: sound effects, music, changing a sound (`/v1/audio/process` of oML
 
 ### Transcription
 
-Built on 2026-12-31 (issue 210) for `mlx-serve` and oMLX, with fake engines. oMLX has run with it since ("CrispASR", below), `mlx-serve` has not. What clients can ask of each engine is in [http-api.md](http-api.md#transcription). What follows was read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
+Built on 2026-12-31 (issue 210) for `mlx-serve` and oMLX, with fake engines. Both have run with it since: oMLX ("CrispASR", below) and `mlx-serve` ("Speech and transcription with a real `mlx-serve`", below). What clients can ask of each engine is in [http-api.md](http-api.md#transcription). What follows was read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
 
 | Question | `mlx-serve` | oMLX |
 |---|---|---|
@@ -1280,6 +1280,26 @@ Built on 2026-12-31 (issue 210) for `mlx-serve` and oMLX, with fake engines. oML
 | The end of a stream | The event `transcript.text.done` | oMLX sends no `[DONE]`. A client that leaves right after it has its answer |
 | Limits of the engines, such as WAV only | Documented. Not chosen: converting recordings, or refusing what an engine ignores | Berth stays out of what the engine can do, which changes with its versions |
 | The helpers of `mlx-serve` | Not given. Not chosen now: a second model for a load | It would need memory, files from the catalog and a setting of its own |
+
+### Speech and transcription with a real `mlx-serve`
+
+On 2026-12-31, on macOS with Apple silicon: Berth `1.0.0rc3` (977ee18) with `mlx-serve` 26.12.6 (issue 223). Speech worked as WAV, as PCM and as a stream, with and without a voice, and transcription as `json`, `text` and `verbose_json`.
+
+| Model | Request | Most memory | Reserved with the example host config |
+|---|---|---|---|
+| `ddalcu/Kokoro-82M-MLX-Serve` | 53 characters | 1.9 GB | 2.4 GB |
+| The same | 188 characters | 4.4 GB | 2.4 GB |
+| The same | 480 characters | 7.3 GB | 2.4 GB |
+| The same | 981 characters | **11.6 GB** | 2.4 GB |
+| `mlx-community/Qwen3-ASR-0.6B-8bit`, 1 GB of files | A recording of 229 s | **4.5 GB** | About 3.1 GB, by calculation |
+
+Each length of text ran twice. After each sound the memory fell back to about 0.5 GB within a second or so.
+
+- **The estimate does not fit these loads.** What one request takes goes with the length of its text or recording, which the client chooses and Berth does not read. Until the peak is reserved for each request (issue 229), a `memory_gb` has to cover it for as long as the model is loaded.
+- **Whether the memory for speech levels off is not known.** By the source, Kokoro speaks a long text in windows of at most 510 phonemes and joins the sound, so it may. The figures do not show it: the text of 981 characters should need more than one window, and took clearly more than that of 480.
+- **What the example is to reserve** (owner, 2027-01-01): for speech the level, if there is one, else enough for about 1,000 characters. For transcription enough for about 4 minutes. Its numbers are unchanged until longer texts and recordings are measured: on 2027-01-01 neither model was on the inference host any more.
+
+Not tried: a client that leaves, and other models.
 
 ### CrispASR
 

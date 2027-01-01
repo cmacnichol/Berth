@@ -670,7 +670,7 @@ When Berth says that oMLX **cannot list its models**, look in oMLX's model folde
 
 #### Speech on oMLX
 
-A model that oMLX lists with the type `audio_tts` can be used with `task: speech`, by a workload or its model default. The engine needs no other setting. **It has not been run with a real oMLX**: this was read in the source of 0.8.9.
+A model that oMLX lists with the type `audio_tts` can be used with `task: speech`, by a workload or its model default. The engine needs no other setting. oMLX 0.8.9 has run with it behind Berth, with Kokoro ([design.md](design.md), "With real engines behind Berth"). What follows was read in its source.
 
 - **oMLX needs its part for audio**, which its package has as the extra `audio`: `omlx[audio]`. Without it oMLX still lists such models, but cannot load them and has no endpoint for them.
 - **The engine options do nothing for speech.** oMLX passes none of a model's settings to one that speaks. Leave them out: a load setting would only make a second load.
@@ -840,20 +840,29 @@ The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which B
 
 #### An `mlx-serve` engine for speech
 
-`tasks: [speech]` makes it an engine that says a text aloud. **It has not been run with a real engine**: what follows was read in the source of `mlx-serve` 26.12.6. It is an entry of its own, without a `context_length`, and without `context_length`, `parallel` and `drafting` among its `settings`. A workload or model default has to name it and set `task: speech`. The [example host config](../config/berth.first-start.example.yml) has one.
+`tasks: [speech]` makes it an engine that says a text aloud. **`mlx-serve` 26.12.6 has run with it behind Berth, with Kokoro only.** The rest was read in its source. It is an entry of its own, without a `context_length`, and without `context_length`, `parallel` and `drafting` among its `settings`. A workload or model default has to name it and set `task: speech`. The [example host config](../config/berth.first-start.example.yml) has one.
 
 - It loads Qwen3-TTS, Kokoro and Ming-3.0-tts by their folders. What a client can ask of each is in [http-api.md](http-api.md#speech).
 - It makes one sound at a time. Further requests for the same load wait in Berth.
 - **Of the options only `log-level` does something for speech.** The engine accepts the others and does not use them.
-- **Memory.** The `overhead_factor` and `overhead_gb` of the example are guesses. Compare the estimate with what the State page shows for the engine, and give the model a `memory_gb` when it takes more.
+- **Memory: give the model a `memory_gb`.** While it makes a sound, Kokoro takes far more than its files, and more for a longer text. Afterwards nearly all of it comes back within a second or so, so the State page mostly shows too little. Clients choose the length and Berth does not look at it. The `overhead_gb` of the example covers only short texts: it reserves 2.4 GB for Kokoro.
+
+  | Text, with `ddalcu/Kokoro-82M-MLX-Serve` | Most memory |
+  |---|---|
+  | 53 characters | 1.9 GB |
+  | 188 characters | 4.4 GB |
+  | 480 characters | 7.3 GB |
+  | 981 characters | 11.6 GB |
+
+  So **`memory_gb: 12` covers this model for texts of up to about 1,000 characters**. Longer texts were not measured, and neither were other models. Whether the memory goes on growing is not known, so do not work it out from the table. Have clients send a longer text in parts.
 
 #### An `mlx-serve` engine for transcription
 
-`tasks: [transcription]` makes it an engine that writes down recordings. As one for images it is an entry of its own, without `context_length`, `parallel` and `drafting`, and does one request at a time. A workload has to name it and set `task: transcription`. The [example host config](../config/berth.first-start.example.yml) has one. **Nothing of this has run with a real engine**: what follows was read in the source of `mlx-serve` 26.12.6.
+`tasks: [transcription]` makes it an engine that writes down recordings. As one for images it is an entry of its own, without `context_length`, `parallel` and `drafting`, and does one request at a time. A workload has to name it and set `task: transcription`. The [example host config](../config/berth.first-start.example.yml) has one. **`mlx-serve` 26.12.6 has run with it behind Berth, with Qwen3-ASR only.** The rest was read in its source.
 
 - **Models**: Qwen3-ASR, Nemotron 3.5 Transcribe, and LFM3-Audio and other chat models that hear. Leave the option `no-vision` out: it also drops the part of a model that hears, and every request then gets `400`.
 - **It gets one model and no helpers.** `mlx-serve` can use a second model for the times of words and a third for who speaks, but only finds them in a folder of models, which Berth does not give it. What clients then cannot ask for is in [http-api.md](http-api.md#transcription).
-- **Memory.** `overhead_gb` has to cover the longest recording you expect. How much that takes was not measured.
+- **Memory: give the model a `memory_gb` for the longest recording you expect.** `mlx-community/Qwen3-ASR-0.6B-8bit`, 1 GB of files, took 4.5 GB for a recording of 229 s, and the example reserves about 3.1 GB for it. So **`memory_gb: 5` covers this model for about 4 minutes**. Other lengths and models were not measured: for a longer recording give more, and watch the engine on the State page while it works.
 
 **On oMLX** no engine of its own is needed: a model that oMLX lists as `audio_stt` gets a workload or model default with `task: transcription`. oMLX has to be installed with its extra `audio`, and needs `ffmpeg` for some formats, in the `PATH` of its service: without it M4A got `500`, while WAV and MP3 worked. Seen with Parakeet on 0.8.9 from Homebrew, which had the audio part already.
 
