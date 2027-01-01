@@ -1118,7 +1118,7 @@ This was read in the source of 0.8.61. The files for `vad` and the three `diariz
 **`always` is a promise with a price**: the resident models have to fit in the budget together, and what they take is lost to all others, so some workloads can become unavailable. `when_possible` takes nothing from others for good:
 
 - It is loaded at the start after the resident models, and only if it fits beside them. Nothing is unloaded for it.
-- When another model needs its memory, idle models without the mark go first. If that is not enough, this one goes too, the least recently used first when there are several. That holds for the budget and for [free memory](#free-memory). One that is answering is drained after `drain_after_s`, like any other, and its answers finish.
+- When another model needs its memory, or [free memory](#free-memory) stays low, idle models without the mark go first. If that is not enough, this one goes too, the least recently used first when there are several. That holds for the budget and for [free memory](#free-memory). One that is answering is drained after `drain_after_s`, like any other, and its answers finish.
 - It is loaded again with the next request, as always, or by itself once there has been room for it for `drain_after_s`, without unloading anything. So two such models that do not fit together do not take turns by themselves: the one that is loaded stays.
 - After an unload by hand, and after it could not be loaded, it stays away until the next request or a restart. The catalog can have it unloaded while it is idle. It then comes back once the catalog has its files ready.
 
@@ -1290,14 +1290,6 @@ Not offered, with the reason that Berth gives:
 
 A load counts as `memory_gb`, or as the bytes of its files (model, projector, per-layer embedding table, codec, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. A chat load on `llama-server` also counts its prompt cache: the profile's option `cache-ram`, else the engine's, else 2048 MiB. A load on Basalt counts it too: the option `prompt-cache-mb` of the profile, else of the engine. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
 
-**A large per-layer embedding ("n-gram") table does not count where `llama-server` reads it from the file when it needs it**, and `memory_gb` may then be lower by as much. The catalog has to say how large the table is, and Berth has to be sure of the engine. In any doubt the table counts in full, as do all files of a registered model. All of this has to be so:
-
-- The program of the engine is `llama-server` v0.7.0 (build 11669) or later. Berth asks it just after its own start, so for about a second the table still counts. `berth check` asks no program and counts it always, so it can refuse a `memory_gb` there that Berth accepts once it runs.
-- The option `load-mode` is not `mmap+mlock`, which keeps all of the file in memory.
-- Berth runs on macOS. On Linux and Windows `llama-server` does not read a table this way on some graphics cards, and Berth cannot tell. When you know that yours does, give the engine `lazy-mode: "on"` in the [custom options](#custom-options) file, with the quotes. That is not supported.
-- The custom options have no `lazy-mode: "off"`, and none that says where parts of the model go, such as `no-mmap` or `override-tensor`.
-
-What the engine has read of the table stays in memory while nothing else needs it. Berth counts it as far as it measures it, like everything that a process takes beyond its size. A setting in `llama-server`'s own configuration files, `/etc/llama/config.ini` and `~/.config/llama/config.ini`, is not seen by Berth: do not turn `lazy-mode` off there.
 **That is the least a loaded model counts as. It counts as more while its requests take more**, and as less again after them, so a single model can use all the memory there is ([design.md](design.md), "Counting what a load uses"):
 
 - **Berth measures each second while a request runs**, and adds what the engine takes beyond the size above. This holds for every task but images and video, and also for a load with a `memory_gb`.
@@ -1306,6 +1298,17 @@ What the engine has read of the table stays in memory while nothing else needs i
 - **A running answer is never cut off by Berth.** When it takes more than there is and nothing idle is left, new requests in that part of the budget wait, and the engine's own guard decides about the running one. So set the budget, and the `overhead_gb` of each engine, such that normal requests fit: a model that always takes more than the budget leaves makes requests go one at a time.
 - **An estimate refuses nothing.** When it is above all the memory there can be, Berth makes what room it can, and the request goes to the engine once nothing else runs in that load.
 - **Speech and transcription** count with their whole size only while they have a request, and with what they really take between requests. The first request after a pause can therefore unload idle models, or wait.
+
+**A large per-layer embedding ("n-gram") table does not count where `llama-server` reads it from the file when it needs it**, and `memory_gb` may then be lower by as much. The catalog has to say how large the table is, and Berth has to be sure of the engine. In any doubt the table counts in full, as do all files of a registered model. All of this has to be so:
+
+- The program of the engine is `llama-server` v0.7.0 (build 11669) or later. Berth asks it just after its own start, so for about a second the table still counts. `berth check` asks no program and counts it always, so it can refuse a `memory_gb` there that Berth accepts once it runs.
+- The option `load-mode` is not `mmap+mlock`, which keeps all of the file in memory.
+- Berth runs on macOS. On Linux and Windows `llama-server` does not read a table this way on some graphics cards, and Berth cannot tell. When you know that yours does, give the engine `lazy-mode: "on"` in the [custom options](#custom-options) file, with the quotes. That is not supported.
+- The custom options have no `lazy-mode: "off"`, and none that says where parts of the model go, such as `no-mmap` or `override-tensor`.
+
+What the engine has read of the table stays in memory while nothing else needs it. Berth counts it as far as it measures it, like everything that a process takes beyond its size. A setting in `llama-server`'s own configuration files, `/etc/llama/config.ini` and `~/.config/llama/config.ini`, is not seen by Berth: do not turn `lazy-mode` off there.
+
+What has to fit:
 
 - Resident loads must fit together: in the pool of an `omlx` that has one, otherwise in the budget less all pools. Those of an `omlx` with `memory_max_gb` must also fit in that.
 - Any other load must fit in what the resident ones leave.
@@ -1331,7 +1334,7 @@ The budget is what you allow the models. It cannot know that other programs use 
 - **A resident model, or one with a request in flight, is never unloaded or drained because free memory is short.** The load then waits until the hold ends, as it does when other programs have the memory.
 - A model that is [kept loaded when possible](#keeping-a-model-loaded) comes back only when free memory has been enough for `drain_after_s`, measured every 10 s. So a number that is too low for a while delays it.
 - A smaller load may start before one that waits for free memory, until something has been unloaded for that one.
-- **Idle models also go when nothing waits**, because another program or an engine's cache has grown. While a model is idle, Berth measures every 5 s. Once less than `keep_free_gb` has been free for `drain_after_s` without a break, it unloads one idle model, in the same order. It waits that long again before the next one. So a short peak unloads nothing. When an unload did not raise the free memory by at least half of what the model had, something else is taking the memory: no other model goes then until there has been enough free once, and an event says so. A model that is unloaded for this comes back with its next request.
+- **Idle models also go when nothing waits**, because another program or an engine's cache has grown. While a model is idle, Berth measures every 5 s. Once less than `keep_free_gb` has been free for `drain_after_s` without a break, it unloads one idle model, in the same order. It waits that long again before the next one. So a short peak unloads nothing. When an unload did not raise the free memory by at least half of what the model had, something else is taking the memory: no other model goes then until there has been enough free once, and an event says so. A model that is unloaded for this comes back with its next request, and one that is kept loaded when possible also by itself, once there is room for all that it had.
 - When the system does not say how much is free, the budget alone counts, and the log has a warning.
 - Look at the free memory on the State page before you set it, with and without a model loaded. The number is there without the setting too. It is the system's, and on macOS Berth adds the pages of files that the system still keeps and no engine needs, such as those of an unloaded model. The pages of a loaded model never count as free. When Berth cannot see the process of an oMLX, because it runs under another account, nothing is added and the number can be too low after a model with a mapped file was unloaded ([design.md](design.md), "File pages on macOS"). Memory on a separate graphics card is not in it, so leave the setting out on such a host.
 

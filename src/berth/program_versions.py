@@ -116,6 +116,7 @@ class ProgramVersions:
         self._answers = {one: got for one, got in self._answers.items() if one in programs}
         self._heard = {one: said for one, said in self._heard.items() if one in programs}
         self._look_now.set()
+        self._told = None  # an edit has left out the version of a program that it changed
         self._changed()
 
     def when_changed(self, tell: Callable[[Mapping[str, str | None]], None]) -> None:

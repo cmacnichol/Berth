@@ -17,7 +17,7 @@ from typing import Protocol
 
 from berth import logs, settings
 from berth.client_side import ClientSide
-from berth.host_config import Address, HostConfig, OneModelEngine, conflicts
+from berth.host_config import Address, Engine, HostConfig, OneModelEngine, conflicts
 from berth.inventory import FILE_NAME as INVENTORY
 from berth.inventory import Inventory, write_cache
 from berth.key_store import KeyStore
@@ -328,7 +328,7 @@ class Entries:
 
     async def _use_versions(self) -> None:
         async with self._one_at_a_time:
-            if self.checked.versions != self._versions:
+            if self.checked.versions != self._versions or self.trouble:
                 await self._look_again()
 
     def revisions_with_a_path(self, alias: str) -> set[str]:
@@ -492,6 +492,11 @@ class Entries:
         """The `new` settings were just checked, so none of them is a bad one."""
         now = self.checked
         config = now.config if new is None else settings.applied(now.config, new)
+        versions = {
+            name: version
+            for name, version in self._versions.items()
+            if _same_program(now.config.engines.get(name), config.engines.get(name))
+        }
         keep = {
             name: served
             for name in with_a_load
@@ -515,7 +520,7 @@ class Entries:
             has_settings=now.has_settings or new is not None,
             kept_settings=new or now.kept_settings,
             custom=now.custom,
-            versions=self._versions,
+            versions=versions,
             # A new default engine counts at once, also for what is loaded.
             stay=config.models.default_engine == now.config.models.default_engine,
         )
@@ -531,6 +536,15 @@ class Entries:
         self.version = version_of(checked.file)
         if checked.inventory is self._offered:
             self.trouble = []
+
+
+def _same_program(one: Engine | None, other: Engine | None) -> bool:
+    """Whether what is known of the version still holds."""
+    return (
+        isinstance(one, OneModelEngine)
+        and isinstance(other, OneModelEngine)
+        and (one.type, one.program) == (other.type, other.program)
+    )
 
 
 def _with(file: WorkloadsFile, section: Section, entries: Mapping[str, Entry]) -> WorkloadsFile:

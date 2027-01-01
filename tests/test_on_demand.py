@@ -8,11 +8,12 @@ from typing import Any
 
 import pytest
 import yaml
-from conftest import Files
+from conftest import FAKE_PROGRAM, Files
 from fake_catalog import FakeCatalog
 from serving import run_async
 from test_catalog_serving import again, start
-from test_front_door import OPERATOR
+from test_front_door import OPERATOR, Door
+from test_management import Manager
 
 from berth.inventory import read_inventory
 from berth.llama_server import reads_on_demand
@@ -47,7 +48,13 @@ def test_it_takes_a_build_that_is_new_enough(version: str | None, sure: bool) ->
         ({"load-mode": "mmap", "lazy-mode": "on"}, True, True),
         ({"load-mode": "mlock", "lazy-mode": "on"}, True, True),
         ({"load-mode": "mmap+mlock", "lazy-mode": "on"}, False, False),
+        ({"load-mode": "none", "lazy-mode": "on"}, True, True),
+        ({"load-mode": "dio", "lazy-mode": "on"}, True, True),
+        ({"load-mode": "mlock+mmap", "lazy-mode": "on"}, False, False),
+        ({"load-mode": True, "lazy-mode": "on"}, False, False),
         ({"no-mmap": True}, False, False),
+        ({"spec-draft-override-tensor": "x=CPU"}, False, False),
+        ({"device_draft": "none"}, False, False),
         ({"override_tensor": "x=CPU"}, False, False),
         ({"threads": 4}, True, False),
     ],
@@ -190,3 +197,57 @@ async def test_a_version_that_berth_hears_of_changes_the_size(
         assert load["size_bytes"] == 600_000
         await hears(None)
         assert await shown() == (1_500_000, 0)
+
+
+async def hears(berth: Door, version: str | None) -> None:
+    entries = berth.front._entries
+    entries.use_versions({"llama": version})
+    for task in list(entries._running):
+        await task
+
+
+@run_async
+async def test_an_edit_that_changes_the_program_does_not_go_by_the_old_version(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack
+) -> None:
+    custom(files, **{"lazy-mode": "on"})
+    catalog.artifacts["coder"].on_demand_bytes = 600_000
+    program = {"type": "llama-server", "program": f"{FAKE_PROGRAM} old"}
+    files.host["programs"] = {"other-llama": program}
+    async with stack:
+        berth = await start(stack, files, catalog)
+        entries, manager = berth.front._entries, Manager(berth)
+        await hears(berth, NEW)
+        for name, expected in (("other-llama", 1_500_000), (None, 1_500_000)):
+            page = (await manager.call("GET", "settings")).data
+            new = page["settings"]
+            if name is not None:
+                new["engines"]["llama"]["program"] = name
+            path = f"settings?version={page['version']}&confirm=true"
+            assert (await manager.call("PUT", path, new)).status == 200
+            assert entries.checked.names["coding"].size.size == expected
+            if name is not None:
+                # The launcher tells it again, also when the other program has the same version.
+                await hears(berth, None)
+        await hears(berth, NEW)
+        assert entries.checked.names["coding"].size.size == 600_000
+
+
+@run_async
+async def test_residents_that_fit_only_without_the_table_and_a_version_that_is_gone_for_a_while(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack
+) -> None:
+    custom(files, **{"lazy-mode": "on"})
+    catalog.artifacts["coder"].on_demand_bytes = 600_000
+    files.host["memory"]["budget_gb"] = 0.005  # 0.001 beside the pool
+    async with stack:
+        berth = await start(stack, files, catalog)
+        entries, manager = berth.front._entries, Manager(berth)
+        await hears(berth, NEW)
+        resident = {"alias": "coder", "profile": {"resident": True}}
+        assert (await manager.edit("PUT", "workloads/coding", resident)).status == 200
+        await hears(berth, None)
+        assert entries.trouble
+        assert (await berth.chat("coding")).status == 200  # as before
+        await hears(berth, NEW)
+        assert not entries.trouble

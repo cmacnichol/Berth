@@ -302,7 +302,14 @@ _READS_TABLES_SINCE = 11669
 """The build of llama.cpp's v0.7.0 (commit 620d2225c). Before it, all of the table was in memory on
 macOS."""
 _BUILD = re.compile(r"b(\d+)-", re.ASCII)
-_WHERE_TENSORS_GO = ("mlock", "mmap", "no-mmap", "device", "override-tensor", "rpc", "no-host")
+_MAPS_TABLES = ("auto", "none", "mmap", "mlock", "dio")
+"""The load modes with which the table is mapped and not locked. `mmap+mlock` locks it."""
+_WHERE_TENSORS_GO = (
+    *("mlock", "mmap", "no-mmap", "direct-io", "no-direct-io", "models-preset"),
+    *("device", "override-tensor", "rpc", "no-host"),
+    *("spec-draft-device", "device-draft"),
+    *("spec-draft-override-tensor", "override-tensor-draft"),
+)
 """Options that only the custom options file can give. What they do to the table is not known."""
 
 
@@ -320,7 +327,9 @@ def reads_on_demand(
         return False
     # The engine takes an underscore for a hyphen.
     given = {name.replace("_", "-"): value for name, value in options.items()}
-    if given.get("load-mode") == "mmap+mlock" or any(name in given for name in _WHERE_TENSORS_GO):
+    if given.get("load-mode", "auto") not in _MAPS_TABLES or any(
+        name in given for name in _WHERE_TENSORS_GO
+    ):
         return False
     lazy = given.get("lazy-mode", "auto")
     return lazy == "on" or (lazy == "auto" and system == "darwin")

@@ -2,9 +2,10 @@
 time, and no more once that does not help."""
 
 import random
+from dataclasses import replace
 
 import pytest
-from scheduling import model
+from scheduling import GB, model, named
 from test_loads import Host
 from test_use import config, last_event
 
@@ -172,6 +173,117 @@ def test_what_waits_for_memory_goes_by_its_own_rules() -> None:
     berth.ask("big")
     berth.wait(100)
     assert berth.stopping == []
+
+
+def test_an_edit_changes_nothing_of_what_was_seen() -> None:
+    settings = config(90, keep_free_gb=KEEP)
+
+    def edit(berth: Host, *more: str) -> None:
+        models = [model(name, 10, idle_unload_s=100_000) for name in ("a", "b", "c", *more)]
+        berth.loads.set_names(named(*models), {}, berth.now, settings)
+        berth.decide()
+
+    berth = with_idle("a", "b", "c")
+    low(berth, by=5)
+    for number in range(2):
+        berth.wait(18)
+        edit(berth, f"new{number}")
+    assert berth.log[-1] == "stop a"
+    berth.others_gb += 9
+    berth.settle()
+    berth.wait(10)
+    edit(berth)
+    berth.wait(300)
+    assert list(berth.phases()) == ["b", "c"]  # the first has not helped
+
+
+def test_an_unload_is_judged_soon_or_not_at_all() -> None:
+    berth = with_idle("a")
+    low(berth)
+    berth.wait(40)
+    berth.settle()
+    berth.others_gb = 0
+    berth.wait(7200)
+    berth.others_gb = 95
+    berth.ask("a")
+    berth.wait(5)
+    assert not [one for one in berth.state().events if "has not helped" in one.text]
+
+
+def test_a_load_that_was_still_loading_does_not_make_it_look_useless() -> None:
+    berth = with_idle("a", "c")
+    berth.rename(*(model(name, 10, idle_unload_s=100_000) for name in "ac"), model("big", 40))
+    berth.ask("big")
+    berth.others_gb = 75
+    berth.wait(40)
+    assert berth.log[-1] == "stop a"
+    berth.loads.stopped(berth.stopping.pop())
+    berth.decide()
+    berth.others_gb = 50
+    berth.loads.ready(berth.starting.pop(), berth.now)
+    berth.decide()
+    berth.wait(10)
+    assert not [one for one in berth.state().events if "has not helped" in one.text]
+
+
+def test_a_stated_size_far_above_the_real_one_does_not_make_it_look_useless() -> None:
+    """Nobody knows what a single model of oMLX has, so its files count."""
+    big = model("x", 30, engine="omlx", idle_unload_s=100_000)
+    big = replace(big, size=replace(big.size, files=10 * GB))
+    berth = Host(
+        big,
+        model("a", 10, idle_unload_s=100_000),
+        config=config(90, keep_free_gb=KEEP, max_gb=40),
+    )
+    berth.says_what_loads_take = False
+    berth.memory_gb = 100
+    berth.engine_is(EngineStatus())
+    berth.takes_gb["x"] = 10
+    berth.serve("x")
+    berth.serve("a")
+    berth.others_gb = 100 - 20 - KEEP + 12
+    berth.wait(40)
+    assert berth.log[-1] == "stop x"
+    berth.settle()
+    berth.wait(40)
+    assert berth.log[-1] == "stop a"
+
+
+def test_an_unload_that_hangs_does_not_keep_the_others() -> None:
+    berth = Host(
+        model("x", 10, engine="omlx", idle_unload_s=1),
+        model("a", 10, idle_unload_s=100_000),
+        config=config(90, keep_free_gb=KEEP, max_gb=40),
+    )
+    berth.memory_gb = 100
+    berth.engine_is(EngineStatus())
+    berth.serve("x")
+    berth.serve("a")
+    berth.wait(10)
+    assert berth.log[-1] == "stop x"
+    low(berth, by=5)
+    berth.wait(100)
+    assert berth.log[-1] == "stop x"
+    berth.wait(70)
+    assert berth.log[-1] == "stop a"
+
+
+def test_a_model_that_takes_more_than_its_size_does_not_come_and_go() -> None:
+    soft = model("soft", 10, keep_loaded="when_possible")
+    berth = Host(soft, config=config(90, keep_free_gb=KEEP))
+    berth.memory_gb = 100
+    berth.takes_gb["soft"] = 22
+    berth.settle()
+    berth.others_gb = 70
+    for _ in range(100):
+        berth.wait(5)
+        berth.settle()
+    assert berth.log == ["start soft", "stop soft"]
+    berth.others_gb = 60
+    for _ in range(12):
+        berth.wait(5)
+        berth.settle()
+    assert berth.log[-1] == "start soft"
 
 
 @pytest.mark.parametrize("seed", range(20))

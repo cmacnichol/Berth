@@ -50,6 +50,9 @@ LOOK_AT_IDLE_USE_EVERY_S = 10.0
 """The same while none is, and a load has other memory reserved than when it was loaded."""
 LOOK_AT_FREE_EVERY_S = 5.0
 """How often the host's memory is measured while nothing waits and an idle model could go for it."""
+UNLOAD_HANGS_AFTER_S = 120.0
+"""An unload that takes longer no longer keeps other idle models from going for free memory. An
+engine that Berth started is killed well before that."""
 COUNTED_AFTER_S = 2.0
 """How long after a model is gone the system may not count all of its memory as free yet."""
 
@@ -688,7 +691,10 @@ class _WentForMemory:
     available: int
     """What the host had before."""
     others: frozenset[str]
-    """The loads that were there then, by ID. One that came since has taken memory too."""
+    """The other loads that had all their memory then, by ID. One that came since, or was still
+    loading, has taken some meanwhile."""
+    judged_until: float = math.inf
+    """Later the host's memory says nothing of it any more. Known once it is gone."""
 
 
 @dataclass
@@ -765,6 +771,14 @@ class Loads:
         self._removed: frozenset[str] = frozenset()
         self._shut_engines: frozenset[str] = frozenset()
         """Nothing is started on these: see `close_engines`."""
+        self._low = _LowMemory()
+        self._took: dict[tuple[str, str], int] = {}
+        """What a model really had when it went because free memory was low, by engine and alias,
+        until it is loaded again. With less than that it does not come back by itself."""
+        self._keep_free: int | None = None
+        self._steady_after_s = 0.0
+        """How long there has to be room, or too little free memory, before anything is done
+        although nothing waits."""
         self._use_settings(config)
         self._host: HostMemory | None = None
         """As last measured. None when it has to be measured before anything is decided by it."""
@@ -832,12 +846,12 @@ class Loads:
         self._hold_s = config.hold_s
         # A request never waits longer than the hold, so at or above it nothing is ever drained.
         self._drain_after_s = config.drain_after_s if config.drain_after_s < config.hold_s else None
+        before = self._keep_free, self._steady_after_s
         self._steady_after_s = config.drain_after_s
-        """How long there has to be room, or too little free memory, before anything is done
-        although nothing waits."""
         keep_free = config.memory.keep_free_gb
         self._keep_free = None if keep_free is None else gb_to_bytes(keep_free)
-        self._low = _LowMemory()
+        if before != (self._keep_free, self._steady_after_s):
+            self._low = _LowMemory()
 
     # What happened. Each is followed by `decide`.
 
@@ -1402,6 +1416,7 @@ class Loads:
 
     def ready(self, load: Load, now: float, context_cut_to: int | None = None) -> None:
         load.enter(Phase.LOADED, now)
+        self._took.pop((load.given.engine, load.given.alias), None)
         seconds = f"{load.took[Phase.LOADING]:.1f} s"
         self._happened(load, f"{_called(load)} is loaded after {seconds}", same="loaded")
         load.context_cut_to = context_cut_to
@@ -1710,6 +1725,10 @@ class Loads:
                 if since == math.inf and engine not in going:
                     self._use_from[engine] = now
             self._counted_from = now + COUNTED_AFTER_S
+            gone = self._low.gone
+            is_gone = gone is not None and gone.load.id not in self._loads
+            if gone is not None and is_gone and gone.judged_until == math.inf:
+                gone.judged_until = self._counted_from + 2 * LOOK_AT_FREE_EVERY_S
         self._expire_reservation(now)
         self._count()
         for group in self._groups.values():
@@ -2092,7 +2111,10 @@ class Loads:
             return
         if self._measured_at == low.looked_at or self._measured_at < self._counted_from:
             return
-        if any(load.phase is Phase.UNLOADING for load in self._loads.values()):
+        if any(
+            load.phase is Phase.UNLOADING and now < load.entered + UNLOAD_HANGS_AFTER_S
+            for load in self._loads.values()
+        ):
             return
         if self._measured_at > low.looked_at + 2 * LOOK_AT_FREE_EVERY_S:
             low.since = None  # nobody knows what was free meanwhile
@@ -2103,6 +2125,8 @@ class Loads:
             return
         if (
             gone is not None
+            and gone.load.id not in self._loads
+            and self._measured_at <= gone.judged_until
             and self._in_memory_now() <= gone.others
             and host.available - gone.available < gone.had / 2
         ):
@@ -2122,9 +2146,12 @@ class Loads:
         if low.given_up or not idle or self._measured_at < low.since + self._steady_after_s:
             return
         load = idle[0]
-        had = host.loads.get(load.id, load.size)
-        others = self._in_memory_now() - {load.id}
-        low.gone = _WentForMemory(load, had, host.available, others)
+        # Nobody knows what one model of a multi-model engine really has. What is reserved for it
+        # can be far more, and an unload would then look useless.
+        had = host.loads.get(load.id, _files_of(load))
+        loaded = {one.id for one in self._loads.values() if one.phase is Phase.LOADED}
+        low.gone = _WentForMemory(load, had, host.available, frozenset(loaded - {load.id}))
+        self._took[load.given.engine, load.given.alias] = had
         why = (
             f"the host has had less than {show_gb(self._keep_free)} of free memory for "
             f"{self._steady_after_s:g} s"
@@ -2437,6 +2464,7 @@ class Loads:
                 self._stays_away(group, _too_little(size, free, "of the memory budget"))
                 group.at_once = False
                 continue
+            on_host_size = max(size, self._took.get((engine, group.spec.alias), 0))
             if self._keep_free is not None:
                 self._looks_for_room = True
                 if self._measuring or self._host is None:
@@ -2444,8 +2472,8 @@ class Loads:
                     for room in its_rooms:
                         room.free -= size
                     continue  # what is free is known in a moment, and until then nothing changes
-                if size > on_host:
-                    why = _too_little(size, int(on_host), "of the host's memory")
+                if on_host_size > on_host:
+                    why = _too_little(on_host_size, int(on_host), "of the host's memory")
                     self._stays_away(group, why, in_preparation=True)
                     group.at_once = False
                     continue
@@ -2465,7 +2493,7 @@ class Loads:
                 self._measure()
                 continue
             if self._come_back(group, now):
-                on_host -= size
+                on_host -= on_host_size
 
     def _come_back(self, group: Group, now: float) -> bool:
         """There is room for it. One step further to having it loaded, and whether it is now

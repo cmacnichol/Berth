@@ -138,7 +138,7 @@ Read in llama.cpp's source, at v0.6.0, v0.7.0 and v1.3.0, and not run:
 
 - **v0.7.0 is build 11669**, commit 620d2225c. The history has no branches, so a build number of at least that is enough. `--version` prints the build number, and Berth keeps it as `b13368-7b923e60a`. Before v0.7.0 all of the table was in memory on macOS.
 - **`--lazy-mode` is `auto`, `on` or `off`.** With `auto`, the default, only tables of more than 4 GiB of the architectures `qwen4exp`, `gemma4`, `deepseek41` and `hy_v4_flash` are read this way, and none when a device cannot use mapped files. Metal and separate graphics cards can. Integrated ones with CUDA or Vulkan cannot, nor can OpenCL and Hexagon.
-- **With `load-mode` `mmap+mlock` the table is locked in memory**, with `mlock` alone it is not.
+- **With `load-mode` `mmap+mlock` the table is locked in memory.** With `auto`, `none`, `mmap`, `mlock` and `dio` it is mapped and not locked.
 
 | Question | Choice | Why |
 |---|---|---|
@@ -146,7 +146,8 @@ Read in llama.cpp's source, at v0.6.0, v0.7.0 and v1.3.0, and not run:
 | `auto` on Linux and Windows | Doubt | Berth does not know whether the graphics card is integrated |
 | How the size changes | The bytes are taken off the files before `overhead_factor`, and so off the lowest `memory_gb` | The factor stands for memory that grows with what is held there |
 | The parts | The model's own file, its table in a file of its own (`ple`), and both of a draft | The engine treats them alike |
-| A version that becomes known or changes | The sizes are worked out again, as after a new inventory | Berth asks the programs only once it runs, and a program can be replaced meanwhile |
+| A version that becomes known or changes | The sizes are worked out again, as after a new inventory | Berth asks the programs only once it runs, and a program can be replaced meanwhile. While a version is not known, as during an update of the engine, the full size counts again, and idle models can go for that |
+| An edit that gives an engine another program | The full size until that program has said its version | The old version says nothing of it |
 | Pages that were read | They count once measured, as growth of the process | They are file pages. Free memory leaves out what the engines have mapped ("File pages on macOS"), and what a load may still take is its reserved size less the measured one, which has the same pages. So they count once in each. They are on the high side: the system could take them back |
 
 Not run with a real model: none with such a table is on the inference host, and ModelHarbor's field has not been seen from a real one.
@@ -462,7 +463,9 @@ Built on 2026-12-24. The owner decided that low free memory holds a load back, a
 | With `drain_after_s` at `hold_s` or above | It still holds here | The reason for never doing it is that no request waits that long, and here none waits |
 | Which | One idle model, in the order of every eviction | Never a resident one or one with a request in flight, and nothing is drained |
 | The next one | After a whole `drain_after_s` again, counted from when the first is gone and its memory can be seen | The first may have been enough |
-| When it does not help | If free memory has not risen by half of what the model had, nothing more goes until there has been enough once. An event says so | Another program is taking the memory as fast as Berth gives it back, or the number is wrong. All models would go for nothing. When another model was loaded meanwhile, the measurement shows nothing and is not judged |
+| When it does not help | If free memory has not risen by half of what the model had, nothing more goes until there has been enough once. An event says so | Another program is taking the memory as fast as Berth gives it back, or the number is wrong. All models would go for nothing. It is judged within about 10 s after the model is gone, and not at all when another model was loading meanwhile, because the measurement then shows nothing. Of a model on oMLX, whose own memory nobody knows, its files count |
+| An unload that hangs, as while oMLX does not answer | After 120 s the next model can go | One engine must not keep the memory of all others |
+| An edit, or a new inventory | Changes nothing of this, unless it changes `keep_free_gb` or `drain_after_s` | Edits and inventories come often |
 | While a load or a request waits for memory | Its own rules count, and the time starts again | They unload only what is enough for it |
 
 Not chosen: **a setting of its own**, because `keep_free_gb` already says what has to stay free; and **unloading as many as are needed at once**, because the cause is not known. Tested with made-up measurements only.
@@ -1001,8 +1004,8 @@ Built on 2027-01-01 (issue 193), and tested with fake engines only. `_use_free_r
 
 | Question | Choice | Why |
 |---|---|---|
-| When it comes back | Once there has been room for it for `drain_after_s` without a break. At once at the start and when the mark is set | Requests that come one after the other leave gaps. Nothing is ever unloaded for the return, so two models cannot take turns by themselves, whatever the wait is |
-| What room is | The budget, with a pool or maximum, and with `keep_free_gb` the host's free memory, both for the whole time. Less the size of every load that something has asked for and that is not in memory yet | On macOS the free memory can be too low for a while ("File pages on macOS"). That only delays a return. Free memory is never a reason to unload a model that came back: nothing is unloaded while no load waits |
+| When it comes back | Once there has been room for it for `drain_after_s` without a break. At once at the start and when the mark is set | Requests that come one after the other leave gaps. Nothing is ever unloaded for the return, so two models cannot take turns by themselves, whatever the wait is. One that went because free memory was low comes back only when there is room for what it really had, as far as that was measured, and not just for its size. Otherwise a model that takes more than its size would come and go for ever |
+| What room is | The budget, with a pool or maximum, and with `keep_free_gb` the host's free memory, both for the whole time. Less the size of every load that something has asked for and that is not in memory yet | On macOS the free memory can be too low for a while ("File pages on macOS"). That only delays a return. When free memory stays low, such a model goes after all others that are idle (issue 192) |
 | How often free memory is measured for it | Every 10 s, and only while there is room in the budget. Again just before the start, if that is older than 2 s | It can wait for days |
 | Before there is room | It has no load, and the catalog is not asked for its files. State lists it in `not_loaded`, with the reason | A load that waits for room counts as a use of its files: the catalog could then not replace or remove them, for as long as the wait goes on |
 | When its room goes while the catalog prepares its files | The load is dropped, and it waits anew | The files are still copied, so the next try is short |
