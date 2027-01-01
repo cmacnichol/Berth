@@ -57,9 +57,13 @@ def _serving_path(value: Any) -> Path:
     return path
 
 
+_MOST_TOKENS = 1 << 30
+"""Some models say a number with 30 digits, which means that nobody has set one."""
+
+
 def _length(value: Any) -> int | None:
     """A hint only, so what cannot be a length counts as not given and costs nothing else."""
-    return value if type(value) is int and value > 0 else None
+    return value if type(value) is int and 0 < value <= _MOST_TOKENS else None
 
 
 _MOST_PER_TOKEN = 16 * MIB

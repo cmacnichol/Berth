@@ -221,10 +221,14 @@ class EffectiveProfile:
         return self.keep_loaded == "always"
 
 
+MOST_TOKENS = 2**31 - 1
+
+
 @dataclass(frozen=True)
 class ContextLimits:
     default: int
-    max: int
+    max: int | None = None
+    """Only for lengths that Berth chooses."""
 
 
 @dataclass(frozen=True)
@@ -304,10 +308,10 @@ def resolve_profile(
             f"engine {engine} cannot serve the task {task} ({origin}), only {' and '.join(tasks)}"
         )
     length = values.get("context_length")
-    if length is not None and context is not None and length > context.max:
+    if length is not None and length > MOST_TOKENS:
         reasons.append(
-            f"context_length {length} ({origins['context_length']}) is above the maximum of "
-            f"{context.max} for engine {engine}"
+            f"context_length {length} ({origins['context_length']}) is above {MOST_TOKENS}, the "
+            "most that an engine can be given"
         )
     if reasons:
         return None, reasons

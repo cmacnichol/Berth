@@ -81,6 +81,25 @@ EngineFrom = Literal["workload", "model_default", "catalog", "host"]
 """What an engine was chosen by: `catalog` is a suggestion, `host` is `default_engine`."""
 
 
+ContextBound = Literal["model", "memory", "engine"]
+"""What keeps a supported context length from being longer: what the model was made for, the
+memory, or the maximum of the engine."""
+
+
+@dataclass(frozen=True)
+class ContextSupport:
+    """What is known about the context length of a name, beside the one that it has."""
+
+    supported: int | None = None
+    """What Berth chooses for a name that gives none. None when the catalog does not say enough."""
+    bound: ContextBound | None = None
+    model: int | None = None
+    """What the model was made for, as far as it is known."""
+    set_by: Literal["profile", "supported", "engine"] = "engine"
+    """Where the length of the name is from. `profile` is the workload's or the model default's."""
+    warnings: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True)
 class DraftFile:
     alias: str
@@ -110,6 +129,8 @@ class Resolved:
     """Of the model and the draft together, when the catalog says it."""
     longest_context: int | None = None
     """The most tokens one request can have, as far as it is known."""
+    context: ContextSupport | None = None
+    """None where there is no context length to set."""
     revisions: Mapping[str, str] = field(default_factory=dict)
     """The catalog's revision of each file by role: from the inventory at first, and once the load
     has its files, of exactly those. Registered models have none."""
@@ -649,6 +670,7 @@ class _Resolver:
         self._from_catalog = checked.from_catalog
         self._no_inventory = checked.from_catalog and checked.inventory is None
         self._measured = checked.measured
+        self._budget = memory_rooms(checked.config)[None]
         self._folders = ModelFolders([] if self._from_catalog else checked.config.models.folders)
 
     def unknown(self, alias: str) -> str:
@@ -717,11 +739,13 @@ class _Resolver:
             engine.support.opposites if engine.support else (),
         )
         effective = replace(effective, options=custom.options)
+        given = any(layer.profile.context_length is not None for layer in layers)
         try:
             if isinstance(model, CatalogModel):
                 served = _of_the_catalog(
                     name, model, engine_name, engine, effective, self._versions.get(engine_name)
                 )
+                served = _with_context(served, model, engine, self._budget, given)
                 file = model.files.get(MODEL)
                 _look_for_codec(served, engine, [alias, *([file.name] if file else [])])
                 more = {"engine_from": engine_from, "next_engine": next_engine}
@@ -752,6 +776,9 @@ class _Resolver:
             draft_format=engine.draft_format(model.format),
             engine_from=engine_from,
             custom_options=custom.custom,
+            context=ContextSupport(set_by="profile" if given else "engine")
+            if effective.context_length is not None
+            else None,
         )
         _look_for_codec(resolved, engine, [model.files.model.name])
         return resolved, missing
@@ -1012,6 +1039,98 @@ def _of_the_catalog(
         return with_files(resolved, files)
     except ValueError:
         return resolved
+
+
+_STEP = 1024
+"""A length that the memory bounds is a multiple of this, so that it is not another one, and the
+model loaded again, with each small change of a file or the budget."""
+
+_LEAST = 2048
+"""With room for less, the length counts as not known: it says more about the numbers than about the
+model, and is too short to measure the speed with."""
+
+
+def _with_context(
+    load: Resolved, model: CatalogModel, engine: Engine, budget: int, given: bool
+) -> Resolved:
+    """The load with the context length that is supported, when nobody has set one and its engine
+    is given that. `budget` is what the memory pools leave.
+
+    It goes by the whole budget, whatever else is loaded, and never by what is free. The memory of a
+    token is only estimated, and often too high, so nothing is refused because of it."""
+    limits, asked = engine.context, load.profile.context_length
+    if limits is None or asked is None:
+        return load
+    own, fits = model.context_length, None
+    if load.context_bytes_per_token is not None:
+        room = load.size.size if engine.context_in_load else budget
+        fixed = load.size.files + gb_to_bytes(engine.overhead_gb) + engine.cache_bytes(load.profile)
+        if not engine.context_in_load:
+            fixed = min(fixed, load.size.least)
+        if model.bytes == 0:  # the catalog does not know, so only what was stated is known
+            fixed = load.size.least
+        each = engine.bytes_per_token(load.profile, load.context_bytes_per_token)
+        fits = max(0, room - fixed) // each
+        fits = fits // _STEP * _STEP or fits
+
+    # Splash makes its models smaller to fit, so there this is no reason for less than the default.
+    least = limits.default if engine.context_in_load else _LEAST
+    supported, bound = None, None
+    if own is not None and fits is not None and fits >= min(least, own):
+        lengths: dict[ContextBound, int] = {"model": own, "memory": fits}
+        if limits.max is not None:
+            lengths["engine"] = limits.max
+        bound = min(lengths, key=lambda one: lengths[one])
+        supported = lengths[bound]
+    chosen = supported is not None and not given and engine.chooses_context
+    length = supported if chosen and supported is not None else asked
+
+    warnings = []
+    if given and own is not None and length > own:
+        warnings.append(
+            f"{length:,} tokens are more than the {own:,} that the model was made for. The engine "
+            "may cut that, give worse answers or not start"
+        )
+    enough = limits.default if engine.context_in_load else 0
+    if given and fits is not None and length > max(fits, enough):
+        where = (
+            "the memory that the load reserves" if engine.context_in_load else "the memory budget"
+        )
+        warnings.append(
+            f"{length:,} tokens for each request may not fit in {where}, also when nothing else "
+            f"is loaded: by the catalog's numbers {fits:,} do. That is often too low, so the "
+            "length is used all the same"
+        )
+    set_by: Literal["profile", "supported", "engine"] = (
+        "profile" if given else "supported" if chosen else "engine"
+    )
+    return replace(
+        load,
+        profile=replace(load.profile, context_length=length),
+        longest_context=length,
+        context=ContextSupport(supported, bound, own, set_by, tuple(warnings)),
+    )
+
+
+def try_context(
+    checked: Checked, name: str | None, entry: Workload | ModelDefault, alias: str
+) -> tuple[Resolved | None, list[str]]:
+    """What this entry would get if it were saved, or why it could not be served. Nothing is
+    changed. `name` is the workload's, and None for the default of the model `alias`. Whether the
+    load fits in the memory budget is not looked at."""
+    workload = entry if isinstance(entry, Workload) else Workload(alias=alias)
+    file = checked.file
+    if isinstance(entry, ModelDefault):
+        defaults = {**file.model_defaults, alias: entry}
+        file = file.model_copy(update={"model_defaults": defaults})
+    trial = replace(checked, file=file, measured=dict(checked.measured))
+    try:
+        served, _ = _Resolver(trial, stay=False).resolve(
+            name or alias, alias, workload.engine, workload.profile, None
+        )
+    except _CannotServe as problem:
+        return None, list(problem.reasons)
+    return served, []
 
 
 def _usable(model: CatalogModel, engine: Engine) -> list[str]:

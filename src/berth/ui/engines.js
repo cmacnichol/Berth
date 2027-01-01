@@ -114,7 +114,7 @@ const START = {
   overhead_factor: 1.2,
   overhead_gb: 0,
   start_timeout_s: 300,
-  context_length: { default: 16384, max: 131072 },
+  context_length: { default: 16384 },
 };
 
 function fresh(type, { formats, profile_settings: settings }) {
@@ -299,8 +299,8 @@ export function enginePage(context, name) {
         ticks("formats", "Model formats", type.formats.map((one) => [one, FORMATS[one]]), "Which models it can be given."),
       has("tasks") && field("f-tasks", "Tasks", choice("tasks", TASKS, redraw), "Images, video, speech and transcription each need an engine of their own."),
       needsContext(values) && [
-        field("f-context_default", "Default context length", input("context_default", { min: 1, step: 1, required: true }), "Tokens for one request, when the workload and the model say nothing."),
-        field("f-context_max", "Longest context length", input("context_max", { min: 1, step: 1, required: true }), "A workload or model that asks for more is not served."),
+        field("f-context_default", "Default context length", input("context_default", { min: 1, step: 1, required: true }), "Tokens for one request, when the workload and the model default say nothing and it is not known what is supported. llama-server always uses it then."),
+        field("f-context_max", "Longest context length", input("context_max", { min: 1, step: 1 }), "The most that Berth chooses by itself. A length that somebody sets may be above it. Left empty, there is no limit."),
       ],
       has("memory_pool_gb") && [
         field("f-memory", "Memory", choice("memory", { pool: "Memory pool: a part of the budget for it alone", max: "Memory maximum: shares the budget with the other engines" }), "A pool is kept for it whether or not it is full."),

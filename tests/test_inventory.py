@@ -98,6 +98,7 @@ def test_one_bad_entry_makes_all_of_it_bad(
         (4096.0, None),
         ("4096", None),
         (True, None),
+        (10**30, None),
         ([4096], None),
     ],
 )

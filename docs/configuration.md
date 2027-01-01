@@ -609,7 +609,8 @@ Berth [keeps the engines itself](#settings-that-berth-keeps). In the host config
 | `prompt_cache_gb` | `splash` | `34.359738368`, which is 32 GiB | The most one engine instance keeps there, in GB. 0.001 or more |
 | `prompt_cache_daily_writes_gb` | `splash` | No limit | The most one engine instance writes there a day, in GB. 0.001 or more |
 | `ports` | One-model | Required | Range for its engine instances, such as `9100-9119` |
-| `context_length.default`, `context_length.max` | `llama-server`, `mlx-serve` | Required | Tokens for one request. Not on an engine for images, video, speech or transcription. `basalt` and `crispasr` have no such setting |
+| `context_length.default` | `llama-server`, `mlx-serve`, `splash` | Required | Tokens for one request when nobody has set a length and the supported one is not known, and always on `llama-server`. See [The context length](#the-context-length). Not on an engine for images, video, speech or transcription. `basalt` and `crispasr` have no such setting |
+| `context_length.max` | `llama-server`, `mlx-serve`, `splash` | No limit, on `splash` 1048576 | The longest that Berth chooses by itself. A length that somebody set may be above it. Not below the default |
 | `start_timeout_s` | All | `300` | How long a load may take. Above 0. May be longer than `hold_s` |
 | `endpoint` | `omlx` | Required | Loopback URL |
 | `admin_key_file` | `omlx` | None | A file with oMLX's main key and nothing else, at the first start. [Berth keeps the key](#keys-that-berth-keeps). Used for its admin endpoints and for every request forwarded to it |
@@ -887,14 +888,14 @@ splash:
   overhead_factor: 1.2
   overhead_gb: 2
   settings: [task, context_length, parallel, drafting, idle_unload_s, keep_loaded, memory_gb, prompt_cache, options]
-  context_length: { default: 16384, max: 131072 }
+  context_length: { default: 16384 }
   prompt_cache: persistent   # the default; keeps prompts and replies unencrypted on disk
 ```
 
 - **`drafting` is on by default** for every name on this engine, and `drafting: false` is refused. Each name needs a draft: the model's only one, or the one `draft` names. `settings` need not list `drafting`: this engine always allows `drafting` and `draft`. Berth always names the draft and counts its size.
 - **The draft is a folder**, also for a GGUF model.
 - A `gguf` model reads pictures when it has a projector. An `mlx` model has its own part for them.
-- `parallel` is 1 to 64, and `context_length.max` at most 1048576. A context above what the model's family takes fails the start.
+- `parallel` is 1 to 64, and a context length at most 1048576. A context above what the model's family takes fails the start.
 - A context above a model's own window, such as 262144 tokens for Qwen3, makes Splash extend the window (YaRN), which changes answers.
 - **Splash may read parts of a model from the SSD**, which is how some of its models are meant to run. Berth gives it the memory it reserves for the load, less `overhead_gb`, as its `--max-memory`, and Splash chooses what stays in memory. Berth reserves the size of the files unless a `memory_gb` says otherwise: give a smaller one to run a model in less memory than its files, at the cost of slower answers. The load fails when Splash does not start for lack of memory, or gives a shorter context than asked: state a larger `memory_gb` or ask for a shorter context. A `memory_gb` changed while the model is loaded counts in the budget at once, but Splash keeps the limit it started with until it is loaded again: unload the model after lowering it.
 - **`overhead_gb` is 2 by default**, for what the server takes beside `--max-memory` (0.4 to 0.65 GB seen). By Splash's documentation, pictures and video also take host memory outside `--max-memory`: up to twice 256 MiB, and about twice 1.7 GB with Muse Glimmer. Give more for those.
@@ -1096,7 +1097,7 @@ This was read in the source of 0.8.61. The files for `vad` and the three `diariz
 | Setting | Default | Value |
 |---|---|---|
 | `task` | `chat` | `chat`, `embeddings`, `rerank`, `images`, `video`, `speech` or `transcription`. On `mlx-serve` only those in the engine's `tasks`, which can never have `rerank`. `images` and `video` nowhere else, and `speech` and `transcription` also on oMLX |
-| `context_length` | The engine's | Tokens one request gets, prompt and answer together. For embeddings on `mlx-serve`, tokens each input gets. Up to the engine's maximum. One-model engines only, not on Basalt and not for images, video, speech or transcription |
+| `context_length` | The supported one, else the engine's | Tokens one request gets, prompt and answer together. For embeddings on `mlx-serve`, tokens each input gets. See [The context length](#the-context-length). One-model engines only, not on Basalt and not for images, video, speech or transcription |
 | `parallel` | `1` | Requests at once, 1 to 256. Not for images and video, nor for speech and transcription on `mlx-serve`, which are done one at a time |
 | `drafting` | `false`, on `splash` `true` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX", for `mlx-serve` "The `mlx-serve` support profile" |
 | `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts that work with the engine count for that ([hook-contract.md](hook-contract.md), "Which draft"). Allowed where `drafting` is |
@@ -1106,6 +1107,27 @@ This was read in the source of 0.8.61. The files for `vad` and the three `diariz
 | `memory_gb` | Estimated | The size of the whole load, draft included. Not below the size of its files, except on Splash, where it has to be above `overhead_gb`. Required when the catalog does not know that size |
 | `prompt_cache` | The engine's | `persistent`, `session` or `off`, never more than the engine's. `splash` only; other engine types take `off`, which changes nothing there. See "The prompt cache of Splash" |
 | `options` | None | Options of the engine's own. See "Engine options" |
+
+### The context length
+
+Leave `context_length` empty in a workload and in the model default, and Berth gives the model its **supported context length**: the shortest of
+
+- the length that the model was made for,
+- the longest that the memory budget has room for when this model is loaded alone, with all its requests in parallel. What memory pools take is not in it. What else is loaded changes nothing, and neither do resident models or `keep_free_gb`,
+- the engine's `context_length.max`, when it has one.
+
+It holds on `mlx-serve`, for embeddings too, and on Splash. The rest:
+
+- **The catalog has to say two things**: `context_length` and `context_bytes_per_token`. When one is missing, and for registered models, the supported length is not known and the engine's default is used. It is used too when the memory has room for less than 2,048 tokens, because such a number says nothing. ModelHarbor does not send the second one yet (its issue 464).
+- **On `llama-server` the engine's default is used**, because it takes the memory for the whole context when it loads the model. The form still says what is supported.
+- **Splash gets a fixed limit for its memory at the start**, so the second point there is what the load's reserved memory has room for, not the whole budget. To give it a longer context, raise its `memory_gb`. When there is room for less than the engine's default, the length counts as not known: Splash then keeps less of the model in memory.
+- **Basalt and oMLX have no such setting.**
+
+**A length that you set is used as it is**, also above the engine's maximum. Berth never refuses one because of the memory and never shortens it. When it is above the model's own length, or seems not to fit in the budget, it is saved and Berth shows a warning. The numbers for memory are estimates, and often too high. Refused is only what an engine cannot be given at all: more than 1,048,576 on Splash, and more than 2,147,483,647 anywhere. What the engine really gives is on the State page, once the model is loaded.
+
+The form of a workload or model default says what is supported and what bounds it, also while a length is set. A length that the memory bounds is a multiple of 1,024. When the budget, the engine or the catalog's numbers change, the length can change with them. Requests that are running finish, and the next one loads the model again with the new length.
+
+Names for the same model with a different `parallel` or `memory_gb` can get different lengths when the memory bounds them, and then each needs a load of its own. Set the same `context_length` for both to let them share one.
 
 ### Keeping a model loaded
 

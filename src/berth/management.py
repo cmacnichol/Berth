@@ -64,11 +64,19 @@ from berth.profile import (
     DEFAULT_PARALLEL,
     DEFAULT_TASK,
     MAX_PARALLEL,
+    EngineProfile,
     Name,
     Strict,
 )
 from berth.reservation import LONGEST_S, Reservation
-from berth.resolve import Checked, Resolved, Section, engines_by_default, switching
+from berth.resolve import (
+    Checked,
+    Resolved,
+    Section,
+    engines_by_default,
+    switching,
+    try_context,
+)
 from berth.sessions import Sessions
 from berth.speed import (
     AlreadyMeasuring,
@@ -211,6 +219,7 @@ class Management:
             ("PUT", "/keys/engines/{name}", self._set_engine_key),
             ("DELETE", "/keys/engines/{name}", self._remove_engine_key),
             ("GET", "/files", self._list_files),
+            ("POST", "/context-length", self._show_context),
             ("GET", "/export", self._export),
             ("POST", "/import", self._import),
         ]
@@ -959,6 +968,30 @@ class Management:
             return _not_written(problem)
         return web.json_response(answer())
 
+    async def _show_context(self, request: web.Request) -> web.Response:
+        """What an entry would get, for a form that is not saved yet."""
+        try:
+            asked = parse(await request.read(), _ContextQuestion, "question")
+        except ConfigError as problem:
+            return _invalid_body("Not looked at", problem)
+        entry = (
+            ModelDefault(engine=asked.engine, profile=asked.profile)
+            if asked.workload is None
+            else Workload(alias=asked.alias, engine=asked.engine, profile=asked.profile)
+        )
+        checked = self._entries.checked
+        served, reasons = await asyncio.to_thread(
+            try_context, checked, asked.workload, entry, asked.alias
+        )
+        return web.json_response(
+            {
+                "engine": served.engine if served is not None else None,
+                "context_length": served.profile.context_length if served is not None else None,
+                "context": _context(served),
+                "reasons": reasons,
+            }
+        )
+
     async def _list_files(self, request: web.Request) -> web.Response:
         """One folder at a time, so that a large tree is never read as a whole."""
         if self._entries.checked.from_catalog:
@@ -1067,6 +1100,7 @@ def _model(model: RegisteredModel | CatalogModel) -> dict[str, Any]:
         "size_bytes": model.bytes,
         "on_demand_bytes": model.on_demand_bytes,
         "context_length": model.context_length,
+        "context_bytes_per_token": model.context_bytes_per_token,
         "on_serving_tier": model.on_serving_tier,
         "engines": model.engines,
         "suggested_engines": model.suggested_engines,
@@ -1085,6 +1119,7 @@ def _model(model: RegisteredModel | CatalogModel) -> dict[str, Any]:
                 "revision": draft.revision,
                 "size_bytes": draft.bytes,
                 "on_demand_bytes": draft.on_demand_bytes,
+                "context_bytes_per_token": draft.context_bytes_per_token,
                 "on_serving_tier": draft.on_serving_tier,
                 "engines": draft.engines,
                 "incompatible_engines": draft.incompatible_engines,
@@ -1103,6 +1138,18 @@ def _engine_by_default(
     }
 
 
+class _ContextQuestion(Strict):
+    alias: Name
+    workload: Name | None = None
+    """Its name. Without one, the question is about the model default."""
+    engine: Name | None = None
+    profile: EngineProfile = EngineProfile()
+
+
+def _context(resolved: Resolved | None) -> dict[str, Any] | None:
+    return asdict(resolved.context) if resolved is not None and resolved.context else None
+
+
 def _served(resolved: Resolved | None) -> dict[str, Any] | None:
     """What a name gets, with every default filled in."""
     if resolved is None:
@@ -1114,6 +1161,7 @@ def _served(resolved: Resolved | None) -> dict[str, Any] | None:
         "next_engine": resolved.next_engine,
         "task": profile.task,
         "context_length": profile.context_length,
+        "context": _context(resolved),
         "parallel": profile.parallel,
         "drafting": profile.drafting,
         "draft": resolved.draft.alias if resolved.draft is not None else None,

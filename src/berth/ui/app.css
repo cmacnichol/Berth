@@ -68,7 +68,7 @@ footer { width: min(68rem, 100% - 2rem); margin-inline: auto; padding: 1rem 0; b
 .hint { color: var(--soft); font-size: 0.9375rem; overflow-wrap: anywhere; }
 .path { font-family: var(--path); font-size: 0.875rem; overflow-wrap: anywhere; }
 .reason { color: var(--red); overflow-wrap: anywhere; }
-p.attention { color: var(--amber); }
+p.attention, .hint .attention { color: var(--amber); }
 .empty { padding: 1.5rem 0; color: var(--soft); }
 .kind { margin-left: 0.6rem; font: 400 0.9375rem system-ui, sans-serif; color: var(--soft); }
 
