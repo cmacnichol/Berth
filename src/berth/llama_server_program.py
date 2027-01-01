@@ -7,6 +7,7 @@ What the engine does is in docs/design.md, "What `llama-server` does". Its comma
 import asyncio
 import json
 import os
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -25,11 +26,27 @@ from berth.versions import version_in
 _ANSWER_TIMEOUT_S = 30
 
 
+_SAYS_VERSION = re.compile(
+    r"^version: (?:\S+ \(build )?(\d+)(?:, commit | \()([0-9a-f]+)\)\s*$", re.MULTILINE | re.ASCII
+)
+"""In what it prints for `--version`: `version: 1.2.0 (build 13368, commit 7b923e60a)`, or
+`version: 13368 (7b923e60a)` without a version of a release."""
+
+
 class LlamaServerPrograms:
     def __init__(self, session: aiohttp.ClientSession) -> None:
         self.session = session
         self.simple_drafts: set[Path] = set()
         """Drafts that are an ordinary model, as seen when they were first used."""
+
+    def environment(self) -> dict[str, str]:
+        """Berth's own, without what `llama-server` reads options from, an API key among them."""
+        return {name: value for name, value in os.environ.items() if not name.startswith("LLAMA_")}
+
+    def version_said(self, output: str) -> str | None:
+        """In the form of `build_info`, such as `b13368-7b923e60a`."""
+        found = _SAYS_VERSION.search(output)
+        return version_in({"said": f"b{found[1]}-{found[2]}"}, "said") if found else None
 
     def new(self, engine: LlamaServerEngine, load: Resolved) -> "LlamaServerProgram":
         return LlamaServerProgram(self, engine, load)
@@ -69,8 +86,7 @@ class LlamaServerProgram:
         )
 
     def environment(self) -> dict[str, str]:
-        """Berth's own, without what `llama-server` reads options from, an API key among them."""
-        return {name: value for name, value in os.environ.items() if not name.startswith("LLAMA_")}
+        return self._programs.environment()
 
     async def is_ready(self, url: str) -> bool:
         return await is_ready(url, self._programs.session)

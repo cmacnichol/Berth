@@ -61,6 +61,7 @@ from berth.processes import (
     stop_rest,
     stop_tree,
 )
+from berth.program_versions import AskedProgram, ProgramVersions
 from berth.resolve import Resolved
 from berth.splash_program import CACHE_NAME as SPLASH_CACHE
 from berth.splash_program import SplashPrograms
@@ -126,9 +127,14 @@ class Program(Protocol):
 
 
 class Programs(Protocol):
-    """One engine type, for all engines of that type."""
+    """One engine type, for all engines of that type. See also
+    `berth.program_versions.EngineType`."""
 
     def new(self, engine: Any, load: Resolved) -> Program: ...
+
+    def environment(self) -> dict[str, str]: ...
+
+    def version_said(self, output: str) -> str | None: ...
 
 
 class OneModelLauncher:
@@ -156,8 +162,11 @@ class OneModelLauncher:
         """Also those that were removed: one may be about to start."""
         self._ports: set[int] = set()
         self._instances: set[OneModelInstance] = set()
-        self._versions: dict[str, str] = {}
-        """By engine, from the last instance that gave one."""
+        self._program_versions = ProgramVersions(self._programs, config.data_dir, self.stop)
+        self._program_versions.use(config.engines)
+        self._running_versions: dict[OneModelInstance, tuple[str, str]] = {}
+        """The engine's name and the version, for what is loaded: it may run an older program than
+        the one on disk now."""
         self._not_given_back = 0
         self._asking: set[asyncio.Task[None]] = set()
         self._looking: asyncio.Task[None] | None = None
@@ -169,6 +178,7 @@ class OneModelLauncher:
         if self.file.killed is not None:
             self._looking = asyncio.create_task(self.look_for_memory(self.file.killed))
         self._open = True
+        self._program_versions.start()
         _look_for_left_cache(self._engines, self.data_dir)
         return self
 
@@ -184,7 +194,8 @@ class OneModelLauncher:
             task.cancel()
         try:
             await asyncio.gather(*tasks, return_exceptions=True)
-            await asyncio.gather(*(instance.stop() for instance in self._instances))
+            stops = (instance.stop() for instance in self._instances)
+            await asyncio.gather(self._program_versions.close(), *stops)
         finally:
             self.file.release()
 
@@ -201,10 +212,7 @@ class OneModelLauncher:
 
     def change(self, config: HostConfig) -> Mapping[str, EngineStatus]:
         """For the instances that are started from now on."""
-        for name, engine in self._engines.items():
-            new = config.engines.get(name)
-            if getattr(new, "program", None) != getattr(engine, "program", None):
-                self._versions.pop(name, None)
+        self._program_versions.use(config.engines)
         self._engines = {**self._engines, **config.engines}
         _look_for_left_cache(config.engines, self.data_dir)
         return {}
@@ -212,8 +220,8 @@ class OneModelLauncher:
     def memory(self) -> Mapping[str, EngineMemory]:
         return {}
 
-    def versions(self) -> Mapping[str, str]:
-        return self._versions
+    def versions(self) -> Mapping[str, str | None]:
+        return {**self._program_versions.by_engine(), **dict(self._running_versions.values())}
 
     def not_given_back(self) -> int:
         return self._not_given_back
@@ -236,22 +244,27 @@ class OneModelLauncher:
         if self._looking is not None:
             await asyncio.wait({self._looking})
 
-    def ask_version(self, engine: str, program: Program, url: str) -> None:
-        """Nobody waits for the answer. When it has no version, the last one stays."""
+    def ask_version(
+        self, instance: "OneModelInstance", engine: str, asked: AskedProgram, program: Program
+    ) -> None:
+        """Nobody waits for the answer. When it has no version, that of the program counts."""
         if not self._open:
             return
-        task = asyncio.create_task(self._ask_version(engine, program, url))
+        task = asyncio.create_task(self._ask_version(instance, engine, asked, program))
         self._asking.add(task)
         task.add_done_callback(self._asking.discard)
 
-    async def _ask_version(self, engine: str, program: Program, url: str) -> None:
+    async def _ask_version(
+        self, instance: "OneModelInstance", engine: str, asked: AskedProgram, program: Program
+    ) -> None:
         try:
-            version = await program.version(url)
+            version = await program.version(instance.url)
         except Exception as error:
             log.error("engine %s: could not ask for its version: %s", engine, where(error))
             return
-        if version is not None:
-            self._versions[engine] = version
+        if version is not None and instance in self._instances:
+            self._running_versions[instance] = engine, version
+            self._program_versions.heard(asked, version)
 
     def take_port(self, engine: OneModelEngine) -> int:
         host = engine.listen_host
@@ -271,6 +284,7 @@ class OneModelLauncher:
 
     def end(self, instance: "OneModelInstance", port: int | None) -> None:
         self._instances.discard(instance)
+        self._running_versions.pop(instance, None)
         self._ports.discard(port)
 
 
@@ -335,7 +349,8 @@ class OneModelInstance:
             else:
                 await self._start_with_draft()
             await self._look_at_context()
-            self._launcher.ask_version(self._load.engine, self._program, self.url)
+            asked = AskedProgram.of(self._engine)
+            self._launcher.ask_version(self, self._load.engine, asked, self._program)
         except BaseException as error:
             failed = isinstance(error, EngineError | TimeoutError) and not self._stop_asked
             self._stop_asked = True

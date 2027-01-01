@@ -187,7 +187,7 @@ Not measured: macOS, a cache that reaches 8 GiB, one with a draft, and embedding
 **Until the support profiles**, what follows was the rule. Decided by the owner on 2026-12-23: a profile may give `llama-server` any of its options, except a blocked list. On the same day the owner asked for the same on the other engines, and `mlx-serve` got it, until its support profile. oMLX has it in another form: "Engine options on oMLX". Before, a profile had only Berth's own settings, and each new one needed a change of Berth. The rules are in [configuration.md](configuration.md), "Engine options".
 
 - **Why a blocked list.** Among the options are some that let a model run commands on the host (`--tools`, `--mcp-servers-json`), open the engine to others (`--host`, `--connect`), or load other files. The admin key would then be enough to run commands on the inference host, and the provisioning repo has decided that operators cannot. Not chosen: **all options**, for that reason, and **only a list of allowed ones**, which would have to grow with every wish.
-- **The risk that stays**: an option that a later `llama-server` adds is allowed until someone puts it on the list. The list was made from all options in its source, and has to be looked at again with each version. The lists for `mlx-serve` and oMLX were made in the same way, until their support profiles. From which source each was made, and when, is in the code beside the list, and is shown beside the engine's version: "The versions of Berth and its engines" below. Beside the support profile of oMLX is a list of the settings oMLX loads with, for the reason of a failed load. It has to be looked at again too: with a name missing there, a new failure is reported as one from before.
+- **The risk that stays**: an option that a later `llama-server` adds is allowed until someone puts it on the list. The list was made from all options in its source, and has to be looked at again with each version. The lists for `mlx-serve` and oMLX were made in the same way, until their support profiles. From which source each was made, and when, is in the code beside the list, and in the management API as `blocked_options_from`. Beside the support profile of oMLX is a list of the settings oMLX loads with, for the reason of a failed load. It has to be looked at again too: with a name missing there, a new failure is reported as one from before.
 - **No value may look like an option.** After an option that takes no value the engine reads the next argument as an option, so `{"mlock": "--tools"}` would get past a check of the names.
 - **Only long names**, so that each option has few spellings to check.
 - **The host config has the last word**: without `options` in the engine's `settings`, no profile can use them. Existing host configs therefore mean the same.
@@ -256,18 +256,36 @@ The worst outcome would be an answer with the wrong settings, or a model outside
 
 ### The versions of Berth and its engines
 
-Built on 2026-12-25 (issue 130), so that an operator notices when an engine is newer than the source its list of options was made from. The State page shows both side by side, and Berth's own version. What the values are is in [http-api.md](http-api.md), `engine_versions`.
+The State page shows Berth's own version and that of each engine, for the operator. Nothing in Berth goes by one. Built on 2026-12-25 (issue 130), and changed on 2027-01-01 (issue 222): until then a one-model engine said its version only once it had loaded a model, so after each restart of Berth most said "Not known", and Splash and CrispASR always did. What the values are is in [http-api.md](http-api.md), `engine_versions`.
 
 | Question | Choice | Why |
 |---|---|---|
-| Where the version comes from | From the running engine: `build_info` in `GET /props` of `llama-server`, `server_version` in `GET /props` of `mlx-serve`, `version` in `GET /api/status` of oMLX. Seen with all three on 2026-12-27: `b13368-7b923e60a`, 26.12.6 and 0.8.9. Not chosen: running the engine's command with `--version` | Berth does not run an engine's command a second time, and a wrapper in the command could give another version |
-| When a one-model engine is asked | Once for each start, when the load is ready, in a task of its own | No request waits for the answer. A failed question is not repeated before the next load |
-| When oMLX is asked | Once a minute, and when it answers again after it was away, apart from the looks | An update restarts it. A restart that Berth does not notice is seen within the minute |
-| What is kept | A text of up to 64 characters that can be printed. Nothing else of the answer, and none of it is logged | An engine's answer is not to be trusted, and a `/props` also has paths |
-| How long | Until another version is seen, in memory only. Not chosen: a file in the data folder | It is only shown, and after a restart of Berth the engine may be another one |
+| Where the version of a one-model engine comes from | Berth runs its program with `--version` (owner, 2027-01-01, in `src/berth/program_versions.py`). **This replaces the choice of issue 130**, that Berth runs no engine's command a second time and asks only the running engine | The version is there without a load. The reason against it, that a wrapper could give another version, is met by the next line |
+| And when a model is loaded | What the running engine says counts for its engine as long as the model is loaded: `build_info` in `GET /props` of `llama-server`, `server_version` in `GET /props` of `mlx-serve`, `version` in `GET /api/v1/health` of Basalt. It is asked once for each start, in a task of its own | The model may run an older program than the one that is on disk now |
+| A program that gives no usable answer | Its running engine is asked, as before, and what it said last stays until the program file changes. Splash and CrispASR say it in no answer of their server, so there the program is the only source | A program may be a wrapper, or not know `--version` |
+| When a program is asked | When Berth starts, when an engine or its program is changed, and when the program file has changed, which Berth looks at every 30 s. Once for all engines with the same program. One that was too slow is not asked again before that | An update is seen without a restart or a load |
+| What counts as changed | The file that links lead to, by its path, size, time and number. Also each file among the words of the program, for one that runs another | Package managers replace the link's target. What a wrapper script starts in turn is not looked at |
+| What a question may do | 5 s at most, then it is killed with all it started. A process group of its own, no input, the empty folder `version-questions` in `data_dir` as working directory, and the environment of an engine without its key. All variables whose names look like a key, or that the host config names for one, are left out too | Nothing waits for it: no start, load or request. It ends at once when Berth is asked to stop, so it adds nothing to that time ("Engine instances") |
+| No engine instance | A question is not in `instances.json`, and its memory is not counted | It loads nothing and is over in a moment. If Berth is killed in just these seconds, a program that hangs stays. Windows cannot find what a program left running when it ended by itself, as with an engine |
+| The form | That of the running engine: Berth makes `b13368-7b923e60a` of what `llama-server` prints, and leaves out `(fast)` of `mlx-serve` | It does not change with a load |
+| When oMLX is asked | `version` in `GET /api/status`, once a minute, and when it answers again after it was away, apart from the looks | It is no program of Berth's. An update restarts it, and a restart that Berth does not notice is seen within the minute |
+| What is kept | A text of up to 64 characters that can be printed. Nothing else of the output or answer, and none of it is logged | Neither is to be trusted, and a `/props` also has paths |
+| How long | In memory only. Not chosen: a file in the data folder | After a restart of Berth the engine may be another one, and it is asked at once |
 | Where it is | Beside the measured memory of the engines, not in `EngineStatus` | Each change of that has the loads decided anew |
-| In the management API | In state, for every engine. Not chosen: `GET host`, which the UI asks for only when it opens | A version that is learnt later has to reach the page |
-| Is one of them wrong? | Berth does not say | The versions have different forms, and two of the lists were made from a commit |
+| In the management API | In state, for every engine, and why a version is missing. Not chosen: `GET host`, which the UI asks for only when it opens | A version that is learnt later has to reach the page |
+| The source of Berth's option lists | Only in the management API, and in the code beside each list. Until issue 222 the State page had it in a column, "Blocked options read from" | It helps whoever maintains the lists, and operators took it for the installed version |
+
+**What the programs print**, seen on macOS with the installed ones on 2027-01-01. Each was run twice as the admin account, with no input, ended by itself in 0.1 s or less with exit code 0, and left no process and no file:
+
+| Program | Prints | Where |
+|---|---|---|
+| `llama-server` 1.2.0 | `version: 1.2.0 (build 13368, commit 7b923e60a)`, then a line about the compiler | Error output |
+| `mlx-serve` 26.12.6 | `mlx-serve 26.12.6 (fast)`, then its libraries, a line each, `llama.cpp b13435` among them | Output. A line `[mem] ...` goes to the error output |
+| Basalt 0.24.0 | `0.24.0` | Output |
+| Splash 1.9.2 | `Splash 1.9.2` | Output |
+| CrispASR 0.8.61 | `=== build info ===`, then lines such as `version       : 0.8.61` and `git sha       : 1c8cfaab` | Output |
+
+Not checked with the real programs: Berth itself asking them, as a service.
 
 The UI asks for `GET host` again after signing in. Berth ends every session when it restarts, so a page that stays open over an update shows the new version of Berth too.
 
@@ -1102,7 +1120,7 @@ Built on 2026-12-27 (issue 111): `src/berth/splash.py` has the support profile a
 | Cache salt per client | Not built | Berth changes only the model's name in a request. Clients share cached beginnings on disk as they do in memory |
 | Stopping | `SIGTERM`, and a kill after 10 s, or 30 s with a persistent cache, and on macOS always after 60 s, or when the time of a stop of Berth is over ("Engine instances") | With requests running it took 5.6 s at most with the cache off (seen). By its source it finishes requests for 5 s, then gives its engine 15 s, of which up to 8 go to writing the cache; its engine takes the signal from its server alone, so the signal to the whole group does not cut this short (read) |
 
-**Not done**: a loaded model whose engine Splash is starting again stays loaded in Berth, and requests get its `503` `engine_recovering` until the new one is ready, which took under 2 s (seen). Its release is not read from a running one, so State shows no version for it.
+**Not done**: a loaded model whose engine Splash is starting again stays loaded in Berth, and requests get its `503` `engine_recovering` until the new one is ready, which took under 2 s (seen). Its release is not read from a running one: State shows what the program says with `--version`.
 
 ## What `llama-server` does
 

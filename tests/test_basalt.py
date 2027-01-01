@@ -329,7 +329,8 @@ async def test_it_gets_a_home_and_a_key_and_none_of_berths_variables(
         assert await first.running_requests() == 0
 
         async with asyncio.timeout(5):
-            while opened.versions() != {"basalt": "0.25.0"}:
+            # Not only what the program says.
+            while ("basalt", "0.25.0") not in opened._running_versions.values():
                 await asyncio.sleep(0.01)
         async with (
             new_engine_session() as session,

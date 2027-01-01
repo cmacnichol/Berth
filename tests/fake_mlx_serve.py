@@ -18,6 +18,10 @@ from mlx_serve_form import read_form
 from quick_server import QuickServer
 
 HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
+if ARGUMENTS == ["--version"]:
+    print("[mem] MLX buffer-pool cap 8192 MB", file=sys.stderr)
+    print("mlx-serve 26.12.6 (fast)\nmlx 0.33.0\nllama.cpp b13435")
+    sys.exit()
 READY_AT = time.monotonic() + 0.4
 SPEEDS = fake_chat.SLOW if HOW == "slow" else os.environ.get("FAKE_SPEEDS", fake_chat.SPEEDS)
 # Some of its options. A name is matched exactly, and a value is the next argument.

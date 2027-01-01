@@ -15,6 +15,9 @@ from pathlib import Path
 import psutil
 
 BERTH, FAKE, ARGUMENTS = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
+if ARGUMENTS == ["--version"]:
+    sys.argv = [FAKE, "well", *ARGUMENTS]
+    runpy.run_path(str(Path(__file__).with_name(f"fake_{FAKE}.py")), run_name="__main__")
 MODEL = Path(ARGUMENTS[ARGUMENTS.index("--model") + 1])
 HOW = {"damaged-7b-q4.gguf": "fails", "phi-4-14b-q4.gguf": "short"}
 """How `fake_llama_server.py` behaves for a model. For any other it works."""

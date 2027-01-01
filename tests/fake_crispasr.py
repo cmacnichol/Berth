@@ -15,6 +15,9 @@ from fake_speech import wav
 from quick_server import QuickServer
 
 HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
+if ARGUMENTS == ["--version"]:
+    print("=== build info ===\n  version       : 0.8.61\n  git sha       : 1c8cfaab\n")
+    sys.exit()
 SWITCHES = {"--server", "--no-prints", "--no-watermark", "--accept-marking-responsibility"}
 WITH_VALUE = {
     *("-m", "--host", "--port", "--cache-dir", "--punc-model", "--voice-dir", "--backend"),

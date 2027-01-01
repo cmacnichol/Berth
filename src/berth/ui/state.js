@@ -147,12 +147,9 @@ function requestRecord(one) {
   ];
 }
 
-// Both versions of an engine side by side, without a judgement: they can have different forms.
 function versions(berth, engines) {
-  const from = ({ version, commit, date }) =>
-    `${version ? `${version} (commit ${commit})` : `commit ${commit}`}, ${date}`;
-  const row = (name, version, list) =>
-    h("tr", null, h("th", { scope: "row" }, name), h("td", null, version), h("td", null, list));
+  const missing = { asking: "Not known yet", not_said: "The program did not say" };
+  const row = (name, version) => h("tr", null, h("th", { scope: "row" }, name), h("td", null, version));
   return h(
     "section",
     null,
@@ -163,19 +160,14 @@ function versions(berth, engines) {
       h(
         "thead",
         null,
-        h("tr", null, ["Program", "Version", "Blocked options read from"].map((text) => h("th", { scope: "col" }, text))),
+        h("tr", null, ["Program", "Version"].map((text) => h("th", { scope: "col" }, text))),
       ),
       h(
         "tbody",
         null,
-        row("Berth", berth, ""),
-        engines.map((one) => row(one.name, one.version ?? "Not known", from(one.blocked_options_from))),
+        row("Berth", berth),
+        engines.map((one) => row(one.name, one.version ?? missing[one.version_missing])),
       ),
-    ),
-    h(
-      "p",
-      { class: "hint" },
-      "An engine that Berth starts itself says its version when it loads a model. Which options of an engine Berth offers or refuses was read from the version in the last column: a newer engine can have more.",
     ),
   );
 }

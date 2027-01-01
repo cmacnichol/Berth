@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 from collections.abc import Mapping
 from pathlib import Path
@@ -20,7 +21,7 @@ from berth.host_config import MlxServeEngine
 from berth.instance import EngineError
 from berth.mlx_serve import KEY_VARIABLE, build_command
 from berth.resolve import Resolved
-from berth.versions import version_in
+from berth.versions import version_in, version_in_text
 
 log = logging.getLogger(__name__)
 
@@ -39,12 +40,34 @@ _PASSED_ON = {
 }
 
 
+_SAYS_VERSION = re.compile(r"^mlx-serve (\d[\w.+-]*)", re.MULTILINE | re.ASCII)
+"""In what it prints for `--version`: `mlx-serve 26.12.6 (fast)`."""
+
+
 class MlxServePrograms:
     def __init__(self, session: aiohttp.ClientSession, data_dir: Path) -> None:
         self.session = session
         self.home = data_dir / HOME_NAME
         """The engine's `HOME`. Below it, it looks for models, plugins, settings that go before its
         arguments, and cloud providers, so it never gets the one of Berth's account."""
+
+    def environment(self) -> dict[str, str]:
+        """Also makes the `HOME` when it is not there. Without one the engine takes `/tmp`, which
+        everybody can write to."""
+        try:
+            self.home.mkdir(mode=0o700, exist_ok=True)
+        except OSError as error:
+            log.error("the home folder of mlx-serve cannot be made: %s", error.strerror)
+            raise EngineError("the data folder cannot be written") from None
+        kept = {
+            name: value
+            for name, value in os.environ.items()
+            if name.upper() in _PASSED_ON or name.startswith("LC_")
+        }
+        return kept | {"HOME": str(self.home)}
+
+    def version_said(self, output: str) -> str | None:
+        return version_in_text(output, _SAYS_VERSION)
 
     def new(self, engine: MlxServeEngine, load: Resolved) -> "MlxServeProgram":
         return MlxServeProgram(self, engine, load)
@@ -75,19 +98,7 @@ class MlxServeProgram:
         )
 
     def environment(self) -> dict[str, str]:
-        """Also makes the `HOME` when it is not there. Without one the engine takes `/tmp`, which
-        everybody can write to."""
-        try:
-            self._programs.home.mkdir(mode=0o700, exist_ok=True)
-        except OSError as error:
-            log.error("the home folder of mlx-serve cannot be made: %s", error.strerror)
-            raise EngineError("the data folder cannot be written") from None
-        kept = {
-            name: value
-            for name, value in os.environ.items()
-            if name.upper() in _PASSED_ON or name.startswith("LC_")
-        }
-        return kept | {"HOME": str(self._programs.home), KEY_VARIABLE: self._key}
+        return self._programs.environment() | {KEY_VARIABLE: self._key}
 
     async def is_ready(self, url: str) -> bool:
         return await is_ready(url, self._programs.session)  # which it answers without the key

@@ -15,6 +15,13 @@ import fake_chat
 from quick_server import QuickServer
 
 HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
+if ARGUMENTS == ["--version"]:
+    if os.environ.get("FAKE_VERSION") == "none":
+        sys.exit("error: invalid argument: --version")
+    if os.environ.get("FAKE_VERSION") == "late":
+        time.sleep(60)
+    print("version: 1.2.0 (build 13368, commit 0123456789)\nbuilt with a fake", file=sys.stderr)
+    sys.exit()
 READY_AT = time.monotonic() + 0.4
 SPEEDS = fake_chat.SLOW if HOW == "slow" else os.environ.get("FAKE_SPEEDS", fake_chat.SPEEDS)
 busy = 0

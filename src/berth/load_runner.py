@@ -472,7 +472,7 @@ class LoadRunner:
             log.error("load %s: its prompt cache cannot be read: %s", short(load_id), where(error))
             return None
 
-    def versions(self) -> Mapping[str, str]:
+    def versions(self) -> Mapping[str, str | None]:
         """See `berth.instance.Launcher`."""
         return self._launcher.versions()
 

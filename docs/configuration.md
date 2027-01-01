@@ -312,7 +312,7 @@ Only `data_dir` and `keys.admin_file` are required, and only these, `programs` a
 | `drain_after_s` | `30` | [Berth keeps it](#settings-that-berth-keeps). How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
 | `memory.budget_gb` | None. Nothing is loaded until it is set | [Berth keeps it](#settings-that-berth-keeps). What loaded models may use together on all engines, pools included. Above 0. On a Mac see "The GPU limit of macOS" |
 | `memory.keep_free_gb` | None | [Berth keeps it](#settings-that-berth-keeps). How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
-| `data_dir` | Required | The folder that holds `workloads.json`, `settings.json` and `keys.json`. `settings.before.json` there has the settings from before the last change. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `inventory.json`, the catalog's last list of models, and `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` and, with a persistent prompt cache, `splash-prompt-cache`, which holds prompts and replies ("The prompt cache of Splash"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"); do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
+| `data_dir` | Required | The folder that holds `workloads.json`, `settings.json` and `keys.json`. `settings.before.json` there has the settings from before the last change. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `inventory.json`, the catalog's last list of models, and `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` and, with a persistent prompt cache, `splash-prompt-cache`, which holds prompts and replies ("The prompt cache of Splash"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"), and the empty folder `version-questions`, in which it asks the programs for their versions; do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
 | `ui` | `true` | [Berth keeps it](#settings-that-berth-keeps). The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
 | `usage_keep_days` | `400` | [Berth keeps it](#settings-that-berth-keeps). How many days the [usage totals](http-api.md#usage-totals) are kept, in `usage.sqlite3` in `data_dir`. `0` turns them off: Berth then neither reads nor writes the file, and does not delete it. At most 36,500 |
 | `log_level` | `info` | `info` or `debug`, see [The log](#the-log). [Berth keeps it](#settings-that-berth-keeps) |
@@ -737,7 +737,7 @@ llama-server:
 | `seed` | -1 to 4294967295 | -1, random | Seed of the random numbers |
 | `pooling` | `none`, `mean`, `cls`, `last`, `rank` | The model's own | Pooling of embeddings |
 
-The names, values and defaults were read in the source of llama.cpp at commit 96585a55b. The State page shows that commit beside the version that runs. An older `llama-server` does not have every option: one it does not know fails the load. `llama-server` b1-1a064ab, for one, has no `load-mode` and no `reasoning-effort`.
+The names, values and defaults were read in the source of llama.cpp at commit 96585a55b. The State page shows the version that you have. An older `llama-server` does not have every option: one it does not know fails the load. `llama-server` b1-1a064ab, for one, has no `load-mode` and no `reasoning-effort`.
 
 Berth gives these itself, so none of them is a setting: `--host 127.0.0.1`, `--port`, `--model`, `--alias`, `--fit off`, `--ctx-size` (the context length times the parallel requests), `--parallel` and `--cache-ram`. It also adds:
 
@@ -804,7 +804,7 @@ mlx-serve:
 | `reasoning-budget` | -1 or more | -1, no limit | Tokens a model may think for. `0` turns thinking off |
 | `no-w8a8`, `w8a8` | `true`, one of the two | `w8a8` on an M5 with 64 GB or more | For models for images and video. It does nothing for speech |
 
-The names and values were read in the documentation of `mlx-serve` at commit 9b6e8e1. The State page shows that commit beside the version that runs.
+The names and values were read in the documentation of `mlx-serve` at commit 9b6e8e1. The State page shows the version that you have.
 
 Berth gives these itself, so none of them is a setting: `--host 127.0.0.1`, `--port`, `--model`, `--ctx-size` from the context length, `--log-file off`, `--no-plugins`, the key below, and `--metrics`, which tells Berth what the engine is working on. With `drafting` on it also gives `--drafter <path>`. With it off it gives `--no-drafter`, because `mlx-serve` otherwise loads some drafts it finds inside the model's folder. `mlx-serve` does not divide its context among parallel requests, and Berth itself limits those.
 
@@ -1111,7 +1111,7 @@ This was read in the source of 0.8.61. The files for `vad` and the three `diariz
 - On `llama-server`, `cache-ram` counts towards the size of a chat load, and on Basalt `prompt-cache-mb` towards every load. No other option changes the size Berth counts, `prefix-cache-mem` of `mlx-serve` included. State `memory_gb` when one takes much memory.
 - **An option that is not in the list** can only come from the [custom options](#custom-options) file on the host, which Berth does not support.
 - An oMLX of another version than the support profile's may not have an option, or not take a value: that is found when the model loads, and the load fails.
-- The support profiles were made from one version of each engine, and a newer one can have options that belong on them. The State page shows that version beside the one that runs, under "Versions".
+- The support profiles were made from one version of each engine, and a newer one can have options that belong on them. Which one is in [`blocked_options_from`](http-api.md) in state, and the State page shows the version that you have, under "Versions".
 
 #### Custom options
 

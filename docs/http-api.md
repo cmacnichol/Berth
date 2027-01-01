@@ -316,7 +316,8 @@ A load has `measured` beside `size_bytes`: `null` when it is not known, else `by
 | Field | Value |
 |---|---|
 | `name` | The engine's name |
-| `version` | What the engine itself last gave as its version, in its own form, or `null` when that is not known. `llama-server`, `mlx-serve` and Basalt are asked each time they have loaded a model, and oMLX once a minute and when it answers again. It stays until another one is seen, also while no model is loaded, and is not kept when Berth restarts |
+| `version` | The engine's version, in its own form, or `null` when that is not known. Berth runs the program of an engine that it starts itself with `--version`, when Berth starts and when the program has changed. While a model is loaded, what `llama-server`, `mlx-serve` or Basalt itself gives counts instead. oMLX is asked once a minute and when it answers again, and its version stays while it is away ([design.md](design.md), "The versions of Berth and its engines") |
+| `version_missing` | Why `version` is `null`: `asking` while there is no answer yet, also from an oMLX that has not answered since Berth started, or `not_said` when the program or oMLX gave no version. `null` with a version |
 | `blocked_options_from` | The source of the engine that Berth's list of its options was made from, offered or blocked ([configuration.md](configuration.md), "Engine options"): `version`, or `null` when the source is not that of a version, `commit`, and the `date` it was read |
 
 `catalog` in state is `null` with the local model source. With the catalog:

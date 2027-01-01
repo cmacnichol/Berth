@@ -219,6 +219,8 @@ class Omlx:
         """What it said at the last look, and nothing while it is away."""
         self.version: str | None = None
         """What it said last, also while it is away."""
+        self.version_asked = False
+        """Whether it has answered that question, with a version or without."""
         self._version_read: float | None = None
         self._sizes: dict[str, int | None] = {}
         """By oMLX's name, also from the last look."""
@@ -342,6 +344,7 @@ class Omlx:
                 try:
                     _, answer = await self._call("GET", "/api/status")
                     self.version = version_in(answer, "version") or self.version
+                    self.version_asked = True
                 except _Away:
                     pass  # the next look says so, if it is
                 except Exception as error:

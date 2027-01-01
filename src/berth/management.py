@@ -491,10 +491,17 @@ class Management:
 
     def _engine_versions(self) -> list[dict[str, Any]]:
         known = self._loads.versions()
+
+        def missing(name: str) -> str | None:
+            if name not in known:
+                return "asking"
+            return "not_said" if known[name] is None else None
+
         return [
             {
                 "name": name,
                 "version": known.get(name),
+                "version_missing": missing(name),
                 "blocked_options_from": {
                     "version": engine.blocked_options_from.version,
                     "commit": engine.blocked_options_from.commit,
