@@ -69,6 +69,14 @@ Berth asking the catalog to make one model's files ready on the serving tier, wi
 **Load**:
 One artifact or registered model in memory on one engine with one set of load settings. Names that agree on all three share one load. Each request in it still gets the request settings of its own name.
 
+**Codec**:
+A file of its own that some speech models need to turn what they make into sound. It is loaded with the model and counts in its memory.
+_Avoid_: "codec" for an audio format such as MP3
+
+**Voice folder**:
+The folder `voices` in Berth's data folder, for voice files and recordings of people whose voice a speech model on CrispASR copies. Berth lists names in it, and never opens, writes or deletes what is there.
+_Avoid_: keeping recordings in the catalog or beside a model
+
 **Engine option**:
 An option of the engine's own, such as `cache-ram` of `llama-server`, that an engine profile gives by name with one value. On oMLX it is one of the settings oMLX saves for a model. Which can be given is up to the support profile of the engine type, or where it has none, all but a blocked list. Each is a load setting, or on oMLX a request setting.
 _Avoid_: "argument", "flag"
@@ -191,14 +199,14 @@ A copy of an artifact's files on one storage tier whose checksums the catalog ha
 A storage tier, usually on a network share, that holds copies ready to be brought to the serving tier.
 
 **Dependency**:
-Another artifact a model needs to serve, such as a draft model, a vision projector or a per-layer embedding table. It is loaded with the model and is not served under its own name.
+Another artifact a model needs to serve, such as a draft model, a vision projector, a per-layer embedding table or a codec. It is loaded with the model and is not served under its own name.
 
 **Per-layer embedding table**:
 A part of some GGUF models, also called an n-gram or engram table. In a **split build** it is a file of its own, and the model does not load without it.
 _Avoid_: "shard" for that file
 
 **Role**:
-What a file is to the model it is loaded with: the model itself, a projector, a per-layer embedding table or a draft. Berth tells the catalog which roles it knows.
+What a file is to the model it is loaded with: the model itself, a projector, a per-layer embedding table, a codec or a draft. Berth tells the catalog which roles it knows.
 
 **Retired**, **removed**, **superseded**:
 States in which the catalog will not serve an artifact: kept only on the archive, deleted from every tier, or replaced by a newer revision.

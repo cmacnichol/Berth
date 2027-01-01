@@ -5,7 +5,7 @@ Reading it opens this one file and nothing else.
 
 import ipaddress
 import re
-from collections.abc import Callable, Container, Hashable
+from collections.abc import Callable, Container, Hashable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Self, get_args
@@ -432,6 +432,11 @@ class _EngineBase(Strict):
         """What a draft for a model of this format is: a file for `gguf`, a folder for `mlx`."""
         return model_format
 
+    def needs_codec(self, profile: EffectiveProfile, names: Iterable[str]) -> bool:
+        """Whether the model is known to be of no use on this engine without its codec. `names` are
+        what the model goes by."""
+        return False
+
     def explain(self, reasons: list[str]) -> list[str]:
         """The reasons why this engine cannot serve a name, with what helps to understand them."""
         return reasons
@@ -497,6 +502,10 @@ class OneModelEngine(_EngineBase):
         """How long an instance may take to stop before it is killed, when it needs longer than
         other engines do."""
         return None
+
+    def private_words(self, profile: EffectiveProfile) -> list[str]:
+        """What of the settings must not be in the log, where the engine may have written it."""
+        return []
 
     def failure_note(self, output: str) -> str:
         """What to add to the reason when the engine ends by itself before it is ready. `output` is
@@ -684,6 +693,18 @@ class CrispasrEngine(OneModelEngine):
 
     def finishes_unseen(self, task: Task) -> bool:
         return task == "speech"  # it says only whether it transcribes
+
+    def needs_codec(self, profile: EffectiveProfile, names: Iterable[str]) -> bool:
+        options = self.support.merge(self.options, dict(profile.options))
+        backend = options.get("backend", False)
+        return profile.task == "speech" and crispasr.needs_codec(backend, names)
+
+    def private_words(self, profile: EffectiveProfile) -> list[str]:
+        voice = self.support.merge(self.options, dict(profile.options)).get("voice")
+        return [voice] if isinstance(voice, str) else []
+
+    def failure_note(self, output: str) -> str:
+        return crispasr.failure_note(output)
 
     def option_problem(self, name: str, value: Option) -> str | None:
         return crispasr.option_problem(name, value)

@@ -29,6 +29,7 @@ from berth.host_config import (
     with_programs,
 )
 from berth.inventory import (
+    CODEC,
     DRAFT,
     MODEL,
     NEEDED_ROLES,
@@ -114,7 +115,7 @@ class Resolved:
     """The catalog's alias of each file the model always needs, by role. The draft is not one."""
     needed_files: Mapping[str, Path] = field(default_factory=dict)
     """The path of each of those, by role, as far as they are known. A registered model has its
-    projector here and no `dependencies`."""
+    projector and codec here and no `dependencies`."""
     format: ModelFormat | None = None
     draft_format: ModelFormat | None = None
     """What the draft is when the engine wants another kind than the model's `format`."""
@@ -709,11 +710,16 @@ class _Resolver:
         try:
             if isinstance(model, CatalogModel):
                 served = _of_the_catalog(name, model, engine_name, engine, effective)
+                file = model.files.get(MODEL)
+                _look_for_codec(served, engine, [alias, *([file.name] if file else [])])
                 more = {"engine_from": engine_from, "next_engine": next_engine}
                 return replace(served, custom_options=custom.custom, **more), []
             draft = _choose_draft(model, effective)
         except _CannotServe as error:
             raise _CannotServe(*engine.explain(list(error.reasons))) from None
+        for role, (setting, _) in _beside(model).items():
+            if (why := _not_given(role, model.format, engine_name, engine)) is not None:
+                raise _CannotServe(f"files.{setting}: {why}")
         size, missing = self._size(model, draft, engine, effective)
         resolved = Resolved(
             name=name,
@@ -729,14 +735,13 @@ class _Resolver:
                 if draft
                 else None
             ),
-            needed_files=(
-                {PROJECTOR: model.files.projector} if model.files.projector is not None else {}
-            ),
+            needed_files={role: path for role, (_, path) in _beside(model).items()},
             format=model.format,
             draft_format=engine.draft_format(model.format),
             engine_from=engine_from,
             custom_options=custom.custom,
         )
+        _look_for_codec(resolved, engine, [model.files.model.name])
         return resolved, missing
 
     def _size(
@@ -747,10 +752,7 @@ class _Resolver:
         profile: EffectiveProfile,
     ) -> tuple[Size, list[str]]:
         roles = {"files.model": model.files.model}
-        if model.files.projector is not None:
-            if model.format != "gguf":
-                raise _CannotServe("files.projector: only a gguf model has a separate projector")
-            roles["files.projector"] = model.files.projector
+        roles |= {f"files.{setting}": path for setting, path in _beside(model).values()}
         if draft is not None:
             roles[f"drafts.{draft.alias}"] = draft.path
 
@@ -876,6 +878,40 @@ def engines_by_default(
     return found
 
 
+def _beside(model: RegisteredModel) -> dict[str, tuple[str, Path]]:
+    """What a registered model always needs beside its own file: by role, the setting in `files`
+    and the path."""
+    files = model.files
+    given = {PROJECTOR: ("projector", files.projector), CODEC: ("codec", files.codec)}
+    return {role: (setting, path) for role, (setting, path) in given.items() if path is not None}
+
+
+def _not_given(role: str, model_format: str, engine_name: str, engine: Engine) -> str | None:
+    """Why the engine cannot be given the file with this role, or None."""
+    needed = NEEDED_ROLES[role]
+    if model_format != "gguf":
+        return f"only a gguf model has a separate {needed.called}"
+    if needed.only_on is not None and engine.type not in needed.only_on:
+        return (
+            f"it needs its {needed.called} as a file of its own, which Berth can give to "
+            f"{' and '.join(needed.only_on)} only; engine {engine_name} is of type {engine.type}"
+        )
+    return None
+
+
+def _look_for_codec(load: Resolved, engine: Engine, names: Iterable[str]) -> None:
+    """Some speech models start without their codec and then fail on each request, so that they look
+    healthy. Only what is known to need one is refused. `names` are what the model goes by."""
+    if CODEC in {*load.needed_files, *load.dependencies}:
+        return
+    if engine.needs_codec(load.profile, names):
+        from_catalog = bool(load.revisions)
+        how = "link it to the model in the catalog" if from_catalog else "name it in files.codec"
+        raise _CannotServe(
+            f"this kind of speech model needs its codec, which is a file of its own; {how}"
+        )
+
+
 def _of_the_catalog(
     name: str, model: CatalogModel, engine_name: str, engine: Engine, profile: EffectiveProfile
 ) -> Resolved:
@@ -888,13 +924,8 @@ def _of_the_catalog(
             raise _CannotServe(
                 f"it needs {needed.alias} as its {needed.role}, which Berth cannot give an engine"
             )
-        if model.format != "gguf":
-            raise _CannotServe(f"only a gguf model has a separate {role.called}")
-        if role.only_on is not None and engine.type not in role.only_on:
-            raise _CannotServe(
-                f"it needs its {role.called} as a file of its own, which Berth can give to "
-                f"{' and '.join(role.only_on)} only; engine {engine_name} is of type {engine.type}"
-            )
+        if (why := _not_given(needed.role, model.format, engine_name, engine)) is not None:
+            raise _CannotServe(why)
         if needed.role in dependencies:
             raise _CannotServe(f"the catalog lists more than one {role.called} for it")
         dependencies[needed.role] = needed

@@ -312,7 +312,7 @@ Only `data_dir` and `keys.admin_file` are required, and only these, `programs` a
 | `drain_after_s` | `30` | [Berth keeps it](#settings-that-berth-keeps). How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
 | `memory.budget_gb` | None. Nothing is loaded until it is set | [Berth keeps it](#settings-that-berth-keeps). What loaded models may use together on all engines, pools included. Above 0. On a Mac see "The GPU limit of macOS" |
 | `memory.keep_free_gb` | None | [Berth keeps it](#settings-that-berth-keeps). How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
-| `data_dir` | Required | The folder that holds `workloads.json`, `settings.json` and `keys.json`. `settings.before.json` there has the settings from before the last change. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `inventory.json`, the catalog's last list of models, and `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` and, with a persistent prompt cache, `splash-prompt-cache`, which holds prompts and replies ("The prompt cache of Splash"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"); do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
+| `data_dir` | Required | The folder that holds `workloads.json`, `settings.json` and `keys.json`. `settings.before.json` there has the settings from before the last change. `voices` is the [voice folder](#voices-of-crispasr), with recordings of people. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `inventory.json`, the catalog's last list of models, and `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` and, with a persistent prompt cache, `splash-prompt-cache`, which holds prompts and replies ("The prompt cache of Splash"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"); do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
 | `ui` | `true` | [Berth keeps it](#settings-that-berth-keeps). The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
 | `usage_keep_days` | `400` | [Berth keeps it](#settings-that-berth-keeps). How many days the [usage totals](http-api.md#usage-totals) are kept, in `usage.sqlite3` in `data_dir`. `0` turns them off: Berth then neither reads nor writes the file, and does not delete it. At most 36,500 |
 | `log_level` | `info` | `info` or `debug`, see [The log](#the-log). [Berth keeps it](#settings-that-berth-keeps) |
@@ -1001,18 +1001,30 @@ A workload or model default has to name the engine and set `task: speech` or `ta
 | Option | Value | Left out | What it does |
 |---|---|---|---|
 | `backend` | A name such as `kokoro` | Found by what the model file says it is | The kind of model, for a file that CrispASR does not recognise |
-| `voice` | A name, not a path | The model's own default, if it has one | The voice for requests that name none |
+| `voice` | A name, not a path and without the ending of a file | The model's own default, if it has one | The voice for requests that name none |
 | `language` | A language such as `en` | `auto` | The language of requests that name none. Some models need one |
 | `tts-steps` | 1 to 100 | The model's own | Steps for speech, on models that work in steps |
 | `tts-max-input-chars` | A whole number, 0 or more | 4096 | The longest text of one request for speech. `0` means no limit |
 | `threads` | 1 to 512 | 4, or fewer on a small processor | Threads of the processor, for what does not run on the GPU |
 | `no-watermark` | `true` | Speech carries an inaudible mark | Leaves the mark out of WAV and MP3. See "Marks in speech" below |
 
-- **Voices** are built into some models. Others, such as Kokoro, have a file for each voice: put it in the folder of the model, and ask for it by its name without the ending. Berth does not count its size.
+- **Voices** are built into some models. Files of others go into the [voice folder](#voices-of-crispasr).
 - **Marks in speech.** CrispASR marks speech so that software can tell that it was made by AI, which the EU's AI Act asks for: with an inaudible sound, and in WAV and MP3 with a signed note (C2PA) in the file. `no-watermark` leaves out the sound in WAV and MP3 only. **You then take on the duty to say that the speech was made by AI**, where the law asks for it. AAC, Opus, PCM and streams always have the sound, and the note cannot be turned off here.
 - **One request at a time.** When a client leaves, CrispASR ends a transcription soon, but makes speech to its end. The place stays taken until then.
 - **A key for each engine instance**, random, in `CRISPASR_API_KEYS`, and **a home of its own**: `crispasr-home` in `data_dir`.
-- **Models that need a second file**, such as a codec, are not supported yet.
+- **A model that needs a codec** gets it by path, as `--codec-model`, from any folder. With the local model source, `files.codec` of the registered model names it; with the catalog, the catalog links it. Its size counts in the memory of the load. Only `crispasr` takes one: on another engine the name is unavailable, with the reason. `codec-model` is refused as an option.
+- **A codec that is missing.** Without it Qwen3-TTS does not start, and Orpheus, Zonos and Chatterbox start and then fail on each request. Berth opens no model file, so it goes by the option `backend`, or without it by the name of the file and the catalog's alias. When that says one of these kinds and no codec is named, the name is unavailable before a load, also when CrispASR would have found one beside the model. If the name misleads, set `backend` to what the model is. For any other model Berth guesses nothing.
+- **A GGUF file made for another program may not load.** The Qwen3-TTS files of `Serveurperso/Qwen3-TTS-GGUF` do not: CrispASR 0.8.61 expects other names inside them (seen on 2027-01-01).
+
+##### Voices of CrispASR
+
+Voice files and recordings of people live in `voices` in `data_dir`, the **voice folder**. Berth makes it when there is a `crispasr` engine, and gives only its own account access; on Windows it has the rights of `data_dir`. Berth lists names there, and never opens, writes, moves or deletes what is in it. **You put files there and delete them yourself.** CrispASR reads them.
+
+- **A name, not a path.** `anna.wav` is asked for as `anna`, in a request or as the option `voice`. Berth refuses a name with `/`, `\`, `:` or `..`, one that begins with `.` or `~`, one with the ending of a file, and a file that is a link to somewhere outside the folder. The folder itself may not be a link either.
+- **A recording to copy** is a `.wav`, and for some models the text that is said in it goes beside it as `.txt`. The client has to say in the request that it may copy the voice, with `consent_attestation`. Berth passes that on and never fills it in.
+- **A voice file**, such as one of Kokoro's for each voice, is a `.gguf`. Berth does not count its size.
+- **A voice beside the model is not found by its name any more.** Up to `1.0.0rc3` the folder of the model was the voice folder, so the model itself counted as a voice. Kokoro still takes its default voice from `kokoro-voice-af_heart.gguf` beside the model when nobody names one.
+- **No name of a voice is in Berth's log.** One that is set as the option `voice` is in the engine profile, which the web UI and the management API show.
 
 ##### Helper models of CrispASR
 
@@ -1068,6 +1080,7 @@ This was read in the source of 0.8.61. The files for `vad` and the three `diariz
 | `models.<alias>.format` | Required. `gguf` or `mlx` |
 | `models.<alias>.files.model` | Required. The GGUF file, or the first shard of a split one; for MLX, the model's folder |
 | `models.<alias>.files.projector` | A GGUF vision projector |
+| `models.<alias>.files.codec` | The GGUF codec of a speech model, for CrispASR only. It may be in another folder than the model |
 | `models.<alias>.drafts` | Draft models by alias, each with its path. Registering one does not turn drafting on |
 | `model_defaults.<alias>` | `engine` and `profile` for the model. They apply to requests by alias and to its workloads |
 | `workloads.<name>` | `alias` (required), `engine` and `profile` |
@@ -1254,7 +1267,7 @@ Not offered, with the reason that Berth gives:
 
 ### Memory
 
-A load counts as `memory_gb`, or as the bytes of its files (model, projector, per-layer embedding table, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. A chat load on `llama-server` also counts its prompt cache: the profile's option `cache-ram`, else the engine's, else 2048 MiB. A load on Basalt counts it too: the option `prompt-cache-mb` of the profile, else of the engine. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
+A load counts as `memory_gb`, or as the bytes of its files (model, projector, per-layer embedding table, codec, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. A chat load on `llama-server` also counts its prompt cache: the profile's option `cache-ram`, else the engine's, else 2048 MiB. A load on Basalt counts it too: the option `prompt-cache-mb` of the profile, else of the engine. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
 
 - Resident loads must fit together: in the pool of an `omlx` that has one, otherwise in the budget less all pools. Those of an `omlx` with `memory_max_gb` must also fit in that.
 - Any other load must fit in what the resident ones leave.

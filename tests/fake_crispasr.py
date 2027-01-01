@@ -18,6 +18,7 @@ HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
 SWITCHES = {"--server", "--no-prints", "--no-watermark", "--accept-marking-responsibility"}
 WITH_VALUE = {
     *("-m", "--host", "--port", "--cache-dir", "--punc-model", "--voice-dir", "--backend"),
+    "--codec-model",
     *("--voice", "--language", "--tts-steps", "--tts-max-input-chars", "--threads"),
 }
 WORDS = "PRIVATE words"
@@ -142,7 +143,17 @@ FINISH = threading.Event()
 if HOW == "fails":
     print("crispasr-server: cannot detect backend from", OPTIONS["-m"], file=sys.stderr)
     sys.exit(1)
+if HOW == "unreadable":  # as 0.8.61 said of a talker whose tensors have other names
+    print("qwen3_tts: required tensor missing: talker.token_embd.weight", file=sys.stderr)
+    print("crispasr[qwen3-tts]: failed to load talker", OPTIONS["-m"], file=sys.stderr)
+    sys.exit(1)
 if HOW == "never-ready":
     time.sleep(60)
+if HOW == "bad-codec":
+    print("crispasr[qwen3-tts]: failed to load codec", repr(OPTIONS["--codec-model"]))
+    print(f"crispasr[qwen3-tts]: voice '{OPTIONS.get('--voice')}'", file=sys.stderr)
+    sys.exit(1)
+assert Path(OPTIONS.get("--codec-model", OPTIONS["-m"])).is_file()
+assert Path(OPTIONS.get("--voice-dir", ".")).is_dir()
 assert Path(OPTIONS["-m"]).is_file() and Path(OPTIONS["--cache-dir"]).is_dir()
 QuickServer((OPTIONS["--host"], int(OPTIONS["--port"])), Handler).serve_forever()

@@ -859,6 +859,7 @@ export function modelPage(context, alias) {
     format: one?.format ?? "gguf",
     model: one?.files.model ?? "",
     projector: one?.files.projector ?? "",
+    codec: one?.files.codec ?? "",
     drafts: Object.entries(one?.drafts ?? {}).map(([name, path]) => ({ name, path })),
   };
 
@@ -926,6 +927,10 @@ export function modelPage(context, alias) {
       (!mlx || chosen.projector) &&
         pathField("m-projector", "Projector", chosen, "projector", redraw, {
           hint: "Only for a model that reads images. Leave empty otherwise.",
+        }),
+      (!mlx || chosen.codec) &&
+        pathField("m-codec", "Codec", chosen, "codec", redraw, {
+          hint: "Only for a speech model on CrispASR that needs one, such as Qwen3-TTS. Leave empty otherwise.",
         }),
       h("h2", null, "Drafts"),
       h("p", { class: "hint" }, "Smaller models that speed this one up. Turn drafting on in a profile to use one. A Splash engine always drafts."),
@@ -995,7 +1000,11 @@ export function modelPage(context, alias) {
         }
         return {
           format: chosen.format,
-          files: { model: chosen.model.trim(), projector: chosen.projector.trim() || null },
+          files: {
+            model: chosen.model.trim(),
+            projector: chosen.projector.trim() || null,
+            codec: chosen.codec.trim() || null,
+          },
           drafts: Object.fromEntries(chosen.drafts.map((draft) => [draft.name, draft.path.trim()])),
         };
       },

@@ -1391,7 +1391,9 @@ Built on 2026-12-31 (issue 212) as the first engine for audio alone, and the fir
 | A streamed answer | Speech as raw samples (`audio/pcm`). It stops when the client leaves. A transcript only on some models, else in one piece | Seen, the stop read |
 | Downloads | A model for punctuation at the start, also without `--auto-download`, and others when a request asks for a feature. Once each, from fixed addresses, without a checksum. It never updates them or itself | The first seen, the rest read |
 | Output | Kokoro prints the sounds of the text unless `--no-prints`. The name of a client's file is always printed | Seen, the way to stop it read |
-| Files a request can name | `voice` only by a name in `--voice-dir`. `lid_model` and `diarize_embedder` can be paths, which it tries to read as a model | Read |
+| Files a request can name | `voice`: it refuses `..`, a leading `/` or `~` and `\\`, and finds a bare name in `--voice-dir`. A name with a `/` or with an ending such as `.wav` is taken for a path from the folder it runs in, and on Windows one with a drive is too. `lid_model` and `diarize_embedder` can be paths, which it tries to read as a model | Read |
+| The codec | `--codec-model <path>` comes before its own search beside the model and in the cache folder. Without one Qwen3-TTS ends at the start. Orpheus, Zonos and Chatterbox start, and each request fails | Read |
+| The voice folder | `--voice-dir`. `/v1/voices` lists every `.wav` and `.gguf` in it. A copied voice, by a recording or by a pack made of one, needs `consent_attestation`, else `400`. It can also store and delete recordings there, by `/v1/voices`, which Berth does not pass on | Read |
 | Version | Its server does not say | Read |
 
 | Question | Choice | Why |
@@ -1400,7 +1402,10 @@ Built on 2026-12-31 (issue 212) as the first engine for audio alone, and the fir
 | Downloads of helper models | Left to CrispASR, into a folder below `data_dir`. Not chosen: blocking them, with a proxy address where nothing listens, and having the owner put the files there | They are a few small files from fixed addresses, fetched once, and a request can only ask for the feature. Blocked, Berth would have to keep a list of them that changes with the engine, and a feature would be missing without a word. A program that is trusted to run is trusted with these |
 | Downloads of whole models | Not allowed: no `--auto-download` | Berth serves the files it was given. That is the catalog's work |
 | Punctuation for speech | Off | It would only load a model that does nothing there |
-| Voices | The folder of the model is `--voice-dir` | A voice file belongs to its model, and needs no setting |
+| Voices (issue 228) | One folder for all, `voices` in `data_dir`, made by Berth and open to its account only. Not chosen any more: the folder of the model | There the model itself counted as a voice, and recordings of people would lie among the catalog's files. The catalog holds none (owner, 2027-01-01) |
+| The name of a voice in a request | Berth reads it, for CrispASR only, and refuses what could lead out of the folder, links included. Nothing of it is logged | The engine's own check lets some paths through, and looks at no link |
+| The codec (issue 228) | The role `codec`, for `crispasr` only, or `files.codec` of a registered model | It can be in another folder, is counted and is protected while loaded, as a projector is |
+| A codec that is missing | Said before the load for Qwen3-TTS, Orpheus, Zonos and Chatterbox, by the option `backend`, else by the names of file and alias. Nothing for others | Without it some look healthy and fail on each request. Berth opens no model file, and CrispASR goes by names too when the file does not say what it is |
 | A client that leaves | Speech: the place is free when the answer is complete, as for embeddings on `mlx-serve`. Transcription: when `/progress` says so | Nothing else tells |
 | The watermark | On. `no-watermark` turns it off, and Berth then also gives `--accept-marking-responsibility` | The operator decides, and the help and the documents say what that means |
 
@@ -1420,6 +1425,8 @@ On 2026-12-31, on macOS with Apple silicon: a Berth of this commit with CrispASR
 | Memory, against the estimate with `overhead_gb: 1` | Kokoro 0.65 of 1.17 GB, Supertonic 0.46 of 1.24 GB, Parakeet 0.89 of 1.81 GB. Short sounds only | Not measured |
 
 The recordings of CrispASR's temporary folder were gone after the requests, and neither the text nor the key was in Berth's log. `no-watermark` worked: CrispASR's own detector gave 0.57 for its WAV and 0.96 for the marked ones.
+
+On 2027-01-01, a Berth with issue 228 and the same CrispASR on the same host: Supertonic spoke with the voice folder in place, with and without a voice, and names with a path were refused. **No model with a codec has spoken yet.** The one that was there, a Qwen3-TTS talker of 0.6B from `Serveurperso/Qwen3-TTS-GGUF` with its codec in another folder, does not load: CrispASR ended with exit code 1 after "required tensor missing: talker.token_embd.weight", before it came to the codec. Berth says so as the reason.
 
 ### The converter for videos
 

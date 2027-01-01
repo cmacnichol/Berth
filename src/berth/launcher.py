@@ -10,6 +10,7 @@ import asyncio
 import errno
 import json
 import logging
+import re
 import socket
 import sys
 from collections.abc import Mapping
@@ -65,6 +66,7 @@ from berth.resolve import Resolved
 from berth.splash_program import CACHE_NAME as SPLASH_CACHE
 from berth.splash_program import SplashPrograms
 from berth.stopping import KILL_S, Stop
+from berth.voices import FOLDER, make_folder
 
 log = logging.getLogger(__name__)
 
@@ -170,6 +172,7 @@ class OneModelLauncher:
             self._looking = asyncio.create_task(self.look_for_memory(self.file.killed))
         self._open = True
         _look_for_left_cache(self._engines, self.data_dir)
+        _make_voice_folder(self._engines, self.data_dir)
         return self
 
     async def __aexit__(
@@ -207,6 +210,7 @@ class OneModelLauncher:
                 self._versions.pop(name, None)
         self._engines = {**self._engines, **config.engines}
         _look_for_left_cache(config.engines, self.data_dir)
+        _make_voice_folder(config.engines, self.data_dir)
         return {}
 
     def memory(self) -> Mapping[str, EngineMemory]:
@@ -565,6 +569,8 @@ class OneModelInstance:
             text = self._without_folders(self._output.decode("utf-8", "replace").strip())
             for value in self._program.headers.values():
                 text = text.replace(value.rpartition(" ")[2], "...")  # the instance's key
+            for word in self._engine.private_words(self._load.profile):
+                text = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", "...", text)
             log.warning("engine %s, last output before it failed:\n%s", self._load.engine, text)
 
     def _without_folders(self, text: str) -> str:
@@ -583,6 +589,15 @@ class OneModelInstance:
                 for written in (json.dumps(folder)[1:-1], folder):
                     text = text.replace(written, "...")
         return text
+
+
+def _make_voice_folder(engines: Mapping[str, object], data_dir: Path) -> None:
+    """Before the first load, so that voices can be put there."""
+    if any(isinstance(engine, CrispasrEngine) for engine in engines.values()):
+        try:
+            make_folder(data_dir)
+        except OSError as error:
+            log.warning("the folder %s in data_dir cannot be used: %s", FOLDER, error.strerror)
 
 
 def _look_for_left_cache(engines: Mapping[str, object], data_dir: Path) -> None:

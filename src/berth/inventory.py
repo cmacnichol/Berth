@@ -18,7 +18,7 @@ from berth.problems import ConfigError
 from berth.profile import Name
 from berth.workloads_file import parse, replace_file
 
-MODEL, PROJECTOR, DRAFT, PLE = "model", "mmproj", "draft", "ple"
+MODEL, PROJECTOR, DRAFT, PLE, CODEC = "model", "mmproj", "draft", "ple", "codec"
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,7 @@ class NeededRole:
 NEEDED_ROLES = {
     PROJECTOR: NeededRole("projector"),
     PLE: NeededRole("per-layer embedding table", only_on=("llama-server",)),
+    CODEC: NeededRole("codec", only_on=("crispasr",)),
 }
 ROLES = (MODEL, *NEEDED_ROLES, DRAFT)
 """The roles of files that Berth can give to an engine, as the catalog names them. Berth tells the
