@@ -215,6 +215,7 @@ class LoadRunner:
         self._closed = True
         if self._timer is not None:
             self._timer.cancel()
+        starting = dict(self._running)
         kinds = (self._preparing, self._looking, self._running, self._asking, self._measuring)
         tasks = [
             *self._going_on,
@@ -223,13 +224,21 @@ class LoadRunner:
         ]
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # All at once: a start that is given up stops its engine first, and one that hangs must not
+        # take the time of the others.
         for load_id, instance in self._instances.items():
             if load_id not in self._stopping:
-                name = f"load {short(load_id)}"
-                self._stopping[load_id] = asyncio.create_task(self._stop_instance(name, instance))
-        await asyncio.gather(*self._stopping.values(), return_exceptions=True)
+                stop = self._stop_at_the_end(load_id, instance, starting.get(load_id))
+                self._stopping[load_id] = asyncio.create_task(stop)
+        await asyncio.gather(*tasks, *self._stopping.values(), return_exceptions=True)
         await self._doubts.close()
+
+    async def _stop_at_the_end(
+        self, load_id: str, instance: EngineInstance, running: asyncio.Task[None] | None
+    ) -> None:
+        if running is not None:
+            await asyncio.wait({running})
+        await self._stop_instance(f"load {short(load_id)}", instance)
 
     def refuse_waiting(self) -> None:
         """Berth is about to stop: refuse the requests that wait for a place, and any new one.

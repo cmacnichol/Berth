@@ -25,12 +25,14 @@ from berth import launcher as launcher_module
 from berth import load_runner as load_runner_module
 from berth import loads as loads_module
 from berth import processes as processes_module
+from berth import stopping as stopping_module
 from berth.forward import new_engine_session
 from berth.instance import EngineError, EngineInstance, Launcher
 from berth.launcher import OneModelLauncher
 from berth.load_runner import LoadRunner
 from berth.problems import ConfigError
 from berth.processes import FILE_NAME, Started, own_group, stop_tree
+from berth.stopping import Stop
 
 TESTS = Path(__file__).parent
 FAKE = TESTS / "fake_llama_server.py"
@@ -79,11 +81,11 @@ class Host:
         return [Started(*each) for each in json.loads(self.file.read_text())["instances"]]
 
     @contextlib.asynccontextmanager
-    async def launcher(self) -> AsyncIterator[OneModelLauncher]:
+    async def launcher(self, stop: Stop | None = None) -> AsyncIterator[OneModelLauncher]:
         config = self.files.check().config
         async with (
             new_engine_session() as session,
-            OneModelLauncher(config, session) as launcher,
+            OneModelLauncher(config, session, stop) as launcher,
         ):
             yield launcher
 
@@ -534,6 +536,7 @@ def will_not_stop(monkeypatch: pytest.MonkeyPatch, *available: int, footprint: i
         monkeypatch.setattr(module, "STOP_TIMEOUT_S", 0.2)
         monkeypatch.setattr(module, "stop_tree", stop)
         monkeypatch.setattr(module, "GIVEN_BACK_S", 0.3)
+    monkeypatch.setattr(processes_module, "LEFT_OVER_STOP_S", 0.2)
     monkeypatch.setattr(processes_module, "_footprint_with_children", lambda _: footprint)
     monkeypatch.setattr(
         processes_module, "host_memory", lambda: (128 * GB, left.pop(0) if left[1:] else left[0])
@@ -616,6 +619,13 @@ async def test_memory_that_an_engine_left_by_a_crash_does_not_give_back_is_notic
     try:
         host.file.write_text(json.dumps({"instances": [Started.of(left.pid)]}))
         async with host.launcher() as launcher:
+            assert launcher.not_given_back() == 0  # Berth does not wait for it
+            instance = host.new(launcher)
+            starting = asyncio.create_task(instance.start())
+            await asyncio.sleep(0.1)
+            # What another engine takes meanwhile would look like what is missing.
+            assert host.running() == []
+            await starting
             assert launcher.not_given_back() == 40 * GB
     finally:
         left.kill()
@@ -638,6 +648,55 @@ async def test_an_engine_has_its_time_to_stop_only_once(
         began = time.monotonic()
         await instance.stop()
         assert time.monotonic() - began < 1.2
+
+
+@pytest.mark.parametrize("asked_to_stop", ["before the unload", "during it", "while it is killed"])
+@run_async
+async def test_an_unload_is_held_to_the_time_that_berth_has_to_stop(
+    host: Host, monkeypatch: pytest.MonkeyPatch, asked_to_stop: str
+) -> None:
+    will_not_stop(monkeypatch, 20 * GB, footprint=40 * GB)
+    late = asked_to_stop == "while it is killed"
+    monkeypatch.setattr(launcher_module, "STOP_TIMEOUT_S", 0.2 if late else 60)
+    monkeypatch.setattr(launcher_module, "GIVEN_BACK_S", 60)
+    monkeypatch.setattr(stopping_module, "WHOLE_S", 2)  # so it is killed after 1 s
+    stop = Stop()
+    async with host.launcher(stop) as launcher:
+        instance = host.new(launcher)
+        await instance.start()
+        if asked_to_stop == "before the unload":
+            stop.ask()
+        unloading = asyncio.create_task(instance.stop())
+        await asyncio.sleep(0.7)
+        assert (host.running() == []) is late
+        began = time.monotonic()
+        stop.ask()
+        stop.ask()  # gives no more time
+        await unloading
+        assert time.monotonic() - began < 5
+        assert host.running() == []
+        assert launcher.not_given_back() == 0  # not looked for
+
+
+@run_async
+async def test_a_process_that_cannot_be_killed_does_not_keep_berth(
+    host: Host, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(stopping_module, "WHOLE_S", 1.5)
+    monkeypatch.setattr(launcher_module, "STOP_TIMEOUT_S", 60)
+    monkeypatch.setattr(launcher_module, "stop_tree", lambda process, *, force: None)
+    stop = Stop()
+    async with host.launcher(stop) as launcher:
+        await host.new(launcher).start()
+        stop.ask()
+        began = time.monotonic()
+    assert time.monotonic() - began < 5
+    assert "the engine of coder is still there" in caplog.text
+    [left] = host.on_file()  # for the next start
+    process = left.running()
+    assert process is not None
+    stop_tree(process, force=True)
+    psutil.wait_procs([process], timeout=5)
 
 
 def test_macos_gives_every_engine_a_minute_to_stop() -> None:

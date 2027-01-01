@@ -58,6 +58,7 @@ from berth.omlx_profiles import NoProfile, OwnProfiles, Profiles, name_for
 from berth.omlx_settings import SettingsBefore
 from berth.profile import GivenOptions, Task
 from berth.resolve import Resolved
+from berth.stopping import Stop
 from berth.units import gb_to_bytes
 from berth.versions import version_in
 
@@ -160,8 +161,10 @@ class Omlx:
         key: Callable[[], str | None],
         before: SettingsBefore,
         own: OwnProfiles,
+        stop: Stop,
     ) -> None:
         """`key` gives the one that counts now."""
+        self._stop = stop
         self.name = name
         self.before = before
         self._own = own
@@ -990,7 +993,7 @@ class Omlx:
         stops.
         """
         try:
-            async with asyncio.timeout(STOP_S):
+            async with asyncio.timeout(min(STOP_S, self._stop.kill_at - _now())):
                 while True:
                     status, _ = await self._call("POST", _of_model(name, "unload"))
                     if status in (200, 404):

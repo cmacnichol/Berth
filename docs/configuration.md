@@ -27,7 +27,7 @@ A mistake in `settings.json` or `keys.json` is of the second kind, so that the w
 
 ### Stopping
 
-Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connections, refuses requests that wait with `503`, and gives running answers 30 s to end. Then it stops the engine instances it started and unloads its models from oMLX, which may take 10 s more, and 30 s for a `splash` instance with a persistent prompt cache. On macOS every engine instance gets 60 s, and up to 10 s more pass when one had to be killed. So **a service manager has to allow more than 40 s, or 60 s with such a `splash` engine,** before it kills Berth. On macOS Berth can need more than 100 s when an engine hangs, and **launchd never allows more than 60 s**: see [As a service on macOS](#as-a-service-on-macos). Asked a second time, Berth cuts the running answers off. Ending the process in another way, on Windows also by closing its console, can leave engine instances running; the next start stops them.
+Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connections, refuses requests that wait with `503`, and gives running answers 30 s to end. Then it stops the engine instances it started and unloads its models from oMLX, which may take 10 s more, and 30 s for a `splash` instance with a persistent prompt cache. So **a service manager has to allow more than 40 s, or 60 s with such a `splash` engine,** before it kills Berth. **On macOS the whole stop takes about 50 s at most**, also when an engine hangs: running answers get 15 s, and engines the rest, which is at least about 30 s. See [As a service on macOS](#as-a-service-on-macos). Asked a second time, Berth cuts the running answers off. Ending the process in another way, on Windows also by closing its console, can leave engine instances running; the next start stops them. One that does not stop then is killed after 10 s, and Berth answers after that.
 
 ### As a service on macOS
 
@@ -35,16 +35,13 @@ Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connec
 
 | Key | Value | Otherwise |
 |---|---|---|
-| `ExitTimeOut` | 60 or more; here 150, of which current macOS gives 60 | launchd kills Berth too early, and the engines run on. Without it a LaunchAgent on macOS 27 was given 5 s: the running answer was cut off, and `llama-server` ran on until the next start of Berth |
+| `ExitTimeOut` | 60, the most that current macOS gives | launchd kills Berth too early, and the engines run on. Without it a LaunchAgent on macOS 27 was given 5 s: the running answer was cut off, and `llama-server` ran on until the next start of Berth |
 | `KeepAlive` | `SuccessfulExit` false | Berth is not started again after a crash. launchd does not end `llama-server` then; the new Berth does |
 | `UserName` | An account of its own, see [Files and accounts](#files-and-accounts) | Berth, and the engines it starts, run as root |
 
 `ExitTimeOut` and `KeepAlive` were tried on macOS 27 with a LaunchAgent, with an `ExitTimeOut` of 90: a stop during an answer, a restart and a crash. A LaunchDaemon with the same values, under an account of its own, runs on the inference host since 2026-12-23. A start at boot has not been seen yet.
 
-**launchd ends Berth after 60 s, whatever `ExitTimeOut` says.** [Apple's support confirms it](https://developer.apple.com/forums/thread/854315): the limit is there since macOS 26.4 and has no supported way around it. Seen on macOS 27.2.1 with an `ExitTimeOut` of 150 (2026-12-31). 60 s are enough as long as the engines stop when they are asked to, which takes seconds. They are not when an engine hangs:
-
-- **While it is idle**, Berth killed it just in time.
-- **During an answer**, Berth waits up to 30 s for the answer first. launchd then ended Berth, and the engine ran on with its memory. The next start of Berth stopped it, but answered only after 60 s more.
+**launchd ends Berth after 60 s, whatever `ExitTimeOut` says.** [Apple's support confirms it](https://developer.apple.com/forums/thread/854315): the limit is there since macOS 26.4 and has no supported way around it. Seen on macOS 27.2.1 with an `ExitTimeOut` of 150 (2026-12-31). Berth is done before that, also when an engine hangs: see [Stopping](#stopping). Up to `1.0.0rc3` it was not when an engine hung during an answer: launchd ended Berth first, and the engine ran on with its memory until the next start.
 
 So when an engine does not answer, first stop its running requests on the State page, then unload its model and wait until it is gone, before you stop or restart Berth. This way has not been tried with an engine that really hangs.
 
@@ -946,7 +943,7 @@ Splash keeps what it has computed from prompts, so that the next turn of a conve
 - **One instance for one model's folder.** A second instance of the same model, for example under other load settings, waits 20 s and then keeps a cache only while it is loaded.
 - **All clients share it**, as they share the cache in memory: a request reuses what another client's same beginning left, and `cached_tokens` in its answer shows it. A request with a `cache_salt` of its own shares only with requests that have the same. Berth adds none.
 - **A change of model, draft, context layout or Splash's cache format starts empty.**
-- **Stopping**: a `persistent` instance gets 30 s, and on macOS 60 s, to write its cache before it is killed ("Stopping").
+- **Stopping**: a `persistent` instance gets 30 s, and on macOS 60 s, or about 30 s when Berth itself stops, to write its cache before it is killed ("Stopping").
 - **State** shows for each load what Splash says: how much is used of what it may take, and why it keeps none when it turned the cache off, which Berth also logs.
 - There is no action to clear the cache. To clear it, stop Berth and delete the folder.
 - The raw options of the cache (`max-cache-disk`, `persistent-cache`, `cache-dir` and the others) are refused. oMLX's own Splash integration has an SSD cache setting of its own, which these settings do not reach.
@@ -1285,7 +1282,7 @@ The budget is what you allow the models. It cannot know that a model takes more 
 
 **Do not end an engine that has a model loaded with `kill -9` or with Force Quit.** Unload the model in Berth, or stop Berth. Users of oMLX report that the memory of a very large model stayed taken after a kill until the Mac was restarted, and that later loads hung. With engines that Berth started, all memory came back after a kill, in one try each with 2 GB and 22 GB (2026-12-31). Nothing larger was tried.
 
-Berth therefore gives an engine 60 s to stop on macOS before it kills it. After a kill it looks for up to 10 s whether the memory comes back. When more than half of it, and more than 1 GB, is still missing, the log and the State page say so, until Berth is started again. Another program that took memory in those seconds looks the same. So look at the free memory first, and restart the Mac when it stays low with no model loaded. Berth counts the memory of that load as free again: only `keep_free_gb` then holds loads back.
+Berth therefore gives an engine 60 s to stop on macOS before it kills it. It is less when Berth itself stops ([Stopping](#stopping)), and 10 s for an engine that an earlier Berth left. After a kill it looks for up to 10 s whether the memory comes back. When more than half of it, and more than 1 GB, is still missing, the log and the State page say so, until Berth is started again. It does not look while it stops itself. Another program that took memory in those seconds looks the same. So look at the free memory first, and restart the Mac when it stays low with no model loaded. Berth counts the memory of that load as free again: only `keep_free_gb` then holds loads back.
 
 ### The GPU limit of macOS
 

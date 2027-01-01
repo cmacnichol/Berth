@@ -14,7 +14,6 @@ import os
 import signal
 import subprocess
 import sys
-import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -39,7 +38,11 @@ MACOS_STOP_TIMEOUT_S = 60
 is restarted (docs/design.md, "Engine instances")."""
 OTHER_STOP_TIMEOUT_S = 10
 STOP_TIMEOUT_S = MACOS_STOP_TIMEOUT_S if sys.platform == "darwin" else OTHER_STOP_TIMEOUT_S
-"""How long a process may take to stop when asked, before it is killed."""
+"""How long a process may take to stop when asked, before it is killed. While Berth itself stops it
+can be less: see `berth.stopping`."""
+LEFT_OVER_STOP_S = 10
+"""The same for what an earlier Berth left, on every system. Berth answers nobody until then, and
+such an engine has mostly been asked before."""
 GIVEN_BACK_S = 10
 """How long the memory of a killed engine may take to come back before it counts as missing."""
 _LEAST_MISSING = 1_000_000_000
@@ -73,8 +76,9 @@ class InstanceFile:
         self._lock_path = data_dir / LOCK_NAME
         self._lock: IO[bytes] | None = None
         self._running: set[Started] = set()
-        self.not_given_back = 0
-        """The bytes missing after `take_over` had to kill what was left: see `Killed.missing`."""
+        self.killed: Killed | None = None
+        """What there was before `take_over` had to kill what was left, when all of that is gone.
+        Whether the memory comes back is not looked for here."""
 
     async def take_over(self) -> None:
         """Keep the file for this Berth until `release`, and stop what an earlier one left running.
@@ -131,7 +135,7 @@ class InstanceFile:
         processes = [process for started in left if (process := started.running())]
         if processes:
             log.warning("stopping %d engine instances an earlier Berth left", len(processes))
-            self.not_given_back = await asyncio.to_thread(_stop_all, processes)
+            self.killed = await asyncio.to_thread(_stop_all, processes)
             # Kept in the file, so that the next start tries again.
             self._running |= {started for started in left if started.running()}
             if self._running:
@@ -346,10 +350,10 @@ def _footprint(pid: int) -> int | None:
     return None if failed else usage.physical_footprint
 
 
-def _stop_all(processes: list[psutil.Process]) -> int:
-    """Returns the bytes that did not come back: see `Killed.missing`."""
+def _stop_all(processes: list[psutil.Process]) -> Killed | None:
+    """What there was before the kill, if one was needed and worked."""
     killed = None
-    for force, timeout in ((False, STOP_TIMEOUT_S), (True, 5)):
+    for force, timeout in ((False, LEFT_OVER_STOP_S), (True, 5)):
         if force and processes:
             killed = before_a_kill(processes)
         for process in processes:
@@ -357,9 +361,4 @@ def _stop_all(processes: list[psutil.Process]) -> int:
         gone, processes = psutil.wait_procs(processes, timeout=timeout)
         for process in gone:
             stop_rest(process.pid)
-    if killed is None or processes:  # one that is still there has not given back anything
-        return 0
-    until = time.monotonic() + GIVEN_BACK_S
-    while (missing := killed.missing()) and time.monotonic() < until:
-        time.sleep(0.2)
-    return missing
+    return None if processes else killed  # one that is still there has not given back anything
