@@ -1007,7 +1007,13 @@ class Loads:
 
     def _regroup(self, now: float) -> None:
         """An engine can give requests their own settings again, or cannot any more. What the user
-        has asked to be loaded stays asked for."""
+        has asked to be loaded stays asked for, and what is to come back still is."""
+        come_back = {
+            name: group.at_once
+            for group in self._groups.values()
+            if group.wants_back
+            for name in group.names
+        }
         commands = {
             name: at
             for group in self._groups.values()
@@ -1019,6 +1025,12 @@ class Loads:
             group = self._names.get(name)
             if group is not None and (group.load is None or group.load.phase is not Phase.LOADED):
                 group.commands.setdefault(name, at)
+        for name, at_once in come_back.items():
+            group = self._names.get(name)
+            if group is None or group.in_memory or group.share.keep_loaded != "when_possible":
+                continue
+            if not group.wants_back:
+                group.wants_back, group.at_once = True, at_once
 
     def _heir(self, group: Group) -> Group | None:
         """The group itself while it has names. Otherwise the one, if any, that its names are in
