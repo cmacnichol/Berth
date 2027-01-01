@@ -1,8 +1,9 @@
 """How much memory loads are counted at, and what the resident ones leave. Pure."""
 
 import math
-from collections.abc import Hashable, Iterable, Mapping
+from collections.abc import Collection, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import compress, product
 
 from berth.units import GB, MIB, gb_to_bytes, show_gb
 
@@ -119,6 +120,109 @@ def loads_that_never_fit[K: Hashable](
                 f"{show_gb(left)} of {show_gb(room)}{note}"
             )
     return reasons
+
+
+@dataclass(frozen=True)
+class MacPages:
+    """What macOS says about the pages of its memory at one moment, in bytes."""
+
+    free: int
+    """With the speculative ones."""
+    speculative: int
+    """Read from a file ahead of need. They count as free and as file-backed."""
+    active: int
+    inactive: int
+    wired: int
+    file_backed: int
+    """Of the active, inactive and speculative ones. Wired ones are not in it."""
+    compressed: int
+    """The size that what is compressed or swapped out had before."""
+
+
+@dataclass(frozen=True)
+class EngineProcess:
+    """One process of an engine on macOS, in bytes."""
+
+    resident: int
+    footprint: int
+
+    @property
+    def memory(self) -> int:
+        """Each leaves out what the other has: the pages of a mapped model file, or GPU buffers."""
+        return max(self.resident, self.footprint)
+
+    @property
+    def mapped_at_most(self) -> int:
+        """File pages it has mapped, if nothing of it is compressed. What is in the resident size
+        and not in the footprint. When the footprint is larger, it has something that is not
+        resident, and the difference says nothing."""
+        more = self.resident - self.footprint
+        return more if more >= 0 else self.resident
+
+    @property
+    def mapped_at_least(self) -> int:
+        return max(0, self.resident - self.footprint)
+
+
+_MOST_COMPARED = 10
+"""So many processes that `_wired_files` looks at each combination of them in no time."""
+
+
+def _wired_files(engines: Collection[EngineProcess], wired: int, unsure: int) -> int:
+    """How much of what the engines have mapped is wired, at the least.
+
+    macOS says only how much is wired on the whole host. As seen there, all of a model is wired
+    while the GPU works with it and for some minutes after, and none of it later. So it is looked
+    for which processes together come closest to `wired` without being above it. Where others are
+    no more than `unsure` further away, those with the fewest mapped pages are taken."""
+    largest = sorted(engines, key=lambda one: one.memory, reverse=True)[:_MOST_COMPARED]
+    possible = []
+    for chosen in product((True, False), repeat=len(largest)):
+        some = list(compress(largest, chosen))
+        left = wired - sum(one.memory for one in some)
+        if left >= 0:
+            possible.append((left, sum(one.mapped_at_least for one in some)))
+    closest = min(left for left, _ in possible)
+    return min(mapped for left, mapped in possible if left <= closest + unsure)
+
+
+def free_on_macos(total: int, pages: MacPages, engines: Collection[EngineProcess]) -> int | None:
+    """What macOS can still give to programs: free and inactive memory, and the file pages that it
+    calls active, without what engines have mapped. None when the numbers make no sense.
+
+    `engines` has every process of every engine, read after `pages`. Where the numbers leave a
+    choice, the lower one is taken: docs/design.md, "File pages on macOS"."""
+    numbers = (
+        *(pages.free, pages.speculative, pages.active, pages.inactive, pages.wired),
+        *(pages.file_backed, pages.compressed),
+        *(number for one in engines for number in (one.resident, one.footprint)),
+    )
+    if (
+        min(numbers) < 0
+        or pages.free + pages.active + pages.inactive + pages.wired > total
+        or pages.speculative > pages.free
+        or pages.file_backed > pages.active + pages.inactive + pages.speculative
+        or not pages.free + pages.active + pages.inactive
+    ):
+        return None
+    # A footprint has what is compressed, which is not resident and so hides as many mapped pages.
+    # Whose it is, macOS does not say.
+    at_most = min(
+        sum(one.resident for one in engines),
+        sum(one.mapped_at_most for one in engines) + pages.compressed,
+    )
+    # All inactive pages may be file pages, and both they and the speculative ones are counted.
+    active_files = max(0, pages.file_backed - pages.inactive - pages.speculative)
+    with_files = pages.free + pages.inactive + max(0, active_files - at_most)
+
+    # While the GPU uses a mapped file, its pages are wired and not in the other numbers. Some
+    # minutes later they are inactive, and have to come off, although the system says they are free.
+    mapped = sum(one.mapped_at_least for one in engines)
+    not_wired = mapped - _wired_files(engines, pages.wired, total // 32)
+    without_engines = pages.free + pages.inactive + active_files - not_wired
+
+    left_by_engines = total - sum(one.memory for one in engines)
+    return max(0, min(with_files, without_engines, left_by_engines))
 
 
 _SETTING = "iogpu.wired_limit_mb"

@@ -12,7 +12,7 @@ import pytest
 from conftest import Files, reasons
 from fake_catalog import FakeCatalog
 from fake_omlx import FakeOmlx
-from scheduling import GB, FakeInstance, host, model, named, on_fake_clock
+from scheduling import GB, FakeInstance, host, model, named, on_fake_clock, saying
 from serving import run_async
 from test_front_door import CHAT, USER, Door
 from test_hooks import state as state_for_catalog
@@ -194,7 +194,7 @@ def test_random_traffic_to_engines_that_share_the_budget(seed: int) -> None:
 
         config = host(budget_gb=16, max_gb=10, keep_free_gb=keep_free)
         async with LoadRunner(
-            config, named(*models), {}, launcher, host_memory=launcher.look_at_memory
+            config, named(*models), {}, launcher, host_memory=saying(launcher.look_at_memory)
         ) as runner:
             async with asyncio.TaskGroup() as group:
                 engine_is([])

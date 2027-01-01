@@ -125,7 +125,7 @@ _Avoid_: "used" for this in the UI
 What a load, or a whole engine, really has in memory, as far as the system or the engine says. It is shown, and says how much of the reserved memory is still to be taken. It never replaces the reserved memory.
 
 **Free memory**:
-What the inference host can still give to programs, by its system, whoever uses the rest. When the host config says how much of it to keep, Berth holds a load back that would leave less, and after a wait evicts idle models for it.
+What the inference host can still give to programs, by its system, whoever uses the rest. On macOS Berth adds the file pages that no engine needs any more, as far as that is certain. When the host config says how much of it to keep, Berth holds a load back that would leave less, and after a wait evicts idle models for it.
 _Avoid_: "free" for the room left in the memory budget
 
 **Memory pool**:

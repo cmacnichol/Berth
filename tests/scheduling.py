@@ -145,6 +145,15 @@ def named(*models: Resolved) -> dict[str, Resolved]:
     return {resolved.name: resolved for resolved in models}
 
 
+def saying[T](look: Callable[[], T]) -> Callable[[], Coroutine[Any, Any, T]]:
+    """`look` as the runner measures the host's memory."""
+
+    async def said() -> T:
+        return look()
+
+    return said
+
+
 class _JumpingSelector(selectors.DefaultSelector):
     """Instead of waiting until a timer is due, moves the clock there."""
 

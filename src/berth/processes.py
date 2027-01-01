@@ -10,17 +10,20 @@ import asyncio
 import ctypes
 import json
 import logging
+import mmap
 import os
 import signal
 import subprocess
 import sys
-from collections.abc import Iterable, Iterator
+import time
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import IO, Any, NamedTuple
 
 import psutil
 
+from berth.memory import EngineProcess, MacPages, free_on_macos
 from berth.problems import ConfigError, Problem
 from berth.units import MIB
 
@@ -43,6 +46,8 @@ can be less: see `berth.stopping`."""
 LEFT_OVER_STOP_S = 10
 """The same for what an earlier Berth left, on every system. Berth answers nobody until then, and
 such an engine has mostly been asked before."""
+SEARCH_AGAIN_S = 60
+"""When `ProcessAt` has found nothing."""
 GIVEN_BACK_S = 10
 """How long the memory of a killed engine may take to come back before it counts as missing."""
 _LEAST_MISSING = 1_000_000_000
@@ -150,6 +155,11 @@ class InstanceFile:
         self._running.discard(started)
         self._write()
 
+    def running(self) -> tuple[Started, ...]:
+        """With those that are starting or stopping, and what an earlier Berth left that did not
+        stop."""
+        return tuple(self._running)
+
     def _read(self) -> list[Started]:
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
@@ -250,7 +260,7 @@ class Killed(NamedTuple):
     def missing(self) -> int:
         """The bytes that the host does not have back now, or 0 when it has at least half. Others
         may have taken some, so it is a sign and no proof."""
-        memory = host_memory()
+        memory = host_memory()  # without file pages: those of the engine would hide what is missing
         if memory is None:
             return 0
         missing = self.footprint - (memory[1] - self.available)
@@ -278,14 +288,93 @@ def _footprint_with_children(process: psutil.Process) -> int | None:
     return sum(_footprint(one.pid) or 0 for one in each)
 
 
-def host_memory() -> tuple[int, int] | None:
+def host_memory(
+    engines: Callable[[], Collection[EngineProcess] | None] | None = None,
+) -> tuple[int, int] | None:
     """The bytes of memory the host has, and how many of them it can still give to programs. None
-    when the system does not say. What it leaves out: docs/design.md, "Free memory"."""
+    when the system does not say.
+
+    macOS leaves out file pages that nobody may need any more. With `engines`, which gives the
+    processes of all engines or None when one is not known, they are counted too, as far as it is
+    certain that no engine has them: docs/design.md, "File pages on macOS". It can then look through
+    all processes of the host, so call it in a thread."""
     try:
         memory = psutil.virtual_memory()
     except (psutil.Error, OSError):
         return None
-    return memory.total, memory.available
+    free = None
+    if sys.platform == "darwin" and engines is not None:
+        # The pages first: what an engine maps in between is then taken off, and not missed.
+        pages = _pages_of_macos()
+        there = engines() if pages is not None else None
+        if pages is not None and there is not None:
+            free = free_on_macos(memory.total, pages, there)
+    return memory.total, memory.available if free is None else free
+
+
+def engine_processes(started: Iterable[Started]) -> list[EngineProcess] | None:
+    """What these processes, and those they started, have on macOS. One that is gone is left out.
+    None when the system does not say it of one that is there."""
+    found: dict[int, EngineProcess] = {}
+    for one in started:
+        try:
+            process = psutil.Process(one.pid)
+            if abs(process.create_time() - one.time) >= 1:
+                continue  # another program has its ID by now
+            family = [process, *process.children(recursive=True)]
+        except psutil.NoSuchProcess:
+            continue
+        except psutil.Error:
+            return None
+        for each in family:
+            try:
+                resident: int = each.memory_info().rss
+                footprint = _footprint(each.pid)
+                if footprint is None:
+                    if each.is_running() and each.status() != psutil.STATUS_ZOMBIE:
+                        return None
+                    continue
+            except psutil.NoSuchProcess:  # also a zombie, which has no memory
+                continue
+            except psutil.Error:
+                return None
+            found[each.pid] = EngineProcess(resident, footprint)
+    return list(found.values())
+
+
+class ProcessAt:
+    """The process of a multi-model engine, which Berth did not start: what listens on its port."""
+
+    def __init__(self, port: int) -> None:
+        self._port = port
+        self._found: tuple[Started, ...] = ()
+        self._search_from = 0.0
+        self._told = False
+
+    def find(self) -> tuple[Started, ...]:
+        """Empty when there is none, or the system does not say, as for one of another account.
+        Looks through all processes of the host, so call it in a thread."""
+        if self._found and all(one.running() for one in self._found):
+            return self._found
+        if not self._found and time.monotonic() < self._search_from:
+            return ()
+        found = []
+        for pid in psutil.pids():
+            with suppress(psutil.Error, OSError):
+                if any(
+                    connection.status == psutil.CONN_LISTEN and connection.laddr.port == self._port
+                    for connection in psutil.Process(pid).net_connections("tcp")
+                ):
+                    found.append(Started.of(pid))
+        self._found, self._search_from = tuple(found), time.monotonic() + SEARCH_AGAIN_S
+        if not found and not self._told:
+            self._told = True
+            log.info(
+                "the process on port %d cannot be seen, so file pages that no engine needs any "
+                "more may not count as free memory",
+                self._port,
+            )
+        return self._found
 
 
 def gpu_limit() -> int | None:
@@ -319,6 +408,74 @@ def _memory_of_one(process: psutil.Process) -> int:
         return resident
     # Each leaves out what the other has: the pages of a mapped model file, or GPU buffers.
     return max(resident, _footprint(process.pid) or 0)
+
+
+class _VmStatistics(ctypes.Structure):
+    """`vm_statistics64` of macOS, from <mach/vm_statistics.h>, without `swapped_count` at its end,
+    which older systems do not have. All but the counts of events are numbers of pages."""
+
+    _fields_ = [
+        ("free", ctypes.c_uint32),
+        ("active", ctypes.c_uint32),
+        ("inactive", ctypes.c_uint32),
+        ("wired", ctypes.c_uint32),
+        ("zero_fills", ctypes.c_uint64),
+        ("reactivations", ctypes.c_uint64),
+        ("page_ins", ctypes.c_uint64),
+        ("page_outs", ctypes.c_uint64),
+        ("faults", ctypes.c_uint64),
+        ("copy_on_write_faults", ctypes.c_uint64),
+        ("lookups", ctypes.c_uint64),
+        ("hits", ctypes.c_uint64),
+        ("purges", ctypes.c_uint64),
+        ("purgeable", ctypes.c_uint32),
+        ("speculative", ctypes.c_uint32),
+        ("decompressions", ctypes.c_uint64),
+        ("compressions", ctypes.c_uint64),
+        ("swap_ins", ctypes.c_uint64),
+        ("swap_outs", ctypes.c_uint64),
+        ("compressor", ctypes.c_uint32),
+        ("throttled", ctypes.c_uint32),
+        ("external", ctypes.c_uint32),
+        ("internal", ctypes.c_uint32),
+        ("uncompressed_in_compressor", ctypes.c_uint64),
+    ]
+
+
+_HOST_VM_INFO64 = 4
+"""From <mach/host_info.h>."""
+
+
+def _pages_of_macos() -> MacPages | None:
+    """What `vm_stat` shows. psutil leaves out the file-backed pages. None when the system does not
+    say it."""
+    statistics = _VmStatistics()
+    size = ctypes.sizeof(statistics) // ctypes.sizeof(ctypes.c_int)
+    count = ctypes.c_uint32(size)
+    try:
+        library = ctypes.CDLL("/usr/lib/libSystem.dylib")
+        library.mach_host_self.restype = ctypes.c_uint32
+        host = ctypes.c_uint32(library.mach_host_self())
+        try:
+            failed = library.host_statistics64(
+                host, ctypes.c_int(_HOST_VM_INFO64), ctypes.byref(statistics), ctypes.byref(count)
+            )
+        finally:
+            own = ctypes.c_uint32.in_dll(library, "mach_task_self_")
+            library.mach_port_deallocate(own, host)
+    except (OSError, AttributeError, ValueError):
+        return None
+    if failed or count.value < size:
+        return None
+    return MacPages(
+        free=statistics.free * mmap.PAGESIZE,
+        speculative=statistics.speculative * mmap.PAGESIZE,
+        active=statistics.active * mmap.PAGESIZE,
+        inactive=statistics.inactive * mmap.PAGESIZE,
+        wired=statistics.wired * mmap.PAGESIZE,
+        file_backed=statistics.external * mmap.PAGESIZE,
+        compressed=statistics.uncompressed_in_compressor * mmap.PAGESIZE,
+    )
 
 
 class _Usage(ctypes.Structure):

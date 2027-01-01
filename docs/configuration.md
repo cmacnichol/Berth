@@ -1276,7 +1276,7 @@ The budget is what you allow the models. It cannot know that a model takes more 
 - **A resident model, or one with a request in flight, is never unloaded or drained because free memory is short.** The load then waits until the hold ends, as it does when other programs have the memory.
 - A smaller load may start before one that waits for free memory, until something has been unloaded for that one.
 - When the system does not say how much is free, the budget alone counts, and the log has a warning.
-- Look at the free memory on the State page before you set it, with and without a model loaded. The number is there without the setting too. It is the system's: memory on a separate graphics card is not in it, so leave the setting out on such a host.
+- Look at the free memory on the State page before you set it, with and without a model loaded. The number is there without the setting too. It is the system's, and on macOS Berth adds the pages of files that the system still keeps and no engine needs, such as those of an unloaded model. The pages of a loaded model never count as free. When Berth cannot see the process of an oMLX, because it runs under another account, nothing is added and the number can be too low after a model with a mapped file was unloaded ([design.md](design.md), "File pages on macOS"). Memory on a separate graphics card is not in it, so leave the setting out on such a host.
 
 ### Do not kill an engine on macOS
 

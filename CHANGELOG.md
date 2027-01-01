@@ -4,16 +4,16 @@ What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT
 
 ## Unreleased
 
-### Changed and fixed
-
-- **A wrong client name for an inference key now says what is wrong with it**, such as a space: on the Keys page at the field "Client" before anything is sent, and in the answer of the management API, which no longer begins with `key:`. A key file of the host config gives the same reasons. What a name may have is as before. The Keys page no longer cuts a name after 40 characters, but refuses it.
-
 ### New
 
 - **A GGUF model whose per-layer embedding ("n-gram") table is a file of its own** can be served from the catalog, on a `llama-server` engine ([what it is given](docs/configuration.md#the-llama-server-support-profile)). On any other engine it is unavailable, with the reason. Berth now tells the catalog which kinds of files it knows, and the catalog has to know this one too: until ModelHarbor has its issue 378, it lists no such model. The table counts in full in the memory budget. Not yet run with a real model. No host config needs a change.
 
+### Changed and fixed
+
+- **A wrong client name for an inference key now says what is wrong with it**, such as a space: on the Keys page at the field "Client" before anything is sent, and in the answer of the management API, which no longer begins with `key:`. A key file of the host config gives the same reasons. What a name may have is as before. The Keys page no longer cuts a name after 40 characters, but refuses it.
 - **On macOS, Berth stops within about 50 s and leaves no engine running**, also when an engine hangs during an answer. launchd gives a service 60 s at most, and Berth could need more than 100 s: it was then ended first, and the engine kept its memory until the next start. Running answers now get 15 s there instead of 30 s, and engines the rest. Unloading a model while Berth runs on is as before, and so are Linux and Windows ([Stopping](docs/configuration.md#stopping)).
 - **On macOS, a start that finds an engine left behind by an earlier Berth answers after about 10 s**, not 60 s, when that engine hangs. A model on a one-model engine may wait up to 10 s more, until Berth knows whether the memory came back.
+- **On macOS, the file of an unloaded model counts as free memory again** (issue 189). Until now the free memory that Berth showed could stay too low by gigabytes after a `llama-server` with a mapped model file had ended, and with `memory.keep_free_gb` that could hold a load back or unload an idle model without need. **It could also be far too high**: some minutes after its last request, a loaded model that maps its file counted as free, and no longer does. An oMLX has to run under the same account as Berth for it ([Free memory](docs/configuration.md#free-memory)).
 - No host config needs a change. `ExitTimeOut` in the launchd example is now 60, the most that macOS gives. A higher number in an installed service does no harm.
 
 ## 1.0.0rc3 (2026-12-31)

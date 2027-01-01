@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from conftest import Files
 from fake_engine import FakeEngine
+from scheduling import saying
 from serving import run_async
 from test_front_door import door, echo
 from test_web_ui import part
@@ -284,7 +285,7 @@ async def test_state_has_the_limit_and_the_warning_and_loads_go_on(
     monkeypatch.setattr(management, "gpu_limit", read)
     files.host["memory"]["budget_gb"] = 1
     async with door(files, FakeEngine(echo)) as berth:
-        monkeypatch.setattr(berth.loads, "_host_memory", lambda: (MAC, MAC // 2))
+        monkeypatch.setattr(berth.loads, "_host_memory", saying(lambda: (MAC, MAC // 2)))
         assert (await berth.chat()).status == 200
         assert reads == []  # no model request reads it
         state = await berth.state()
@@ -304,7 +305,7 @@ async def test_state_without_a_reason_to_warn(
 ) -> None:
     monkeypatch.setattr(management, "gpu_limit", lambda: limit)
     async with door(files, FakeEngine(echo)) as berth:
-        monkeypatch.setattr(berth.loads, "_host_memory", lambda: (MAC, MAC // 2))
+        monkeypatch.setattr(berth.loads, "_host_memory", saying(lambda: (MAC, MAC // 2)))
         host = (await berth.state())["host_memory"]
         assert (host["gpu_limit_bytes"], host["gpu_limit_warning"]) == (limit, None)
 
@@ -317,7 +318,7 @@ async def test_state_follows_a_change_of_the_limit(
     monkeypatch.setattr(management, "gpu_limit", lambda: limit[0])
     files.host["memory"]["budget_gb"] = 1
     async with door(files, FakeEngine(echo)) as berth:
-        monkeypatch.setattr(berth.loads, "_host_memory", lambda: (MAC, MAC // 2))
+        monkeypatch.setattr(berth.loads, "_host_memory", saying(lambda: (MAC, MAC // 2)))
         for value, warns in [
             (MIB, True),
             (102_400 * MIB, False),
