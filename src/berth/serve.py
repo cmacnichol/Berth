@@ -90,7 +90,10 @@ async def run(
             new_engine_session() as session,
             Engines(config, session, checked.keys) as engines,
             catalog_of(config, session, keys, checked.keys) as catalog,
-            LoadRunner(config, checked.names, checked.rejected, engines, catalog, doubts) as loads,
+            LoadRunner(
+                *(config, checked.names, checked.rejected, engines, catalog, doubts),
+                host_memory=engines.host_memory,
+            ) as loads,
             contextlib.AsyncExitStack() as hooks_open,
         ):
             # Only now does no other Berth use the data folder. The last write goes on while the

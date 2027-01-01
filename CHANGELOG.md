@@ -2,6 +2,12 @@
 
 What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT.md) defines the terms. The reasons are in [docs/design.md](docs/design.md), and every change by date is in [docs/plan.md](docs/plan.md), "What changed".
 
+## Unreleased
+
+### Changed and fixed
+
+- **On macOS, the file of an unloaded model counts as free memory again** (issue 189). Until now the free memory that Berth showed could stay too low by gigabytes after a `llama-server` with a mapped model file had ended, and with `memory.keep_free_gb` that could hold a load back or unload an idle model without need. The file of a loaded model never counts as free. An oMLX has to run under the same account as Berth for it ([Free memory](docs/configuration.md#free-memory)).
+
 ## 1.0.0rc3 (2026-12-31)
 
 The second candidate for 1.0 with a tag. This section is what is new since `1.0.0rc2`. What 1.0 does as a whole is in the section of [1.0.0rc2](#100rc2-2026-12-29).

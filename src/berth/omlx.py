@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import aiohttp
 
@@ -56,6 +56,7 @@ from berth.omlx_options import (
 )
 from berth.omlx_profiles import NoProfile, OwnProfiles, Profiles, name_for
 from berth.omlx_settings import SettingsBefore
+from berth.processes import ProcessAt
 from berth.profile import GivenOptions, Task
 from berth.resolve import Resolved
 from berth.units import gb_to_bytes
@@ -182,6 +183,10 @@ class Omlx:
         """When a profile last stayed that should have gone."""
         self._in_use: InUse = lambda _: ()
         self.url = engine.endpoint
+        address = urlsplit(engine.endpoint)
+        self.process = ProcessAt(address.port or (443 if address.scheme == "https" else 80))
+        self.not_running = False
+        """Nothing listened at its address at the last look."""
         self.start_timeout_s = engine.start_timeout_s
         self._one_at_a_time = asyncio.Lock()
         """Held by a start, or by a rescan for a list that fails."""
@@ -372,7 +377,8 @@ class Omlx:
             self._settings_read = self._version_read = None
             self._unread = 1
             self.memory, self._sizes = EngineMemory(), {}
-            if isinstance(away, _NotRunning):
+            self.not_running = isinstance(away, _NotRunning)
+            if self.not_running:
                 self.may_have_others = False
             self._report(
                 EngineStatus(
@@ -383,6 +389,7 @@ class Omlx:
             )
             return False
 
+        self.not_running = False
         names = {model.id for model in here}
         # One that became ready after the question was sent is not in the answer yet.
         lost = [

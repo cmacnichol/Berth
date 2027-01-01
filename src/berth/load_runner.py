@@ -151,6 +151,10 @@ class Measurements:
         )
 
 
+async def _plain_host_memory() -> tuple[int, int] | None:
+    return host_memory()
+
+
 class LoadRunner:
     """Use as an async context manager: entering loads the resident models, leaving stops all."""
 
@@ -162,7 +166,7 @@ class LoadRunner:
         launcher: Launcher,
         catalog: FileSource | None = None,
         doubts: Doubts | None = None,
-        host_memory: Callable[[], tuple[int, int] | None] = host_memory,
+        host_memory: Callable[[], Awaitable[tuple[int, int] | None]] = _plain_host_memory,
     ) -> None:
         """`catalog` is needed with the catalog source, and not used with the local one. Without
         `doubts` they are forgotten when this ends. `host_memory` gives the bytes the host has and
@@ -428,7 +432,7 @@ class LoadRunner:
             if isinstance(one, Measured)
         }
         try:
-            total, available = self._host_memory() or (None, None)
+            total, available = await self._host_memory() or (None, None)
         except Exception as error:
             log.error("the host's memory cannot be measured: %s", where(error))
             total = available = None

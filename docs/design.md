@@ -363,8 +363,8 @@ Built on 2026-12-24. The owner decided that low free memory holds a load back, a
 
 | Question | Choice | Why |
 |---|---|---|
-| Is it on | Only when the host config has `keep_free_gb`. The number is always shown | On a host with a separate graphics card the system's number says nothing about where the models are. And on macOS it can be too low by the size of a model file, below |
-| What is free | `available` of psutil. On macOS that is free plus inactive memory. File pages that the system calls active are not in it, although it could drop them, so **the number can be too low**. Seen on 2026-12-24: after a `llama-server` with a mapped file had ended, it stayed 0.75 GB lower for the three minutes it was watched, with a file of 0.81 GB. On 2026-12-31, with a mapped file of 35 GB, it was still 4.4 GB lower 4 minutes after the unload (issue 189). It rose again when the same file was loaded without mapping | There is no better number without reading each system's own |
+| Is it on | Only when the host config has `keep_free_gb`. The number is always shown | On a host with a separate graphics card the system's number says nothing about where the models are. And on macOS it can still be too low, below |
+| What is free | `available` of psutil. On macOS that is free plus inactive memory, and since issue 189 Berth adds the file pages that the system calls active and that no engine needs: "File pages on macOS" below | Without them the number stayed too low after a `llama-server` with a mapped file had ended |
 | What a load may use of it | Free memory, less `keep_free_gb`, less what each load in memory may still take: its reserved size less its measured one, never below 0. For oMLX, the reserved size of all its loads less its whole process | A load that has just started has taken nothing yet, so several could start in the same free memory. One that takes more than its estimate counts as what it takes, because that is no longer free |
 | When a measured size is too low | The load is taken to have more to come than it has, so others wait longer than they need to | The safe side |
 | When a size is not known | A loaded model is taken to have what is reserved for it, one that is loading to have nothing | The same |
@@ -374,6 +374,32 @@ Built on 2026-12-24. The owner decided that low free memory holds a load back, a
 | What is not | Resident models and those with a request in flight. **Not chosen**: draining a busy model, as is done for the budget | The number is less sure than the budget, and a drain makes the clients of a model that works wait |
 | With the budget | An eviction or a drain that the budget asks for is done only if the host then has enough free memory. When both are short, the idle models for free memory go after `drain_after_s`, and after a drain | Nothing is unloaded in vain |
 | Who goes first | A load that waits for free memory keeps no turn. Once something is unloaded for it, the memory is kept for it, also from loads on other engines, until it starts, nobody waits for it, its engine is in trouble, or the host is short again. It is also not kept while the load has no turn for the budget, for example because it needs the room of an oMLX that is away; it is kept again once the load has its turn and the host has enough | When it can start is not up to Berth before that, and it would hold up loads that fit |
+
+#### File pages on macOS
+
+Built on 2027-01-01 (issue 189), **and not yet measured with a real engine**. macOS keeps the pages of a file that nobody uses any more, and calls many of them active. It drops them when memory is needed, but `available` does not have them. Seen on 2026-12-24: after a `llama-server` with a mapped file of 0.81 GB had ended, the number stayed 0.75 GB lower for the three minutes it was watched. On 2026-12-31, with a mapped file of 35 GB, it was still 4.4 GB lower 4 minutes after the unload.
+
+The pages of a **loaded** model are file pages too, and a number that is too high lets Berth load into memory that is not there. So wherever the numbers leave a choice, the lower result is taken:
+
+> free + inactive + (file-backed − inactive − speculative − what engines may have mapped, never below 0), and never more than the host's memory less what the engines have
+
+| Part | Where from | Why |
+|---|---|---|
+| File-backed, and the others | `host_statistics64` of macOS, all from one call. `vm_stat` shows the same. Wired pages are not among the file-backed ones | One call, because pages move between the groups |
+| Less the inactive ones | All of them are taken to be file pages | They are counted already, and macOS does not say how many of them are file pages |
+| Less the speculative ones | Read from a file ahead of need | They are in the free **and** in the file-backed number, by the source of the kernel. oMLX, where the idea comes from, does not take them off |
+| What one process of an engine may have mapped | Its resident size less its footprint. All of the resident size when the footprint is larger | The footprint leaves out the pages of a mapped file. When it is larger, it has something that is not resident, such as GPU buffers, and the difference says nothing |
+| And what is compressed on the whole host | Added to that, up to the resident sizes of all engines | A footprint also has what was compressed, which is not resident, and so hides as many mapped pages. macOS does not say whose it is |
+| Less what the engines have | The larger of resident size and footprint, for each process | Inactive pages can be a loaded model's. A file that two engine instances map counts twice here, so the number is too low then |
+| Which processes | Those of Berth's own engine instances, also while they start or stop, and of each oMLX: what listens on its port. With the processes they started | An oMLX at whose address nothing listens has none |
+| When something is not known | `available`, as before. That is so when a call fails, when the numbers contradict each other, and when a process of an engine cannot be seen, as that of an oMLX under another account | |
+| After a kill | `available`, without file pages | The pages of the killed engine's file would hide that its own memory did not come back |
+
+The engines are read after the pages: what an engine maps in between is then taken off, and not missed.
+
+**How wrong it can be.** Too low: by the inactive pages that are not file pages, by what is compressed while an engine is loaded, and by all that an engine has resident while its footprint is larger. It is never below the number of before, unless the engines leave less. **Too high: by the file pages that other programs have mapped and use, as far as macOS calls them active.** That is at most what was added, so it is never more than file-backed less inactive less speculative. The system can drop these pages and read them again, so nothing is lost, but that program gets slower. It can be as much as a whole model file when an engine that Berth does not know, such as a `llama-server` started by hand, has one mapped.
+
+**Not chosen**: taking off the whole resident size of every engine. That needs no assumption about the footprint, but it takes off a model that is not mapped too, and then hardly anything is left to add while one is loaded. It is the way out if the difference turns out not to be good enough on some engine.
 
 The scheduler stays pure: it asks for a measurement (`Measure`) and is told the answer, as with `Look`. The time between the measurement and the moment a model has taken its memory cannot be closed: another program may grow in it. What oMLX has is also from Berth's last look, up to 2 s before. `keep_free_gb` is for both.
 

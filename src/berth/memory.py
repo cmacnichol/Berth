@@ -1,7 +1,7 @@
 """How much memory loads are counted at, and what the resident ones leave. Pure."""
 
 import math
-from collections.abc import Hashable, Iterable, Mapping
+from collections.abc import Collection, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from berth.units import GB, MIB, gb_to_bytes, show_gb
@@ -119,6 +119,76 @@ def loads_that_never_fit[K: Hashable](
                 f"{show_gb(left)} of {show_gb(room)}{note}"
             )
     return reasons
+
+
+@dataclass(frozen=True)
+class MacPages:
+    """What macOS says about the pages of its memory at one moment, in bytes."""
+
+    free: int
+    """With the speculative ones."""
+    speculative: int
+    """Read from a file ahead of need. They count as free and as file-backed."""
+    active: int
+    inactive: int
+    wired: int
+    file_backed: int
+    """Of the active, inactive and speculative ones. Wired ones are not in it."""
+    compressed: int
+    """The size that what is compressed or swapped out had before."""
+
+
+@dataclass(frozen=True)
+class EngineProcess:
+    """One process of an engine on macOS, in bytes."""
+
+    resident: int
+    footprint: int
+
+    @property
+    def memory(self) -> int:
+        """Each leaves out what the other has: the pages of a mapped model file, or GPU buffers."""
+        return max(self.resident, self.footprint)
+
+    @property
+    def mapped_at_most(self) -> int:
+        """File pages it has mapped, if nothing of it is compressed. What is in the resident size
+        and not in the footprint. When the footprint is larger, it has something that is not
+        resident, and the difference says nothing."""
+        more = self.resident - self.footprint
+        return more if more >= 0 else self.resident
+
+
+def free_on_macos(total: int, pages: MacPages, engines: Collection[EngineProcess]) -> int | None:
+    """What macOS can still give to programs: free and inactive memory, and the file pages that it
+    calls active, without those that an engine may have mapped. None when the numbers make no sense.
+
+    `engines` has every process of every engine, read after `pages`. Where the numbers leave a
+    choice, the lower one is taken: docs/design.md, "File pages on macOS"."""
+    numbers = (
+        *(pages.free, pages.speculative, pages.active, pages.inactive, pages.wired),
+        *(pages.file_backed, pages.compressed),
+        *(number for one in engines for number in (one.resident, one.footprint)),
+    )
+    if (
+        min(numbers) < 0
+        or pages.free + pages.active + pages.inactive + pages.wired > total
+        or pages.speculative > pages.free
+        or pages.file_backed > pages.active + pages.inactive + pages.speculative
+        or not pages.free + pages.active + pages.inactive
+    ):
+        return None
+    # A footprint has what is compressed, which is not resident and so hides as many mapped pages.
+    # Whose it is, macOS does not say.
+    mapped = min(
+        sum(one.resident for one in engines),
+        sum(one.mapped_at_most for one in engines) + pages.compressed,
+    )
+    # All inactive pages may be file pages, and both they and the speculative ones are counted.
+    active_files = max(0, pages.file_backed - pages.inactive - pages.speculative - mapped)
+    # Inactive pages can be an engine's too.
+    left_by_engines = max(0, total - sum(one.memory for one in engines))
+    return min(pages.free + pages.inactive + active_files, left_by_engines)
 
 
 _SETTING = "iogpu.wired_limit_mb"
