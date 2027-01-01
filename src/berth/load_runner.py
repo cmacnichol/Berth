@@ -151,6 +151,10 @@ class Measurements:
         )
 
 
+async def _plain_host_memory() -> tuple[int, int] | None:
+    return host_memory()
+
+
 class LoadRunner:
     """Use as an async context manager: entering loads the resident models, leaving stops all."""
 
@@ -162,7 +166,7 @@ class LoadRunner:
         launcher: Launcher,
         catalog: FileSource | None = None,
         doubts: Doubts | None = None,
-        host_memory: Callable[[], tuple[int, int] | None] = host_memory,
+        host_memory: Callable[[], Awaitable[tuple[int, int] | None]] = _plain_host_memory,
     ) -> None:
         """`catalog` is needed with the catalog source, and not used with the local one. Without
         `doubts` they are forgotten when this ends. `host_memory` gives the bytes the host has and
@@ -215,6 +219,7 @@ class LoadRunner:
         self._closed = True
         if self._timer is not None:
             self._timer.cancel()
+        starting = dict(self._running)
         kinds = (self._preparing, self._looking, self._running, self._asking, self._measuring)
         tasks = [
             *self._going_on,
@@ -223,13 +228,21 @@ class LoadRunner:
         ]
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # All at once: a start that is given up stops its engine first, and one that hangs must not
+        # take the time of the others.
         for load_id, instance in self._instances.items():
             if load_id not in self._stopping:
-                name = f"load {short(load_id)}"
-                self._stopping[load_id] = asyncio.create_task(self._stop_instance(name, instance))
-        await asyncio.gather(*self._stopping.values(), return_exceptions=True)
+                stop = self._stop_at_the_end(load_id, instance, starting.get(load_id))
+                self._stopping[load_id] = asyncio.create_task(stop)
+        await asyncio.gather(*tasks, *self._stopping.values(), return_exceptions=True)
         await self._doubts.close()
+
+    async def _stop_at_the_end(
+        self, load_id: str, instance: EngineInstance, running: asyncio.Task[None] | None
+    ) -> None:
+        if running is not None:
+            await asyncio.wait({running})
+        await self._stop_instance(f"load {short(load_id)}", instance)
 
     def refuse_waiting(self) -> None:
         """Berth is about to stop: refuse the requests that wait for a place, and any new one.
@@ -428,7 +441,7 @@ class LoadRunner:
             if isinstance(one, Measured)
         }
         try:
-            total, available = self._host_memory() or (None, None)
+            total, available = await self._host_memory() or (None, None)
         except Exception as error:
             log.error("the host's memory cannot be measured: %s", where(error))
             total = available = None

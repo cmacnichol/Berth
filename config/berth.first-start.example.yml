@@ -156,7 +156,9 @@ engines:                         # taken over at the first start. The program of
   #   start_timeout_s: 300
 
   # Remove the first "# " of each line below to turn text into speech with mlx-serve, also an entry of
-  # its own. A workload or model default has to name it and set task: speech.
+  # its own. A workload or model default has to name it and set task: speech. The memory for
+  # one request is far more than the model's files: docs/configuration.md, "An mlx-serve engine for
+  # speech".
   # mlx-serve-speech:
   #   type: mlx-serve
   #   tasks: [speech]              # chat and embeddings when left out
@@ -165,14 +167,15 @@ engines:                         # taken over at the first start. The program of
   #     log-level: warn
   #   ports: 9210-9219
   #   formats: [mlx]
-  #   overhead_factor: 1.2         # a guess, not measured
-  #   overhead_gb: 2               # a guess, not measured
+  #   overhead_factor: 1.2
+  #   overhead_gb: 12.5            # measured with Kokoro: any length of text, at normal speed
   #   settings: [task, idle_unload_s, resident, memory_gb, options]
   #   start_timeout_s: 300
 
   # Remove the first "# " of each line below to write down recordings with mlx-serve, also an entry of
-  # its own. A workload or model default has to name it and set task: transcription. Not tried with a
-  # real engine yet.
+  # its own. A workload or model default has to name it and set task: transcription. Longer recordings
+  # than about 4 minutes need a memory_gb for the model: docs/configuration.md, "An mlx-serve engine
+  # for transcription".
   # mlx-serve-transcription:
   #   type: mlx-serve
   #   tasks: [transcription]       # chat and embeddings when left out
@@ -181,8 +184,8 @@ engines:                         # taken over at the first start. The program of
   #     log-level: warn
   #   ports: 9220-9229
   #   formats: [mlx]
-  #   overhead_factor: 1.2         # a guess, not measured
-  #   overhead_gb: 2               # a guess. More for long recordings
+  #   overhead_factor: 1.2
+  #   overhead_gb: 7               # measured with Qwen3-ASR-0.6B: recordings of up to 4 minutes
   #   settings: [task, idle_unload_s, resident, memory_gb, options]
   #   start_timeout_s: 300
 

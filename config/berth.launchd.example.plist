@@ -36,10 +36,10 @@
   <integer>30</integer>
 
   <!-- launchd allows 5 s by itself, then kills Berth: the running answers are cut off and
-       llama-server is left running. Berth can need more than 100 s when an engine hangs, but macOS
-       26.4 and later give 60 s at most, whatever is here. -->
+       the engines are left running. 60 s are the most that macOS 26.4 and later give, whatever
+       is here. Berth needs about 50 s when an engine hangs, and otherwise less. -->
   <key>ExitTimeOut</key>
-  <integer>150</integer>
+  <integer>60</integer>
 
   <!-- Keeps macOS from slowing down Berth and the engines it starts. -->
   <key>ProcessType</key>

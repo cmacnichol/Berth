@@ -4,7 +4,8 @@ Berth also listens where the catalog calls it.
 Stopping: no new connections, and the catalog gets no answer any more. Requests that wait are
 refused, running answers get `FINISH_S` to end and are then cut off, the last usage totals are
 written, the engine instances Berth started are stopped and its models in other engines unloaded.
-Being asked a second time skips the wait for answers.
+Being asked a second time skips the wait for answers. On macOS all of it has one deadline:
+`berth.stopping`.
 """
 
 import asyncio
@@ -36,28 +37,21 @@ from berth.load_runner import LoadRunner
 from berth.open_files import raise_limit
 from berth.problems import ConfigError, Problem, place
 from berth.resolve import Checked
+from berth.stopping import Stop as Stop
 from berth.usage import Usage
 from berth.usage_file import FILE_NAME as USAGE
 
 log = logging.getLogger(__name__)
 
-FINISH_S = 30
-"""How long running answers may take to end when Berth stops. Engine instances then get up to 10 s
-more, or 30 s for one with a persistent prompt cache, so the service manager has to allow over 40 s,
-or 60 s."""
+MACOS_FINISH_S = 15
+"""Shorter than elsewhere, so that about 30 s of the whole time are left for the engines."""
+OTHER_FINISH_S = 30
+FINISH_S = MACOS_FINISH_S if sys.platform == "darwin" else OTHER_FINISH_S
+"""How long running answers may take to end when Berth stops. Elsewhere than on macOS, engine
+instances then get up to 10 s more, or 30 s for one with a persistent prompt cache, so the service
+manager has to allow over 40 s, or 60 s."""
 CUT_OFF_S = 1
 """For the answers that are left then: to be sent out, and once more after they are cancelled."""
-
-
-class Stop:
-    """Set `asked` to stop Berth, and `hurry` as well not to wait for running answers."""
-
-    def __init__(self) -> None:
-        self.asked = asyncio.Event()
-        self.hurry = asyncio.Event()
-
-    def ask(self) -> None:
-        (self.hurry if self.asked.is_set() else self.asked).set()
 
 
 def serve(checked: Checked, file: str) -> None:
@@ -88,9 +82,12 @@ async def run(
         async with (
             contextlib.AsyncExitStack() as to_the_end,
             new_engine_session() as session,
-            Engines(config, session, checked.keys) as engines,
+            Engines(config, session, checked.keys, stop) as engines,
             catalog_of(config, session, keys, checked.keys) as catalog,
-            LoadRunner(config, checked.names, checked.rejected, engines, catalog, doubts) as loads,
+            LoadRunner(
+                *(config, checked.names, checked.rejected, engines, catalog, doubts),
+                host_memory=engines.host_memory,
+            ) as loads,
             contextlib.AsyncExitStack() as hooks_open,
         ):
             # Only now does no other Berth use the data folder. The last write goes on while the

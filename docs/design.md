@@ -363,8 +363,8 @@ Built on 2026-12-24. The owner decided that low free memory holds a load back, a
 
 | Question | Choice | Why |
 |---|---|---|
-| Is it on | Only when the host config has `keep_free_gb`. The number is always shown | On a host with a separate graphics card the system's number says nothing about where the models are. And on macOS it can be too low by the size of a model file, below |
-| What is free | `available` of psutil. On macOS that is free plus inactive memory. File pages that the system calls active are not in it, although it could drop them, so **the number can be too low**. Seen on 2026-12-24: after a `llama-server` with a mapped file had ended, it stayed 0.75 GB lower for the three minutes it was watched, with a file of 0.81 GB. On 2026-12-31, with a mapped file of 35 GB, it was still 4.4 GB lower 4 minutes after the unload (issue 189). It rose again when the same file was loaded without mapping | There is no better number without reading each system's own |
+| Is it on | Only when the host config has `keep_free_gb`. The number is always shown | On a host with a separate graphics card the system's number says nothing about where the models are. And on macOS it can still be too low, below |
+| What is free | `available` of psutil. On macOS that is free plus inactive memory, and since issue 189 Berth adds the file pages that the system calls active and that no engine needs: "File pages on macOS" below | Without them the number stayed too low after a `llama-server` with a mapped file had ended |
 | What a load may use of it | Free memory, less `keep_free_gb`, less what each load in memory may still take: its reserved size less its measured one, never below 0. For oMLX, the reserved size of all its loads less its whole process | A load that has just started has taken nothing yet, so several could start in the same free memory. One that takes more than its estimate counts as what it takes, because that is no longer free |
 | When a measured size is too low | The load is taken to have more to come than it has, so others wait longer than they need to | The safe side |
 | When a size is not known | A loaded model is taken to have what is reserved for it, one that is loading to have nothing | The same |
@@ -374,6 +374,65 @@ Built on 2026-12-24. The owner decided that low free memory holds a load back, a
 | What is not | Resident models and those with a request in flight. **Not chosen**: draining a busy model, as is done for the budget | The number is less sure than the budget, and a drain makes the clients of a model that works wait |
 | With the budget | An eviction or a drain that the budget asks for is done only if the host then has enough free memory. When both are short, the idle models for free memory go after `drain_after_s`, and after a drain | Nothing is unloaded in vain |
 | Who goes first | A load that waits for free memory keeps no turn. Once something is unloaded for it, the memory is kept for it, also from loads on other engines, until it starts, nobody waits for it, its engine is in trouble, or the host is short again. It is also not kept while the load has no turn for the budget, for example because it needs the room of an oMLX that is away; it is kept again once the load has its turn and the host has enough | When it can start is not up to Berth before that, and it would hold up loads that fit |
+
+#### File pages on macOS
+
+Built and measured on macOS on 2027-01-01 (issue 189). macOS keeps the pages of a file that nobody uses any more, and calls many of them active. It drops them when memory is needed, but `available` does not have them. Seen on 2026-12-24: after a `llama-server` with a mapped file of 0.81 GB had ended, the number stayed 0.75 GB lower for the three minutes it was watched. On 2026-12-31, with a mapped file of 35 GB, it was still 4.4 GB lower 4 minutes after the unload.
+
+The pages of a **loaded** model are file pages too, and a number that is too high lets Berth load into memory that is not there. So wherever the numbers leave a choice, the lower result is taken:
+
+> The lowest of these three, and never below 0:
+>
+> 1. free + inactive + (active file pages − what engines may have mapped, never below 0)
+> 2. free + inactive + active file pages − what engines have mapped and is not wired
+> 3. the host's memory − what the engines have
+>
+> where active file pages = file-backed − inactive − speculative, never below 0
+
+The second is there because of what the measurement showed: **some minutes after the last request, the pages of a loaded model that maps its file become inactive, and `available` then counts a model in memory as free**, 38 GB too much with the file below. So the old number could be too high as well as too low.
+
+| Part | Where from | Why |
+|---|---|---|
+| File-backed, and the others | `host_statistics64` of macOS, all from one call. `vm_stat` shows the same. Wired pages are not among the file-backed ones | One call, because pages move between the groups |
+| Less the inactive ones | All of them are taken to be file pages | They are counted already, and macOS does not say how many of them are file pages |
+| Less the speculative ones | Read from a file ahead of need | They are in the free **and** in the file-backed number, by the source of the kernel. oMLX, where the idea comes from, does not take them off |
+| What one process of an engine may have mapped | Its resident size less its footprint. All of the resident size when the footprint is larger | The footprint leaves out the pages of a mapped file. When it is larger, it has something that is not resident, such as GPU buffers, and the difference says nothing |
+| And what is compressed on the whole host | Added to that, up to the resident sizes of all engines | A footprint also has what was compressed, which is not resident, and so hides as many mapped pages. macOS does not say whose it is |
+| What is mapped and not wired | What the engines have mapped, this time at the least: resident size less footprint, and 0 when that is below 0. Without the files of the processes that explain the wired memory of the host: those that together come closest to it without being above it. When others come as close but for 1/32 of the host's memory, those with the fewest mapped pages | While the GPU works with a model, and for about 3 to 5 minutes after, all of it is wired, and its pages are in none of the other numbers. Taken off all the same, they would count twice. Later none of it is wired. macOS does not say whose wired memory is: for an engine instance it gave 0 |
+| Less what the engines have | The larger of resident size and footprint, for each process | Inactive pages can be a loaded model's. A file that two engine instances map counts twice here, so the number is too low then |
+| Which processes | Those of Berth's own engine instances, also while they start or stop, and of each oMLX: what listens on its port. With the processes they started | An oMLX at whose address nothing listens has none |
+| When something is not known | `available`, as before. That is so when a call fails, when the numbers contradict each other, and when a process of an engine cannot be seen, as that of an oMLX under another account | |
+| After a kill | `available`, without file pages | The pages of the killed engine's file would hide that its own memory did not come back |
+
+The engines are read after the pages: what an engine maps in between is then taken off, and not missed.
+
+**How wrong it can be.** Too low: by the inactive pages that are not file pages, by what is compressed while an engine is loaded, and by all that an engine has resident while its footprint is larger. Once a loaded model is idle, also by the inactive pages that are another program's own. **Too high: by the file pages that other programs have mapped and use, as far as macOS calls them active.** That is at most what was added, so it is never more than file-backed less inactive less speculative. The system can drop these pages and read them again, so nothing is lost, but that program gets slower. It can be as much as a whole model file when an engine that Berth does not know, such as a `llama-server` started by hand, has one mapped. While a loaded model is idle, also by its mapped file, if other programs have as much wired as that model has in all: then it looks as if it were in use. That is the mistake `available` makes every time.
+
+**Seen on macOS 27.2.1 on Apple silicon with 137 GB on 2027-01-01**, with a `llama-server` 1.2.0 behind a test Berth and the largest GGUF file there, 64.19 GB. It had 42 GB of it in memory, mapped or not. A program beside it, an oMLX that Berth did not know, had about 8 GB wired all the time. Sizes in GB:
+
+| When | Resident size and footprint | `available` | Berth | The beginning, less what the engines have |
+|---|---|---|---|---|
+| Nothing loaded | | 116.6 | 120.0 | |
+| Mapped, after an answer | 42.15 and 0.78 | 76.1 | 76.1 | 77.9 |
+| Mapped, idle for 200 s | 42.15 and 0.63 | 76.4 | 76.4 | 77.9 |
+| **Mapped, idle for 320 s** | 42.15 and 0.63 | **116.0** | **77.9** | 77.9 |
+| Gone for 1 s, and for 60 s | | 116.5 | 120.0 | 120.0 |
+| The same file mapped again | 42.15 and 0.77 | 76.2 | 76.2 | 77.9 |
+| A second one beside it, 0.81 GB, mapped | 1.16 and 0.30 | 76.2 | 76.2 | 76.7 |
+| Both idle, then the second one used | 1.16 and 0.43 | 115.4 | 75.9 | 76.7 |
+| The large one gone, the second one there | 1.16 and 0.30 | 116.7 | 118.1 | 118.9 |
+| Not mapped (`load-mode` `none`), after an answer | 42.15 and 42.23 | 75.8 | 75.8 | 77.8 |
+| Not mapped, idle for 200 s | 42.15 and 42.09 | 75.9 | 77.8 | 77.9 |
+| Gone for 1 s | | 118.2 | 120.2 | 120.0 |
+| `mlx-serve`, files of 1.02 GB, after an answer | 0.54 and 1.11 | 116.8 | 118.7 | 118.9 |
+| Gone for 1 s | | 118.0 | 120.4 | 120.0 |
+
+- Resident size less footprint was within 0.2 GB of what `vmmap` gives as the resident part of mapped files, for each `llama-server`. `mlx-serve` has none mapped, and its footprint is the larger one.
+- After an unload most pages of the file were inactive at once, so `available` was only 2 to 4 GB below Berth's number, as it was before the load.
+- Before the oMLX had a model, an earlier formula with only the first and the third number gave 96 GB for the idle model, where 87 was right. With the oMLX's memory beside it, one that took all wired memory above 1/32 of the host's for the model's gave 84 where 78 was right. Hence the second number, and that a model is wired as a whole or not.
+- Nothing was short of memory, and hardly anything was compressed (0.15 GB). **Not measured**: a host that is short, two large models, and an oMLX that Berth attaches to.
+
+**Not chosen**: taking off the whole resident size of every engine. That needs no assumption about the footprint, but it takes off a model that is not mapped too, and then hardly anything is left to add while one is loaded. It is the way out if the difference turns out not to be good enough on some engine.
 
 The scheduler stays pure: it asks for a measurement (`Measure`) and is told the answer, as with `Look`. The time between the measurement and the moment a model has taken its memory cannot be closed: another program may grow in it. What oMLX has is also from Berth's last look, up to 2 s before. `keep_free_gb` is for both.
 
@@ -932,6 +991,8 @@ Built on 2026-12-22 (issues 7 and 8). `src/berth/catalog.py` asks the catalog, `
 | A load that is waiting for room when its alias moves | Prepared again | The path may now lead to files of another size |
 | How large a load is | The inventory's bytes of the model, what it always needs and the draft in use, with the engine's overhead as in the row "Memory" under "Decisions". Prepare gives no sizes, so when it names other revisions than the inventory, Berth gets the inventory first | Berth looks at none of the catalog's files |
 | How the paths are checked | As text: absolute, on this host, without `..`, and a kind of path the format can have. They go to the engine as an argument of their own, never through a shell | The catalog has verified the file, and a look at it would tell Berth nothing it could do better |
+| Files that only some engines take (issue 226) | Berth says in both questions which roles it knows, and `NEEDED_ROLES` in `inventory.py` is the one list of them, with the engine types that can be given each. A per-layer embedding table (`ple`) goes to `llama-server` only. On another engine the name is unavailable, with the reason. Said in the query, because ModelHarbor refuses a body with a field more and ignores a query | `llama-server` ends without the table, so a model that needs one must not be offered as complete to a Berth that does not know it |
+| How much a per-layer embedding table counts | All its bytes, as any other file, and `memory_gb` cannot be below the size of all files | The engine can read it from the disk on demand, but the catalog does not say yet which part (ModelHarbor's issue 377, Berth's 227). Until then Berth may reserve far more than the load takes |
 | When the catalog does not answer | The load uses the inventory's paths, when it has one for every role and none is in doubt. A file is in doubt once prepare has said something else than the inventory: that it is still making files ready for a load that uses it, or that it is another revision now. That holds for every load that uses the file, also after a restart (`src/berth/doubts.py`, kept in the data folder), until prepare says "ready" with the inventory's revision or the inventory has another one. Berth waits for the catalog meanwhile, until the hold ends | An update replaces files in place, so the path in the inventory could lead to half a file, or to another revision whose size and name Berth would report wrongly |
 | Which inventory is used | The latest that can be used whole. One with which the resident models do not fit together is not used and not kept, and the reason is shown; an edit that solves it takes it into use | Berth could not start again with it |
 | When a loaded model leaves the inventory, or its next revision could not be served | It goes on answering, with the reason shown. The name is withdrawn when the load is gone | A request for a loaded model does not depend on the catalog |
@@ -1039,7 +1100,7 @@ Built on 2026-12-27 (issue 111): `src/berth/splash.py` has the support profile a
 | The cache's folder | `splash-prompt-cache` in `data_dir`, one for all Splash engines. Splash makes it, Berth only narrows its rights | Splash leaves a folder out of Time Machine only when it makes it (read). One folder is easy to find and delete. Its namespaces keep models apart (read) |
 | A cache left behind | A warning at each start. Berth deletes nothing | **Not chosen**: deleting it when no engine is `persistent`, which a mistake in the host config would do at once, and a "Clear cache" action, which has to know that no instance uses the folder |
 | Cache salt per client | Not built | Berth changes only the model's name in a request. Clients share cached beginnings on disk as they do in memory |
-| Stopping | `SIGTERM`, and a kill after 10 s, or 30 s with a persistent cache, and on macOS always after 60 s | With requests running it took 5.6 s at most with the cache off (seen). By its source it finishes requests for 5 s, then gives its engine 15 s, of which up to 8 go to writing the cache; its engine takes the signal from its server alone, so the signal to the whole group does not cut this short (read) |
+| Stopping | `SIGTERM`, and a kill after 10 s, or 30 s with a persistent cache, and on macOS always after 60 s, or when the time of a stop of Berth is over ("Engine instances") | With requests running it took 5.6 s at most with the cache off (seen). By its source it finishes requests for 5 s, then gives its engine 15 s, of which up to 8 go to writing the cache; its engine takes the signal from its server alone, so the signal to the whole group does not cut this short (read) |
 
 **Not done**: a loaded model whose engine Splash is starting again stays loaded in Berth, and requests get its `503` `engine_recovering` until the new one is ready, which took under 2 s (seen). Its release is not read from a running one, so State shows no version for it.
 
@@ -1073,6 +1134,7 @@ Seen on 2026-12-22 on Windows 11 x64, CPU only, with the `llama-server` that LM 
 | A split model in the Hugging Face cache (macOS) | The shards in `snapshots/` are links into `blobs/`, named by their hash. Berth gives the engine the registered path, so it finds the second shard by name. The model folder has to hold both, as the repository's own folder `models--<owner>--<name>` does |
 | Client leaves an answer that is not streamed | **The engine does not notice and generates the whole answer**, also when called without Berth. Its slot stays busy until then |
 | `--model-draft` | Turns drafting on by itself only for a draft whose metadata says what kind it is, by its source MTP and DFlash. With an ordinary smaller model the engine loads it, does not use it and does not say so. That kind needs `--spec-type draft-simple` as well, which crashed the engine without a draft |
+| `--ple` | Read in its source at commit 96585a55b on 2027-01-01, **not run**. Another name for `--shard`: a list of more GGUF files of the model, separated by commas, with quotes as in CSV, where two quotation marks stand for one. A path without a comma or quotation mark needs none. A file that holds nothing but `per_layer_token_embd.weight` may have any name, and a split numbering in it is ignored. It takes the place of such a table in the model's own files |
 | Is the draft used? | `GET /slots` has `speculative` for each slot. A draft with another vocabulary is loaded and not used: `speculative` is false. An answer has `draft_n` under `timings` when it was drafted |
 | Requests running | `GET /slots` shows `is_processing` for each slot. Berth counts for itself and asks only after a dropped request that was not streamed. The answer can take seconds while a prompt is read (4 s seen), and with `--no-slots` it is `501` |
 
@@ -1229,7 +1291,7 @@ Built on 2026-12-28, on the pattern of images, and run with LTX-2.5 on macOS: [2
 
 ### Speech on `mlx-serve` and oMLX
 
-Built on 2026-12-31 (issue 209), on the pattern of video. oMLX has run with it since ("CrispASR", below), `mlx-serve` has not. The facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
+Built on 2026-12-31 (issue 209), on the pattern of video. Both have run with it since: oMLX ("CrispASR", below) and `mlx-serve` ("Speech and transcription with a real `mlx-serve`", below). The facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
 
 | Question | `mlx-serve` | oMLX |
 |---|---|---|
@@ -1258,7 +1320,7 @@ Not included: sound effects, music, changing a sound (`/v1/audio/process` of oML
 
 ### Transcription
 
-Built on 2026-12-31 (issue 210) for `mlx-serve` and oMLX, with fake engines. oMLX has run with it since ("CrispASR", below), `mlx-serve` has not. What clients can ask of each engine is in [http-api.md](http-api.md#transcription). What follows was read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
+Built on 2026-12-31 (issue 210) for `mlx-serve` and oMLX, with fake engines. Both have run with it since: oMLX ("CrispASR", below) and `mlx-serve` ("Speech and transcription with a real `mlx-serve`", below). What clients can ask of each engine is in [http-api.md](http-api.md#transcription). What follows was read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9:
 
 | Question | `mlx-serve` | oMLX |
 |---|---|---|
@@ -1280,6 +1342,36 @@ Built on 2026-12-31 (issue 210) for `mlx-serve` and oMLX, with fake engines. oML
 | The end of a stream | The event `transcript.text.done` | oMLX sends no `[DONE]`. A client that leaves right after it has its answer |
 | Limits of the engines, such as WAV only | Documented. Not chosen: converting recordings, or refusing what an engine ignores | Berth stays out of what the engine can do, which changes with its versions |
 | The helpers of `mlx-serve` | Not given. Not chosen now: a second model for a load | It would need memory, files from the catalog and a setting of its own |
+
+### Speech and transcription with a real `mlx-serve`
+
+On macOS with Apple silicon, behind Berth, with `mlx-serve` 26.12.6 (issue 223). On 2026-12-31 speech worked as WAV, as PCM and as a stream, with and without a voice, and transcription as `json`, `text` and `verbose_json`.
+
+The memory was measured on 2027-01-01, with `ddalcu/Kokoro-82M-MLX-Serve` (b5899d2, 0.36 GB) and `mlx-community/Qwen3-ASR-0.6B-8bit` (89e96d9, 1.01 GB). It was read about every 20 ms, and the highest value that macOS keeps for a process was read too: the table has the higher of the two. Each length had an engine instance of its own, which was new. The recordings were made with Kokoro.
+
+| Request | Runs | Most memory |
+|---|---|---|
+| Speech, 480 characters | 2 | 7.2 GB |
+| 1,000 characters | 4 | 12.1 GB |
+| 2,000 characters | 2 | 12.2 GB |
+| 4,000 characters | 2 | 12.2 GB |
+| 4,096 characters | 4 | 12.3 GB |
+| 4,096 characters with `speed` 0.5 | 1 | 14.1 GB |
+| 4,096 characters with `speed` 0.25 | 1 | 18.3 GB |
+| Transcription, 10 s | 2 | 2.1 GB |
+| 4 minutes, the first recording | 3 | 6.1 GB |
+| 4 minutes, eight different recordings one after another | 8 | 8.0 GB, from the fifth on |
+| 10 minutes, the first recording | 1 | 7.8 GB |
+| 10 minutes, after eight of 4 minutes | 1 | 9.9 GB |
+
+- **The peak of speech levels off** at about 1,000 characters. By the source, Kokoro speaks a long text in windows of at most 510 phonemes and joins the sound. Text without full stops took as much, and one of numbers and capitals less (10.8 GB). Slower speech makes more sound in each window, and takes more.
+- **Speech gives nearly all of it back**: 5 s after an answer the engine had 0.5 to 0.7 GB. In the runs of 2026-12-31 it was back within a second or so.
+- **Transcription keeps some.** Each new recording of 4 minutes left about 0.5 GB behind, until about 2 GB more were held than before the first. That is the default size of the prefix cache of `mlx-serve`, which is probably what it is. The same recording a second time took only 2.6 GB. An earlier run with 229 s, on 2026-12-31, had seen 4.5 GB.
+- **The estimate does not fit these loads.** What one request takes goes with its length and, for speech, its speed, which the client chooses and Berth does not read. Until the peak is reserved for each request (issue 229), `overhead_gb` or a `memory_gb` has to cover it for as long as the model is loaded.
+
+What the example host config reserves (owner, 2027-01-01): for speech the level, for transcription enough for about 4 minutes. `overhead_gb: 12.5` and `7` give 12.9 and 8.2 GB. With them, five sounds of 1,000 to 4,096 characters at normal speed and eight recordings of 4 minutes stayed within what was reserved.
+
+Not tried: a client that leaves, other models, and recordings of more than 10 minutes.
 
 ### CrispASR
 
@@ -1591,10 +1683,11 @@ Built on 2026-12-22 (issue 5): `src/berth/launcher.py` and `src/berth/processes.
 - **Ready** means that health answers `200` and that the port belongs to the process Berth started, so another program's answer is never taken for the engine's.
 - **With a draft**, the engine is started with `--model-draft` alone, so that it can recognise the kind of draft. If `GET /slots` then says that it does not draft, it is stopped and started once more with `--spec-type draft-simple`, for an ordinary model. Berth remembers that for the draft until it stops. If the engine does not draft then either, the load fails: never a plain load instead. Berth opens no model file, so it cannot know the kind beforehand. Each of the two starts has the whole start timeout.
 - **A failed start or an unexpected exit** gives a reason that may be shown to a client. What the engine printed until then goes to Berth's log, with the folders of the program, the model files and Berth's data left out. Once it is ready its output is read and thrown away, because it can quote requests.
-- **Stopping** asks first (`SIGTERM`) and kills after 10 s, on macOS after 60 s, for the whole process group. Windows has no request that `llama-server` answers, so there the process and those it started are ended at once.
+- **Stopping** asks first (`SIGTERM`) and kills after 10 s, on macOS after 60 s or when the time of a stop of Berth is over, for the whole process group. Windows has no request that `llama-server` answers, so there the process and those it started are ended at once.
 - **Why 60 s on macOS** (issue 187): in oMLX's [issue 2184](https://github.com/jundot/omlx/issues/2184) the memory of a killed process with a very large model stayed wired until the Mac was restarted, and a clean unload took 6.7 to 10 s. oMLX gives Splash 60 s. That was read. On 2026-12-31 Berth killed two frozen engines on macOS 27.2.1 after the 60 s, a `llama-server` with 2 GB reserved and an `mlx-serve` with 22 GB, and all memory came back. Nothing larger was killed. The time is one number: one that grows with the size of the load would need measurements that nobody has. An engine that ends sooner costs nothing, and one that hangs keeps its room for up to a minute. The time counts once for a process, however often it is asked to stop.
-- **launchd gives Berth 60 s at most** ([Apple's support confirms it](https://developer.apple.com/forums/thread/854315), since macOS 26.4), and all that Berth allows can add up to more than 100 s: 30 s for the answers, 60 s for the engine, 10 s to look for its memory. With an engine that hung during an answer, launchd ended Berth first and the engine was left to the next start (2026-12-31). It is documented and not solved: a stop that fits into the 60 s has to give the answers or the engine less time.
-- **Memory that does not come back after a kill** is looked for on macOS: free memory just before the kill, plus the footprint of the engine, against free memory for up to 10 s after it. The footprint leaves out the pages of a mapped model file, which macOS may not count as free although nothing is lost ("Free memory"). It is reported when more than half, and more than 1 GB, is missing. The load counts as in memory until then, so no other one starts and blurs the number. It is a sign and no proof, so it changes no decision: another program may have taken the memory. It is not kept when Berth starts again. An engine that ended by itself, or was killed by somebody else, is not looked at.
+- **launchd gives Berth 60 s at most** ([Apple's support confirms it](https://developer.apple.com/forums/thread/854315), since macOS 26.4), so there the whole stop has one deadline, 50 s from when Berth was asked (issue 221, `src/berth/stopping.py`). Before, the times added up to more than 100 s, and with an engine that hung during an answer launchd ended Berth first and the engine ran on (2026-12-31). Running answers get 15 s (owner, 2027-01-01). An engine that still runs 49 s after the request is killed, so it has at least about 30 s, which a Splash with a persistent prompt cache needs, and more when the answers end sooner. Whatever waits for an engine reads the deadline as it waits, so an unload that was under way, a start that is given up and the unloading of models in an oMLX are held to it too. All engines are stopped at once. One that is still there a second after the kill is left to the next start. Being asked a second time skips the wait for answers and changes nothing else. **Seen on 2027-01-01** on macOS 27.2.1, as a launchd job of a user with `llama-server` and a 0.8 GB model: with a frozen engine, idle or during an answer, and with two of them, Berth ended by itself after 49 to 50 s and left no process. Not tried there: a Splash, and a larger model. Linux and Windows keep the single times, because a service manager can be told to allow their sum.
+- **What an earlier Berth left** gets 10 s at the start and is then killed: Berth answers nobody until then, and such an engine has mostly been asked before. Whether its memory comes back is looked for while Berth already answers. A one-model engine is started only after that look, for up to 10 s, because what it takes would count as missing. A load in an oMLX does not wait for it. With a frozen `llama-server` left by a killed Berth, launchd started the next one and it answered 12 s after the kill (2027-01-01).
+- **Memory that does not come back after a kill** is looked for on macOS: free memory just before the kill, plus the footprint of the engine, against free memory for up to 10 s after it. The footprint leaves out the pages of a mapped model file, which macOS may not count as free although nothing is lost ("Free memory"). It is reported when more than half, and more than 1 GB, is missing. The load counts as in memory until then, so no other one starts and blurs the number. While Berth stops, the look is left out: it would take time, and nobody could read the result. It is a sign and no proof, so it changes no decision: another program may have taken the memory. It is not kept when Berth starts again. An engine that ended by itself, or was killed by somebody else, is not looked at.
 - **After a crash**, `instances.json` in the data folder says which processes were Berth's, by process ID and start time together. At start Berth stops those and no others. Berth holds a lock on `instances.lock` beside it for as long as it runs, so a second Berth on the same data folder does not start. A crash in the moment between starting a process and writing the file leaves a process Berth will not stop.
 - **Under systemd** the example service has `KillMode=mixed` (issue 50): systemd asks only Berth to stop, and kills whatever is left in the service once Berth has ended, also in a crash. A killed engine loses nothing that its next start needs. That also covers the process of the line above. Not chosen: `process`, which leaves the cleanup to Berth. The engines then keep their memory until Berth has started again, or for good when it cannot. Nor the default, `control-group`, which stops the engines while they still answer. launchd and Windows leave the engines running after a crash, so Berth's own cleanup is needed there.
 - **`psutil`** finds a process's start time, children and ports. The alternative was separate code for each system.

@@ -113,6 +113,7 @@ def test_what_the_host_config_names_later_is_taken_over_then(files: Files) -> No
     ("name", "text", "problem"),
     [
         ("inference.keys", "a-key\nSECRET SECRET\n", "inference_file: line 2 holds more than"),
+        ("inference.keys", "a-key client=SECRET app\n", "line 1 has a wrong .* contain spaces"),
         ("admin.key", "key-two\n", "admin_file: line 1: this key is also an inference key"),
         ("omlx.key", "SECRET SECRET", "engines.omlx.admin_key_file: it must hold one key"),
     ],
@@ -236,8 +237,6 @@ async def test_a_removed_key_of_an_engine_stays_away(files: Files) -> None:
         ("POST", "/inference", {"key": ""}, "invalid_key", "no key"),
         ("POST", "/inference", {"key": "admin-key"}, "invalid_key", "admin key"),
         ("POST", "/inference", {"key": "inference-key"}, "invalid_key", "already"),
-        ("POST", "/inference", {"key": "SECRET", "client": "un named"}, "invalid_entry", "1 to 40"),
-        ("POST", "/inference", {"key": "SECRET", "client": "unnamed"}, "invalid_entry", "unnamed"),
         ("POST", "/inference", {"SECRET": "x"}, "invalid_entry", "key: is required"),
         ("POST", "/inference", {"key": ["SECRET"]}, "invalid_entry", "key"),
         ("PUT", "/catalog", {"key": "admin-key"}, "invalid_key", "Berth's own keys"),
@@ -264,6 +263,53 @@ async def test_edits_that_are_refused(
         assert await shown(berth) == before
         assert "SECRET" not in str(answer.data) + caplog.text
     assert not file_of(files).exists()
+
+
+WRONG_CLIENTS = {
+    "a space": ("SECRET app", "cannot contain spaces. Use '-', '_' or '.' instead, as in 'my-app'"),
+    "a space and more": ("SECRET /" + "x" * 40, "cannot contain spaces. Use"),
+    "another character": (
+        "SECRET/app",
+        "can have only the letters A to Z, digits, '-', '_' and '.",
+    ),
+    "too long": ("SECRET" + "x" * 35, "can have at most 40 characters"),
+    "reserved": ("unnamed", "cannot be 'unnamed': Berth uses it for keys without a name"),
+    "empty": ("", "cannot be empty"),
+    "no text": (["SECRET"], "input should be a valid string"),
+}
+
+
+@pytest.mark.parametrize("edit", ["add", "change", "rename"])
+@pytest.mark.parametrize(("name", "reason"), WRONG_CLIENTS.values(), ids=WRONG_CLIENTS)
+@run_async
+async def test_what_is_wrong_with_the_name_of_a_client(
+    files: Files, caplog: pytest.LogCaptureFixture, edit: str, name: Any, reason: str
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    async with door(files, FakeEngine(echo)) as berth:
+        before = await shown(berth)
+        body = {"client": name} if edit == "rename" else {"key": "SECRET-key", "client": name}
+        path = "/inference" if edit == "add" else f"/inference/{before['inference'][0]['id']}"
+        method = "POST" if edit == "add" else "PUT"
+        answer = await call(berth, method, f"{path}?version={before['version']}", body)
+        assert code(answer) == (400, "invalid_entry")
+        [said] = answer.data["reasons"]
+        assert said.startswith(f"Client: {reason}")
+        assert answer.data["error"]["message"] == f"Not saved: {said}."
+        assert await shown(berth) == before
+        assert "SECRET" not in str(answer.data) + caplog.text
+    assert not file_of(files).exists()
+
+
+def test_a_wrong_name_in_the_file_is_said_to_be_one(files: Files) -> None:
+    key = {"id": "0123456789abcdef", "digest": "0" * 64, "set_at": "2026-12-28T18:04:11+00:00"}
+    file_of(files).parent.mkdir(exist_ok=True)
+    text = json.dumps({"version": 1, "inference": [{**key, "client": "SECRET app"}]})
+    file_of(files).write_text(text)
+    problem = KeyStore.read(file_of(files)).problem
+    assert problem is not None
+    assert problem.startswith("cannot be used: the name of a client cannot contain spaces")
+    assert "SECRET" not in problem
 
 
 @run_async

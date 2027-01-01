@@ -252,6 +252,15 @@ function savedKey(context, one, redraw) {
 const ONCE = "Copy this key now: Berth cannot show it again once it is gone from this page.";
 const GONE = "The generated key is gone, because the session ended or the page was left.";
 
+// What is wrong with the name of a client, as `client_name` in `keys.py` says it. Berth checks again.
+function clientFault(name) {
+  if (/\s/.test(name)) return "cannot contain spaces. Use '-', '_' or '.' instead, as in 'my-app'";
+  if (/[^A-Za-z0-9._-]/.test(name)) return "can have only the letters A to Z, digits, '-', '_' and '.'";
+  if (name.length > 40) return "can have at most 40 characters";
+  if (name === "unnamed") return "cannot be 'unnamed': Berth uses it for keys without a name";
+  return null; // also for an empty one, which means no name
+}
+
 // `client` is given for an inference key, which has a name. `generates` is given where Berth can make
 // the key: "at once", or "when asked". A generated key can be read, one that is typed cannot.
 function keyForm({ context, id, client, optional, generates, yes, cancel, send }) {
@@ -276,14 +285,23 @@ function keyForm({ context, id, client, optional, generates, yes, cancel, send }
     h("input", {
       id: `${id}-client`,
       type: "text",
-      maxlength: 40,
       autocomplete: "off",
       autocapitalize: "off",
       spellcheck: "false",
       value: visit.drafts.get(id)?.client ?? client,
-      oninput: () => keepName(),
-      "aria-describedby": `${id}-client-hint`,
+      oninput: () => {
+        keepName();
+        showFault(null);
+      },
+      "aria-describedby": `${id}-client-fault ${id}-client-hint`,
     });
+  const fault = h("p", { id: `${id}-client-fault`, class: "hint reason", role: "alert" });
+  const showFault = (reason) => {
+    fault.textContent = reason ? `The client name ${reason}.` : "";
+    fault.hidden = !reason;
+    name.setAttribute("aria-invalid", String(Boolean(reason)));
+  };
+  if (name) showFault(null);
 
   // Read out when it changes.
   const note = h("p", { id: `${id}-generated`, class: "hint", role: "status" });
@@ -322,8 +340,14 @@ function keyForm({ context, id, client, optional, generates, yes, cancel, send }
   const onsubmit = async (event) => {
     event.preventDefault();
     if (sending) return;
-    sending = true;
     show(trouble);
+    const wrong = name && clientFault(name.value.trim());
+    if (wrong) {
+      showFault(wrong);
+      name.focus();
+      return;
+    }
+    sending = true;
     const body = {};
     if (key.value.trim()) body.key = key.value.trim();
     if (name) body.client = name.value.trim() || null;
@@ -344,7 +368,7 @@ function keyForm({ context, id, client, optional, generates, yes, cancel, send }
     h(
       "div",
       { class: "fields" },
-      name && field(`${id}-client`, "Client", name, "Who gets the key, for the log and the usage totals. Letters, digits, - _ and . only."),
+      name && field(`${id}-client`, "Client", [name, fault], "Who gets the key, for the log and the usage totals. Letters, digits, - _ and . only, no spaces."),
       field(
         id,
         optional ? "New key" : "Key",

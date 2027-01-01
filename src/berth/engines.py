@@ -20,19 +20,30 @@ from berth.instance import (
 )
 from berth.key_store import KeyStore
 from berth.launcher import OneModelLauncher
+from berth.memory import EngineProcess
 from berth.omlx import Omlx
 from berth.omlx_profiles import FILE_NAME as PROFILES_FILE
 from berth.omlx_profiles import OwnProfiles
 from berth.omlx_settings import FILE_NAME, SettingsBefore
+from berth.processes import Started, engine_processes, host_memory
 from berth.profile import GivenOptions
 from berth.resolve import Resolved
+from berth.stopping import Stop
 
 
 class Engines:
     """See `berth.instance.Launcher`. Use it with `async with`."""
 
-    def __init__(self, config: HostConfig, session: aiohttp.ClientSession, keys: KeyStore) -> None:
-        self._one_model = OneModelLauncher(config, session)
+    def __init__(
+        self,
+        config: HostConfig,
+        session: aiohttp.ClientSession,
+        keys: KeyStore,
+        stop: Stop | None = None,
+    ) -> None:
+        """`stop` says when Berth is asked to stop, and how long that may take."""
+        self._stop = stop or Stop()
+        self._one_model = OneModelLauncher(config, session, self._stop)
         self._session = session
         self._keys = keys
         self._before = SettingsBefore.read(config.data_dir / FILE_NAME)
@@ -48,7 +59,7 @@ class Engines:
 
     def _attach(self, name: str, engine: OmlxEngine) -> Omlx:
         key = partial(self._keys.engine_key, name)
-        return Omlx(name, engine, self._session, key, self._before, self._profiles)
+        return Omlx(name, engine, self._session, key, self._before, self._profiles, self._stop)
 
     async def __aenter__(self) -> Self:
         await self._one_model.__aenter__()
@@ -111,6 +122,21 @@ class Engines:
 
     def memory(self) -> Mapping[str, EngineMemory]:
         return {name: engine.memory for name, engine in self._attached.items()}
+
+    async def host_memory(self) -> tuple[int, int] | None:
+        """See `berth.processes.host_memory`. An oMLX at whose address nothing listens has no
+        process. One whose process cannot be seen is not known, and then no file page counts."""
+        attached = [one.process for one in self._attached.values() if not one.not_running]
+
+        def processes() -> list[EngineProcess] | None:
+            started: list[Started] = [*self._one_model.file.running()]
+            for one in attached:
+                if not (found := one.find()):
+                    return None
+                started += found
+            return engine_processes(started)
+
+        return await asyncio.to_thread(host_memory, processes)
 
     def not_given_back(self) -> int:
         return self._one_model.not_given_back()

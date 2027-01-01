@@ -27,7 +27,7 @@ A mistake in `settings.json` or `keys.json` is of the second kind, so that the w
 
 ### Stopping
 
-Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connections, refuses requests that wait with `503`, and gives running answers 30 s to end. Then it stops the engine instances it started and unloads its models from oMLX, which may take 10 s more, and 30 s for a `splash` instance with a persistent prompt cache. On macOS every engine instance gets 60 s, and up to 10 s more pass when one had to be killed. So **a service manager has to allow more than 40 s, or 60 s with such a `splash` engine,** before it kills Berth. On macOS Berth can need more than 100 s when an engine hangs, and **launchd never allows more than 60 s**: see [As a service on macOS](#as-a-service-on-macos). Asked a second time, Berth cuts the running answers off. Ending the process in another way, on Windows also by closing its console, can leave engine instances running; the next start stops them.
+Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connections, refuses requests that wait with `503`, and gives running answers 30 s to end. Then it stops the engine instances it started and unloads its models from oMLX, which may take 10 s more, and 30 s for a `splash` instance with a persistent prompt cache. So **a service manager has to allow more than 40 s, or 60 s with such a `splash` engine,** before it kills Berth. **On macOS the whole stop takes about 50 s at most**, also when an engine hangs: running answers get 15 s, and engines the rest, which is at least about 30 s. See [As a service on macOS](#as-a-service-on-macos). Asked a second time, Berth cuts the running answers off. Ending the process in another way, on Windows also by closing its console, can leave engine instances running; the next start stops them. One that does not stop then is killed after 10 s, and Berth answers after that.
 
 ### As a service on macOS
 
@@ -35,16 +35,13 @@ Ctrl-C, `SIGTERM`, and on Windows Ctrl-Break stop Berth. It takes no more connec
 
 | Key | Value | Otherwise |
 |---|---|---|
-| `ExitTimeOut` | 60 or more; here 150, of which current macOS gives 60 | launchd kills Berth too early, and the engines run on. Without it a LaunchAgent on macOS 27 was given 5 s: the running answer was cut off, and `llama-server` ran on until the next start of Berth |
+| `ExitTimeOut` | 60, the most that current macOS gives | launchd kills Berth too early, and the engines run on. Without it a LaunchAgent on macOS 27 was given 5 s: the running answer was cut off, and `llama-server` ran on until the next start of Berth |
 | `KeepAlive` | `SuccessfulExit` false | Berth is not started again after a crash. launchd does not end `llama-server` then; the new Berth does |
 | `UserName` | An account of its own, see [Files and accounts](#files-and-accounts) | Berth, and the engines it starts, run as root |
 
 `ExitTimeOut` and `KeepAlive` were tried on macOS 27 with a LaunchAgent, with an `ExitTimeOut` of 90: a stop during an answer, a restart and a crash. A LaunchDaemon with the same values, under an account of its own, runs on the inference host since 2026-12-23. A start at boot has not been seen yet.
 
-**launchd ends Berth after 60 s, whatever `ExitTimeOut` says.** [Apple's support confirms it](https://developer.apple.com/forums/thread/854315): the limit is there since macOS 26.4 and has no supported way around it. Seen on macOS 27.2.1 with an `ExitTimeOut` of 150 (2026-12-31). 60 s are enough as long as the engines stop when they are asked to, which takes seconds. They are not when an engine hangs:
-
-- **While it is idle**, Berth killed it just in time.
-- **During an answer**, Berth waits up to 30 s for the answer first. launchd then ended Berth, and the engine ran on with its memory. The next start of Berth stopped it, but answered only after 60 s more.
+**launchd ends Berth after 60 s, whatever `ExitTimeOut` says.** [Apple's support confirms it](https://developer.apple.com/forums/thread/854315): the limit is there since macOS 26.4 and has no supported way around it. Seen on macOS 27.2.1 with an `ExitTimeOut` of 150 (2026-12-31). Berth is done before that, also when an engine hangs: see [Stopping](#stopping). Up to `1.0.0rc3` it was not when an engine hung during an answer: launchd ended Berth first, and the engine ran on with its memory until the next start.
 
 So when an engine does not answer, first stop its running requests on the State page, then unload its model and wait until it is gone, before you stop or restart Berth. This way has not been tried with an engine that really hangs.
 
@@ -670,7 +667,7 @@ When Berth says that oMLX **cannot list its models**, look in oMLX's model folde
 
 #### Speech on oMLX
 
-A model that oMLX lists with the type `audio_tts` can be used with `task: speech`, by a workload or its model default. The engine needs no other setting. **It has not been run with a real oMLX**: this was read in the source of 0.8.9.
+A model that oMLX lists with the type `audio_tts` can be used with `task: speech`, by a workload or its model default. The engine needs no other setting. oMLX 0.8.9 has run with it behind Berth, with Kokoro ([design.md](design.md), "With real engines behind Berth"). What follows was read in its source.
 
 - **oMLX needs its part for audio**, which its package has as the extra `audio`: `omlx[audio]`. Without it oMLX still lists such models, but cannot load them and has no endpoint for them.
 - **The engine options do nothing for speech.** oMLX passes none of a model's settings to one that speaks. Leave them out: a load setting would only make a second load.
@@ -750,9 +747,12 @@ Berth gives these itself, so none of them is a setting: `--host 127.0.0.1`, `--p
 | `task: rerank` | `--rerank --batch-size <context_length> --ubatch-size <context_length>` |
 | `gpu_layers` | `--n-gpu-layers <value>` |
 | Projector | `--mmproj <path>` |
+| Per-layer embedding table in a file of its own | `--ple <path>`, in quotes as in CSV when the path has a comma or a quotation mark |
 | Draft, with `drafting` on | `--model-draft <path>`, and `--spec-type draft-simple` when the engine does not use the draft without it |
 
 For embeddings and rerank, `llama-server` has to read one input in a single batch, so both batch sizes are what one request gets. `batch-size` and `ubatch-size` of the engine do not change that; those of a model's engine profile do. A large batch takes more memory, up to many times the size of a small model, and Berth's estimate does not have it ([design.md](design.md), "Measured memory"). Give such a model the context length its inputs need, not the engine's default, and a `memory_gb` when that is long. Berth gives these two tasks `--cache-ram 0` whatever `cache-ram` says: they have no use for the prompt cache, and older versions of `llama-server` fill it all the same.
+
+**A model whose per-layer embedding table is a file of its own** (a split build, with an "n-gram" or "engram" table) is served from the catalog only, and by `llama-server` only. By its source, `llama-server` has `--ple` since v1.0.0. An older one ends at the start. With the local model source there is no setting for the table.
 
 An ordinary smaller model as a draft needs `--spec-type`, and Berth learns it by starting the engine without it first. The first load with such a draft after each start of Berth therefore takes about twice as long.
 
@@ -840,20 +840,23 @@ The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which B
 
 #### An `mlx-serve` engine for speech
 
-`tasks: [speech]` makes it an engine that says a text aloud. **It has not been run with a real engine**: what follows was read in the source of `mlx-serve` 26.12.6. It is an entry of its own, without a `context_length`, and without `context_length`, `parallel` and `drafting` among its `settings`. A workload or model default has to name it and set `task: speech`. The [example host config](../config/berth.first-start.example.yml) has one.
+`tasks: [speech]` makes it an engine that says a text aloud. **`mlx-serve` 26.12.6 has run with it behind Berth, with Kokoro only.** The rest was read in its source. It is an entry of its own, without a `context_length`, and without `context_length`, `parallel` and `drafting` among its `settings`. A workload or model default has to name it and set `task: speech`. The [example host config](../config/berth.first-start.example.yml) has one.
 
 - It loads Qwen3-TTS, Kokoro and Ming-3.0-tts by their folders. What a client can ask of each is in [http-api.md](http-api.md#speech).
 - It makes one sound at a time. Further requests for the same load wait in Berth.
 - **Of the options only `log-level` does something for speech.** The engine accepts the others and does not use them.
-- **Memory.** The `overhead_factor` and `overhead_gb` of the example are guesses. Compare the estimate with what the State page shows for the engine, and give the model a `memory_gb` when it takes more.
+- **Memory.** While it makes a sound, Kokoro takes far more than its 0.36 GB of files: up to 12.3 GB. It works in pieces, so **from about 1,000 characters on, a longer text takes hardly more**, up to the 4,096 characters that were tried. The `overhead_gb: 12.5` of the example covers all of them, and reserves 12.9 GB for as long as the model is loaded. Within a second or so after the sound nearly all of it comes back, so the State page mostly shows far less.
+- **Give the model a `memory_gb`** when clients ask for slower speech, which takes more: with `speed` 0.5 it was 14.1 GB, and with 0.25 18.3 GB, so `memory_gb: 15` or `20`. Give one too when all texts are short: 480 characters took 7.2 GB. Berth looks at neither the speed nor the length. For Qwen3-TTS and Ming-3.0-tts nothing was measured.
+
+The single figures are in [design.md](design.md), "Speech and transcription with a real `mlx-serve`".
 
 #### An `mlx-serve` engine for transcription
 
-`tasks: [transcription]` makes it an engine that writes down recordings. As one for images it is an entry of its own, without `context_length`, `parallel` and `drafting`, and does one request at a time. A workload has to name it and set `task: transcription`. The [example host config](../config/berth.first-start.example.yml) has one. **Nothing of this has run with a real engine**: what follows was read in the source of `mlx-serve` 26.12.6.
+`tasks: [transcription]` makes it an engine that writes down recordings. As one for images it is an entry of its own, without `context_length`, `parallel` and `drafting`, and does one request at a time. A workload has to name it and set `task: transcription`. The [example host config](../config/berth.first-start.example.yml) has one. **`mlx-serve` 26.12.6 has run with it behind Berth, with Qwen3-ASR only.** The rest was read in its source.
 
 - **Models**: Qwen3-ASR, Nemotron 3.5 Transcribe, and LFM3-Audio and other chat models that hear. Leave the option `no-vision` out: it also drops the part of a model that hears, and every request then gets `400`.
 - **It gets one model and no helpers.** `mlx-serve` can use a second model for the times of words and a third for who speaks, but only finds them in a folder of models, which Berth does not give it. What clients then cannot ask for is in [http-api.md](http-api.md#transcription).
-- **Memory.** `overhead_gb` has to cover the longest recording you expect. How much that takes was not measured.
+- **Memory.** It goes with the length of the recording, and it grows with the first recordings after a load, by up to about 2 GB, because the engine keeps something of each. The `overhead_gb: 7` of the example covers **recordings of up to 4 minutes** with `mlx-community/Qwen3-ASR-0.6B-8bit`: 8.2 GB reserved, at most 8.0 GB seen. Give the model a `memory_gb` for longer ones: 10 minutes took up to 9.9 GB, so `memory_gb: 11`. Still longer recordings and other models were not measured.
 
 **On oMLX** no engine of its own is needed: a model that oMLX lists as `audio_stt` gets a workload or model default with `task: transcription`. oMLX has to be installed with its extra `audio`, and needs `ffmpeg` for some formats, in the `PATH` of its service: without it M4A got `500`, while WAV and MP3 worked. Seen with Parakeet on 0.8.9 from Homebrew, which had the audio part already.
 
@@ -943,7 +946,7 @@ Splash keeps what it has computed from prompts, so that the next turn of a conve
 - **One instance for one model's folder.** A second instance of the same model, for example under other load settings, waits 20 s and then keeps a cache only while it is loaded.
 - **All clients share it**, as they share the cache in memory: a request reuses what another client's same beginning left, and `cached_tokens` in its answer shows it. A request with a `cache_salt` of its own shares only with requests that have the same. Berth adds none.
 - **A change of model, draft, context layout or Splash's cache format starts empty.**
-- **Stopping**: a `persistent` instance gets 30 s, and on macOS 60 s, to write its cache before it is killed ("Stopping").
+- **Stopping**: a `persistent` instance gets 30 s, and on macOS 60 s, or about 30 s when Berth itself stops, to write its cache before it is killed ("Stopping").
 - **State** shows for each load what Splash says: how much is used of what it may take, and why it keeps none when it turned the cache off, which Berth also logs.
 - There is no action to clear the cache. To clear it, stop Berth and delete the folder.
 - The raw options of the cache (`max-cache-disk`, `persistent-cache`, `cache-dir` and the others) are refused. oMLX's own Splash integration has an SSD cache setting of its own, which these settings do not reach.
@@ -1251,7 +1254,7 @@ Not offered, with the reason that Berth gives:
 
 ### Memory
 
-A load counts as `memory_gb`, or as the bytes of its files (model, projector, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. A chat load on `llama-server` also counts its prompt cache: the profile's option `cache-ram`, else the engine's, else 2048 MiB. A load on Basalt counts it too: the option `prompt-cache-mb` of the profile, else of the engine. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
+A load counts as `memory_gb`, or as the bytes of its files (model, projector, per-layer embedding table, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. A chat load on `llama-server` also counts its prompt cache: the profile's option `cache-ram`, else the engine's, else 2048 MiB. A load on Basalt counts it too: the option `prompt-cache-mb` of the profile, else of the engine. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
 
 - Resident loads must fit together: in the pool of an `omlx` that has one, otherwise in the budget less all pools. Those of an `omlx` with `memory_max_gb` must also fit in that.
 - Any other load must fit in what the resident ones leave.
@@ -1276,13 +1279,13 @@ The budget is what you allow the models. It cannot know that a model takes more 
 - **A resident model, or one with a request in flight, is never unloaded or drained because free memory is short.** The load then waits until the hold ends, as it does when other programs have the memory.
 - A smaller load may start before one that waits for free memory, until something has been unloaded for that one.
 - When the system does not say how much is free, the budget alone counts, and the log has a warning.
-- Look at the free memory on the State page before you set it, with and without a model loaded. The number is there without the setting too. It is the system's: memory on a separate graphics card is not in it, so leave the setting out on such a host.
+- Look at the free memory on the State page before you set it, with and without a model loaded. The number is there without the setting too. It is the system's, and on macOS Berth adds the pages of files that the system still keeps and no engine needs, such as those of an unloaded model. The pages of a loaded model never count as free. When Berth cannot see the process of an oMLX, because it runs under another account, nothing is added and the number can be too low after a model with a mapped file was unloaded ([design.md](design.md), "File pages on macOS"). Memory on a separate graphics card is not in it, so leave the setting out on such a host.
 
 ### Do not kill an engine on macOS
 
 **Do not end an engine that has a model loaded with `kill -9` or with Force Quit.** Unload the model in Berth, or stop Berth. Users of oMLX report that the memory of a very large model stayed taken after a kill until the Mac was restarted, and that later loads hung. With engines that Berth started, all memory came back after a kill, in one try each with 2 GB and 22 GB (2026-12-31). Nothing larger was tried.
 
-Berth therefore gives an engine 60 s to stop on macOS before it kills it. After a kill it looks for up to 10 s whether the memory comes back. When more than half of it, and more than 1 GB, is still missing, the log and the State page say so, until Berth is started again. Another program that took memory in those seconds looks the same. So look at the free memory first, and restart the Mac when it stays low with no model loaded. Berth counts the memory of that load as free again: only `keep_free_gb` then holds loads back.
+Berth therefore gives an engine 60 s to stop on macOS before it kills it. It is less when Berth itself stops ([Stopping](#stopping)), and 10 s for an engine that an earlier Berth left. After a kill it looks for up to 10 s whether the memory comes back. When more than half of it, and more than 1 GB, is still missing, the log and the State page say so, until Berth is started again. It does not look while it stops itself. Another program that took memory in those seconds looks the same. So look at the free memory first, and restart the Mac when it stays low with no model loaded. Berth counts the memory of that load as free again: only `keep_free_gb` then holds loads back.
 
 ### The GPU limit of macOS
 

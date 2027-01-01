@@ -2,6 +2,28 @@
 
 What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT.md) defines the terms. The reasons are in [docs/design.md](docs/design.md), and every change by date is in [docs/plan.md](docs/plan.md), "What changed".
 
+## Unreleased
+
+### New
+
+- **A GGUF model whose per-layer embedding ("n-gram") table is a file of its own** can be served from the catalog, on a `llama-server` engine ([what it is given](docs/configuration.md#the-llama-server-support-profile)). On any other engine it is unavailable, with the reason. Berth now tells the catalog which kinds of files it knows, and the catalog has to know this one too: until ModelHarbor has its issue 378, it lists no such model. The table counts in full in the memory budget. Not yet run with a real model. No host config needs a change.
+
+### Changed and fixed
+
+- **A wrong client name for an inference key now says what is wrong with it**, such as a space: on the Keys page at the field "Client" before anything is sent, and in the answer of the management API, which no longer begins with `key:`. A key file of the host config gives the same reasons. What a name may have is as before. The Keys page no longer cuts a name after 40 characters, but refuses it.
+- **On macOS, Berth stops within about 50 s and leaves no engine running**, also when an engine hangs during an answer. launchd gives a service 60 s at most, and Berth could need more than 100 s: it was then ended first, and the engine kept its memory until the next start. Running answers now get 15 s there instead of 30 s, and engines the rest. Unloading a model while Berth runs on is as before, and so are Linux and Windows ([Stopping](docs/configuration.md#stopping)).
+- **On macOS, a start that finds an engine left behind by an earlier Berth answers after about 10 s**, not 60 s, when that engine hangs. A model on a one-model engine may wait up to 10 s more, until Berth knows whether the memory came back.
+- **On macOS, the file of an unloaded model counts as free memory again** (issue 189). Until now the free memory that Berth showed could stay too low by gigabytes after a `llama-server` with a mapped model file had ended, and with `memory.keep_free_gb` that could hold a load back or unload an idle model without need. **It could also be far too high**: some minutes after its last request, a loaded model that maps its file counted as free, and no longer does. An oMLX has to run under the same account as Berth for it ([Free memory](docs/configuration.md#free-memory)).
+- `ExitTimeOut` in the launchd example is now 60, the most that macOS gives. A higher number in an installed service does no harm.
+- **The example host config reserves enough memory for speech and transcription on `mlx-serve`.** Both take far more while they answer than the numbers of `1.0.0rc3` reserved, so the loaded models could use more than the memory budget. The new numbers are measured: `overhead_gb: 12.5` for speech and `7` for transcription, in place of 2.
+
+### Coming from 1.0.0rc3
+
+| It concerns | What to do |
+|---|---|
+| An `mlx-serve` engine for speech with `overhead_gb: 2` from the example | Set it to 12.5 on the Engines page. That covers Kokoro at normal speed, for texts of any length up to the 4,096 characters that were tried. The model then counts as 12.9 GB, so check that the memory budget has room. Slower speech needs a `memory_gb` ([An `mlx-serve` engine for speech](docs/configuration.md#an-mlx-serve-engine-for-speech)) |
+| An `mlx-serve` engine for transcription with `overhead_gb: 2` from the example | Set it to 7. That covers `Qwen3-ASR-0.6B-8bit` for recordings of up to 4 minutes, and counts as 8.2 GB. Longer ones need a `memory_gb` ([An `mlx-serve` engine for transcription](docs/configuration.md#an-mlx-serve-engine-for-transcription)) |
+
 ## 1.0.0rc3 (2026-12-31)
 
 The second candidate for 1.0 with a tag. This section is what is new since `1.0.0rc2`. What 1.0 does as a whole is in the section of [1.0.0rc2](#100rc2-2026-12-29).
@@ -51,7 +73,7 @@ Follow [Go back](docs/configuration.md#go-back). A Berth that uses nothing of wh
 
 The built package of this candidate was installed alone on macOS 27.2.1 on 2026-12-31. It started with the settings of a `1.0.0rc2`, and that went back to its files. What follows is new and has only been checked with the stand-ins of the tests, or only in part. The list of [1.0.0rc2](#100rc2-2026-12-29) still holds for the rest.
 
-- **Speech and transcription on `mlx-serve`**: neither has run with a real one. On CrispASR 0.8.61 and oMLX 0.8.9 both have, on macOS, with a recording of up to 4 minutes.
+- **Speech and transcription on `mlx-serve`** have run with 26.12.6 on macOS, with Kokoro and Qwen3-ASR, and take more memory than the example host config of `1.0.0rc3` reserves: [what it has to be](docs/configuration.md#an-mlx-serve-engine-for-speech). Not checked there: other models, and a client that leaves. On CrispASR 0.8.61 and oMLX 0.8.9 both have run too, with a recording of up to 4 minutes.
 - **Token counts and rates on the Usage and State pages** are right with a real `llama-server` and `mlx-serve` 26.12.6. Not checked with oMLX, Basalt or Splash.
 - **A model folder that Basalt cannot load** failed after 0.5 s and left no process, with Basalt 0.24.0. Not tried with 0.25.0, which the support profile is made from.
 - **An oMLX that is short of memory**: the notice at `soft` and at `hard`.

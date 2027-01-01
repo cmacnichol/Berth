@@ -56,7 +56,7 @@ from berth.logs import REQUEST
 from berth.memory import gpu_limit_warning, not_given_back
 from berth.model_files import FileProblem, ModelFolders
 from berth.openid_connect import CALLBACK_PATH, FLOW_S, Provider, SignInFailed
-from berth.problems import ConfigError
+from berth.problems import ConfigError, Problem, place
 from berth.processes import gpu_limit
 from berth.profile import (
     DEFAULT_IDLE_UNLOAD_S,
@@ -898,7 +898,7 @@ class Management:
             new = parse(await request.read(), form, "key", names=_KEY_FIELDS) if form else None
             await edit(new, version)
         except ConfigError as problem:
-            return _invalid(problem)
+            return _invalid(_at_client(problem))
         except StaleKeys:
             message = "A key was changed since the version this edit is based on."
             return error_with(409, message, "stale_version", keys=self._all_keys())
@@ -1017,6 +1017,14 @@ def _refused(request: web.Request, problem: RequestRefused) -> web.Response:
 def _invalid(problem: ConfigError) -> web.Response:
     reasons = [str(one) for one in problem.problems]
     return error_with(400, f"Not saved: {'; '.join(reasons)}.", "invalid_entry", reasons=reasons)
+
+
+def _at_client(problem: ConfigError) -> ConfigError:
+    """Names the client of a key as the Keys page does, and not as a part of the key."""
+    return ConfigError(
+        Problem("Client", one.reason) if one.where == place("key", "client") else one
+        for one in problem.problems
+    )
 
 
 def _invalid_body(result: str, problem: ConfigError) -> web.Response:

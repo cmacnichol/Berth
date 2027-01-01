@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
 import pytest
-from scheduling import GB, FakeInstance, FakeLauncher, host, model, named, on_fake_clock
+from scheduling import GB, FakeInstance, FakeLauncher, host, model, named, on_fake_clock, saying
 
 from berth.host_config import HostConfig
 from berth.instance import EngineError, EngineStatus, Measured
@@ -541,7 +541,7 @@ def test_random_traffic_starts_no_model_the_host_has_too_little_memory_for(
         config = host(budget_gb=1000, keep_free_gb=2)
         async with (
             LoadRunner(
-                config, named(*models), {}, launcher, host_memory=launcher.look_at_memory
+                config, named(*models), {}, launcher, host_memory=saying(launcher.look_at_memory)
             ) as runner,
             asyncio.TaskGroup() as group,
         ):
@@ -567,7 +567,8 @@ async def test_a_load_that_waits_for_free_memory_is_logged_once(
     free = [5 * GB]
     config = host(keep_free_gb=2)
     async with LoadRunner(
-        config, named(model("a", 6)), {}, FakeLauncher(), host_memory=lambda: (20 * GB, free[0])
+        *(config, named(model("a", 6)), {}, FakeLauncher()),
+        host_memory=saying(lambda: (20 * GB, free[0])),
     ) as runner:
         client = asyncio.create_task(ask(runner, "a"))
         await asyncio.sleep(30)
@@ -596,7 +597,7 @@ def test_berth_goes_by_the_budget_when_free_memory_is_not_known(
             named(model("a", 6), model("b", 6)),
             {},
             FakeLauncher(),
-            host_memory=look,
+            host_memory=saying(look),
         ) as runner:
             await ask(runner, "a")
             await ask(runner, "b")
@@ -626,7 +627,7 @@ async def test_berth_can_stop_while_memory_is_measured() -> None:
         named(model("a", 1), model("b", 1)),
         {},
         launcher,
-        host_memory=lambda: (20 * GB, 20 * GB),
+        host_memory=saying(lambda: (20 * GB, 20 * GB)),
     ) as runner:
         await ask(runner, "a")
         waiting = asyncio.create_task(ask(runner, "b"))

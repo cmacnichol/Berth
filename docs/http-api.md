@@ -135,7 +135,7 @@ A client that leaves ends the work within seconds, and its place in Berth is fre
 
 ### Speech
 
-`POST /v1/audio/speech` turns text into sound, with a model on `mlx-serve`, oMLX or CrispASR. Berth passes the request on, `model` aside, and the answer as it comes. It converts nothing: which voices and formats there are is up to the engine and its model, and what the engine refuses goes to the client as the engine says it. **oMLX 0.8.9 and CrispASR 0.8.61 have run behind Berth on macOS (2026-12-31), `mlx-serve` has not.** The facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9.
+`POST /v1/audio/speech` turns text into sound, with a model on `mlx-serve`, oMLX or CrispASR. Berth passes the request on, `model` aside, and the answer as it comes. It converts nothing: which voices and formats there are is up to the engine and its model, and what the engine refuses goes to the client as the engine says it. **`mlx-serve` 26.12.6, oMLX 0.8.9 and CrispASR 0.8.61 have run behind Berth on macOS (2026-12-31).** On `mlx-serve` that was Kokoro, as WAV, as PCM and as a stream, with and without a voice. The other facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9.
 
 | | OpenAI | `mlx-serve` | oMLX |
 |---|---|---|---|
@@ -145,6 +145,8 @@ A client that leaves ends the work within seconds, and its place in Berth is fre
 | `response_format` | `mp3` when left out | **WAV, whatever is asked for.** With `pcm`, the samples without a header. Ming refuses all but `wav` | `wav` when left out, `mp3`, `opus`, `flac` or `pcm`. Others are refused |
 | `stream: true` | Not a field of this endpoint | Events with the `type` `progress`, `complete` or `error`. **The whole sound comes as base64 WAV in `data` of `complete`**, so a stream shows progress and is not heard earlier. Not with `pcm` | One WAV that comes in pieces, as `audio/wav` and without events. A client can play it while it comes. Only with `wav` |
 | `stream_format` | `audio` or `sse` | Not read: use `stream` | Not read: use `stream` |
+
+**Slow speech takes more memory on `mlx-serve`** than the example host config reserves. What the operator has to do for a `speed` below 1 is in [configuration.md](configuration.md#an-mlx-serve-engine-for-speech).
 
 The `Content-Type` is the engine's: `audio/wav`, `audio/pcm` and, from oMLX, `audio/mpeg`, `audio/ogg` or `audio/flac`. **A client that expects MP3 without asking gets WAV.**
 
@@ -158,7 +160,7 @@ Requests that name adapter files are refused as for images. Berth has no list of
 
 ### Transcription
 
-A recording goes in as OpenAI's multipart form, and its text comes back. Berth replaces the value of the part `model` and passes on every other byte. It takes the forms that `curl` and the `openai` client write, and refuses any that can be read in more than one way, and any that names adapter files, as for a picture. **oMLX 0.8.9 and CrispASR 0.8.61 have run behind Berth on macOS (2026-12-31), `mlx-serve` has not.** The table is what the source says of `mlx-serve` 26.12.6 and oMLX 0.8.9.
+A recording goes in as OpenAI's multipart form, and its text comes back. Berth replaces the value of the part `model` and passes on every other byte. It takes the forms that `curl` and the `openai` client write, and refuses any that can be read in more than one way, and any that names adapter files, as for a picture. **`mlx-serve` 26.12.6, oMLX 0.8.9 and CrispASR 0.8.61 have run behind Berth on macOS (2026-12-31).** On `mlx-serve` that was Qwen3-ASR, with `json`, `text` and `verbose_json`. The table is what the source says of `mlx-serve` 26.12.6 and oMLX 0.8.9.
 
 | | `mlx-serve` | oMLX |
 |---|---|---|
@@ -292,11 +294,11 @@ A load has `measured` beside `size_bytes`: `null` when it is not known, else `by
 
 | Field | Value |
 |---|---|
-| `total_bytes`, `available_bytes` | What it has, and what it can still give to programs. `null` when the system does not say |
+| `total_bytes`, `available_bytes` | What it has, and what it can still give to programs. On macOS with the file pages that no engine needs any more ([configuration.md](configuration.md), "Free memory"). `null` when the system does not say |
 | `keep_free_bytes` | `memory.keep_free_gb`, or `null` without it: then no load is held back for free memory ([configuration.md](configuration.md), "Free memory") |
 | `gpu_limit_bytes` | What macOS lets the GPU use, read for this answer. `0` when no limit is set, so that the default of macOS applies. `null` on another system, and when Berth cannot read it |
 | `gpu_limit_warning` | The warning that the memory budget is above that, or that the limit is above 95 % of the host's memory, or both, as one text for the operator, or `null`. Nothing goes by it ([configuration.md](configuration.md), "The GPU limit of macOS") |
-| `not_given_back_bytes` | How much memory of engines that Berth had to kill did not come back, since Berth started. `0` when none is missing, and always on another system than macOS |
+| `not_given_back_bytes` | How much memory of engines that Berth had to kill did not come back, since Berth started. For an engine that an earlier Berth left, it is known up to 10 s after the start. `0` when none is missing, and always on another system than macOS |
 | `not_given_back_warning` | The same as a text for the operator, or `null`. Nothing goes by it ([configuration.md](configuration.md), "Do not kill an engine on macOS") |
 
 `engines` in state lists the engines whose process is not Berth's (oMLX), each with its `name` and:
@@ -325,7 +327,7 @@ A load has `measured` beside `size_bytes`: `null` when it is not known, else `by
 | `problem` | Why not, or `null` |
 | `inventory_at` | When the catalog made the inventory in use, or `null` when there is none |
 
-For a load of the catalog's, `revisions` names the exact revision of each file it was given, by role, and `dependencies` the alias of each file its model always needs. They stay as they are when the alias moves. While its phase is `preparing`, the load has `preparing` with `done_bytes`, `total_bytes` and `problem`, each `null` when not known. It takes no memory yet.
+For a load of the catalog's, `revisions` names the exact revision of each file it was given, by role, and `dependencies` the alias of each file its model always needs, such as `mmproj` (a projector) or `ple` (a per-layer embedding table). One in the model's own files has the model's alias. They stay as they are when the alias moves. While its phase is `preparing`, the load has `preparing` with `done_bytes`, `total_bytes` and `problem`, each `null` when not known. It takes no memory yet.
 
 A load has `waits_for` while its phase is `waiting`, else `null`: what it waits for, such as room in the budget, free memory on the host, or that its engine can look for a new model only once the others there are unloaded. The loads that are drained for either have `draining` as `room`.
 
@@ -672,7 +674,7 @@ Each edit needs `?version=` from the last answer. State has it as `keys_version`
 | Status | `code` | When |
 |---|---|---|
 | `400` | `version_required` | Without `?version=` |
-| `400` | `invalid_entry` | The body is not as above, or the name of the client is not allowed. With `reasons` |
+| `400` | `invalid_entry` | The body is not as above, or the name of the client is not allowed: that reason begins with `Client:`. With `reasons` |
 | `400` | `invalid_key` | The key cannot be used. With `reasons` |
 | `404` | `key_not_found` | No such key, or no such `omlx` engine |
 | `409` | `stale_version` | A key was changed since. The current ones are in `keys` |

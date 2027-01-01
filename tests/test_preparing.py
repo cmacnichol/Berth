@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from scheduling import (
     GB,
+    MODELS,
     FakeLauncher,
     at_paths,
     catalog_host,
@@ -655,7 +656,7 @@ def test_state_says_what_a_load_waits_for() -> None:
 
 def test_state_names_what_a_load_uses() -> None:
     berth = berth_with(
-        replace(listed("a", draft="d"), dependencies={"mmproj": "eyes"}, projector=None)
+        replace(listed("a", draft="d"), dependencies={"mmproj": "eyes"}, needed_files={})
     )
     berth.ask("a")
     state = berth.load("a")
@@ -895,6 +896,18 @@ def learned(load: Resolved, *answers: Ready | Copying) -> Doubts:
     return doubts
 
 
+def test_a_needed_file_is_in_doubt_only_where_the_inventory_has_a_path_for_it() -> None:
+    """A copy that runs does not say which file it is for."""
+    eyes = {"dependencies": {"ple": "t"}, "revisions": {"model": "a@r1", "ple": "t@r1"}}
+    table = {"needed_files": {"ple": MODELS / "t.gguf"}}
+    other = replace(listed("b", cached=True), **eyes | table)
+    other = replace(other, revisions={"model": "b@r1", "ple": "t@r1"})
+    with_path = replace(listed("a", cached=True), **eyes | table)
+    without = replace(listed("a", cached=True), **eyes)
+    assert learned(with_path, Copying(0, 1, 5)).about(other)
+    assert not learned(without, Copying(0, 1, 5)).about(other)
+
+
 def test_only_the_file_that_prepare_contradicts_is_in_doubt() -> None:
     both = listed("a", draft="d", cached=True)
     other_draft = Ready({}, both.revisions | {"draft": "d@r2"})
@@ -1016,7 +1029,7 @@ async def test_a_projector_that_comes_with_the_new_revision_is_not_left_out() ->
     async with running(launcher, source, old) as runner:
         source.on_refresh = lambda: runner.set_names(named(new), {})
         await ask(runner, "a")
-        assert launcher.instances[0].load.projector == path
+        assert launcher.instances[0].load.needed_files == {"mmproj": path}
 
 
 @on_fake_clock

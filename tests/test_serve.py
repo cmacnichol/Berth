@@ -18,12 +18,15 @@ import pytest
 from conftest import Files
 from fake_catalog import TOKEN, FakeCatalog
 from serving import run_async
-from test_launcher import Host, free_ports
+from test_launcher import GB, Host, free_ports, will_not_stop, with_second_engine
 
+from berth import launcher as launcher_module
 from berth import serve as serve_module
+from berth import stopping as stopping_module
 from berth.cli import main
 from berth.forward import new_engine_session
 from berth.problems import ConfigError
+from berth.processes import LEFT_OVER_STOP_S, Started, own_group
 from berth.serve import Stop, run
 from berth.usage_file import LABELS
 
@@ -341,6 +344,110 @@ async def test_a_client_that_leaves_while_berth_stops_has_left(
             await asyncio.sleep(0.1)
         await task
     assert await outcomes_after_a_restart(berth) == {"placed": 1, "left": 1}
+
+
+@pytest.fixture
+def macos_in_short(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Engines hang, and Berth has 4 s to stop, of which answers get 1 s: on every system."""
+    will_not_stop(monkeypatch, 20 * GB, footprint=40 * GB)
+    monkeypatch.setattr(launcher_module, "STOP_TIMEOUT_S", 60)
+    monkeypatch.setattr(launcher_module, "GIVEN_BACK_S", 60)
+    monkeypatch.setattr(serve_module, "FINISH_S", 1)
+    monkeypatch.setattr(serve_module, "CUT_OFF_S", 0.05)
+    monkeypatch.setattr(stopping_module, "WHOLE_S", 4)
+
+
+@pytest.mark.usefixtures("macos_in_short")
+@pytest.mark.parametrize(
+    "when", ["idle", "during an answer", "asked twice", "being unloaded", "two", "one is starting"]
+)
+@run_async
+async def test_berth_stops_in_time_although_an_engine_hangs(
+    berth: Berth, when: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with_second_engine(berth.engine)
+    berth.files.store["workloads"]["second"] = {"alias": "other"}
+    asked: list[tuple[int, bool, float]] = []
+    stop_tree = launcher_module.stop_tree
+
+    def noted(process: Any, *, force: bool) -> None:
+        asked.append((process.pid, force, time.monotonic()))
+        stop_tree(process, force=force)
+
+    monkeypatch.setattr(launcher_module, "stop_tree", noted)
+    if when == "one is starting":
+        second = berth.files.host["engines"]["second"]
+        second["program"] = second["program"].replace(" short", " never-ready")
+    async with berth.running() as task:
+        assert (await berth.chat())[0] == 200
+        others: list[asyncio.Task[Any]] = []
+        if when in ("during an answer", "asked twice"):
+            others = [asyncio.create_task(berth.chat(wait=60))]
+        elif when in ("two", "one is starting"):
+            body = {"model": "second"}
+            others = [asyncio.create_task(berth.call("POST", CHAT, body))]
+            async with asyncio.timeout(10):
+                while len(berth.engine.engines()) < 2:
+                    await asyncio.sleep(0.05)
+        elif when == "being unloaded":
+            [load] = await berth.loads()
+            path = f"/api/v1/loads/{load['id']}/unload"
+            assert (await berth.call("POST", path, headers=OPERATOR))[0] in (200, 202)
+            await asyncio.sleep(0.3)
+            assert [force for _, force, _ in asked] == [False]
+        if when == "two":
+            assert (await others[0])[0] == 200
+        else:
+            await asyncio.sleep(0.3)  # the request has reached the engine
+        began = time.monotonic()
+        berth.stop.ask()
+        if when == "asked twice":
+            berth.stop.ask()
+        await task
+        took = time.monotonic() - began
+        await asyncio.gather(*others, return_exceptions=True)
+    assert berth.engine.running() == []
+    assert berth.engine.on_file() == []
+    assert 2.9 < took < 6  # the engine had the time that was left, and no more
+    first = min(at for _, force, at in asked if not force)
+    kills = [at for _, force, at in asked if force]
+    assert len(kills) == (2 if when in ("two", "one is starting") else 1)
+    assert all(2.9 < at - began < 4.5 for at in kills)
+    if when == "asked twice":
+        assert first - began < 0.9  # not after the time for answers
+    if when == "one is starting":  # the one that is loaded did not wait for the other to end
+        assert max(at for _, force, at in asked if not force) - began < 2
+
+
+@pytest.mark.usefixtures("macos_in_short")
+@run_async
+async def test_a_start_does_not_wait_for_the_memory_of_an_engine_left_behind(
+    berth: Berth, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(launcher_module, "GIVEN_BACK_S", 3)
+    left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **own_group())
+    try:
+        berth.engine.file.parent.mkdir(exist_ok=True)
+        berth.engine.file.write_text(json.dumps({"instances": [Started.of(left.pid)]}))
+        async with berth.running():
+            assert left.wait(timeout=1) is not None
+            assert (await berth.call("GET", "/v1/models"))[0] == 200
+            assert "did not come back" not in caplog.text
+            assert (await berth.chat())[0] == 200  # held until then
+            assert "did not come back" in caplog.text
+    finally:
+        left.kill()
+        left.wait()
+
+
+def test_the_times_on_macos_fit_into_what_launchd_gives() -> None:
+    for_answers = serve_module.MACOS_FINISH_S + 4 * serve_module.CUT_OFF_S
+    assert stopping_module.MACOS_WHOLE_S - stopping_module.KILL_S - for_answers >= 30
+    assert stopping_module.MACOS_WHOLE_S + 5 < 60
+    macos = sys.platform == "darwin"
+    assert (15 if macos else 30) == serve_module.FINISH_S
+    assert (stopping_module.WHOLE_S == 50) is macos
+    assert LEFT_OVER_STOP_S == 10
 
 
 @run_async

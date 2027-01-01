@@ -18,7 +18,7 @@ from test_front_door import OPERATOR, USER, Door, door, echo
 import berth
 from berth.events import Event
 from berth.instance import Measured
-from berth.keys import one_key
+from berth.keys import client_name, one_key
 from berth.loads import UNKNOWN, OtherWork, Phase, RequestState
 from berth.management import _result
 from berth.profile import EngineProfile
@@ -557,6 +557,21 @@ def test_a_generated_key_stays_in_its_form_until_it_is_saved() -> None:
     assert saves.index("await call(") < saves.index("mine.drafts.delete(id);")
     assert "drafts" not in stale
     assert "if (visit.drafts.has(id)) open();" in page
+
+
+def test_a_wrong_client_name_is_said_at_its_field_before_anything_is_sent() -> None:
+    check = part("keys.js", "function clientFault(", "\n}\n")
+    for name in ("my app", "my/app", "x" * 41, "unnamed"):
+        with pytest.raises(ValueError) as wrong:
+            client_name(name)
+        assert f'return "{wrong.value}";' in check  # the same words as Berth's
+    form = part("keys.js", "function keyForm(", "\n}\n")
+    submit = form[form.index("const onsubmit") :]
+    assert submit.index("showFault(wrong);") < submit.index("return;\n    }")
+    assert submit.index("return;\n    }") < submit.index("await send(body)")
+    assert '"Client", [name, fault], ' in form and "no spaces" in form
+    assert "`${id}-client-fault ${id}-client-hint`" in form
+    assert "maxlength" not in form  # it would cut a name that is pasted, without a word
 
 
 def test_the_state_page_says_who_has_reserved_the_host_and_can_end_that() -> None:

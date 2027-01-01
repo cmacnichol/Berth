@@ -111,7 +111,6 @@ def model(
         profile=profile,
         model=folder / f"{alias}.gguf",
         real_model=folder / f"{alias}.gguf",
-        projector=None,
         draft=None if draft is None else DraftFile(draft, folder / f"{draft}.gguf"),
         size=load_size(round(gb * GB), 1, 0, profile.memory_gb),
         revisions=revisions,
@@ -144,6 +143,15 @@ def at_paths(load: Resolved) -> Resolved:
 
 def named(*models: Resolved) -> dict[str, Resolved]:
     return {resolved.name: resolved for resolved in models}
+
+
+def saying[T](look: Callable[[], T]) -> Callable[[], Coroutine[Any, Any, T]]:
+    """`look` as the runner measures the host's memory."""
+
+    async def said() -> T:
+        return look()
+
+    return said
 
 
 class _JumpingSelector(selectors.DefaultSelector):
