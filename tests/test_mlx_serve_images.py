@@ -35,7 +35,7 @@ from berth.mlx_serve import PROFILE, build_command
 from berth.model_files import FileProblem, ModelFolders
 from berth.problems import ConfigError
 
-SETTINGS = ["task", "idle_unload_s", "resident", "memory_gb"]
+SETTINGS = ["task", "idle_unload_s", "keep_loaded", "memory_gb"]
 GENERATE = "/v1/images/generations"
 EDIT = "/v1/images/edits"
 

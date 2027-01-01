@@ -64,7 +64,7 @@ def profile(**changes: object) -> EffectiveProfile:
         "draft": None,
         "gpu_layers": None,
         "idle_unload_s": 900,
-        "resident": False,
+        "keep_loaded": "no",
         "memory_gb": None,
     }
     return EffectiveProfile(**settings | changes)

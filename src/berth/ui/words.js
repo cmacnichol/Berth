@@ -59,6 +59,11 @@ export function dated(iso) {
 export const engineOf = (one) =>
   one.engine_from === "catalog" ? `${one.engine} (suggested in the catalog)` : one.engine;
 
+// How a load says that it is kept without requests. Nothing for `no`.
+export const KEPT = { when_possible: "kept loaded when possible", always: "resident" };
+
+export const KEEP_LOADED = { no: "no", when_possible: "when possible", always: "always" };
+
 // What a request for a name gets, in one line.
 export function served(one) {
   return [
@@ -69,7 +74,7 @@ export function served(one) {
     sized(one),
     Object.keys(one.options).length > 0 && `with ${Object.entries(one.options).map(([name, value]) => (value === false ? `${name} off` : name)).join(", ")}`,
     one.custom_options.length > 0 && `custom options from the host: ${one.custom_options.join(", ")}`,
-    one.resident ? "resident" : `unloads after ${duration(one.idle_unload_s)} idle`,
+    KEPT[one.keep_loaded] ?? `unloads after ${duration(one.idle_unload_s)} idle`,
   ]
     .filter(Boolean)
     .join(", ");
@@ -82,8 +87,11 @@ export const SETTINGS = {
   drafting: { label: "Drafting", hint: "Use a draft model to answer faster." },
   draft: { label: "Draft", hint: "Needed when the model has several. A single one is filled in when you save." },
   gpu_layers: { label: "GPU layers", hint: "A whole number, or all." },
-  idle_unload_s: { label: "Idle unload time", hint: "Seconds without a request, then unloaded." },
-  resident: { label: "Resident", hint: "Loaded when Berth starts, and kept." },
+  idle_unload_s: { label: "Idle unload time", hint: "Seconds without a request, then unloaded. Only counts when the model is not kept loaded." },
+  keep_loaded: {
+    label: "Keep loaded",
+    hint: "always makes the model resident: loaded when Berth starts and never unloaded for others, which get only the memory it leaves. when possible loads it when Berth starts if there is room, unloads it last when others need its memory, and loads it again once there is room.",
+  },
   memory_gb: {
     label: "Memory size",
     hint: "GB for the whole load. Left empty, Berth estimates it from the files.",

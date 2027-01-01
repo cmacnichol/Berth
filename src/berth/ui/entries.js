@@ -4,7 +4,7 @@ import { call, entryPath, Refused } from "./api.js";
 import { ask, h, list, show, showFields } from "./dom.js";
 import { chooseFile } from "./files.js";
 import { PHASES } from "./state.js";
-import { count, engineOf, SECTIONS, served, SETTINGS, size } from "./words.js";
+import { count, engineOf, KEEP_LOADED, SECTIONS, served, SETTINGS, size } from "./words.js";
 
 // --- Sending an edit ---
 
@@ -221,8 +221,8 @@ function asProfile(values) {
   const profile = {};
   for (const [name, text] of Object.entries(values)) {
     if (text === "") continue;
-    if (name === "drafting" || name === "resident") profile[name] = text === "true";
-    else if (name === "task" || name === "draft" || name === "prompt_cache") profile[name] = text;
+    if (name === "drafting") profile[name] = text === "true";
+    else if (["task", "draft", "prompt_cache", "keep_loaded"].includes(name)) profile[name] = text;
     else if (name === "options") profile[name] = asOptions(text);
     else profile[name] = text.trim() === "" || Number.isNaN(Number(text)) ? text : Number(text);
   }
@@ -231,8 +231,8 @@ function asProfile(values) {
 
 const plain = (setting, value) => {
   if (setting === "options") return optionLines(value).replaceAll("\n", ", ");
+  if (setting === "keep_loaded") return KEEP_LOADED[value];
   if (typeof value !== "boolean") return String(value);
-  if (setting === "resident") return value ? "yes" : "no";
   return value ? "on" : "off";
 };
 
@@ -307,7 +307,7 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
         one,
       ]),
       drafting: [["true", "on"], ["false", "off"]],
-      resident: [["true", "yes"], ["false", "no"]],
+      keep_loaded: Object.entries(KEEP_LOADED),
       prompt_cache: ["persistent", "session", "off"]
         .filter((one) => !noCache || one === "off" || one === values.prompt_cache)
         .map((one) => [one, one]),

@@ -4,11 +4,18 @@ Pure: nothing here reads a file or starts anything.
 """
 
 import re
-from collections.abc import Callable, Hashable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 Task = Literal["chat", "embeddings", "rerank", "images", "video", "speech", "transcription"]
 
@@ -18,6 +25,26 @@ the model is loaded, or also after it has stopped."""
 
 PROMPT_CACHES: tuple[PromptCache, ...] = get_args(PromptCache)
 
+KeepLoaded = Literal["no", "when_possible", "always"]
+"""Whether a model stays loaded without requests, from the weakest to the strongest: not for long,
+unless its memory is needed, or whatever happens. A model with `always` is resident."""
+
+_KEEP_LOADED: tuple[KeepLoaded, ...] = get_args(KeepLoaded)
+
+
+def strongest(values: Iterable[KeepLoaded]) -> KeepLoaded:
+    """What holds for a load that names with these values share."""
+    return max(values, key=_KEEP_LOADED.index, default="no")
+
+
+def weaker(one: KeepLoaded, other: KeepLoaded) -> KeepLoaded:
+    return min(one, other, key=_KEEP_LOADED.index)
+
+
+OLD_KEEP_LOADED = "resident"
+"""What `keep_loaded` was called until 1.0.0rc3, when it was only true or false. It is still read,
+and never written."""
+
 EngineSetting = Literal[
     "task",
     "context_length",
@@ -25,7 +52,7 @@ EngineSetting = Literal[
     "drafting",
     "gpu_layers",
     "idle_unload_s",
-    "resident",
+    "keep_loaded",
     "memory_gb",
     "prompt_cache",
     "options",
@@ -70,6 +97,36 @@ def _gpu_layers(value: Any) -> int | Literal["all"] | None:
 
 
 GpuLayers = Annotated[Any, BeforeValidator(_gpu_layers)]
+
+
+def _keep_loaded(value: Any) -> Any:
+    """YAML reads an unquoted `no` as false. It has no such reading for the other two."""
+    if value is False:
+        return "no"
+    if value is True:
+        raise ValueError(f"true is not one of its values: {_either(_KEEP_LOADED)}")
+    return value
+
+
+def _either(values: Sequence[str]) -> str:
+    return f"give {', '.join(values[:-1])} or {values[-1]}"
+
+
+def with_keep_loaded(profile: Any) -> Any:
+    """A profile as it is written, with `keep_loaded` in place of the old `resident`."""
+    if not isinstance(profile, Mapping) or OLD_KEEP_LOADED not in profile:
+        return profile
+    rest = {name: value for name, value in profile.items() if name != OLD_KEEP_LOADED}
+    old = profile[OLD_KEEP_LOADED]
+    if old is None:
+        return rest
+    if not isinstance(old, bool):
+        raise ValueError(f"{OLD_KEEP_LOADED} must be true or false. Use keep_loaded in its place")
+    if rest.get("keep_loaded") is not None:
+        raise ValueError(
+            f"{OLD_KEEP_LOADED} and keep_loaded are the same setting: give only keep_loaded"
+        )
+    return {**rest, "keep_loaded": "always" if old else "no"}
 
 
 _OPTION_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -126,13 +183,19 @@ class EngineProfile(Strict):
     draft: Name | None = None
     gpu_layers: GpuLayers = None
     idle_unload_s: Annotated[int, Field(ge=1)] | None = None
-    resident: bool | None = None
+    keep_loaded: Annotated[KeepLoaded, BeforeValidator(_keep_loaded)] | None = None
+    """The older `resident` is taken too."""
     memory_gb: Annotated[float, Field(gt=0)] | None = None
     prompt_cache: PromptCache | None = None
     """Only for an engine that keeps a prompt cache on disk, and never more than it has."""
     options: Options = None
     """Options of the engine's own by their long name. On a command line, true gives one that takes
     no value, and false leaves out one that the model default or the engine has."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old_name(cls, data: Any) -> Any:
+        return with_keep_loaded(data)
 
 
 @dataclass(frozen=True)
@@ -147,11 +210,15 @@ class EffectiveProfile:
     """The draft the profile names. Which draft is used is in the resolved model's files."""
     gpu_layers: int | Literal["all"] | None
     idle_unload_s: int
-    resident: bool
+    keep_loaded: KeepLoaded
     memory_gb: float | None
     options: GivenOptions = ()
     prompt_cache: PromptCache | None = None
     """None for an engine without the setting."""
+
+    @property
+    def resident(self) -> bool:
+        return self.keep_loaded == "always"
 
 
 @dataclass(frozen=True)
@@ -256,7 +323,7 @@ def resolve_profile(
             draft=values.get("draft"),
             gpu_layers=values.get("gpu_layers"),
             idle_unload_s=values.get("idle_unload_s", DEFAULT_IDLE_UNLOAD_S),
-            resident=values.get("resident", False),
+            keep_loaded=values.get("keep_loaded", "no"),
             memory_gb=values.get("memory_gb"),
             options=tuple(sorted(given.items(), key=lambda one: one[0])),
             prompt_cache=values.get("prompt_cache", prompt_cache),

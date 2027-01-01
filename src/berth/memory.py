@@ -5,6 +5,7 @@ from collections.abc import Collection, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
 from itertools import compress, product
 
+from berth.profile import KeepLoaded, strongest
 from berth.units import GB, MIB, gb_to_bytes, show_gb
 
 
@@ -69,18 +70,23 @@ class SharedLoad:
     """One load as the names that share it describe it."""
 
     names: list[str] = field(default_factory=list)
-    resident: bool = False
+    keep_loaded: KeepLoaded = "no"
+    """The strongest value of its names."""
     _sizes: list[Size] = field(default_factory=list)
 
-    def add(self, name: str, size: Size, resident: bool) -> None:
+    @property
+    def resident(self) -> bool:
+        return self.keep_loaded == "always"
+
+    def add(self, name: str, size: Size, keep_loaded: KeepLoaded) -> None:
         self.names.append(name)
         self._sizes.append(size)
-        self.resident = self.resident or resident
+        self.keep_loaded = strongest((self.keep_loaded, keep_loaded))
 
-    def part(self, names: list[str], resident: bool, *more: Size) -> "SharedLoad":
+    def part(self, names: list[str], keep_loaded: KeepLoaded, *more: Size) -> "SharedLoad":
         """For some of its names, when they need a load of their own. It is as big as this one,
         because it has the same files, unless `more` says that it is bigger."""
-        return SharedLoad(names, resident, [*self._sizes, *more])
+        return SharedLoad(names, keep_loaded, [*self._sizes, *more])
 
     @property
     def stated(self) -> bool:

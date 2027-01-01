@@ -40,7 +40,7 @@ engines:
     ports: 19100-19109
     formats: [gguf]
     overhead_factor: 1.2
-    settings: [task, context_length, parallel, idle_unload_s, resident, memory_gb]
+    settings: [task, context_length, parallel, idle_unload_s, keep_loaded, memory_gb]
     context_length: { default: 4096, max: 8192 }
 "@ | Set-Content "$smoke\berth.yml"
 @{
@@ -138,7 +138,7 @@ engines:
     ports: 19100-19109
     formats: [gguf]
     overhead_factor: 1.2
-    settings: [task, context_length, parallel, idle_unload_s, resident, memory_gb]
+    settings: [task, context_length, parallel, idle_unload_s, keep_loaded, memory_gb]
     context_length: { default: 4096, max: 8192 }
 YML
 cat > "$smoke/data/workloads.json" <<JSON

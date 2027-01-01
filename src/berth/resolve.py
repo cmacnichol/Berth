@@ -1112,7 +1112,7 @@ def _apply_memory(
         key = resolved.load_key(config.engines[resolved.engine])
         engine_of[key] = resolved.engine
         load = loads.setdefault(key, SharedLoad())
-        load.add(name, resolved.size, resolved.profile.resident)
+        load.add(name, resolved.size, resolved.profile.keep_loaded)
     limits = [
         (limit, {key: load for key, load in loads.items() if engine_of[key] in limit.engines})
         for limit in memory_limits(config)

@@ -29,6 +29,7 @@ from berth.problems import ConfigError, Problem, from_validation
 from berth.profile import (
     ALL_SETTINGS,
     MEDIA_TASKS,
+    OLD_KEEP_LOADED,
     PROMPT_CACHES,
     TEXT_TASKS,
     ContextLimits,
@@ -368,11 +369,20 @@ class ContextLength(Strict):
         return self
 
 
+def _engine_settings(value: Any) -> Any:
+    """With `keep_loaded` in place of its old name, once."""
+    if not isinstance(value, list) or OLD_KEEP_LOADED not in value:
+        return value
+    names = ["keep_loaded" if name == OLD_KEEP_LOADED else name for name in value]
+    first = names.index("keep_loaded")
+    return [name for at, name in enumerate(names) if name != "keep_loaded" or at == first]
+
+
 class _EngineBase(Strict):
     formats: Annotated[list[ModelFormat], Field(min_length=1)]
     overhead_factor: Annotated[float, Field(ge=1)]
     overhead_gb: Annotated[float, Field(ge=0)] = 0
-    settings: list[EngineSetting]
+    settings: Annotated[list[EngineSetting], BeforeValidator(_engine_settings)]
     # Each engine type also has `tasks`, what Berth can use the engine for: a fixed list, or a
     # setting.
 
@@ -671,7 +681,7 @@ class CrispasrEngine(OneModelEngine):
 
     support: ClassVar = crispasr.PROFILE
     blocked_options_from: ClassVar = crispasr.PROFILE.made_from
-    known_settings: ClassVar = ("task", "idle_unload_s", "resident", "memory_gb", "options")
+    known_settings: ClassVar = ("task", "idle_unload_s", "keep_loaded", "memory_gb", "options")
     tasks: ClassVar[tuple[Task, ...]] = ("speech", "transcription")
 
     @property

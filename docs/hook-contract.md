@@ -131,12 +131,12 @@ When `drafting` is on, as it is by default on a `splash` engine and else when th
   "loaded": [
     { "id": "7f3c", "names": ["coding-default"], "alias": "coder-large", "revision": "coder-large@3f2a9c1", "engine": "llama-server",
       "dependencies": [ { "alias": "coder-draft", "revision": "coder-draft@b81e04d", "role": "draft" } ],
-      "in_flight": 1, "queued": 0, "last_request_at": "2026-12-21T10:00:00Z", "resident": false }
+      "in_flight": 1, "queued": 0, "last_request_at": "2026-12-21T10:00:00Z", "resident": false, "keep_loaded": "no" }
   ],
   "loading": [
     { "id": "7f3d", "names": ["chat-default"], "alias": "chat-small", "revision": "chat-small@90d7e55", "engine": "omlx",
       "dependencies": [],
-      "in_flight": 0, "queued": 1, "last_request_at": "2026-12-21T10:00:05Z", "resident": false }
+      "in_flight": 0, "queued": 1, "last_request_at": "2026-12-21T10:00:05Z", "resident": false, "keep_loaded": "no" }
   ],
   "rejected": [ { "name": "example", "reason": "unknown setting" } ],
   "requests": {
@@ -170,7 +170,7 @@ Each entry in `engines` has the engine's `type`, by the names under "Transport",
 
 A model whose files are still being prepared is in neither `loaded` nor `loading`. Each load's `dependencies` are the ones actually selected: a load with drafting off omits the draft. `revision`, on the load and on each dependency, names the files the engine was given. It does not change when the alias moves.
 
-`workloads`, `loaded` and `loading` are always present, empty when there is nothing to report, and so are each load's `id`, `names`, `revision` and `dependencies`, and each dependency's `revision`. The catalog treats a state without them as unreadable. `last_request_at` is `null` for a load nobody has asked for yet, such as a resident one. `rejected` has each name once, also aliases, with all its reasons in one text.
+`workloads`, `loaded` and `loading` are always present, empty when there is nothing to report, and so are each load's `id`, `names`, `revision` and `dependencies`, and each dependency's `revision`. The catalog treats a state without them as unreadable. `last_request_at` is `null` for a load nobody has asked for yet, such as a resident one. `resident` is `true` only for a model that Berth never unloads for others and does not release. `keep_loaded` says more: `no`, `when_possible` or `always`, which is the same as `resident`. The catalog can ignore it. `rejected` has each name once, also aliases, with all its reasons in one text.
 
 `requests` says how many requests each artifact has had. It is for the catalog's statistics, and protecting files does not depend on it. An older Berth leaves it out.
 
@@ -214,7 +214,7 @@ Unloads every load of that alias, whatever its revision, including loads that us
 | Answer | Meaning |
 |---|---|
 | `200` `{ "state": "released" }` | Every such load is out of memory and its files are closed, or there was none. Berth has also written to its own disk that it may not load these files from the inventory it kept, so a crash or a restart of Berth does not undo the release |
-| `409` `{ "state": "refused", "reason": "..." }` | One is loading (from when it is in `loading`), has a request in flight, is resident, is in an engine that does not answer, or is still being unloaded after 3 seconds. Or Berth could not write the release to its own disk, or not within those 3 seconds. The catalog leaves the files alone, shows its action as waiting and asks again |
+| `409` `{ "state": "refused", "reason": "..." }` | One is loading (from when it is in `loading`), has a request in flight, is resident, is in an engine that does not answer, or is still being unloaded after 3 seconds. Or Berth could not write the release to its own disk, or not within those 3 seconds. The catalog leaves the files alone, shows its action as waiting and asks again. An idle model with `keep_loaded` of `when_possible` is released. Berth asks to have it prepared again once there has been room for it for a while, 30 s unless the host config says otherwise, and loads it only after `ready` |
 
 - **All or none.** When one of several loads cannot be unloaded, none is, and `reason` names each that is in the way. The catalog cannot go ahead with one left, so the others go on answering.
 - **A release does not unload a model in `others`**, and is not refused for one. The state that the catalog reads after it still shows the model.

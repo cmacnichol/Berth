@@ -107,6 +107,7 @@ async def test_the_whole_answer(files: Files, catalog: FakeCatalog, stack: Async
             "in_flight": 0,
             "queued": 0,
             "resident": False,
+            "keep_loaded": "no",
         }
         assert isinstance(data.pop("host"), str)
         assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", data["requests"].pop("since"))

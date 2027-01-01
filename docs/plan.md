@@ -102,6 +102,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2027-01-01 | `keep_loaded` with `no`, `when_possible` and `always` in place of `resident`, which is still read (issue 193): [configuration.md](configuration.md), "Keeping a model loaded", and [design.md](design.md), "Models that are kept loaded when possible". Tested with fake engines on Windows only, not with a real engine, a real catalog or on macOS |
 | 2027-01-01 | A wrong client name gets a message for its fault, on the Keys page at the field, in the management API and for a key file (issue 224) |
 | 2027-01-01 | Berth tells the catalog which roles it knows, and serves a GGUF model whose per-layer embedding table is a file of its own, role `ple`, on `llama-server` (issue 226): [hook-contract.md](hook-contract.md), "Transport", and [design.md](design.md), "The catalog source". `--ple` was read in llama.cpp's source. Tested with a fake catalog and a fake engine only |
 | 2027-01-01 | On macOS the whole stop of Berth has one deadline of 50 s, because launchd gives 60 s at most, and an engine left by an earlier Berth gets 10 s at the next start (issue 221). Tests with fake engines on Windows. Checked on macOS 27.2.1 as a launchd job of a user with a frozen `llama-server`: idle, during an answer, two at once, during an unload, and left behind by a killed Berth. Not checked there: an installed system service, a Splash with a persistent prompt cache, `mlx-serve`, and an oMLX that does not unload. [design.md](design.md), "Engine instances" |

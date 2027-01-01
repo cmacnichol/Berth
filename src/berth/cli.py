@@ -175,6 +175,8 @@ def _print_names(checked: Checked) -> None:
             details.append(f"options {' '.join(name for name, _ in profile.options)}")
         if profile.resident:
             details.append("resident")
+        elif profile.keep_loaded == "when_possible":
+            details.append("kept loaded when possible")
         source = "stated" if resolved.size.stated else "estimated"
         details.append(f"{show_gb(resolved.size.size)} {source}")
         print(f"{name}: {', '.join(details)}")
