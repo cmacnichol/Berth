@@ -3,6 +3,7 @@
 import math
 from collections.abc import Collection, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
+from itertools import compress, product
 
 from berth.units import GB, MIB, gb_to_bytes, show_gb
 
@@ -163,9 +164,26 @@ class EngineProcess:
         return max(0, self.resident - self.footprint)
 
 
-_WIRED_PART = 32
-"""One part in so many of the host's memory is taken to be wired by the system and other programs,
-at most. Seen on macOS with 137 GB: 3.4 GB, and 4.3 GB would be allowed."""
+_MOST_COMPARED = 10
+"""So many processes that `_wired_files` looks at each combination of them in no time."""
+
+
+def _wired_files(engines: Collection[EngineProcess], wired: int, unsure: int) -> int:
+    """How much of what the engines have mapped is wired, at the least.
+
+    macOS says only how much is wired on the whole host. As seen there, all of a model is wired
+    while the GPU works with it and for some minutes after, and none of it later. So it is looked
+    for which processes together come closest to `wired` without being above it. Where others are
+    no more than `unsure` further away, those with the fewest mapped pages are taken."""
+    largest = sorted(engines, key=lambda one: one.memory, reverse=True)[:_MOST_COMPARED]
+    possible = []
+    for chosen in product((True, False), repeat=len(largest)):
+        some = list(compress(largest, chosen))
+        left = wired - sum(one.memory for one in some)
+        if left >= 0:
+            possible.append((left, sum(one.mapped_at_least for one in some)))
+    closest = min(left for left, _ in possible)
+    return min(mapped for left, mapped in possible if left <= closest + unsure)
 
 
 def free_on_macos(total: int, pages: MacPages, engines: Collection[EngineProcess]) -> int | None:
@@ -199,9 +217,8 @@ def free_on_macos(total: int, pages: MacPages, engines: Collection[EngineProcess
 
     # While the GPU uses a mapped file, its pages are wired and not in the other numbers. Some
     # minutes later they are inactive, and have to come off, although the system says they are free.
-    wired_by_others = sum(one.footprint for one in engines) + total // _WIRED_PART
     mapped = sum(one.mapped_at_least for one in engines)
-    not_wired = mapped - min(mapped, max(0, pages.wired - wired_by_others))
+    not_wired = mapped - _wired_files(engines, pages.wired, total // 32)
     without_engines = pages.free + pages.inactive + active_files - not_wired
 
     left_by_engines = total - sum(one.memory for one in engines)

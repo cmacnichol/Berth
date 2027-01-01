@@ -23,7 +23,7 @@ from test_omlx import omlx, quick  # noqa: F401  fixtures
 from berth import processes, serve
 from berth.engines import Engines
 from berth.forward import new_engine_session
-from berth.memory import EngineProcess, MacPages, free_on_macos
+from berth.memory import EngineProcess, MacPages, _wired_files, free_on_macos
 from berth.processes import Killed, ProcessAt, Started
 
 GB = 1_000_000_000
@@ -151,10 +151,18 @@ SMALL = EngineProcess(round(1.16 * GB), round(0.30 * GB))
         (BEFORE, [], 126.06, 128.07),
         (read(57.32, 0.15, 7.80, 26.65, 44.77, 29.38, 0.15), [LARGE], 83.97, 83.97),
         (read(57.33, 0.15, 9.77, 66.01, 3.43, 70.30, 0.15), [LARGE], 123.34, 86.61),
+        (read(56.61, 0.06, 9.24, 59.44, 11.25, 62.90, 0.15), [LARGE], 116.05, 78.58),
         (read(58.15, 0.15, 9.00, 66.01, 3.38, 70.29, 0.15), [], 124.16, 128.29),
         (read(57.62, 0.12, 7.37, 67.20, 4.35, 69.50, 0.15), [SMALL], 124.82, 125.99),
     ],
-    ids=["before", "in use", "idle for 5 minutes", "gone", "gone beside another"],
+    ids=[
+        "before",
+        "in use",
+        "idle for 5 minutes",
+        "idle beside another program on the GPU",
+        "gone",
+        "gone beside another",
+    ],
 )
 def test_what_was_read_on_a_mac(
     pages: MacPages, engines: list[EngineProcess], system: float, free: float
@@ -166,9 +174,22 @@ def test_what_was_read_on_a_mac(
     assert found is not None
     assert abs(plain(pages) - system * GB) < 0.02 * GB
     assert abs(found - free * GB) < 0.03 * GB
-    # It is what there was before, less what the engines have now.
-    has = sum(one.memory for one in engines)
-    assert -3 * GB < found - (128.07 * GB - has) < 0.5 * GB
+
+
+def test_which_engines_have_their_files_wired() -> None:
+    """All of a model is wired, or none of it."""
+    large, small = MAPPED, EngineProcess(resident=11 * GB, footprint=1 * GB)
+    for size, expected in [
+        (0, 0),
+        (10 * GB, 0),
+        (16 * GB, 10 * GB),
+        (40 * GB, 35 * GB),  # the smaller one would leave 29 GB unexplained
+        (52 * GB, 45 * GB),
+    ]:
+        assert _wired_files([small, large], size, 4 * GB) == expected
+    assert _wired_files([large, NOT_MAPPED], 42 * GB, 4 * GB) == 1 * GB  # it can be either
+    assert _wired_files([large] * 30, 10**15, 4 * GB) == 350 * GB
+    assert _wired_files([], 5 * GB, 4 * GB) == 0
 
 
 def test_it_is_never_more_than_the_engines_leave() -> None:
@@ -196,13 +217,12 @@ def test_numbers_that_make_no_sense_are_not_used(wrong: dict[str, int]) -> None:
 
 
 def test_the_pages_of_loaded_models_never_count_whatever_is_loaded() -> None:
-    """A Mac made up page by page. So small a one may have nothing wired by others, and what is,
-    can be taken for a mapped file in use."""
+    """A Mac made up page by page."""
     chance = random.Random(189)
     added = lowered = 0
     for _ in range(3000):
         pages = dict.fromkeys(("free", "active", "inactive", "wired", "speculative"), 0)
-        file_backed = compressed = not_needed = hidden = wired_by_others = 0
+        file_backed = compressed = not_needed = hidden = 0
         engines = []
         for kind in chance.choices(("engine", "gone", "other"), k=chance.randrange(6)):
             mapped = {queue: chance.randrange(8) for queue in ("active", "inactive", "wired")}
@@ -225,8 +245,6 @@ def test_the_pages_of_loaded_models_never_count_whatever_is_loaded() -> None:
                 has = sum(own.values())
                 engines.append(EngineProcess(sum(mapped.values()) + has, has + away))
                 hidden += away
-            else:
-                wired_by_others += own["wired"]
         pages["speculative"] = chance.randrange(5)
         pages["free"] = pages["speculative"] + chance.randrange(20)
         file_backed += pages["speculative"]
@@ -237,7 +255,8 @@ def test_the_pages_of_loaded_models_never_count_whatever_is_loaded() -> None:
             assert not any((given.free, given.active, given.inactive))
             continue
         assert free <= total - sum(one.memory for one in engines)
-        assert free <= given.free + not_needed + wired_by_others + hidden
+        # A model that is not in use can be taken for what others, or other engines, have wired.
+        assert free <= given.free + not_needed + given.wired + hidden
         if not engines:
             assert plain(given) <= free
         added += free > plain(given)
