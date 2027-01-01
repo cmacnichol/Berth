@@ -71,7 +71,9 @@ export function served(one) {
     one.context_length && tokens(one.context_length),
     `${count(one.parallel, "request")} at once`,
     one.drafting && `draft ${one.draft}`,
-    sized(one),
+    one.on_demand_bytes > 0
+      ? `${sized(one)}, without ${size(one.on_demand_bytes)} that the engine reads from the file`
+      : sized(one),
     Object.keys(one.options).length > 0 && `with ${Object.entries(one.options).map(([name, value]) => (value === false ? `${name} off` : name)).join(", ")}`,
     one.custom_options.length > 0 && `custom options from the host: ${one.custom_options.join(", ")}`,
     KEPT[one.keep_loaded] ?? `unloads after ${duration(one.idle_unload_s)} idle`,

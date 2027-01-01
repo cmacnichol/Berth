@@ -397,11 +397,11 @@ class _EngineBase(Strict):
     """Whether the engine is given the parallel requests when it loads a model. Otherwise only Berth
     applies the limit, and names that differ in it share one load."""
     headers_not_passed_on: ClassVar[frozenset[str]] = frozenset()
+    """Headers of a client's request, in lower case, that this engine does not get, beside those
+    that no engine gets."""
     reads_from_disk: ClassVar[bool] = False
     """It can read parts of a model from the disk while it runs, so a load may reserve less than
     the size of its files."""
-    """Headers of a client's request, in lower case, that this engine does not get, beside those
-    that no engine gets."""
     paths_not_served: ClassVar[frozenset[str]] = frozenset()
     """Endpoints of Berth's that this engine does not have."""
 
@@ -439,6 +439,11 @@ class _EngineBase(Strict):
         """What the engine takes for the context when it loads the model, at `per_token` bytes for
         a token with 16-bit values."""
         return 0
+
+    def reads_on_demand(self, profile: EffectiveProfile, version: str | None) -> bool:
+        """Whether this version surely reads a table that the catalog gives as `on_demand_bytes`
+        from the file when it needs it."""
+        return False
 
     def option_problem(self, name: str, value: Option) -> str | None:
         """Why a profile may not give the engine this one of its own options, or None."""
@@ -571,6 +576,10 @@ class LlamaServerEngine(OneModelEngine):
 
     def context_bytes(self, profile: EffectiveProfile, per_token: int) -> int:
         return llama_server.context_bytes(profile, self.options, per_token)
+
+    def reads_on_demand(self, profile: EffectiveProfile, version: str | None) -> bool:
+        options = llama_server.PROFILE.merge(self.options, dict(profile.options))
+        return llama_server.reads_on_demand(options, version)
 
     def option_problem(self, name: str, value: Option) -> str | None:
         return llama_server.PROFILE.problem(name, value)

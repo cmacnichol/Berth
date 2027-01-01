@@ -5,6 +5,8 @@ llama.cpp at commit 96585a55b, not from a run; what was seen in a run is in docs
 `llama-server` does". Pure: nothing here starts a process.
 """
 
+import re
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -294,6 +296,34 @@ def context_bytes(
     options = PROFILE.merge(engine_options, dict(profile.options))
     halves = sum(2 if options.get(f"cache-type-{one}") == "f32" else 1 for one in "kv")
     return (profile.context_length or 0) * profile.parallel * per_token * halves // 2
+
+
+_READS_TABLES_SINCE = 11669
+"""The build of llama.cpp's v0.7.0 (commit 620d2225c). Before it, all of the table was in memory on
+macOS."""
+_BUILD = re.compile(r"b(\d+)-", re.ASCII)
+_WHERE_TENSORS_GO = ("mlock", "mmap", "no-mmap", "device", "override-tensor", "rpc", "no-host")
+"""Options that only the custom options file can give. What they do to the table is not known."""
+
+
+def reads_on_demand(
+    options: Mapping[str, Option], version: str | None, system: str = sys.platform
+) -> bool:
+    """Whether it is sure that the engine reads a model's large per-layer embedding table from the
+    file when it needs it, as `--lazy-mode auto` does, and has no memory for it.
+
+    With `auto` that depends on the devices: one without support for mapped files turns it off, as
+    an integrated GPU does on Linux and Windows. Berth does not know the devices, and only on macOS
+    is that no question."""
+    found = _BUILD.match(version or "")
+    if found is None or int(found[1]) < _READS_TABLES_SINCE:
+        return False
+    # The engine takes an underscore for a hyphen.
+    given = {name.replace("_", "-"): value for name, value in options.items()}
+    if given.get("load-mode") == "mmap+mlock" or any(name in given for name in _WHERE_TENSORS_GO):
+        return False
+    lazy = given.get("lazy-mode", "auto")
+    return lazy == "on" or (lazy == "auto" and system == "darwin")
 
 
 def _one_of_a_list(path: Path) -> str:

@@ -177,6 +177,7 @@ async def test_what_the_entries_show(files: Files) -> None:
                 "custom_options": [],
                 "size_bytes": 3_000_000,
                 "size_stated": True,
+                "on_demand_bytes": 0,
             },
         }
         assert entries["models"]["coder"]["files"] == {"model": files.path("coder.gguf")}

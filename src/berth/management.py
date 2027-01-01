@@ -1065,19 +1065,26 @@ def _model(model: RegisteredModel | CatalogModel) -> dict[str, Any]:
         "format": model.format,
         "revision": model.revision,
         "size_bytes": model.bytes,
+        "on_demand_bytes": model.on_demand_bytes,
         "context_length": model.context_length,
         "on_serving_tier": model.on_serving_tier,
         "engines": model.engines,
         "suggested_engines": model.suggested_engines,
         "incompatible_engines": model.incompatible_engines,
         "dependencies": {
-            one.role: {"alias": one.alias, "revision": one.revision, "size_bytes": one.bytes}
+            one.role: {
+                "alias": one.alias,
+                "revision": one.revision,
+                "size_bytes": one.bytes,
+                "on_demand_bytes": one.on_demand_bytes,
+            }
             for one in model.dependencies
         },
         "drafts": {
             draft.alias: {
                 "revision": draft.revision,
                 "size_bytes": draft.bytes,
+                "on_demand_bytes": draft.on_demand_bytes,
                 "on_serving_tier": draft.on_serving_tier,
                 "engines": draft.engines,
                 "incompatible_engines": draft.incompatible_engines,
@@ -1121,6 +1128,7 @@ def _served(resolved: Resolved | None) -> dict[str, Any] | None:
         "custom_options": resolved.custom_options,
         "size_bytes": resolved.size.size,
         "size_stated": resolved.size.stated,
+        "on_demand_bytes": resolved.size.on_demand,
     }
 
 

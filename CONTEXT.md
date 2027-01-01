@@ -123,7 +123,7 @@ _Avoid_: "reserved" without saying whether the host or memory is
 The operating system's own supervisor (launchd, systemd, a Windows service). It keeps Berth and each multi-model engine running.
 
 **Memory budget**:
-How much memory the loaded models may use together. All engines share it, except for the memory pools. A load starts with an estimate from its files, or the size its engine profile states, and counts more while its requests take more.
+How much memory the loaded models may use together. All engines share it, except for the memory pools. A load starts with an estimate from its files, without what its engine reads from them only when it needs it, or the size its engine profile states, and counts more while its requests take more.
 
 **Reserved memory**:
 What Berth counts for a load, from the start of its engine instance until the model is gone: a fixed part, and above it what the context of its requests takes, as estimated and then measured. So it rises and falls. Every decision about room in the memory budget uses it.
@@ -136,7 +136,7 @@ What one more token of one request takes of an engine's memory. The catalog says
 What a load, or a whole engine, really has in memory, as far as the system or the engine says. It is shown, and says how much of the reserved memory is still to be taken. What goes beyond the fixed part of the reserved memory is reserved too, except for images and video.
 
 **Free memory**:
-What the inference host can still give to programs, by its system, whoever uses the rest. On macOS Berth adds the file pages that no engine needs any more, as far as that is certain. When the host config says how much of it to keep, Berth holds a load back that would leave less, and after a wait evicts idle models for it.
+What the inference host can still give to programs, by its system, whoever uses the rest. On macOS Berth adds the file pages that no engine needs any more, as far as that is certain. When the host config says how much of it to keep, Berth holds a load back that would leave less, and after a wait evicts idle models for it. It also evicts idle ones when too little has been free for a while and nothing waits.
 _Avoid_: "free" for the room left in the memory budget
 
 **Memory pool**:
@@ -155,7 +155,7 @@ A mark in an engine profile, `keep_loaded: when_possible`: the model is loaded w
 _Avoid_: "resident" for this, which is a promise; "pinned"
 
 **Evict**:
-To unload an idle model so another fits. Least recently used first, and those that are kept loaded when possible after all others; never a resident model, never one with a request in flight.
+To unload an idle model so another fits, or because the host has too little free memory. Least recently used first, and those that are kept loaded when possible after all others; never a resident model, never one with a request in flight.
 
 **Drain**:
 To stop giving a busy model new requests so that it becomes idle and can be evicted, unloaded or reloaded. Running requests finish; new ones queue. Never done to a resident model to make room.

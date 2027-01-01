@@ -1,7 +1,7 @@
 """All engines behind the one interface the scheduler uses."""
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import partial
 from types import TracebackType
 from typing import Self
@@ -137,6 +137,9 @@ class Engines:
             return engine_processes(started)
 
         return await asyncio.to_thread(host_memory, processes)
+
+    def when_programs_change(self, tell: Callable[[Mapping[str, str | None]], None]) -> None:
+        self._one_model.when_programs_change(tell)
 
     def not_given_back(self) -> int:
         return self._one_model.not_given_back()

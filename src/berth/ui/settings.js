@@ -8,7 +8,7 @@ const engineOf = (format) => `models.default_engine.${format}`;
 const FIELDS = [
   ["Memory", [
     ["memory.budget_gb", "Memory budget", "GB that the loaded models may use together, on all engines. When it is lowered, idle models are unloaded until the rest fits. A resident model and one with a running request stay.", { required: true }],
-    ["memory.keep_free_gb", "Free memory to keep", "GB of the host's memory that loading a model must leave free, whoever uses the rest. Left empty, Berth goes by the budget alone.", {}],
+    ["memory.keep_free_gb", "Free memory to keep", "GB of the host's memory that loading a model must leave free, whoever uses the rest. When less has been free for the time below, idle models are unloaded one at a time. Left empty, Berth goes by the budget alone.", {}],
   ]],
   ["Requests", [
     ["hold_s", "Hold limit", "Seconds that a request waits for its model before it is refused. It counts for requests that come after the change.", { required: true }],

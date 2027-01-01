@@ -97,6 +97,7 @@ async def run(
             )
             entries = Entries(checked, loads.set_names, loads.names_with_a_load, loads)
             entries.take_over()
+            engines.when_programs_change(entries.use_versions)
             if catalog is not None:
                 catalog.watch(entries.use_inventory)
                 entries.catalog = await hooks_open.enter_async_context(

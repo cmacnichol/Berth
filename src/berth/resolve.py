@@ -67,7 +67,7 @@ from berth.profile import (
     Task,
     resolve_profile,
 )
-from berth.units import gb_to_bytes
+from berth.units import gb_to_bytes, show_gb
 from berth.workloads_file import (
     FILE_NAME,
     ModelDefault,
@@ -274,6 +274,9 @@ class Checked:
     """As they are kept. Some of them count in `config` only after a restart."""
     custom: CustomOptions = field(default_factory=CustomOptions)
     """From the custom options file, as it was at the start."""
+    versions: Mapping[str, str | None] = MappingProxyType({})
+    """Of the program of each engine, by the engine's name, as far as they are known. `check` asks
+    no program."""
     custom_notes: Sequence[Problem] = ()
     """What the custom options replace, and those that are for nothing. Only `check` gives them."""
     not_used: Sequence[Problem] = ()
@@ -434,6 +437,7 @@ def resolve_file(
     kept_settings: settings.Settings | None = None,
     stay: bool = True,
     custom: CustomOptions | None = None,
+    versions: Mapping[str, str | None] = MappingProxyType({}),
 ) -> Checked:
     """Raises ResidentsDoNotFit, or with `leave_residents_out` refuses the names of those that do
     not fit together, so that Berth can start and the others are served.
@@ -455,6 +459,7 @@ def resolve_file(
         has_settings=has_settings,
         kept_settings=kept_settings or settings.of(config),
         custom=custom or CustomOptions(),
+        versions=versions,
     )
     checked.problems += checked.setting_problems()
     checked.problems += _host_problems(checked, settings.FILE_NAME if has_settings else config_name)
@@ -637,6 +642,7 @@ class _Resolver:
         self._stay = stay
         self._config = checked.config
         self._custom = checked.custom
+        self._versions = checked.versions
         self._kept = checked.all_settings.engines
         self._file = checked.file
         self._models = checked.models
@@ -713,7 +719,9 @@ class _Resolver:
         effective = replace(effective, options=custom.options)
         try:
             if isinstance(model, CatalogModel):
-                served = _of_the_catalog(name, model, engine_name, engine, effective)
+                served = _of_the_catalog(
+                    name, model, engine_name, engine, effective, self._versions.get(engine_name)
+                )
                 file = model.files.get(MODEL)
                 _look_for_codec(served, engine, [alias, *([file.name] if file else [])])
                 more = {"engine_from": engine_from, "next_engine": next_engine}
@@ -917,7 +925,12 @@ def _look_for_codec(load: Resolved, engine: Engine, names: Iterable[str]) -> Non
 
 
 def _of_the_catalog(
-    name: str, model: CatalogModel, engine_name: str, engine: Engine, profile: EffectiveProfile
+    name: str,
+    model: CatalogModel,
+    engine_name: str,
+    engine: Engine,
+    profile: EffectiveProfile,
+    version: str | None,
 ) -> Resolved:
     """What the inventory says about a load. Its paths are only used when the catalog does not
     answer; otherwise prepare gives them."""
@@ -949,6 +962,12 @@ def _of_the_catalog(
     per_token = model.context_bytes_per_token
     if per_token is not None and draft is not None:
         per_token += draft.context_bytes_per_token or 0
+    table = sum(
+        part.on_demand_bytes
+        for part in parts
+        if part.on_demand_bytes is not None and part.on_demand_bytes <= part.bytes
+    )
+    read_on_demand = table > 0 and engine.reads_on_demand(profile, version)
     try:
         size = load_size(
             sum(part.bytes for part in parts),
@@ -957,10 +976,17 @@ def _of_the_catalog(
             profile.memory_gb,
             engine.cache_bytes(profile),
             engine.context_bytes(profile, per_token or 0),
+            on_demand_bytes=table if read_on_demand else 0,
             in_part=engine.reads_from_disk,
         )
     except ValueError as error:
-        raise _CannotServe(str(error)) from None
+        why = str(error)
+        if table and not read_on_demand and engine.type == "llama-server":
+            why += (
+                f". {show_gb(table)} of them are a table that llama-server can read from the file, "
+                'which counts only when Berth is sure of it: see docs/configuration.md, "Memory"'
+            )
+        raise _CannotServe(why) from None
 
     resolved = Resolved(
         name=name,

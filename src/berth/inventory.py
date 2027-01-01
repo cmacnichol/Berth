@@ -71,9 +71,15 @@ def _per_token(value: Any) -> int | None:
     return value if type(value) is int and 0 < value <= _MOST_PER_TOKEN else None
 
 
+def _some_bytes(value: Any) -> int | None:
+    """A hint only, as a length is. Without it the whole size counts."""
+    return value if type(value) is int and value > 0 else None
+
+
 ServingPath = Annotated[Path, BeforeValidator(_serving_path)]
 ContextLength = Annotated[int | None, BeforeValidator(_length)]
 BytesPerToken = Annotated[int | None, BeforeValidator(_per_token)]
+OnDemandBytes = Annotated[int | None, BeforeValidator(_some_bytes)]
 Revision = Annotated[str, StringConstraints(min_length=1, max_length=1000)]
 Bytes = Annotated[int, Field(ge=0)]
 Word = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]+$", max_length=64)]
@@ -103,6 +109,8 @@ class Dependency(Answer):
     revision: Revision
     role: Word
     bytes: Bytes
+    on_demand_bytes: OnDemandBytes = None
+    """As a model's."""
 
 
 class CatalogDraft(Answer):
@@ -112,6 +120,8 @@ class CatalogDraft(Answer):
     incompatible_engines: list[str] = []
     """As a model's, set for this draft."""
     bytes: Bytes
+    on_demand_bytes: OnDemandBytes = None
+    """As a model's."""
     context_bytes_per_token: BytesPerToken = None
     """As a model's. It comes on top of that."""
     on_serving_tier: bool
@@ -138,6 +148,9 @@ class CatalogModel(Answer):
     `engines`. An older catalog does not send it."""
     bytes: Bytes
     """0 when the catalog does not know."""
+    on_demand_bytes: OnDemandBytes = None
+    """How many of them are a table that `llama-server` can read from the file when it needs it.
+    None when there is none, or the catalog does not say. Above `bytes` it cannot be right."""
     context_length: ContextLength = None
     """The most tokens the model was made for, prompt and answer together, not what an engine or
     this host can give. None when the catalog does not say."""

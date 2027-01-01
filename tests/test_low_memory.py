@@ -96,6 +96,24 @@ def test_a_model_that_came_meanwhile_does_not_make_it_look_useless() -> None:
     assert not [one for one in berth.state().events if "has not helped" in one.text]
 
 
+def test_what_nobody_measured_is_not_taken_for_low_memory() -> None:
+    """While a request for pictures runs, no model is idle and nothing is measured."""
+    berth = Host(model("a", 10, task="images"), config=config(90, keep_free_gb=KEEP))
+    berth.memory_gb = 100
+    berth.serve("a")
+    low(berth)
+    berth.wait(20)
+    request = berth.ask("a")
+    berth.others_gb = 0
+    berth.wait(600)
+    low(berth)
+    berth.finish(request)
+    berth.wait(28)
+    assert berth.stopping == []
+    berth.wait(10)
+    assert berth.log[-1] == "stop a"
+
+
 def test_resident_and_busy_models_stay() -> None:
     models = [model("r", 10, resident=True), model("busy", 10)]
     berth = Host(*models, config=config(90, keep_free_gb=KEEP))

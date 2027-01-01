@@ -2094,6 +2094,8 @@ class Loads:
             return
         if any(load.phase is Phase.UNLOADING for load in self._loads.values()):
             return
+        if self._measured_at > low.looked_at + 2 * LOOK_AT_FREE_EVERY_S:
+            low.since = None  # nobody knows what was free meanwhile
         low.looked_at = self._measured_at
         gone, low.gone = low.gone, None
         if host.available >= self._keep_free:
