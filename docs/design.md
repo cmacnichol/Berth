@@ -285,7 +285,7 @@ The State page shows Berth's own version and that of each engine, for the operat
 | Splash 1.9.2 | `Splash 1.9.2` | Output |
 | CrispASR 0.8.61 | `=== build info ===`, then lines such as `version       : 0.8.61` and `git sha       : 1c8cfaab` | Output |
 
-Not checked with the real programs: Berth itself asking them, as a service.
+**Berth asked the same five there** on the same day: a test Berth of this code, started by hand beside the installed one, with no model loaded. All five versions were in state within 0.7 s of its start. A script that hung with a child was ended after 5 s, and both were gone. An update by a link that was replaced showed after 30 s. Asked to stop during a question, Berth ended in 0.1 s and left no process, three times out of three. Not checked there: Berth as a service of launchd, and a loaded model that runs an older program than the one on disk, which is tested with a fake engine.
 
 The UI asks for `GET host` again after signing in. Berth ends every session when it restarts, so a page that stays open over an update shows the new version of Berth too.
 
