@@ -288,6 +288,19 @@ def test_the_engine_for_speech_in_the_example_is_valid_too(tmp_path: Path) -> No
     assert engine.settings == ["task", "idle_unload_s", "resident", "memory_gb", "options"]
 
 
+@pytest.mark.parametrize(
+    ("name", "files_gb", "measured_gb"),
+    [("mlx-serve-speech", 0.36, 12.3), ("mlx-serve-transcription", 1.01, 8.04)],
+)
+def test_the_example_covers_what_speech_and_transcription_took(
+    name: str, files_gb: float, measured_gb: float, tmp_path: Path
+) -> None:
+    """The sizes are in docs/design.md, "Speech and transcription with a real `mlx-serve`"."""
+    engine = commented_engine(name, tmp_path)
+    size = load_size(gb_to_bytes(files_gb), engine.overhead_factor, engine.overhead_gb, None).size
+    assert size >= gb_to_bytes(measured_gb)
+
+
 def test_the_mlx_serve_engine_in_the_example_is_valid_too(tmp_path: Path) -> None:
     engine = commented_engine("mlx-serve", tmp_path)
     assert engine.settings == list(engine.known_settings)

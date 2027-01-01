@@ -135,7 +135,7 @@ A client that leaves ends the work within seconds, and its place in Berth is fre
 
 ### Speech
 
-`POST /v1/audio/speech` turns text into sound, with a model on `mlx-serve`, oMLX or CrispASR. Berth passes the request on, `model` aside, and the answer as it comes. It converts nothing: which voices and formats there are is up to the engine and its model, and what the engine refuses goes to the client as the engine says it. **oMLX 0.8.9 and CrispASR 0.8.61 have run behind Berth on macOS (2026-12-31), `mlx-serve` has not.** The facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9.
+`POST /v1/audio/speech` turns text into sound, with a model on `mlx-serve`, oMLX or CrispASR. Berth passes the request on, `model` aside, and the answer as it comes. It converts nothing: which voices and formats there are is up to the engine and its model, and what the engine refuses goes to the client as the engine says it. **`mlx-serve` 26.12.6, oMLX 0.8.9 and CrispASR 0.8.61 have run behind Berth on macOS (2026-12-31).** On `mlx-serve` that was Kokoro, as WAV, as PCM and as a stream, with and without a voice. The other facts were read in the source of `mlx-serve` 26.12.6 and oMLX 0.8.9.
 
 | | OpenAI | `mlx-serve` | oMLX |
 |---|---|---|---|
@@ -145,6 +145,8 @@ A client that leaves ends the work within seconds, and its place in Berth is fre
 | `response_format` | `mp3` when left out | **WAV, whatever is asked for.** With `pcm`, the samples without a header. Ming refuses all but `wav` | `wav` when left out, `mp3`, `opus`, `flac` or `pcm`. Others are refused |
 | `stream: true` | Not a field of this endpoint | Events with the `type` `progress`, `complete` or `error`. **The whole sound comes as base64 WAV in `data` of `complete`**, so a stream shows progress and is not heard earlier. Not with `pcm` | One WAV that comes in pieces, as `audio/wav` and without events. A client can play it while it comes. Only with `wav` |
 | `stream_format` | `audio` or `sse` | Not read: use `stream` | Not read: use `stream` |
+
+**Slow speech takes more memory on `mlx-serve`** than the example host config reserves. What the operator has to do for a `speed` below 1 is in [configuration.md](configuration.md#an-mlx-serve-engine-for-speech).
 
 The `Content-Type` is the engine's: `audio/wav`, `audio/pcm` and, from oMLX, `audio/mpeg`, `audio/ogg` or `audio/flac`. **A client that expects MP3 without asking gets WAV.**
 
@@ -158,7 +160,7 @@ Requests that name adapter files are refused as for images. Berth has no list of
 
 ### Transcription
 
-A recording goes in as OpenAI's multipart form, and its text comes back. Berth replaces the value of the part `model` and passes on every other byte. It takes the forms that `curl` and the `openai` client write, and refuses any that can be read in more than one way, and any that names adapter files, as for a picture. **oMLX 0.8.9 and CrispASR 0.8.61 have run behind Berth on macOS (2026-12-31), `mlx-serve` has not.** The table is what the source says of `mlx-serve` 26.12.6 and oMLX 0.8.9.
+A recording goes in as OpenAI's multipart form, and its text comes back. Berth replaces the value of the part `model` and passes on every other byte. It takes the forms that `curl` and the `openai` client write, and refuses any that can be read in more than one way, and any that names adapter files, as for a picture. **`mlx-serve` 26.12.6, oMLX 0.8.9 and CrispASR 0.8.61 have run behind Berth on macOS (2026-12-31).** On `mlx-serve` that was Qwen3-ASR, with `json`, `text` and `verbose_json`. The table is what the source says of `mlx-serve` 26.12.6 and oMLX 0.8.9.
 
 | | `mlx-serve` | oMLX |
 |---|---|---|
