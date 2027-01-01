@@ -106,6 +106,10 @@ class Resolved:
     taken as it is."""
     draft: DraftFile | None
     size: Size
+    context_bytes_per_token: int | None = None
+    """Of the model and the draft together, when the catalog says it."""
+    longest_context: int | None = None
+    """The most tokens one request can have, as far as it is known."""
     revisions: Mapping[str, str] = field(default_factory=dict)
     """The catalog's revision of each file by role: from the inventory at first, and once the load
     has its files, of exactly those. Registered models have none."""
@@ -942,6 +946,9 @@ def _of_the_catalog(
         raise _CannotServe(
             f"the catalog does not know the size of {unknown[0]}; state the model's with memory_gb"
         )
+    per_token = model.context_bytes_per_token
+    if per_token is not None and draft is not None:
+        per_token += draft.context_bytes_per_token or 0
     try:
         size = load_size(
             sum(part.bytes for part in parts),
@@ -949,6 +956,7 @@ def _of_the_catalog(
             engine.overhead_gb,
             profile.memory_gb,
             engine.cache_bytes(profile),
+            engine.context_bytes(profile, per_token or 0),
             in_part=engine.reads_from_disk,
         )
     except ValueError as error:
@@ -963,6 +971,8 @@ def _of_the_catalog(
         real_model=None,
         draft=DraftFile(draft.alias, None) if draft is not None else None,
         size=size,
+        context_bytes_per_token=per_token,
+        longest_context=profile.context_length or model.context_length,
         revisions=revisions,
         dependencies={role: one.alias for role, one in dependencies.items()},
         format="gguf" if model.format == "gguf" else "mlx",

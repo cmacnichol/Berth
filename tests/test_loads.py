@@ -2214,11 +2214,11 @@ def on(memory_gb: float | None, *models: Resolved, keep: float | None = 2, **con
     return berth
 
 
-def test_without_keep_free_gb_nothing_is_measured_and_only_the_budget_counts() -> None:
+def test_without_keep_free_gb_only_the_budget_counts() -> None:
     berth = on(1, model("a", 6), keep=None)
     berth.serve("a")
     assert berth.log == ["start a"]
-    assert berth.measured == 0
+    assert berth.measured == 1  # what the load uses, which nothing waits for
 
 
 @pytest.mark.parametrize(("others", "starts"), [(2, True), (2.1, False)])
@@ -2327,9 +2327,9 @@ def test_a_loaded_model_answers_whatever_is_free() -> None:
     berth = on(20, model("a", 6))
     berth.serve("a")
     berth.others_gb = 20
-    before = berth.measured
+    berth.answers_measure = False
     berth.serve("a")
-    assert berth.measured == before
+    assert berth.log == ["start a"]
 
 
 def test_nothing_is_unloaded_while_the_host_would_still_have_too_little_memory() -> None:

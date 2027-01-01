@@ -406,6 +406,7 @@ def test_the_host_is_asked_seldom_while_only_a_kept_model_waits() -> None:
     # Without room in the budget nothing is asked at all.
     berth = Host(soft("a", 6), model("r", 6, resident=True), config=host(10, keep_free_gb=2))
     berth.settle()
+    berth.wait(1)  # the use of what is loaded
     before = berth.measured
     berth.wait(1000)
     assert berth.measured == before

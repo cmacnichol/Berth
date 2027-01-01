@@ -405,6 +405,11 @@ class _EngineBase(Strict):
     paths_not_served: ClassVar[frozenset[str]] = frozenset()
     """Endpoints of Berth's that this engine does not have."""
 
+    context_grows: ClassVar[bool] = False
+    """It takes memory for the context of a request while it reads that, so Berth reserves for it
+    before the request goes there. Otherwise it takes all of it when it loads the model, or has been
+    given a limit for everything."""
+
     default_drafting: ClassVar[bool] = False
     """The setting `drafting` of a profile that does not give it."""
 
@@ -428,6 +433,11 @@ class _EngineBase(Strict):
     def cache_bytes(self, profile: EffectiveProfile) -> int:
         """Memory that the options of the engine and of the profile let it take for a cache, on
         top of the model. 0 where Berth does not know of one: `overhead_gb` has to cover that."""
+        return 0
+
+    def context_bytes(self, profile: EffectiveProfile, per_token: int) -> int:
+        """What the engine takes for the context when it loads the model, at `per_token` bytes for
+        a token with 16-bit values."""
         return 0
 
     def option_problem(self, name: str, value: Option) -> str | None:
@@ -559,6 +569,9 @@ class LlamaServerEngine(OneModelEngine):
     def cache_bytes(self, profile: EffectiveProfile) -> int:
         return llama_server.prompt_cache_bytes(profile, self.options)
 
+    def context_bytes(self, profile: EffectiveProfile, per_token: int) -> int:
+        return llama_server.context_bytes(profile, self.options, per_token)
+
     def option_problem(self, name: str, value: Option) -> str | None:
         return llama_server.PROFILE.problem(name, value)
 
@@ -576,6 +589,7 @@ class MlxServeEngine(OneModelEngine):
     context_length: ContextLength | None = None
     """One for images, video or sound has none, and any other needs it."""
     tasks: Annotated[tuple[Task, ...], BeforeValidator(_mlx_serve_tasks)] = ("chat", "embeddings")
+    context_grows: ClassVar[bool] = True
 
     support: ClassVar = mlx_serve.PROFILE
     blocked_options_from: ClassVar = mlx_serve.PROFILE.made_from
@@ -632,6 +646,7 @@ class BasaltEngine(OneModelEngine):
         if name not in ("context_length", "drafting", "gpu_layers", "prompt_cache")
     )
     tasks: ClassVar[tuple[Task, ...]] = ("chat",)
+    context_grows: ClassVar[bool] = True
     parallel_is_load_setting: ClassVar[bool] = True
     """Basalt is started with room for so many, so its own queue is never used."""
     headers_not_passed_on: ClassVar = frozenset({"origin"})
@@ -827,6 +842,7 @@ class StoredOmlx(_EngineBase):
         if name not in ("context_length", "gpu_layers", "prompt_cache")
     )
     tasks: ClassVar[tuple[Task, ...]] = (*TEXT_TASKS, "speech", "transcription")
+    context_grows: ClassVar[bool] = True
 
     @model_validator(mode="after")
     def _pool_or_maximum(self) -> Self:

@@ -593,3 +593,20 @@ def test_workloads_that_switch_one_model_are_found_without_paths(
     catalog.artifacts["small"].drafts.append("quick")
     files.store["workloads"]["fast"] = {"alias": "small", "profile": {"drafting": True}}
     assert switching(cached(files, catalog)) == {"chat": ["fast"], "fast": ["chat"]}
+
+
+@pytest.mark.parametrize(
+    ("sent", "read"),
+    [(18_432, 18_432), (0, None), (-1, None), (1.5, None), ("9", None), (True, None), (1e9, None)]
+    + [(10**9, None), (None, None), ([1], None)],
+)
+def test_the_memory_of_a_token(catalog: FakeCatalog, sent: object, read: int | None) -> None:
+    """Of a model and of a draft. What cannot be one counts as not given."""
+    catalog.put("quick", "quick.gguf", listed=False)
+    catalog.artifacts["coder"].drafts = ["quick"]
+    answer = catalog.inventory()
+    one = next(model for model in answer["models"] if model["alias"] == "coder")
+    one["context_bytes_per_token"] = one["drafts"][0]["context_bytes_per_token"] = sent
+    model = read_inventory(json.dumps(answer).encode()).models[one["alias"]]
+    assert model.context_bytes_per_token == read
+    assert model.drafts[0].context_bytes_per_token == read

@@ -16,6 +16,7 @@ from pydantic import model_validator as validator
 
 from berth.problems import ConfigError
 from berth.profile import Name
+from berth.units import MIB
 from berth.workloads_file import parse, replace_file
 
 MODEL, PROJECTOR, DRAFT, PLE, CODEC = "model", "mmproj", "draft", "ple", "codec"
@@ -61,8 +62,18 @@ def _length(value: Any) -> int | None:
     return value if type(value) is int and value > 0 else None
 
 
+_MOST_PER_TOKEN = 16 * MIB
+"""The largest models take below 1 MiB for a token."""
+
+
+def _per_token(value: Any) -> int | None:
+    """A hint only, as a length is."""
+    return value if type(value) is int and 0 < value <= _MOST_PER_TOKEN else None
+
+
 ServingPath = Annotated[Path, BeforeValidator(_serving_path)]
 ContextLength = Annotated[int | None, BeforeValidator(_length)]
+BytesPerToken = Annotated[int | None, BeforeValidator(_per_token)]
 Revision = Annotated[str, StringConstraints(min_length=1, max_length=1000)]
 Bytes = Annotated[int, Field(ge=0)]
 Word = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9._-]+$", max_length=64)]
@@ -101,6 +112,8 @@ class CatalogDraft(Answer):
     incompatible_engines: list[str] = []
     """As a model's, set for this draft."""
     bytes: Bytes
+    context_bytes_per_token: BytesPerToken = None
+    """As a model's. It comes on top of that."""
     on_serving_tier: bool
     file: ServingPath | None = None
 
@@ -128,6 +141,10 @@ class CatalogModel(Answer):
     context_length: ContextLength = None
     """The most tokens the model was made for, prompt and answer together, not what an engine or
     this host can give. None when the catalog does not say."""
+    context_bytes_per_token: BytesPerToken = None
+    """What one more token of one request takes in memory, with 16-bit values. It may be too high,
+    as for a model with a sliding window. None when the catalog does not say, or says something
+    that cannot be."""
     on_serving_tier: bool
     files: dict[Word, ServingPath] = {}
     dependencies: list[Dependency]

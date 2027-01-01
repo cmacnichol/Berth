@@ -14,6 +14,15 @@ class Size:
     size: int
     stated: bool
     """From `memory_gb`, rather than estimated from the files."""
+    context: int = 0
+    """How much of `size` is for the context that the engine takes when it loads the model. Only
+    estimated, and often too high, so nothing is refused because of it."""
+    files: int = 0
+
+    @property
+    def least(self) -> int:
+        """Without that context."""
+        return self.size - self.context
 
 
 def load_size(
@@ -22,12 +31,16 @@ def load_size(
     overhead_gb: float,
     memory_gb: float | None,
     cache_bytes: int = 0,
+    context_bytes: int = 0,
     *,
     in_part: bool = False,
 ) -> Size:
     """`file_bytes` are those of all files of the load, so `overhead_gb` counts once, as do
     `cache_bytes`, what the engine's command lets a cache of its own take. `memory_gb` is the whole
     load, that cache included.
+
+    `context_bytes` are what the engine takes for the context at the load. What `overhead_factor`
+    adds is there for that too, so only what goes beyond it is added.
 
     `in_part` is for an engine that can read parts of a model from the disk while it runs: its
     `memory_gb` may be below the size of the files, and has to be above `overhead_gb`, the part
@@ -36,7 +49,9 @@ def load_size(
     Raises ValueError when `memory_gb` is below what it has to be."""
     if memory_gb is None:
         estimate = math.ceil(file_bytes * overhead_factor) + gb_to_bytes(overhead_gb)
-        return Size(estimate + cache_bytes, stated=False)
+        in_factor = math.ceil(file_bytes * overhead_factor) - file_bytes
+        context = max(0, context_bytes - in_factor)
+        return Size(estimate + cache_bytes + context, False, context, file_bytes)
     stated = gb_to_bytes(memory_gb)
     if in_part:
         if stated <= gb_to_bytes(overhead_gb):
@@ -48,7 +63,7 @@ def load_size(
         raise ValueError(
             f"memory_gb {memory_gb:g} is below the size of the files, {show_gb(file_bytes)}"
         )
-    return Size(stated, stated=True)
+    return Size(stated, stated=True, files=file_bytes)
 
 
 @dataclass(frozen=True)
@@ -95,17 +110,26 @@ class SharedLoad:
     @property
     def size(self) -> int:
         """The highest `memory_gb` among the names, else the estimate, which they all share."""
-        stated = [size.size for size in self._sizes if size.stated]
-        return max(stated or [size.size for size in self._sizes])
+        return self._largest.size
+
+    @property
+    def least(self) -> int:
+        """The same without the context that is only estimated. What fits is decided by this."""
+        return self._largest.least
+
+    @property
+    def _largest(self) -> Size:
+        stated = [size for size in self._sizes if size.stated]
+        return max(stated or self._sizes, key=lambda size: size.size)
 
 
 def residents_that_do_not_fit(loads: Iterable[SharedLoad], room: int) -> str | None:
     """The reason, when the resident loads of one budget or pool do not fit in it together."""
     residents = [load for load in loads if load.resident]
-    total = sum(load.size for load in residents)
+    total = sum(load.least for load in residents)
     if total <= room:
         return None
-    parts = ", ".join(f"{'/'.join(load.names)} {show_gb(load.size)}" for load in residents)
+    parts = ", ".join(f"{'/'.join(load.names)} {show_gb(load.least)}" for load in residents)
     return (
         f"the resident models need {show_gb(total)} together and there is {show_gb(room)}: {parts}"
     )
@@ -116,16 +140,31 @@ def loads_that_never_fit[K: Hashable](
 ) -> dict[K, str]:
     """The loads that would not fit even with every load that is not resident unloaded. `note` is
     put after the size of the room, to say which it is."""
-    left = room - sum(load.size for load in loads.values() if load.resident)
+    left = room - sum(load.least for load in loads.values() if load.resident)
     reasons = {}
     for key, load in loads.items():
-        if not load.resident and load.size > left:
+        if not load.resident and load.least > left:
             shared = f"its load, shared by {', '.join(load.names)}, " if len(load.names) > 1 else ""
             reasons[key] = (
-                f"{shared}needs {show_gb(load.size)} and the resident models leave "
+                f"{shared}needs {show_gb(load.least)} and the resident models leave "
                 f"{show_gb(left)} of {show_gb(room)}{note}"
             )
     return reasons
+
+
+def sizes_to_reserve[K: Hashable](loads: Mapping[K, SharedLoad], room: int) -> dict[K, int]:
+    """What each load is given when it is loaded: its size, and where the estimate of its context is
+    more than there can ever be, all that the resident ones leave. When the resident loads do not
+    fit together with theirs, it is not counted for them."""
+    residents = [load for load in loads.values() if load.resident]
+    with_context = sum(load.size for load in residents) <= room
+    left = room - sum(load.size if with_context else load.least for load in residents)
+    return {
+        key: (load.size if with_context else load.least)
+        if load.resident
+        else max(load.least, min(load.size, left))
+        for key, load in loads.items()
+    }
 
 
 @dataclass(frozen=True)

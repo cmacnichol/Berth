@@ -69,8 +69,8 @@ class EngineStatus:
 
 @dataclass(frozen=True)
 class Measured:
-    """What a load takes in memory. It is shown, and says how much of the memory reserved for the
-    load is still to come (`HostMemory`). It never replaces the reserved size."""
+    """What a load takes in memory. It is shown, it says how much of the memory reserved for the
+    load is still to come (`HostMemory`), and what goes beyond that is reserved too."""
 
     size: int
     when: Literal["now", "load"]

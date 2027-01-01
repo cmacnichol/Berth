@@ -360,6 +360,7 @@ def new_catalog(root: Path, port: int) -> FakeCatalog:
     catalog.artifacts["llama-3.3-70b-q4"].on_tier = False
     catalog.artifacts["phi-4-14b-q4"].on_tier = False
     catalog.artifacts["gemma-3-12b-4bit"].suggested = ["omlx"]
+    catalog.artifacts["qwen3-coder-30b-q5"].context_bytes_per_token = 98_304
     for alias in ("gemma-3-12b-4bit", "qwen3-30b-a3b-dflash"):
         catalog.artifacts[alias].engines = ["omlx"]
         catalog.artifacts[alias].ruled_out = ["mlx-serve"]

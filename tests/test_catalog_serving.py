@@ -730,3 +730,20 @@ async def test_no_answer_and_no_log_holds_the_token_a_path_or_the_catalogs_addre
     for private in (TOKEN, "hook.token", json.dumps(str(files.root))[1:-1]):
         assert private not in shown
     assert not has_number(shown, catalog.port)
+
+
+@pytest.mark.parametrize(
+    ("per_token", "context"), [(1000, 3_596_000), (100, 0), (None, 0), ("many", 0)]
+)
+@run_async
+async def test_the_context_of_llama_server_counts_from_the_load(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack, per_token: object, context: int
+) -> None:
+    """4,096 tokens, less the 500,000 bytes that `overhead_factor` has for them already."""
+    catalog.artifacts["coder"].context_bytes_per_token = per_token
+    async with stack:
+        berth = await start(stack, files, catalog)
+        assert (await berth.chat("coder")).status == 200
+        [load] = (await berth.state())["loads"]
+        assert (load["size_bytes"], load["context_bytes"]) == (1_500_000 + context, context)
+        assert load["task"] == "chat"

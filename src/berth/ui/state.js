@@ -426,7 +426,7 @@ function loadRow(load, engines, act) {
       load.phase === "loaded" && fact("Loading took", exactly(load.times.loading_s)),
       fact("Model", load.draft ? `${load.alias} with draft ${load.draft}` : load.alias),
       fact("Engine", load.engine),
-      fact("Reserved memory", sized(load)),
+      fact("Reserved memory", reserved(load)),
       load.prompt_cache && fact("Prompt cache on disk", cacheOf(load.prompt_cache)),
       hasEngine && fact("Measured memory", load.measured ? measuredAt(load.measured) : "Not known"),
       fact("In flight", String(load.in_flight)),
@@ -440,7 +440,9 @@ function loadRow(load, engines, act) {
     load.waits_for && h("p", null, `Not loaded yet: ${load.waits_for}.`),
     load.phase === "unknown" && h("p", { class: "attention" }, cannotTell(load, engines)),
     load.draining && h("p", { class: "attention" }, waitsFor(load)),
-    load.measured?.bytes > load.size_bytes &&
+    // For the others Berth reserves what was measured, a moment later.
+    ["images", "video"].includes(load.task) &&
+      load.measured?.bytes > load.size_bytes &&
       h(
         "p",
         { class: "attention" },
@@ -477,6 +479,9 @@ function loadRow(load, engines, act) {
 }
 
 // Always there for a loaded one, so that the page does not jump each time a request comes or ends.
+const reserved = (load) =>
+  load.context_bytes > 0 ? `${sized(load)}, ${size(load.context_bytes)} of it for requests` : sized(load);
+
 function cacheOf({ setting, used_bytes: used, limit_bytes: limit, persistent, off_reason: off }) {
   if (setting === "off" || off) return "Off";
   const kept =
