@@ -27,7 +27,7 @@ What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT
 
 | It concerns | What to do |
 |---|---|
-| Voice files for CrispASR beside a model, such as Kokoro's | **Move them into `voices` in `data_dir`.** Berth makes the folder at its start. Beside the model they are not found by their name any more |
+| Voice files for CrispASR beside a model, such as Kokoro's | **Copy them into `voices` in `data_dir`**, on the inference host itself. Berth makes the folder at its start when there is a `crispasr` engine. Beside the model they are not found by their name any more. Leave the files of a catalog where they are, on every storage tier: a file that is moved away is missing in the catalog's copy. The model and Kokoro's default voice stay beside each other |
 | A speech model on CrispASR with its codec copied beside it | Name the codec at the field "Codec" of the model. Without that, Qwen3-TTS, Orpheus, Zonos and Chatterbox are unavailable |
 | `resident` in a workload, a model default, an export or an engine's `settings` | Nothing. `true` is read as `keep_loaded: always` and `false` as `no`, and an engine that allows `resident` allows `keep_loaded`. Berth writes the new name when something is edited |
 | A program that reads the entries, the settings or `GET /api/v1/host` | They have `keep_loaded` where they had `resident`: in a `profile`, in an engine's `settings` and in `setting_defaults`. Each load in state, `served` of an entry, and the state that the catalog reads have both. What a program sends may still be `resident` |
@@ -41,7 +41,7 @@ Follow [Go back](docs/configuration.md#go-back). `1.0.0rc3` does not know `keep_
 - **`workloads.json`**: replace `"keep_loaded": "always"` with `"resident": true` and `"keep_loaded": "no"` with `"resident": false`, and take out `"keep_loaded": "when_possible"`, with the comma that is then too many.
 - **The codec of a registered model**: take out `"codec"` in the `files` of each, with the comma that is then too many, or empty the field "Codec" before you stop Berth. `1.0.0rc3` does not start with one.
 - **`settings.json`**: replace `"keep_loaded"` with `"resident"` in the `settings` of each engine. The host config too, if you wrote it there.
-- **Voice files for CrispASR** go back beside their models.
+- **Voice files for CrispASR** are needed beside their models again. Copy back what is not there any more.
 
 ## 1.0.0rc3 (2026-12-31)
 
