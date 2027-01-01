@@ -1926,48 +1926,52 @@ class Loads:
 
     def _forward_all(self, now: float) -> None:
         """The request that came first goes first, also across models: memory can be short."""
-        waiting = [group for group in self._groups.values() if group.queue]
-        for group in sorted(waiting, key=lambda group: group.queue[0].arrived):
-            self._forward(group, now)
+        waiting = [(one, group) for group in self._groups.values() for one in group.queue]
+        kept: Counter[Group] = Counter()
+        """Places for the requests before that wait for their profile."""
+        held: set[Group] = set()
+        """One of its requests has to wait, and so do those behind it."""
+        for request, group in sorted(waiting, key=lambda one: one[0].arrived):
+            if group not in held and not self._forward(group, request, kept, now):
+                held.add(group)
 
-    def _forward(self, group: Group, now: float) -> None:
+    def _forward(self, group: Group, request: Request, kept: Counter[Group], now: float) -> bool:
+        """Whether the one behind it in the queue can be looked at."""
         load = group.load
         if load is None or load.phase is not Phase.LOADED or load.draining or self._away(load):
-            return
-        kept = 0
-        """Places for the requests before this one that wait for their profile."""
-        for request in list(group.queue):
-            if len(load.in_flight) + kept >= group.parallel and (
-                load.engine_at_most is None or load.engine_at_most + kept >= group.parallel
-            ):
-                return
-            if (context := self._room_for_request(group, request, load)) is None:
-                return
-            profile = None
-            if settings := _own_settings(request, load):
-                key = profile_key(load.given.alias, settings)
-                profile = self._status_of(load).profiles.get(key)
-                if profile is None:
-                    if key not in load.asked_for:
-                        load.asked_for.add(key)
-                        self._actions.append(KeepProfile(load, settings))
-                    kept += 1
-                    continue
-            group.queue.remove(request)
-            load.first.discard(request)
-            request.load, request.placed = load, now
-            load.in_flight.append(request)
-            if load.engine_at_most is not None:
-                load.engine_at_most += 1
-            load.last_used = now
-            together = [load]
-            if load.given.engine in self._status:
-                together = [o for o in self._loads.values() if self._is_in(load.given.engine, o)]
-            files = sum(_files_of(one) for one in together)
-            self._use_of(load).expect(request, context, files)
-            self._look_at_use(load, now)
-            self._count()
-            self._actions.append(Forward(request, load, profile))
+            return False
+        if len(load.in_flight) + kept[group] >= group.parallel and (
+            load.engine_at_most is None or load.engine_at_most + kept[group] >= group.parallel
+        ):
+            return False
+        if (context := self._room_for_request(group, request, load)) is None:
+            return False
+        profile = None
+        if settings := _own_settings(request, load):
+            key = profile_key(load.given.alias, settings)
+            profile = self._status_of(load).profiles.get(key)
+            if profile is None:
+                if key not in load.asked_for:
+                    load.asked_for.add(key)
+                    self._actions.append(KeepProfile(load, settings))
+                kept[group] += 1
+                return True
+        group.queue.remove(request)
+        load.first.discard(request)
+        request.load, request.placed = load, now
+        load.in_flight.append(request)
+        if load.engine_at_most is not None:
+            load.engine_at_most += 1
+        load.last_used = now
+        together = [load]
+        if load.given.engine in self._status:
+            together = [o for o in self._loads.values() if self._is_in(load.given.engine, o)]
+        files = sum(_files_of(one) for one in together)
+        self._use_of(load).expect(request, context, files)
+        self._look_at_use(load, now)
+        self._count()
+        self._actions.append(Forward(request, load, profile))
+        return True
 
     def _shrink(self, now: float) -> None:
         """Evict idle loads while more is reserved than there is: after the budget was lowered, or

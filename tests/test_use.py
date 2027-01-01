@@ -575,6 +575,16 @@ def test_an_estimate_above_all_there_is_is_reserved_with_keep_free_gb() -> None:
     assert berth.phases()["d"] == "waiting"
 
 
+def test_requests_that_waited_together_go_by_when_they_came_across_models() -> None:
+    berth = loaded(grows("a", parallel=2), grows("b"))
+    came = []
+    for name in "aba":  # all three before anything is decided
+        berth.now += 0.1
+        came.append(berth.loads.arrive(name, berth.now, NOON, size=20_000))
+    berth.decide()
+    assert [request in berth.placed for request in came] == [True, True, False]
+
+
 def test_a_request_that_needs_no_more_does_not_wait_behind_one_that_does() -> None:
     berth = loaded(model("r", 2, resident=True), model("b", 6), grows("a"))
     ask(berth, "b")
