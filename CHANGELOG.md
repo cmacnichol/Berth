@@ -6,14 +6,14 @@ What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT
 
 ### Changed and fixed
 
-- **Speech and transcription on `mlx-serve` take far more memory than the example host config reserves.** The example and the documents now say so, with what was measured. The numbers in the example are the same as before.
+- **The example host config reserves enough memory for speech and transcription on `mlx-serve`.** Both take far more while they answer than the numbers of `1.0.0rc3` reserved, so the loaded models could use more than the memory budget. The new numbers are measured: `overhead_gb: 12.5` for speech and `7` for transcription, in place of 2.
 
 ### Coming from 1.0.0rc3
 
 | It concerns | What to do |
 |---|---|
-| A model for speech on an `mlx-serve` engine with the example's `overhead_factor: 1.2` and `overhead_gb: 2` | Give it a `memory_gb`. 12 covers Kokoro for texts of up to about 1,000 characters. Longer texts were not measured ([An `mlx-serve` engine for speech](docs/configuration.md#an-mlx-serve-engine-for-speech)) |
-| A model for transcription on such an engine | The same. 5 covers `Qwen3-ASR-0.6B-8bit` for a recording of about 4 minutes. A longer one may need more ([An `mlx-serve` engine for transcription](docs/configuration.md#an-mlx-serve-engine-for-transcription)) |
+| An `mlx-serve` engine for speech with `overhead_gb: 2` from the example | Set it to 12.5 on the Engines page. That covers Kokoro at normal speed, for texts of any length up to the 4,096 characters that were tried. The model then counts as 12.9 GB, so check that the memory budget has room. Slower speech needs a `memory_gb` ([An `mlx-serve` engine for speech](docs/configuration.md#an-mlx-serve-engine-for-speech)) |
+| An `mlx-serve` engine for transcription with `overhead_gb: 2` from the example | Set it to 7. That covers `Qwen3-ASR-0.6B-8bit` for recordings of up to 4 minutes, and counts as 8.2 GB. Longer ones need a `memory_gb` ([An `mlx-serve` engine for transcription](docs/configuration.md#an-mlx-serve-engine-for-transcription)) |
 
 ## 1.0.0rc3 (2026-12-31)
 
@@ -64,7 +64,7 @@ Follow [Go back](docs/configuration.md#go-back). A Berth that uses nothing of wh
 
 The built package of this candidate was installed alone on macOS 27.2.1 on 2026-12-31. It started with the settings of a `1.0.0rc2`, and that went back to its files. What follows is new and has only been checked with the stand-ins of the tests, or only in part. The list of [1.0.0rc2](#100rc2-2026-12-29) still holds for the rest.
 
-- **Speech and transcription on `mlx-serve`** have run with 26.12.6 on macOS, with Kokoro and Qwen3-ASR, and take more memory than the example host config reserves: [what was measured](docs/configuration.md#an-mlx-serve-engine-for-speech). Not checked there: texts of more than 981 characters, recordings of more than 4 minutes, other models, and a client that leaves. On CrispASR 0.8.61 and oMLX 0.8.9 both have run too, with a recording of up to 4 minutes.
+- **Speech and transcription on `mlx-serve`** have run with 26.12.6 on macOS, with Kokoro and Qwen3-ASR, and take more memory than the example host config of `1.0.0rc3` reserves: [what it has to be](docs/configuration.md#an-mlx-serve-engine-for-speech). Not checked there: other models, and a client that leaves. On CrispASR 0.8.61 and oMLX 0.8.9 both have run too, with a recording of up to 4 minutes.
 - **Token counts and rates on the Usage and State pages** are right with a real `llama-server` and `mlx-serve` 26.12.6. Not checked with oMLX, Basalt or Splash.
 - **A model folder that Basalt cannot load** failed after 0.5 s and left no process, with Basalt 0.24.0. Not tried with 0.25.0, which the support profile is made from.
 - **An oMLX that is short of memory**: the notice at `soft` and at `hard`.

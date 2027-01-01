@@ -1283,23 +1283,33 @@ Built on 2026-12-31 (issue 210) for `mlx-serve` and oMLX, with fake engines. Bot
 
 ### Speech and transcription with a real `mlx-serve`
 
-On 2026-12-31, on macOS with Apple silicon: Berth `1.0.0rc3` (977ee18) with `mlx-serve` 26.12.6 (issue 223). Speech worked as WAV, as PCM and as a stream, with and without a voice, and transcription as `json`, `text` and `verbose_json`.
+On macOS with Apple silicon, behind Berth, with `mlx-serve` 26.12.6 (issue 223). On 2026-12-31 speech worked as WAV, as PCM and as a stream, with and without a voice, and transcription as `json`, `text` and `verbose_json`.
 
-| Model | Request | Most memory | Reserved with the example host config |
-|---|---|---|---|
-| `ddalcu/Kokoro-82M-MLX-Serve` | 53 characters | 1.9 GB | 2.4 GB |
-| The same | 188 characters | 4.4 GB | 2.4 GB |
-| The same | 480 characters | 7.3 GB | 2.4 GB |
-| The same | 981 characters | **11.6 GB** | 2.4 GB |
-| `mlx-community/Qwen3-ASR-0.6B-8bit`, 1 GB of files | A recording of 229 s | **4.5 GB** | About 3.1 GB, by calculation |
+The memory was measured on 2027-01-01, with `ddalcu/Kokoro-82M-MLX-Serve` (b5899d2, 0.36 GB) and `mlx-community/Qwen3-ASR-0.6B-8bit` (89e96d9, 1.01 GB). It was read about every 20 ms, and the highest value that macOS keeps for a process was read too: the table has the higher of the two. Each length had an engine instance of its own, which was new. The recordings were made with Kokoro.
 
-Each length of text ran twice. After each sound the memory fell back to about 0.5 GB within a second or so.
+| Request | Runs | Most memory |
+|---|---|---|
+| Speech, 480 characters | 2 | 7.2 GB |
+| 1,000 characters | 4 | 12.1 GB |
+| 2,000 characters | 2 | 12.2 GB |
+| 4,000 characters | 2 | 12.2 GB |
+| 4,096 characters | 4 | 12.3 GB |
+| 4,096 characters with `speed` 0.5 | 1 | 14.1 GB |
+| 4,096 characters with `speed` 0.25 | 1 | 18.3 GB |
+| Transcription, 10 s | 2 | 2.1 GB |
+| 4 minutes, the first recording | 3 | 6.1 GB |
+| 4 minutes, eight different recordings one after another | 8 | 8.0 GB, from the fifth on |
+| 10 minutes, the first recording | 1 | 7.8 GB |
+| 10 minutes, after eight of 4 minutes | 1 | 9.9 GB |
 
-- **The estimate does not fit these loads.** What one request takes goes with the length of its text or recording, which the client chooses and Berth does not read. Until the peak is reserved for each request (issue 229), a `memory_gb` has to cover it for as long as the model is loaded.
-- **Whether the memory for speech levels off is not known.** By the source, Kokoro speaks a long text in windows of at most 510 phonemes and joins the sound, so it may. The figures do not show it: the text of 981 characters should need more than one window, and took clearly more than that of 480.
-- **What the example is to reserve** (owner, 2027-01-01): for speech the level, if there is one, else enough for about 1,000 characters. For transcription enough for about 4 minutes. Its numbers are unchanged until longer texts and recordings are measured: on 2027-01-01 neither model was on the inference host any more.
+- **The peak of speech levels off** at about 1,000 characters. By the source, Kokoro speaks a long text in windows of at most 510 phonemes and joins the sound. Text without full stops took as much, and one of numbers and capitals less (10.8 GB). Slower speech makes more sound in each window, and takes more.
+- **Speech gives nearly all of it back**: 5 s after an answer the engine had 0.5 to 0.7 GB. In the runs of 2026-12-31 it was back within a second or so.
+- **Transcription keeps some.** Each new recording of 4 minutes left about 0.5 GB behind, until about 2 GB more were held than before the first. That is the default size of the prefix cache of `mlx-serve`, which is probably what it is. The same recording a second time took only 2.6 GB. An earlier run with 229 s, on 2026-12-31, had seen 4.5 GB.
+- **The estimate does not fit these loads.** What one request takes goes with its length and, for speech, its speed, which the client chooses and Berth does not read. Until the peak is reserved for each request (issue 229), `overhead_gb` or a `memory_gb` has to cover it for as long as the model is loaded.
 
-Not tried: a client that leaves, and other models.
+What the example host config reserves (owner, 2027-01-01): for speech the level, for transcription enough for about 4 minutes. `overhead_gb: 12.5` and `7` give 12.9 and 8.2 GB. With them, five sounds of 1,000 to 4,096 characters at normal speed and eight recordings of 4 minutes stayed within what was reserved.
+
+Not tried: a client that leaves, other models, and recordings of more than 10 minutes.
 
 ### CrispASR
 

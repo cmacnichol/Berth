@@ -146,7 +146,7 @@ A client that leaves ends the work within seconds, and its place in Berth is fre
 | `stream: true` | Not a field of this endpoint | Events with the `type` `progress`, `complete` or `error`. **The whole sound comes as base64 WAV in `data` of `complete`**, so a stream shows progress and is not heard earlier. Not with `pcm` | One WAV that comes in pieces, as `audio/wav` and without events. A client can play it while it comes. Only with `wav` |
 | `stream_format` | `audio` or `sse` | Not read: use `stream` | Not read: use `stream` |
 
-**A long text takes much memory on `mlx-serve`**: 11.6 GB with Kokoro for 981 characters. What the operator reserves for it is in [configuration.md](configuration.md#an-mlx-serve-engine-for-speech).
+**Slow speech takes more memory on `mlx-serve`** than the example host config reserves. What the operator has to do for a `speed` below 1 is in [configuration.md](configuration.md#an-mlx-serve-engine-for-speech).
 
 The `Content-Type` is the engine's: `audio/wav`, `audio/pcm` and, from oMLX, `audio/mpeg`, `audio/ogg` or `audio/flac`. **A client that expects MP3 without asking gets WAV.**
 

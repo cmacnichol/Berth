@@ -845,16 +845,10 @@ The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which B
 - It loads Qwen3-TTS, Kokoro and Ming-3.0-tts by their folders. What a client can ask of each is in [http-api.md](http-api.md#speech).
 - It makes one sound at a time. Further requests for the same load wait in Berth.
 - **Of the options only `log-level` does something for speech.** The engine accepts the others and does not use them.
-- **Memory: give the model a `memory_gb`.** While it makes a sound, Kokoro takes far more than its files, and more for a longer text. Afterwards nearly all of it comes back within a second or so, so the State page mostly shows too little. Clients choose the length and Berth does not look at it. The `overhead_gb` of the example covers only short texts: it reserves 2.4 GB for Kokoro.
+- **Memory.** While it makes a sound, Kokoro takes far more than its 0.36 GB of files: up to 12.3 GB. It works in pieces, so **from about 1,000 characters on, a longer text takes hardly more**, up to the 4,096 characters that were tried. The `overhead_gb: 12.5` of the example covers all of them, and reserves 12.9 GB for as long as the model is loaded. Within a second or so after the sound nearly all of it comes back, so the State page mostly shows far less.
+- **Give the model a `memory_gb`** when clients ask for slower speech, which takes more: with `speed` 0.5 it was 14.1 GB, and with 0.25 18.3 GB, so `memory_gb: 15` or `20`. Give one too when all texts are short: 480 characters took 7.2 GB. Berth looks at neither the speed nor the length. For Qwen3-TTS and Ming-3.0-tts nothing was measured.
 
-  | Text, with `ddalcu/Kokoro-82M-MLX-Serve` | Most memory |
-  |---|---|
-  | 53 characters | 1.9 GB |
-  | 188 characters | 4.4 GB |
-  | 480 characters | 7.3 GB |
-  | 981 characters | 11.6 GB |
-
-  So **`memory_gb: 12` covers this model for texts of up to about 1,000 characters**. Longer texts were not measured, and neither were other models. Whether the memory goes on growing is not known, so do not work it out from the table. Have clients send a longer text in parts.
+The single figures are in [design.md](design.md), "Speech and transcription with a real `mlx-serve`".
 
 #### An `mlx-serve` engine for transcription
 
@@ -862,7 +856,7 @@ The engine gets **a `HOME` of its own**: `mlx-serve-home` in `data_dir`, which B
 
 - **Models**: Qwen3-ASR, Nemotron 3.5 Transcribe, and LFM3-Audio and other chat models that hear. Leave the option `no-vision` out: it also drops the part of a model that hears, and every request then gets `400`.
 - **It gets one model and no helpers.** `mlx-serve` can use a second model for the times of words and a third for who speaks, but only finds them in a folder of models, which Berth does not give it. What clients then cannot ask for is in [http-api.md](http-api.md#transcription).
-- **Memory: give the model a `memory_gb` for the longest recording you expect.** `mlx-community/Qwen3-ASR-0.6B-8bit`, 1 GB of files, took 4.5 GB for a recording of 229 s, and the example reserves about 3.1 GB for it. So **`memory_gb: 5` covers this model for about 4 minutes**. Other lengths and models were not measured: for a longer recording give more, and watch the engine on the State page while it works.
+- **Memory.** It goes with the length of the recording, and it grows with the first recordings after a load, by up to about 2 GB, because the engine keeps something of each. The `overhead_gb: 7` of the example covers **recordings of up to 4 minutes** with `mlx-community/Qwen3-ASR-0.6B-8bit`: 8.2 GB reserved, at most 8.0 GB seen. Give the model a `memory_gb` for longer ones: 10 minutes took up to 9.9 GB, so `memory_gb: 11`. Still longer recordings and other models were not measured.
 
 **On oMLX** no engine of its own is needed: a model that oMLX lists as `audio_stt` gets a workload or model default with `task: transcription`. oMLX has to be installed with its extra `audio`, and needs `ffmpeg` for some formats, in the `PATH` of its service: without it M4A got `500`, while WAV and MP3 worked. Seen with Parakeet on 0.8.9 from Homebrew, which had the audio part already.
 
