@@ -64,7 +64,8 @@ def request_problem(body: bytes, folder: Path) -> str | None:
     """Why the voice that a request for speech names is not passed on, or None. The body is a JSON
     object, and nothing else in it is looked at. Another kind of value is for the engine to refuse.
     """
-    for name, voice in json.loads(body, object_pairs_hook=list):
+    # Numbers stay text: one with very many digits is the engine's to refuse, and fails to convert.
+    for name, voice in json.loads(body, object_pairs_hook=list, parse_int=str, parse_float=str):
         if name != "voice" or not isinstance(voice, str) or not voice:
             continue
         if not is_name(voice):

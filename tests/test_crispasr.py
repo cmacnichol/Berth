@@ -484,6 +484,12 @@ def test_requests_whose_voice_is_passed_on(tmp_path: Path, body: Any) -> None:
     assert request_problem(json.dumps(body).encode(), tmp_path) is None
 
 
+def test_a_number_too_long_to_convert_is_for_the_engine(tmp_path: Path) -> None:
+    body = b'{"speed": ' + b"1" * 5000 + b', "voice": "%s"}'
+    assert request_problem(body % b"F1", tmp_path) is None
+    assert request_problem(body % b"../x", tmp_path) == NOT_A_NAME
+
+
 @run_async
 async def test_a_refused_voice_does_not_reach_the_engine_or_the_log(
     files: Files, audio: FakeOmlx, caplog: pytest.LogCaptureFixture
