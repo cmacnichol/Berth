@@ -43,7 +43,7 @@ The fake engines say how many tokens an answer had only when it is streamed and 
 | `deep-think` | `llama-3.3-70b-q4` | A split model that fits only when most others are evicted. Nobody asks for it by itself |
 | `vision` | `gemma-3-27b-q4` | A model with a projector, kept loaded when possible. When `deep-think` needs its room it goes too, and State says under "Not loaded now" why it is not back |
 | `quick-answers` | `phi-4-14b-q4` | Engine options. The engine gives a shorter context length than the profile asks for |
-| `search-embeddings` | `minilm-l6-f16` | A resident model, for embeddings, that takes more memory than is reserved for it. State says that it is never unloaded for idleness |
+| `search-embeddings` | `minilm-l6-f16` | A resident model, for embeddings. Its engine takes more than the estimate, so it counts as more. State says that it is never unloaded for idleness |
 | `search-rerank` | `bge-reranker-v2-m3-q8` | Rerank |
 | `chat`, `chat-no-thinking` | `qwen3-30b-a3b-4bit` | Two workloads on oMLX that switch one model back and forth. They differ only in thinking, but the model has a draft, and then that needs another load |
 | `summaries` | `gemma-3-12b-4bit` | A stated memory size, and unloading after 5 minutes idle. State shows the time that is left |

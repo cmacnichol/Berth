@@ -2,9 +2,9 @@
 admin key the management API, which is in `berth.management`. `berth.serve` listens and stops.
 
 Every error has the shape OpenAI clients expect. Request bodies are never logged, and of a request
-only its `model` field is read. One for images, video or sound is also refused when it names
-adapter files. Each request to an inference endpoint is counted once, when it ends: `_count`,
-which adds it to the usage totals and to the recent requests.
+only its `model` field is read, and its size is counted. One for images, video or sound is also
+refused when it names adapter files. Each request to an inference endpoint is counted once, when it
+ends: `_count`, which adds it to the usage totals and to the recent requests.
 """
 
 import asyncio
@@ -421,7 +421,7 @@ class FrontDoor:
             asked = _endpoint(request)
             reservation_id = request.headers.get(RESERVATION_HEADER)
             async with self._loads.place(
-                model.name, note.id, asked, reservation_id=reservation_id
+                model.name, note.id, asked, reservation_id=reservation_id, size=len(body)
             ) as place:
                 engine = checked.config.engines[place.engine]
                 call.place, call.placed_at = place, note.seconds
@@ -470,6 +470,8 @@ class FrontDoor:
                     engine.headers_not_passed_on,
                 )
                 call.came_to_an_end()
+                if call.outcome == "answered" and facts.tokens is not None:
+                    place.had_tokens(facts.tokens.input)
                 return response
         except RequestRefused as problem:
             call.outcome = "refused"

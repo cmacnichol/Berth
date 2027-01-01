@@ -285,6 +285,17 @@ def prompt_cache_bytes(
     return mib(_cache_ram(profile, engine_options))
 
 
+def context_bytes(
+    profile: EffectiveProfile, engine_options: Mapping[str, Option] | None, per_token: int
+) -> int:
+    """What the KV cache takes, which `llama-server` has for all its slots from the start.
+    `per_token` is with 16-bit values. A smaller data type counts as that, and a larger one as
+    large as it is."""
+    options = PROFILE.merge(engine_options, dict(profile.options))
+    halves = sum(2 if options.get(f"cache-type-{one}") == "f32" else 1 for one in "kv")
+    return (profile.context_length or 0) * profile.parallel * per_token * halves // 2
+
+
 def _one_of_a_list(path: Path) -> str:
     """For an option that takes a comma-separated list of files, with quotes as in CSV."""
     text = str(path)

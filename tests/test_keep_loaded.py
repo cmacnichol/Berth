@@ -30,6 +30,26 @@ def soft(name: str, gb: float = 6, **settings: Any) -> Any:
     return model(name, gb, keep_loaded="when_possible", **settings)
 
 
+def test_it_still_comes_back_when_its_names_need_loads_of_their_own() -> None:
+    """An oMLX that can give no request settings of its own any more splits the load they shared."""
+    warm = soft("warm", alias="a", engine="omlx", options=(("temperature", 0.5),))
+    plain = model("plain", alias="a", engine="omlx")
+    berth = Host(plain, warm, model("big", 6, engine="omlx"), config=host(20, pool_gb=10))
+    berth.engine_is(EngineStatus())
+    berth.settle()
+    request = berth.ask("big")
+    berth.settle()
+    assert berth.phases() == {"big": "loaded"}
+    berth.engine_is(EngineStatus(no_profiles=True))
+    berth.finish(request)
+    berth.loads.unload(berth.load("big").id)
+    berth.decide()
+    berth.settle()
+    berth.wait(60)
+    berth.settle()
+    assert berth.phases() == {"a": "loaded"}
+
+
 def not_loaded(berth: Host) -> dict[str, str]:
     return {one.alias: one.reason for one in berth.state().not_loaded}
 
@@ -406,6 +426,7 @@ def test_the_host_is_asked_seldom_while_only_a_kept_model_waits() -> None:
     # Without room in the budget nothing is asked at all.
     berth = Host(soft("a", 6), model("r", 6, resident=True), config=host(10, keep_free_gb=2))
     berth.settle()
+    berth.wait(1)  # the use of what is loaded
     before = berth.measured
     berth.wait(1000)
     assert berth.measured == before

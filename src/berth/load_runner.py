@@ -116,6 +116,8 @@ class Place:
     """Call this once, right before the request goes to the engine: it is counted then."""
     output_came: Callable[[], None]
     """Call this each time the engine has sent output. State says how long ago the last was."""
+    had_tokens: Callable[[int], None]
+    """Call this with the number of tokens that the prompt had, once the engine has said it."""
     free_at_once: bool = False
     """Set this once a streamed answer has begun, and from the start for what the engine does not
     count, such as images. If the client then leaves, the place is free at once. Until it is set,
@@ -284,6 +286,7 @@ class LoadRunner:
         *,
         measurement: OtherWork | None = None,
         reservation_id: str | None = None,
+        size: int = 0,
     ) -> AsyncIterator[Place]:
         """Hold until `name` is loaded and there is a place for this request, then keep the place
         until the block ends. Raises RequestRefused, whose type and message say why. While the host
@@ -294,6 +297,8 @@ class LoadRunner:
         An exception out of the block, a cancelled handler included, means the client did not get
         a whole answer. `stop_request` cancels the handler too, and this then raises
         RequestStopped.
+
+        `size` is that of the request's body in bytes, by which the memory for it is estimated.
 
         `measurement` is for a request of Berth's own: see `Loads.arrive`. For that one do not call
         `Place.handed_over`: it is no use of the model by a client.
@@ -309,6 +314,7 @@ class LoadRunner:
             endpoint,
             measurement=measurement,
             reservation_id=reservation_id,
+            size=size,
         )
         with self._can_be_stopped(request):
             self._waiters[request] = waiter = asyncio.get_running_loop().create_future()
@@ -634,6 +640,7 @@ class LoadRunner:
                         load.given.engine,
                         partial(self._loads.handed_over, request),
                         lambda: self._loads.output_came(request, self._now()),
+                        partial(self._loads.had_tokens, request),
                     )
                     waiter.set_result(place)
             case Refuse(request, error):
@@ -772,7 +779,7 @@ class LoadRunner:
             log.error("memory cannot be measured: %s", where(error))
             measured = HostMemory()
         unknown = measured.available is None
-        if unknown and not self._host_unknown:
+        if unknown and not self._host_unknown and self._loads.keeps_free:
             log.warning("the system does not say how much memory is free: only the budget counts")
         self._host_unknown = unknown
         self._loads.measured(measured, self._now())

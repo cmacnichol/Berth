@@ -228,7 +228,7 @@ A load's `prompt_cache` is its prompt cache on disk, or `null` for an engine wit
 | Field | Value |
 |---|---|
 | `capacity_bytes` | How large the part is |
-| `used_bytes` | What Berth has **reserved** in it: the sum of `size_bytes` of the loads that are loading, loaded, unknown or unloading. What fits in the budget is decided by this alone |
+| `used_bytes` | What Berth has **reserved** in it: the sum of `size_bytes` of the loads that are loading, loaded, unknown or unloading. What fits in the budget is decided by this alone. It can be above `capacity_bytes` while running requests take more than was foreseen |
 | `measured_bytes` | What is really in memory, or `null` when that is not known. For an oMLX, its whole process with its caches, at the last look. Otherwise the sum over the loads, with the whole process of each oMLX that shares the budget in place of its loads, and `null` when one of them could not be measured |
 
 `memory_maxima` in state lists each oMLX that shares the budget (`memory_max_gb`), and is empty when none does. They are no further parts of the budget:
@@ -290,7 +290,9 @@ There is no path, address, key or command in it. The catalog's reason for a refu
 
 `by_command` of a load is `true` while a `POST loads` has asked for it and it is still `preparing` or `waiting`: then `cancel` can take that back.
 
-A load has `measured` beside `size_bytes`: `null` when it is not known, else `bytes` and `when`. With `now` it was measured for this answer. With `load`, which is what oMLX gives, it is from when the model was loaded, and what it has taken since is not in it. Both can be too low: [design.md](design.md), "Measured memory". With `memory.keep_free_gb` they have a part in whether a load is held back and what is unloaded for it, and in nothing else.
+`size_bytes` of a load is what is reserved for it now. It rises with what its requests take and falls again ([design.md](design.md), "Counting what a load uses"). `context_bytes` is how much of it is above the fixed part, for the context of requests and what else they take: 0 for speech, transcription, images and video. `task` is what the load is for. On an oMLX, what its process takes beyond its models counts for the model that was used last.
+
+A load has `measured` beside `size_bytes`: `null` when it is not known, else `bytes` and `when`. With `now` it was measured for this answer. With `load`, which is what oMLX gives, it is from when the model was loaded, and what it has taken since is not in it. Both can be too low: [design.md](design.md), "Measured memory". What a load of text or sound takes beyond the fixed part of `size_bytes` is added to that at the next measurement. With `memory.keep_free_gb` both numbers also have a part in whether a load is held back and what is unloaded for it.
 
 `host_memory` in state is about the whole host, other programs included:
 

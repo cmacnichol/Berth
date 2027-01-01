@@ -33,6 +33,8 @@ class Artifact:
     ModelHarbor is until its issue 322 is built."""
     context_length: object = None
     """What the model was made for. None is a catalog that does not send it."""
+    context_bytes_per_token: object = None
+    """What a token of its context takes, for a draft too. None is a catalog that does not say."""
     needs: list[tuple[str, str]] = field(default_factory=list)
     """The role and alias of what it always needs."""
     table: tuple[str, int] | None = None
@@ -186,6 +188,7 @@ class FakeCatalog:
             "revision": one.revision,
             "bytes": one.bytes,
             **({"context_length": one.context_length} if one.context_length is not None else {}),
+            **_per_token(one),
             "format": one.format,
             "engines": one.engines,
             **({"suggested_engines": one.suggested} if one.suggested is not None else {}),
@@ -207,6 +210,7 @@ class FakeCatalog:
                     "revision": draft.revision,
                     "engines": draft.engines,
                     **_ruled_out(draft),
+                    **_per_token(draft),
                     "bytes": draft.bytes,
                     "on_serving_tier": draft.on_tier,
                     **({"file": self.file(draft)} if draft.on_tier else {}),
@@ -252,6 +256,11 @@ class FakeCatalog:
 
 def _ruled_out(one: Artifact) -> dict[str, list[str]]:
     return {"incompatible_engines": one.ruled_out} if one.ruled_out is not None else {}
+
+
+def _per_token(one: Artifact) -> dict[str, object]:
+    per_token = one.context_bytes_per_token
+    return {} if per_token is None else {"context_bytes_per_token": per_token}
 
 
 def _json(status: int, body: dict[str, Any]) -> web.Response:
