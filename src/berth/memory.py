@@ -158,10 +158,19 @@ class EngineProcess:
         more = self.resident - self.footprint
         return more if more >= 0 else self.resident
 
+    @property
+    def mapped_at_least(self) -> int:
+        return max(0, self.resident - self.footprint)
+
+
+_WIRED_PART = 32
+"""One part in so many of the host's memory is taken to be wired by the system and other programs,
+at most. Seen on macOS with 137 GB: 3.4 GB, and 4.3 GB would be allowed."""
+
 
 def free_on_macos(total: int, pages: MacPages, engines: Collection[EngineProcess]) -> int | None:
     """What macOS can still give to programs: free and inactive memory, and the file pages that it
-    calls active, without those that an engine may have mapped. None when the numbers make no sense.
+    calls active, without what engines have mapped. None when the numbers make no sense.
 
     `engines` has every process of every engine, read after `pages`. Where the numbers leave a
     choice, the lower one is taken: docs/design.md, "File pages on macOS"."""
@@ -180,15 +189,23 @@ def free_on_macos(total: int, pages: MacPages, engines: Collection[EngineProcess
         return None
     # A footprint has what is compressed, which is not resident and so hides as many mapped pages.
     # Whose it is, macOS does not say.
-    mapped = min(
+    at_most = min(
         sum(one.resident for one in engines),
         sum(one.mapped_at_most for one in engines) + pages.compressed,
     )
     # All inactive pages may be file pages, and both they and the speculative ones are counted.
-    active_files = max(0, pages.file_backed - pages.inactive - pages.speculative - mapped)
-    # Inactive pages can be an engine's too.
-    left_by_engines = max(0, total - sum(one.memory for one in engines))
-    return min(pages.free + pages.inactive + active_files, left_by_engines)
+    active_files = max(0, pages.file_backed - pages.inactive - pages.speculative)
+    with_files = pages.free + pages.inactive + max(0, active_files - at_most)
+
+    # While the GPU uses a mapped file, its pages are wired and not in the other numbers. Some
+    # minutes later they are inactive, and have to come off, although the system says they are free.
+    wired_by_others = sum(one.footprint for one in engines) + total // _WIRED_PART
+    mapped = sum(one.mapped_at_least for one in engines)
+    not_wired = mapped - min(mapped, max(0, pages.wired - wired_by_others))
+    without_engines = pages.free + pages.inactive + active_files - not_wired
+
+    left_by_engines = total - sum(one.memory for one in engines)
+    return max(0, min(with_files, without_engines, left_by_engines))
 
 
 _SETTING = "iogpu.wired_limit_mb"

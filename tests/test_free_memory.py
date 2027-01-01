@@ -51,6 +51,11 @@ def with_file(pages: MacPages, size: int) -> MacPages:
     )
 
 
+def in_use(pages: MacPages, size: int) -> MacPages:
+    """The GPU works with a file of this size."""
+    return replace(pages, free=pages.free - size, wired=pages.wired + size)
+
+
 def plain(pages: MacPages) -> int:
     """`available` of psutil."""
     return pages.free + pages.inactive
@@ -69,23 +74,37 @@ def test_the_file_of_an_unloaded_model_counts_as_free() -> None:
 
 
 def test_the_file_of_a_loaded_model_does_not() -> None:
-    pages = with_file(IDLE, 35 * GB)
+    """In use it is wired. Later it is active or inactive: then all of it comes off, as if none of
+    the inactive pages were another program's own."""
+    pages = in_use(IDLE, 35 * GB)
     assert free_on_macos(MAC, pages, [MAPPED]) == plain(pages)
+    before = free_on_macos(MAC, IDLE, ())
+    assert before is not None
+    active = with_file(IDLE, 35 * GB)
+    inactive = replace(active, active=20 * GB, inactive=50 * GB)
+    for pages in (active, inactive):
+        free = free_on_macos(MAC, pages, [MAPPED])
+        assert free is not None and before - 45 * GB <= free <= before - 35 * GB
 
 
 def test_two_loaded_models_and_one_that_is_gone() -> None:
     other = EngineProcess(resident=21 * GB, footprint=1 * GB)
-    both = with_file(with_file(IDLE, 35 * GB), 20 * GB)
+    both = in_use(in_use(IDLE, 35 * GB), 20 * GB)
     assert free_on_macos(MAC, both, [MAPPED, other]) == plain(both)
     # The larger one is gone. The smaller one's 20 GB are still taken off.
-    assert free_on_macos(MAC, both, [other]) == plain(both) + 25 * GB
-    assert free_on_macos(MAC, both, []) == plain(both) + 45 * GB
+    one = with_file(in_use(IDLE, 20 * GB), 35 * GB)
+    assert free_on_macos(MAC, one, [other]) == plain(one) + 5 * GB
+    none = with_file(with_file(IDLE, 20 * GB), 35 * GB)
+    assert free_on_macos(MAC, none, []) == plain(none) + 45 * GB
 
 
 def test_a_file_that_is_loaded_again_is_in_use_again() -> None:
-    pages = with_file(IDLE, 35 * GB)
-    free = [free_on_macos(MAC, pages, there) for there in ([MAPPED], [], [MAPPED])]
-    assert free == [plain(pages), plain(pages) + 25 * GB, plain(pages)]
+    loaded, gone = in_use(IDLE, 35 * GB), with_file(IDLE, 35 * GB)
+    free = [
+        free_on_macos(MAC, pages, there)
+        for pages, there in ((loaded, [MAPPED]), (gone, []), (loaded, [MAPPED]))
+    ]
+    assert free == [plain(loaded), plain(gone) + 25 * GB, plain(loaded)]
 
 
 def test_speculative_pages_are_not_counted_twice() -> None:
@@ -98,7 +117,8 @@ def test_what_is_compressed_may_hide_mapped_pages() -> None:
     """5 GB of the engine are compressed: in its footprint, and not resident."""
     pages = replace(with_file(IDLE, 35 * GB), compressed=5 * GB)
     shrunk = EngineProcess(resident=35 * GB, footprint=5 * GB)
-    assert free_on_macos(MAC, pages, [shrunk]) == plain(pages)
+    found = free_on_macos(MAC, pages, [shrunk])
+    assert found is not None and found <= plain(pages)
     # It hides no more than is resident, and nothing when no engine is there.
     small = EngineProcess(resident=1 * GB, footprint=1 * GB)
     assert free_on_macos(MAC, pages, [small]) == plain(pages) + 24 * GB
@@ -116,11 +136,47 @@ def test_an_unmapped_model_takes_little_off() -> None:
     assert free_on_macos(MAC, pages, [NOT_MAPPED]) == plain(pages) + 20 * GB - 1 * GB
 
 
+def read(*gb: float) -> MacPages:
+    return MacPages(*(round(one * GB) for one in gb))
+
+
+BEFORE = read(100.35, 0.12, 7.10, 25.71, 3.39, 27.84, 0.15)
+LARGE = EngineProcess(round(41.50 * GB), round(0.63 * GB))
+SMALL = EngineProcess(round(1.16 * GB), round(0.30 * GB))
+
+
+@pytest.mark.parametrize(
+    ("pages", "engines", "system", "free"),
+    [
+        (BEFORE, [], 126.06, 128.07),
+        (read(57.32, 0.15, 7.80, 26.65, 44.77, 29.38, 0.15), [LARGE], 83.97, 83.97),
+        (read(57.33, 0.15, 9.77, 66.01, 3.43, 70.30, 0.15), [LARGE], 123.34, 86.61),
+        (read(58.15, 0.15, 9.00, 66.01, 3.38, 70.29, 0.15), [], 124.16, 128.29),
+        (read(57.62, 0.12, 7.37, 67.20, 4.35, 69.50, 0.15), [SMALL], 124.82, 125.99),
+    ],
+    ids=["before", "in use", "idle for 5 minutes", "gone", "gone beside another"],
+)
+def test_what_was_read_on_a_mac(
+    pages: MacPages, engines: list[EngineProcess], system: float, free: float
+) -> None:
+    """With a real llama-server that maps its file: docs/design.md, "File pages on macOS". Once it
+    is idle its pages are inactive, and the system says that they are free."""
+    total = round(137.44 * GB)
+    found = free_on_macos(total, pages, engines)
+    assert found is not None
+    assert abs(plain(pages) - system * GB) < 0.02 * GB
+    assert abs(found - free * GB) < 0.03 * GB
+    # It is what there was before, less what the engines have now.
+    has = sum(one.memory for one in engines)
+    assert -3 * GB < found - (128.07 * GB - has) < 0.5 * GB
+
+
 def test_it_is_never_more_than_the_engines_leave() -> None:
     """The pages of a loaded model can be inactive too."""
     pages = replace(IDLE, free=40 * GB, active=10 * GB, inactive=55 * GB, file_backed=40 * GB)
     assert plain(pages) == 95 * GB
-    assert free_on_macos(MAC, pages, [MAPPED]) == MAC - 37 * GB
+    not_resident = EngineProcess(resident=1 * GB, footprint=37 * GB)
+    assert free_on_macos(MAC, pages, [not_resident]) == MAC - 37 * GB
     assert free_on_macos(MAC, pages, [EngineProcess(200 * GB, 0)]) == 0
 
 
@@ -140,32 +196,37 @@ def test_numbers_that_make_no_sense_are_not_used(wrong: dict[str, int]) -> None:
 
 
 def test_the_pages_of_loaded_models_never_count_whatever_is_loaded() -> None:
-    """A Mac made up page by page. What is added is never more than the active file pages that no
-    engine has, and the number never falls below the plain one without an engine's pages in it."""
+    """A Mac made up page by page. So small a one may have nothing wired by others, and what is,
+    can be taken for a mapped file in use."""
     chance = random.Random(189)
-    added = 0
+    added = lowered = 0
     for _ in range(3000):
         pages = dict.fromkeys(("free", "active", "inactive", "wired", "speculative"), 0)
-        file_backed = compressed = unused_active = 0
+        file_backed = compressed = not_needed = hidden = wired_by_others = 0
         engines = []
         for kind in chance.choices(("engine", "gone", "other"), k=chance.randrange(6)):
             mapped = {queue: chance.randrange(8) for queue in ("active", "inactive", "wired")}
             own = {queue: chance.randrange(4) for queue in ("active", "inactive", "wired")}
             away = chance.choice((0, 0, chance.randrange(4)))
+            if kind != "engine":
+                mapped["wired"] = 0
+                # Of another program this is a mistake that is accepted.
+                not_needed += mapped["active"] + mapped["inactive"]
             for queue, size in mapped.items():
                 pages[queue] += size
                 file_backed += size if queue != "wired" else 0
             if kind == "gone":
-                unused_active += mapped["active"]
                 continue
             compressed += away
             for queue, size in own.items():
                 pages[queue] += size
+            not_needed += own["inactive"]  # as the system has it
             if kind == "engine":
                 has = sum(own.values())
                 engines.append(EngineProcess(sum(mapped.values()) + has, has + away))
+                hidden += away
             else:
-                unused_active += mapped["active"]  # another program's: a mistake that is accepted
+                wired_by_others += own["wired"]
         pages["speculative"] = chance.randrange(5)
         pages["free"] = pages["speculative"] + chance.randrange(20)
         file_backed += pages["speculative"]
@@ -175,10 +236,13 @@ def test_the_pages_of_loaded_models_never_count_whatever_is_loaded() -> None:
         if free is None:
             assert not any((given.free, given.active, given.inactive))
             continue
-        left = total - sum(one.memory for one in engines)
-        assert min(plain(given), left) <= free <= min(plain(given) + unused_active, left)
+        assert free <= total - sum(one.memory for one in engines)
+        assert free <= given.free + not_needed + wired_by_others + hidden
+        if not engines:
+            assert plain(given) <= free
         added += free > plain(given)
-    assert added > 100
+        lowered += free < plain(given)
+    assert min(added, lowered) > 100
 
 
 # The system's calls.
