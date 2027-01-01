@@ -5,7 +5,7 @@ Reading it opens this one file and nothing else.
 
 import ipaddress
 import re
-from collections.abc import Callable, Container, Hashable
+from collections.abc import Callable, Container, Hashable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Self, get_args
@@ -29,6 +29,7 @@ from berth.problems import ConfigError, Problem, from_validation
 from berth.profile import (
     ALL_SETTINGS,
     MEDIA_TASKS,
+    OLD_KEEP_LOADED,
     PROMPT_CACHES,
     TEXT_TASKS,
     ContextLimits,
@@ -368,11 +369,20 @@ class ContextLength(Strict):
         return self
 
 
+def _engine_settings(value: Any) -> Any:
+    """With `keep_loaded` in place of its old name, once."""
+    if not isinstance(value, list) or OLD_KEEP_LOADED not in value:
+        return value
+    names = ["keep_loaded" if name == OLD_KEEP_LOADED else name for name in value]
+    first = names.index("keep_loaded")
+    return [name for at, name in enumerate(names) if name != "keep_loaded" or at == first]
+
+
 class _EngineBase(Strict):
     formats: Annotated[list[ModelFormat], Field(min_length=1)]
     overhead_factor: Annotated[float, Field(ge=1)]
     overhead_gb: Annotated[float, Field(ge=0)] = 0
-    settings: list[EngineSetting]
+    settings: Annotated[list[EngineSetting], BeforeValidator(_engine_settings)]
     # Each engine type also has `tasks`, what Berth can use the engine for: a fixed list, or a
     # setting.
 
@@ -431,6 +441,11 @@ class _EngineBase(Strict):
     def draft_format(self, model_format: ModelFormat) -> ModelFormat:
         """What a draft for a model of this format is: a file for `gguf`, a folder for `mlx`."""
         return model_format
+
+    def needs_codec(self, profile: EffectiveProfile, names: Iterable[str]) -> bool:
+        """Whether the model is known to be of no use on this engine without its codec. `names` are
+        what the model goes by."""
+        return False
 
     def explain(self, reasons: list[str]) -> list[str]:
         """The reasons why this engine cannot serve a name, with what helps to understand them."""
@@ -497,6 +512,10 @@ class OneModelEngine(_EngineBase):
         """How long an instance may take to stop before it is killed, when it needs longer than
         other engines do."""
         return None
+
+    def private_words(self, profile: EffectiveProfile) -> list[str]:
+        """What of the settings must not be in the log, where the engine may have written it."""
+        return []
 
     def failure_note(self, output: str) -> str:
         """What to add to the reason when the engine ends by itself before it is ready. `output` is
@@ -671,7 +690,7 @@ class CrispasrEngine(OneModelEngine):
 
     support: ClassVar = crispasr.PROFILE
     blocked_options_from: ClassVar = crispasr.PROFILE.made_from
-    known_settings: ClassVar = ("task", "idle_unload_s", "resident", "memory_gb", "options")
+    known_settings: ClassVar = ("task", "idle_unload_s", "keep_loaded", "memory_gb", "options")
     tasks: ClassVar[tuple[Task, ...]] = ("speech", "transcription")
 
     @property
@@ -684,6 +703,18 @@ class CrispasrEngine(OneModelEngine):
 
     def finishes_unseen(self, task: Task) -> bool:
         return task == "speech"  # it says only whether it transcribes
+
+    def needs_codec(self, profile: EffectiveProfile, names: Iterable[str]) -> bool:
+        options = self.support.merge(self.options, dict(profile.options))
+        backend = options.get("backend", False)
+        return profile.task == "speech" and crispasr.needs_codec(backend, names)
+
+    def private_words(self, profile: EffectiveProfile) -> list[str]:
+        voice = self.support.merge(self.options, dict(profile.options)).get("voice")
+        return [voice] if isinstance(voice, str) else []
+
+    def failure_note(self, output: str) -> str:
+        return crispasr.failure_note(output)
 
     def option_problem(self, name: str, value: Option) -> str | None:
         return crispasr.option_problem(name, value)

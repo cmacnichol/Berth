@@ -45,6 +45,7 @@ from berth.loads import (
     AlreadyReserved,
     LoadState,
     NoReservation,
+    NotLoaded,
     NotPossible,
     RequestRefused,
     RequestState,
@@ -267,7 +268,7 @@ class Management:
                     "parallel": DEFAULT_PARALLEL,
                     "drafting": False,
                     "idle_unload_s": DEFAULT_IDLE_UNLOAD_S,
-                    "resident": False,
+                    "keep_loaded": "no",
                 },
                 "max_parallel": MAX_PARALLEL,
             }
@@ -428,6 +429,7 @@ class Management:
                     self._load_shown(load, measured.loads.get(load.id), caches.get(load.id))
                     for load in state.loads
                 ],
+                "not_loaded": [_not_loaded(one) for one in state.not_loaded],
                 "rejected": state.rejected,
                 "failed": state.failed,
                 "failed_at": {name: _time(at) for name, at in state.failed_at.items()},
@@ -491,10 +493,17 @@ class Management:
 
     def _engine_versions(self) -> list[dict[str, Any]]:
         known = self._loads.versions()
+
+        def missing(name: str) -> str | None:
+            if name not in known:
+                return "asking"
+            return "not_said" if known[name] is None else None
+
         return [
             {
                 "name": name,
                 "version": known.get(name),
+                "version_missing": missing(name),
                 "blocked_options_from": {
                     "version": engine.blocked_options_from.version,
                     "commit": engine.blocked_options_from.commit,
@@ -1104,6 +1113,7 @@ def _served(resolved: Resolved | None) -> dict[str, Any] | None:
         "gpu_layers": profile.gpu_layers,
         "idle_unload_s": profile.idle_unload_s,
         "resident": profile.resident,
+        "keep_loaded": profile.keep_loaded,
         "prompt_cache": profile.prompt_cache,
         "options": {
             name: value for name, value in profile.options if name not in resolved.custom_options
@@ -1160,6 +1170,7 @@ def _load(
         "draining": load.draining,
         "outdated": load.outdated,
         "resident": load.resident,
+        "keep_loaded": load.keep_loaded,
         "size_bytes": load.size,
         "size_stated": load.size_stated,
         "measured": _measured(measured),
@@ -1171,6 +1182,17 @@ def _load(
         "queued": load.queued,
         "last_request_at": _time(at) if at is not None else None,
         "unloads_in_s": round(left, 3) if left is not None else None,
+    }
+
+
+def _not_loaded(one: NotLoaded) -> dict[str, Any]:
+    return {
+        "names": one.names,
+        "alias": one.alias,
+        "engine": one.engine,
+        "size_bytes": one.size,
+        "size_stated": one.size_stated,
+        "reason": one.reason,
     }
 
 

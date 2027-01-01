@@ -25,7 +25,7 @@ Everything listens on `127.0.0.1`. The keys are fixed and public, so do not make
 | `--catalog` | Takes the models from a catalog instead of the local model source |
 | `--trouble` | oMLX and the catalog come and go, and the GPU limit is too low: see "Trouble" |
 | `--sign-in` | Adds a made-up OpenID Connect provider, which signs everybody in at once as `robin`. It is in the host config, so the Settings page shows it without letting it be changed. Open the demo as `localhost` then |
-| `--quiet` | Sends no requests. Only the resident model is loaded |
+| `--quiet` | Sends no requests. Only the models that are kept loaded are, `search-embeddings` and `vision` |
 | `--port 18200` | Uses this port and the 39 above it, instead of 18100 |
 | `--ask NAME` | Sends one request to the demo that runs, and prints the status. With `--wait 20` the answer takes 20 s. With `--stream` too it is streamed, in five parts over that time. Only `llama-server` does that here, and only for chat |
 
@@ -41,7 +41,7 @@ The fake engines say how many tokens an answer had only when it is streamed and 
 |---|---|---|
 | `coding`, `code-review` | `qwen3-coder-30b-q5` | Names that share one load, with a draft. Always two requests in flight and often one in the queue. State lists the two: the answers for `coding` are streamed and have a last output, those for `code-review` are not. Settings from the model default |
 | `deep-think` | `llama-3.3-70b-q4` | A split model that fits only when most others are evicted. Nobody asks for it by itself |
-| `vision` | `gemma-3-27b-q4` | A model with a projector |
+| `vision` | `gemma-3-27b-q4` | A model with a projector, kept loaded when possible. When `deep-think` needs its room it goes too, and State says under "Not loaded now" why it is not back |
 | `quick-answers` | `phi-4-14b-q4` | Engine options. The engine gives a shorter context length than the profile asks for |
 | `search-embeddings` | `minilm-l6-f16` | A resident model, for embeddings, that takes more memory than is reserved for it. State says that it is never unloaded for idleness |
 | `search-rerank` | `bge-reranker-v2-m3-q8` | Rerank |
@@ -58,7 +58,7 @@ Two models are in the model folders and not registered, to try "Register a model
 
 The names are like those of real models, and the sizes are about right for them. The files are empty. They only say that they have their size, so they need a disk that can leave out holes (NTFS, APFS, ext4).
 
-The versions of the engines on the State page are made up. That of Berth is real, and so is what the blocked options were read from. `mlx-serve-images` has none until `pictures` is loaded.
+The versions of the engines on the State page are made up. That of Berth is real.
 
 Two numbers on the State page are real: "Measured memory" of the engines that Berth starts, which is the few MB of a fake engine (also in a measurement), and the free memory of the host. What oMLX says about its memory is made up. The host config has no `keep_free_gb`, because Berth would then hold loads back by the memory that this computer really has free.
 

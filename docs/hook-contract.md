@@ -15,13 +15,13 @@ The split: **the catalog says which models exist and where their files are; Bert
 - **No answer.** Only the statuses listed for a hook, with the body shown there, are answers. For inventory and state that is `200`. Anything else counts as no answer: no connection, a timeout, a body Berth cannot read, or any other status. The catalog's agent sends `502` while it cannot reach its own service. A `400`, `401`, `403`, `404`, `415` or `422` also counts, but points to a wrong token, setup or version, so Berth logs the status and shows it to the operator. Log neither the token nor the body.
 - **Engine types** have the same names on both sides: `llama-server`, `mlx-serve`, `omlx`, `splash`, `basalt`, `crispasr` and `lm-studio`. `crispasr` was added on Berth's side first (issue 212). `basalt` is [goodmai/basalt](https://github.com/goodmai/basalt) for Apple silicon, not the CUDA engine of the same name. These are types, not the names Berth's host config gives its engines. State has both. Berth ignores a type it does not know.
 - Neither side follows a redirect. Fields that a side does not know are ignored.
-- **Roles** are `model`, `mmproj` (a projector), `ple` and `draft`. `ple` is the GGUF file with a model's per-layer embedding table, for `llama-server --ple`. It is one file, and not the table of a Strata build, which has another format. There is one path for each role, and only what a model cannot be loaded without is a dependency.
-- **Berth says which roles it knows** in the query of inventory and prepare, as a comma-separated list: `?roles=model,mmproj,ple,draft`. Its order means nothing. Left out means `model,mmproj,draft`, as from an older Berth. The catalog ignores words it does not know, and an older catalog ignores the whole query. The catalog leaves a model out of the inventory when it needs a role that is not in the list, and prepare refuses it. So a model with a newer role is listed only when both sides know the role, the catalog's agent and its service included. Should one be listed all the same, Berth shows it as unavailable.
-- **A role that Berth knows is not one that every engine takes.** That is Berth's to decide: it gives `ple` to `llama-server` only, and a name that would use another engine is unavailable, with the reason.
+- **Roles** are `model`, `mmproj` (a projector), `ple`, `codec` and `draft`. `ple` is the GGUF file with a model's per-layer embedding table, for `llama-server --ple`. It is one file, and not the table of a Strata build, which has another format. `codec` is the one GGUF file that turns the output of a speech model into sound, often an artifact of its own, for `crispasr --codec-model`. There is one path for each role, and only what a model cannot be loaded without is a dependency.
+- **Berth says which roles it knows** in the query of inventory and prepare, as a comma-separated list: `?roles=model,mmproj,ple,codec,draft`. Its order means nothing. Left out means `model,mmproj,draft`, as from an older Berth. The catalog ignores words it does not know, and an older catalog ignores the whole query. The catalog leaves a model out of the inventory when it needs a role that is not in the list, and prepare refuses it. So a model with a newer role is listed only when both sides know the role, the catalog's agent and its service included. Should one be listed all the same, Berth shows it as unavailable.
+- **A role that Berth knows is not one that every engine takes.** That is Berth's to decide: it gives `ple` to `llama-server` only and `codec` to `crispasr` only, and a name that would use another engine is unavailable, with the reason.
 
 ## Inventory (Berth asks the catalog)
 
-`GET /v1/inventory?roles=model,mmproj,ple,draft` (see "Roles" under "Transport")
+`GET /v1/inventory?roles=model,mmproj,ple,codec,draft` (see "Roles" under "Transport")
 
 Polled on a timer and after a prepare. Berth writes the last answer it could use to disk and uses it when the catalog does not answer. An answer is used whole or not at all: with a required field missing in one entry, Berth keeps the inventory it had.
 
@@ -81,7 +81,7 @@ Polled on a timer and after a prepare. Berth writes the last answer it could use
 
 ## Prepare (Berth asks the catalog)
 
-`POST /v1/prepare?roles=model,mmproj,ple,draft` with `{ "alias": "coder-large", "draft": "coder-draft", "request_id": "..." }`
+`POST /v1/prepare?roles=model,mmproj,ple,codec,draft` with `{ "alias": "coder-large", "draft": "coder-draft", "request_id": "..." }`
 
 The body has exactly these three fields. `draft` is the alias of one listed draft, or `null` when Berth has drafting off for the load. `request_id` is the same for each question about one load; the catalog needs it only for its log. The catalog makes the model, its dependencies and that draft ready.
 
@@ -101,7 +101,7 @@ A load that no request waits for, such as that of a resident model or one starte
 
 A `409` without `"state": "refused"` is no answer, not a refusal. A refusal stands for the requests that wait. The next request asks again, because a refusal can pass, such as an approval that is still pending.
 
-**Paths** in either answer have to be absolute paths on this host without `..`: a `.gguf` file for a GGUF model, a projector, a `ple` or a GGUF draft, a folder for MLX. **The draft of a GGUF model may be a folder**: Splash takes its DFlash2 draft as one, also beside a GGUF model, and Berth then takes a folder and not a `.gguf` file. Berth looks at the text only and never at the file. An answer with another path is no answer.
+**Paths** in either answer have to be absolute paths on this host without `..`: a `.gguf` file for a GGUF model, a projector, a `ple`, a `codec` or a GGUF draft, a folder for MLX. **The draft of a GGUF model may be a folder**: Splash takes its DFlash2 draft as one, also beside a GGUF model, and Berth then takes a folder and not a `.gguf` file. Berth looks at the text only and never at the file. An answer with another path is no answer.
 
 **When `revisions` differ from the inventory's**, the alias has moved since. Berth asks for the inventory again, because only that has the sizes, and loads once both name the same revisions.
 
@@ -131,12 +131,12 @@ When `drafting` is on, as it is by default on a `splash` engine and else when th
   "loaded": [
     { "id": "7f3c", "names": ["coding-default"], "alias": "coder-large", "revision": "coder-large@3f2a9c1", "engine": "llama-server",
       "dependencies": [ { "alias": "coder-draft", "revision": "coder-draft@b81e04d", "role": "draft" } ],
-      "in_flight": 1, "queued": 0, "last_request_at": "2026-12-21T10:00:00Z", "resident": false }
+      "in_flight": 1, "queued": 0, "last_request_at": "2026-12-21T10:00:00Z", "resident": false, "keep_loaded": "no" }
   ],
   "loading": [
     { "id": "7f3d", "names": ["chat-default"], "alias": "chat-small", "revision": "chat-small@90d7e55", "engine": "omlx",
       "dependencies": [],
-      "in_flight": 0, "queued": 1, "last_request_at": "2026-12-21T10:00:05Z", "resident": false }
+      "in_flight": 0, "queued": 1, "last_request_at": "2026-12-21T10:00:05Z", "resident": false, "keep_loaded": "no" }
   ],
   "rejected": [ { "name": "example", "reason": "unknown setting" } ],
   "requests": {
@@ -170,7 +170,7 @@ Each entry in `engines` has the engine's `type`, by the names under "Transport",
 
 A model whose files are still being prepared is in neither `loaded` nor `loading`. Each load's `dependencies` are the ones actually selected: a load with drafting off omits the draft. `revision`, on the load and on each dependency, names the files the engine was given. It does not change when the alias moves.
 
-`workloads`, `loaded` and `loading` are always present, empty when there is nothing to report, and so are each load's `id`, `names`, `revision` and `dependencies`, and each dependency's `revision`. The catalog treats a state without them as unreadable. `last_request_at` is `null` for a load nobody has asked for yet, such as a resident one. `rejected` has each name once, also aliases, with all its reasons in one text.
+`workloads`, `loaded` and `loading` are always present, empty when there is nothing to report, and so are each load's `id`, `names`, `revision` and `dependencies`, and each dependency's `revision`. The catalog treats a state without them as unreadable. `last_request_at` is `null` for a load nobody has asked for yet, such as a resident one. `resident` is `true` only for a model that Berth never unloads for others and does not release. `keep_loaded` says more: `no`, `when_possible` or `always`, which is the same as `resident`. The catalog can ignore it. `rejected` has each name once, also aliases, with all its reasons in one text.
 
 `requests` says how many requests each artifact has had. It is for the catalog's statistics, and protecting files does not depend on it. An older Berth leaves it out.
 
@@ -214,7 +214,7 @@ Unloads every load of that alias, whatever its revision, including loads that us
 | Answer | Meaning |
 |---|---|
 | `200` `{ "state": "released" }` | Every such load is out of memory and its files are closed, or there was none. Berth has also written to its own disk that it may not load these files from the inventory it kept, so a crash or a restart of Berth does not undo the release |
-| `409` `{ "state": "refused", "reason": "..." }` | One is loading (from when it is in `loading`), has a request in flight, is resident, is in an engine that does not answer, or is still being unloaded after 3 seconds. Or Berth could not write the release to its own disk, or not within those 3 seconds. The catalog leaves the files alone, shows its action as waiting and asks again |
+| `409` `{ "state": "refused", "reason": "..." }` | One is loading (from when it is in `loading`), has a request in flight, is resident, is in an engine that does not answer, or is still being unloaded after 3 seconds. Or Berth could not write the release to its own disk, or not within those 3 seconds. The catalog leaves the files alone, shows its action as waiting and asks again. An idle model with `keep_loaded` of `when_possible` is released. Berth asks to have it prepared again once there has been room for it for a while, 30 s unless the host config says otherwise, and loads it only after `ready` |
 
 - **All or none.** When one of several loads cannot be unloaded, none is, and `reason` names each that is in the way. The catalog cannot go ahead with one left, so the others go on answering.
 - **A release does not unload a model in `others`**, and is not refused for one. The state that the catalog reads after it still shows the model.

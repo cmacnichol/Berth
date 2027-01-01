@@ -355,6 +355,52 @@ def test_a_table_that_is_no_gguf_file(files: Files, catalog: FakeCatalog, path: 
     assert not cached(files, catalog).names["coding"].has_files
 
 
+# --- A codec ---
+
+
+def add_audio(files: Files) -> None:
+    files.host["engines"]["audio"] = {
+        "type": "crispasr",
+        "program": files.path("program"),
+        "ports": "9300-9309",
+        "formats": ["gguf"],
+        "overhead_factor": 1,
+        "settings": ["task", "options"],
+    }
+    files.store["workloads"]["coding"] = {
+        "alias": "coder",
+        "engine": "audio",
+        "profile": {"task": "speech"},
+    }
+
+
+def test_a_codec_from_another_folder(files: Files, catalog: FakeCatalog) -> None:
+    add_audio(files)
+    catalog.put("tokenizer", "codecs/tokenizer.gguf", listed=False, bytes=300_000)
+    catalog.artifacts["coder"].needs = [("codec", "tokenizer")]
+    checked = cached(files, catalog)
+    coding = checked.names["coding"]
+    assert coding.needed_files == {"codec": catalog.root / "codecs/tokenizer.gguf"}
+    assert coding.aliases == {"model": "coder", "codec": "tokenizer"}
+    assert coding.size.size == 1_300_000
+    [reason] = [one.reason for one in checked.notes if "codec" in one.reason]
+    assert "which Berth can give to crispasr only; engine llama is" in reason
+
+
+def test_a_model_of_the_catalog_that_is_known_to_need_a_codec(
+    files: Files, catalog: FakeCatalog
+) -> None:
+    add_audio(files)
+    catalog.put("talker", "Qwen3-TTS-0.6B.gguf")  # its alias says nothing
+    catalog.put("orpheus", "talker.gguf", on_tier=False)
+    for alias in ("talker", "orpheus"):
+        files.store["workloads"]["coding"]["alias"] = alias
+        [reason] = cached(files, catalog).rejected["coding"]
+        assert reason.endswith(
+            "needs its codec, which is a file of its own; link it to the model in the catalog"
+        )
+
+
 @pytest.mark.parametrize("engine", ["splash", "crispasr", "omlx"])
 def test_only_llama_server_is_given_a_table(
     files: Files, catalog: FakeCatalog, engine: str

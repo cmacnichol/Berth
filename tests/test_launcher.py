@@ -301,7 +301,8 @@ async def test_the_engine_is_started_so_that_it_uses_the_draft(
     create = asyncio.create_subprocess_exec
 
     async def count(*arguments: str, **options: Any) -> asyncio.subprocess.Process:
-        started.append(arguments)
+        if arguments[-1] != "--version":
+            started.append(arguments)
         return await create(*arguments, **options)
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", count)

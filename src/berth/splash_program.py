@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 from collections.abc import Mapping
 from contextlib import suppress
@@ -24,6 +25,7 @@ from berth.profile import PromptCache
 from berth.resolve import Resolved
 from berth.splash import build_command
 from berth.units import gb_to_bytes
+from berth.versions import version_in_text
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +49,10 @@ _PASSED_ON = {
 }
 
 
+_SAYS_VERSION = re.compile(r"^Splash (\d[\w.+-]*)", re.MULTILINE | re.ASCII)
+"""In what it prints for `--version`: `Splash 1.9.2`."""
+
+
 class SplashPrograms:
     def __init__(self, session: aiohttp.ClientSession, data_dir: Path) -> None:
         self.session = session
@@ -54,6 +60,27 @@ class SplashPrograms:
         """The engine's `HOME`. Below it, it keeps its locks, links to the model files and what it
         derives from them."""
         self.cache = data_dir / CACHE_NAME
+
+    def environment(self) -> dict[str, str]:
+        """Also makes the `HOME` when it is not there."""
+        try:
+            self.home.mkdir(mode=0o700, exist_ok=True)
+        except OSError as error:
+            log.error("the home folder of Splash cannot be made: %s", error.strerror)
+            raise EngineError("the data folder cannot be written") from None
+        # Splash makes it for this account only, and accepts one that others can read. It is not
+        # made here: see CACHE_NAME. One that cannot be changed, Splash judges itself.
+        with suppress(OSError):
+            self.cache.chmod(0o700)
+        kept = {
+            name: value
+            for name, value in os.environ.items()
+            if name.upper() in _PASSED_ON or name.startswith("LC_")
+        }
+        return kept | {"HOME": str(self.home), PARENT_VARIABLE: str(os.getpid())}
+
+    def version_said(self, output: str) -> str | None:
+        return version_in_text(output, _SAYS_VERSION)
 
     def new(self, engine: SplashEngine, load: Resolved) -> "SplashProgram":
         return SplashProgram(self, engine, load)
@@ -90,26 +117,7 @@ class SplashProgram:
         )
 
     def environment(self) -> dict[str, str]:
-        """Also makes the `HOME` when it is not there."""
-        try:
-            self._programs.home.mkdir(mode=0o700, exist_ok=True)
-        except OSError as error:
-            log.error("the home folder of Splash cannot be made: %s", error.strerror)
-            raise EngineError("the data folder cannot be written") from None
-        # Splash makes it for this account only, and accepts one that others can read. It is not
-        # made here: see CACHE_NAME. One that cannot be changed, Splash judges itself.
-        with suppress(OSError):
-            self._programs.cache.chmod(0o700)
-        kept = {
-            name: value
-            for name, value in os.environ.items()
-            if name.upper() in _PASSED_ON or name.startswith("LC_")
-        }
-        return kept | {
-            "HOME": str(self._programs.home),
-            KEY_VARIABLE: self._key,
-            PARENT_VARIABLE: str(os.getpid()),
-        }
+        return self._programs.environment() | {KEY_VARIABLE: self._key}
 
     async def is_ready(self, url: str) -> bool:
         """`/ready`, not `/health`, which also says `200` while Splash starts a failed engine
@@ -194,7 +202,8 @@ class SplashProgram:
         return value if type(value) is int and value > 0 else None
 
     async def version(self, url: str) -> str | None:
-        """None: no answer of it with a version was found in its source."""
+        """None: no answer of it with a version was found in its source. The
+        program says it."""
         return None
 
     async def _status(self, url: str, timeout_s: float = _ANSWER_TIMEOUT_S) -> dict[str, Any]:

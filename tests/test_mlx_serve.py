@@ -40,7 +40,7 @@ from berth.problems import ConfigError
 from berth.profile import EffectiveProfile
 
 FAKE = Path(__file__).parent / "fake_mlx_serve.py"
-SETTINGS = ["task", "context_length", "parallel", "idle_unload_s", "resident", "memory_gb"]
+SETTINGS = ["task", "context_length", "parallel", "idle_unload_s", "keep_loaded", "memory_gb"]
 
 
 def add_engine(files: Files, how: str = "well", ports: int = 3, **changes: Any) -> dict[str, Any]:
@@ -74,7 +74,7 @@ def profile(**changes: object) -> EffectiveProfile:
         "draft": None,
         "gpu_layers": None,
         "idle_unload_s": 900,
-        "resident": False,
+        "keep_loaded": "no",
         "memory_gb": None,
     }
     return EffectiveProfile(**settings | changes)

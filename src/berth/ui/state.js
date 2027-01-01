@@ -2,7 +2,7 @@
 
 import { call } from "./api.js";
 import { ask, h, list, records } from "./dom.js";
-import { clock, count, dated, exactly, measuredAt, precisely, roughly, size, sized, speed, tokens } from "./words.js";
+import { clock, count, dated, exactly, KEPT, measuredAt, precisely, roughly, sentence, size, sized, speed, tokens } from "./words.js";
 
 export const PHASES = {
   preparing: "Waiting for its files",
@@ -56,6 +56,7 @@ export function statePage({ host, state, entries, requests }, act, endReservatio
             ? ["Berth has no models yet. ", h("a", { id: "add", href: "#/models/new" }, "Register a model")]
             : "Nothing is loaded. A model loads when a request asks for it, or with Load under Workloads or Models.",
         ),
+    state.not_loaded.length > 0 && notLoaded(state.not_loaded),
     recentRequests(requests),
     Object.keys(state.failed).length > 0 && [
       h("h2", null, "Failed at the last load"),
@@ -107,6 +108,27 @@ export function statePage({ host, state, entries, requests }, act, endReservatio
   ];
 }
 
+// Models that are to be kept loaded when possible, and are not now.
+function notLoaded(models) {
+  return [
+    h("h2", null, "Not loaded now"),
+    h("p", { class: "hint" }, "These are kept loaded when possible. Berth unloads nothing to load one of them again, unless a request asks for it."),
+    h(
+      "ul",
+      { class: "rows" },
+      models.map((one) =>
+        h(
+          "li",
+          null,
+          h("h3", null, title(one)),
+          h("p", null, `${one.alias} on ${one.engine}, ${sized(one)}`),
+          h("p", null, sentence(one.reason)),
+        ),
+      ),
+    ),
+  ];
+}
+
 export const RECENT = 10;
 
 const OUTCOMES = { answered: "Answered", failed: "Failed", refused: "Refused", left: "Client left" };
@@ -147,12 +169,9 @@ function requestRecord(one) {
   ];
 }
 
-// Both versions of an engine side by side, without a judgement: they can have different forms.
 function versions(berth, engines) {
-  const from = ({ version, commit, date }) =>
-    `${version ? `${version} (commit ${commit})` : `commit ${commit}`}, ${date}`;
-  const row = (name, version, list) =>
-    h("tr", null, h("th", { scope: "row" }, name), h("td", null, version), h("td", null, list));
+  const missing = { asking: "Not known yet", not_said: "The program did not say" };
+  const row = (name, version) => h("tr", null, h("th", { scope: "row" }, name), h("td", null, version));
   return h(
     "section",
     null,
@@ -163,19 +182,14 @@ function versions(berth, engines) {
       h(
         "thead",
         null,
-        h("tr", null, ["Program", "Version", "Blocked options read from"].map((text) => h("th", { scope: "col" }, text))),
+        h("tr", null, ["Program", "Version"].map((text) => h("th", { scope: "col" }, text))),
       ),
       h(
         "tbody",
         null,
-        row("Berth", berth, ""),
-        engines.map((one) => row(one.name, one.version ?? "Not known", from(one.blocked_options_from))),
+        row("Berth", berth),
+        engines.map((one) => row(one.name, one.version ?? missing[one.version_missing])),
       ),
-    ),
-    h(
-      "p",
-      { class: "hint" },
-      "An engine that Berth starts itself says its version when it loads a model. Which options of an engine Berth offers or refuses was read from the version in the last column: a newer engine can have more.",
     ),
   );
 }
@@ -189,7 +203,7 @@ function reservationNotice({ for: holder, until }, end) {
     h(
       "p",
       { class: "hint" },
-      "Other new requests are refused meanwhile. Berth loads resident models, and those to be reloaded, once it is over.",
+      "Other new requests are refused meanwhile. Berth loads the models that are kept loaded, and those to be reloaded, once it is over.",
     ),
     h(
       "p",
@@ -403,7 +417,7 @@ function loadRow(load, engines, act) {
       "h3",
       { id: id("load"), tabindex: "-1" },
       title(load),
-      load.resident && [" ", h("span", { class: "kind" }, "resident")],
+      KEPT[load.keep_loaded] && [" ", h("span", { class: "kind" }, KEPT[load.keep_loaded])],
     ),
     h(
       "dl",
@@ -474,8 +488,9 @@ function cacheOf({ setting, used_bytes: used, limit_bytes: limit, persistent, of
   return used === null || limit === null ? kept : `${kept}: ${size(used)} of ${size(limit)}`;
 }
 
-function idleUnload({ resident, unloads_in_s: left }) {
-  if (resident) return "Never, it is resident";
+function idleUnload({ keep_loaded: keep, unloads_in_s: left }) {
+  if (keep === "always") return "Never, it is resident";
+  if (keep === "when_possible") return "No, only when its memory is needed";
   return left === null ? "Not while it is busy" : `In ${roughly(left)} without a request`;
 }
 

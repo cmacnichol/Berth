@@ -307,6 +307,7 @@ def _load(load: LoadState) -> dict[str, Any]:
         "queued": load.queued,
         "last_request_at": _time(load.last_request_at),
         "resident": load.resident,
+        "keep_loaded": load.keep_loaded,
     }
 
 

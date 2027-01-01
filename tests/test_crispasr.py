@@ -2,32 +2,40 @@
 here has met a real one."""
 
 import asyncio
+import base64
 import json
 import logging
+import os
 import sys
+from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
 
 import pytest
 from conftest import Files, reasons
+from fake_catalog import FakeCatalog
 from fake_omlx import FakeOmlx
 from fake_speech import wav
 from serving import run_async
+from test_catalog_serving import start
 from test_front_door import OPERATOR, Door
+from test_hooks import RELEASED, A, release, state
 from test_host_config import commented_engine
 from test_launcher import free_ports
 from test_management import Manager
 from test_mlx_serve import cleaned, get, in_flight, launcher, loaded, profile, running
 from test_omlx import both, omlx, quick, until
+from test_resolve import link
 from test_speech import TEXT, asked, speak
 from test_transcription import RECORDING, form, send
 
 from berth.cli import main
-from berth.crispasr import PROFILE, build_command, option_problem, read_program
+from berth.crispasr import PROFILE, build_command, needs_codec, option_problem, read_program
 from berth.crispasr_program import HELPERS, HOME_NAME, KEY_VARIABLE
 from berth.host_config import CrispasrEngine, read_host_config
 from berth.instance import EngineError
 from berth.problems import ConfigError
+from berth.voices import FOLDER, LEADS_OUT, NOT_A_NAME, leads_out, make_folder, request_problem
 
 __all__ = ["cleaned", "omlx", "quick"]  # fixtures
 
@@ -84,12 +92,16 @@ async def finish(files: Files) -> None:
 # --- The command line and the support profile ---
 
 
-def command(task: str, options: dict[str, Any] | None = None, **own: Any) -> list[str]:
+def command(
+    task: str, options: dict[str, Any] | None = None, codec: Path | None = None, **own: Any
+) -> list[str]:
     return build_command(
         ["crispasr"],
         port=9300,
         model=Path("models/x.gguf"),
+        codec=codec,
         helpers=Path("helpers"),
+        voices=Path("voices"),
         profile=profile(task=task, context_length=None, parallel=1, options=tuple(own.items())),
         engine_options=options,
     )
@@ -99,7 +111,13 @@ def test_the_command_line() -> None:
     start = ["crispasr", "--server", "-m", str(Path("models/x.gguf")), *LISTEN]
     start += ["--cache-dir", "helpers", "--no-prints"]
     assert command("transcription") == start
-    assert command("speech") == [*start, "--punc-model", "none", "--voice-dir", "models"]
+    assert command("speech") == [*start, "--punc-model", "none", "--voice-dir", "voices"]
+
+
+def test_a_codec_is_given_by_its_path() -> None:
+    built = command("speech", codec=Path("elsewhere/codec.gguf"))
+    at = built.index("--codec-model")
+    assert built[at + 1] == str(Path("elsewhere/codec.gguf")) and "-m" in built[:at]
 
 
 def test_the_options_of_a_profile_come_over_those_of_the_engine() -> None:
@@ -141,6 +159,7 @@ def test_values_that_are_taken(name: str, value: Any) -> None:
     ("name", "value"),
     [
         *(("voice", one) for one in ("", True, 3, "../x", "/x", "~x", "a\\b", "a/b", "a\nb")),
+        *(("voice", one) for one in ("C:x", "C:/x", "a..b", "anna.wav", "anna.GGUF", "x:y")),
         *(("backend", one) for one in ("", "a b", "a/b", True)),
         *(("language", one) for one in ("english please", "../x")),
         *(("tts-steps", one) for one in (0, 101, "5")),
@@ -156,6 +175,7 @@ def test_values_that_are_refused(name: str, value: Any) -> None:
     [
         *("host", "port", "api-keys", "cors-origin", "model", "auto-download", "cache-dir"),
         *("punc-model", "vad-model", "lid-model", "diarize-embedder", "voice-dir", "ws-port"),
+        "codec-model",
         *("no-c2pa", "accept-marking-responsibility", "i-have-rights", "server-workers"),
         *("chat-model", "separate-model", "verbose", "accept-license", "consent-log"),
     ],
@@ -241,6 +261,12 @@ async def test_it_gets_a_home_and_a_key_and_no_settings_of_others(
     ("how", "expected", "timeout"),
     [
         ("fails", "the engine ended with exit code 1", 20),
+        (
+            "unreadable",
+            "the engine ended with exit code 1. CrispASR cannot read the model's file. It may be "
+            "made for another program",
+            20,
+        ),
         ("never-ready", "the engine was not ready within 2 s", 2),
     ],
 )
@@ -263,6 +289,223 @@ async def test_one_that_does_not_say_is_not_idle(files: Files, cleaned: None) ->
         await instance.start()
         with pytest.raises(EngineError, match="did not say"):
             await instance.running_requests()
+
+
+# --- The codec ---
+
+
+def add_codec(files: Files, name: str = "codecs/tokenizer.gguf", size: int = 3_000) -> str:
+    """In a folder of its own, for the model `voice`."""
+    files.path(name)
+    (files.models / name).parent.mkdir(parents=True, exist_ok=True)
+    files.add_file(name, size)
+    path = files.path(name)
+    files.store["models"]["voice"]["files"]["codec"] = path
+    return path
+
+
+def test_a_registered_codec_counts_and_is_given(files: Files) -> None:
+    add_engine(files)
+    alone = files.check().names["say"].size.size
+    path = add_codec(files)
+    say = files.check().names["say"]
+    assert say.needed_files == {"codec": Path(path)}
+    assert (alone, say.size.size) == (1_200, 4_800)
+    (files.models / "codecs/tokenizer.gguf").unlink()
+    assert "files.codec: tokenizer.gguf not found" in reasons(files.check())
+
+
+def test_only_crispasr_is_given_a_codec(files: Files) -> None:
+    add_engine(files)
+    add_codec(files)
+    files.store["workloads"]["talk"] = {
+        "alias": "voice",
+        "engine": "llama",
+        "profile": {"task": "chat"},
+    }
+    checked = files.check()
+    assert "say" in checked.names
+    [reason] = checked.rejected["talk"]
+    assert reason == (
+        "files.codec: it needs its codec as a file of its own, which Berth can give to crispasr "
+        "only; engine llama is of type llama-server"
+    )
+
+
+@pytest.mark.parametrize(
+    ("backend", "names", "needed"),
+    [
+        *((False, [one], True) for one in ("Qwen3-TTS-0.6B.gguf", "orpheus-3b.gguf")),
+        *((False, [one], True) for one in ("zonos-v0.1.gguf", "chatterbox-t3.gguf")),
+        *((False, [one], False) for one in ("zonos3-mini.gguf", "kokoro.gguf", "talker.gguf")),
+        (False, ["talker", "qwen3_tts.gguf"], True),
+        ("orpheus", ["talker.gguf"], True),
+        ("qwen3-tts-voicedesign", ["talker.gguf"], True),
+        ("kokoro", ["orpheus.gguf"], False),
+    ],
+)
+def test_which_models_are_known_to_need_a_codec(backend: Any, names: Any, needed: bool) -> None:
+    assert needs_codec(backend, names) is needed
+
+
+def test_a_model_without_the_codec_it_needs_is_unavailable(files: Files) -> None:
+    add_engine(files)
+    files.store["workloads"]["say"]["profile"] = {"options": {"backend": "orpheus"}}
+    checked = files.check()
+    [reason] = checked.rejected["say"]
+    assert reason == (
+        "this kind of speech model needs its codec, which is a file of its own; name it in "
+        "files.codec"
+    )
+    assert "voice" in checked.names  # by its alias nothing says what kind it is
+    add_codec(files)
+    assert "say" in files.check().names
+
+
+@run_async
+async def test_a_codec_from_another_folder_reaches_the_engine(
+    files: Files, audio: FakeOmlx
+) -> None:
+    path = add_codec(files)
+    async with both(files, audio) as berth:
+        assert (await speak(berth)).status == 200
+        given = (await seen(files))["arguments"]
+        assert given[given.index("--codec-model") + 1] == path
+        assert Path(given[given.index("-m") + 1]).parent != Path(path).parent
+
+
+@run_async
+async def test_a_codec_of_the_catalog_is_shown_and_let_go_with_its_model(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack
+) -> None:
+    add_engine(files)
+    for part in ("models", "model_defaults", "workloads"):
+        for name in ("voice", "ear", "say", "words"):
+            files.store[part].pop(name, None)
+    profile = {"task": "speech"}
+    files.store["workloads"]["say"] = {"alias": "talker", "engine": "audio", "profile": profile}
+    catalog.put("talker", "talker.gguf", needs=[("codec", "tokenizer")])
+    catalog.put("tokenizer", "codecs/tokenizer.gguf", listed=False)
+    async with stack:
+        berth = await start(stack, files, catalog)
+        assert (await berth.chat("say", "/v1/audio/speech")).status == 200
+        given = berth.launcher.instances[0].load
+        assert given.needed_files == {"codec": catalog.root / "codecs/tokenizer.gguf"}
+        [load] = (await state(berth))["loaded"]
+        codec = {"alias": "tokenizer", "revision": f"tokenizer@{A}", "role": "codec"}
+        assert load["dependencies"] == [codec]
+        # So the catalog has it let go before its files change, as those of the model.
+        assert await release(berth, "tokenizer") == RELEASED
+        assert berth.launcher.alive() == []
+
+
+@run_async
+async def test_a_codec_that_the_engine_cannot_use(
+    files: Files, cleaned: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    add_engine(files, "bad-codec")
+    folder = Path(add_codec(files)).parent
+    files.store["workloads"]["say"]["profile"] = {"options": {"voice": "Anna"}}
+    async with launcher(files) as opened:
+        with pytest.raises(EngineError, match="exit code 1. CrispASR cannot use the codec"):
+            await opened.new_instance(files.check().names["say"]).start()
+    # The output is logged, without the folders and the name of the recording.
+    assert "failed to load codec" in caplog.text and "voice '...'" in caplog.text
+    assert "Anna" not in caplog.text and str(folder) not in caplog.text
+
+
+# --- The voice folder ---
+
+
+@run_async
+async def test_the_voice_folder_is_made_before_a_load_and_is_private(
+    files: Files, audio: FakeOmlx
+) -> None:
+    async with both(files, audio) as berth:
+        folder = files.root / "data" / FOLDER
+        assert folder.is_dir() and not list(folder.iterdir())
+        if os.name != "nt":
+            assert folder.stat().st_mode & 0o777 == 0o700
+        assert (await speak(berth)).status == 200
+        given = (await seen(files))["arguments"]
+        assert given[given.index("--voice-dir") + 1] == str(folder)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="there it is up to the data folder")
+def test_a_voice_folder_that_others_could_read(tmp_path: Path) -> None:
+    (tmp_path / FOLDER).mkdir(mode=0o755)
+    assert make_folder(tmp_path).stat().st_mode & 0o777 == 0o700
+
+
+def test_a_voice_folder_that_is_a_link_is_not_used(tmp_path: Path) -> None:
+    (tmp_path / "other").mkdir()
+    link(tmp_path / FOLDER, tmp_path / "other")
+    with pytest.raises(OSError, match="it is a link"):
+        make_folder(tmp_path)
+
+
+def test_a_voice_that_is_a_link_to_elsewhere(tmp_path: Path) -> None:
+    folder, other = make_folder(tmp_path), tmp_path / "other"
+    other.mkdir()
+    (folder / "Anna.wav").write_bytes(b"x")
+    link(folder / "Boris", other)  # a folder, which every account on Windows can link
+    assert not leads_out(folder, "anna") and not leads_out(folder, "bo")
+    assert leads_out(folder, "Boris") and leads_out(folder, "boris")
+    asked = json.dumps({"voice": "Boris", "input": "x"}).encode()
+    assert request_problem(asked, folder) == LEADS_OUT
+
+
+def test_a_recording_that_is_a_link_to_elsewhere(tmp_path: Path) -> None:
+    folder = make_folder(tmp_path)
+    (tmp_path / "secret.wav").write_bytes(b"x")
+    link(folder / "Clara.wav", tmp_path / "secret.wav")
+    (folder / "Dora.wav").write_bytes(b"x")
+    link(folder / "Dora.txt", tmp_path / "secret.wav")
+    assert leads_out(folder, "clara") and leads_out(folder, "Dora")
+
+
+OUTSIDE = (
+    *("../x", "..", "/etc/x", "~x", "a/b", "a\\b", "C:x", "C:/x", "C:\\x", "\\\\host\\x", "x.wav"),
+)
+
+
+@pytest.mark.parametrize("voice", OUTSIDE)
+def test_a_request_for_a_voice_outside_the_folder(tmp_path: Path, voice: str) -> None:
+    for body in ({"voice": voice}, {"input": "x", "voice": voice, "stream": True}):
+        assert request_problem(json.dumps(body).encode(), tmp_path) == NOT_A_NAME
+    twice = f'{{"voice": {json.dumps(voice)}, "voice": "F1"}}'.encode()
+    assert request_problem(twice, tmp_path) == NOT_A_NAME
+
+
+@pytest.mark.parametrize(
+    "body", [{}, {"voice": "F1"}, {"voice": ""}, {"voice": None}, {"input": {"voice": "../x"}}]
+)
+def test_requests_whose_voice_is_passed_on(tmp_path: Path, body: Any) -> None:
+    assert request_problem(json.dumps(body).encode(), tmp_path) is None
+
+
+def test_a_number_too_long_to_convert_is_for_the_engine(tmp_path: Path) -> None:
+    body = b'{"speed": ' + b"1" * 5000 + b', "voice": "%s"}'
+    assert request_problem(body % b"F1", tmp_path) is None
+    assert request_problem(body % b"../x", tmp_path) == NOT_A_NAME
+
+
+@run_async
+async def test_a_refused_voice_does_not_reach_the_engine_or_the_log(
+    files: Files, audio: FakeOmlx, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    async with both(files, audio) as berth:
+        consent = {"consent_attestation": "PRIVATE consent", "held": False}
+        assert (await speak(berth, voice="Anna", **consent)).status == 200
+        refused = await speak(berth, voice="../Anna")
+        assert refused.status == 400 and b"must name one voice" in refused.data
+        assert b"Anna" not in refused.data
+        # Consent is passed on as it came, and never added.
+        assert (await speak(berth, voice="Anna")).status == 200
+        bodies = [json.loads(base64.b64decode(one)) for one in (await seen(files))["requests"]]
+        assert [one.get("consent_attestation") for one in bodies] == ["PRIVATE consent", None]
+    assert "Anna" not in caplog.text and "PRIVATE" not in caplog.text
 
 
 # --- Behind the whole of Berth ---

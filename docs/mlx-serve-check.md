@@ -100,7 +100,7 @@ engines:
     ports: 19100-19109
     formats: [gguf]
     overhead_factor: 1.2
-    settings: [task, context_length, parallel, idle_unload_s, resident, memory_gb, options]
+    settings: [task, context_length, parallel, idle_unload_s, keep_loaded, memory_gb, options]
     context_length: { default: 32768, max: 131072 }
   mlx-serve:
     type: mlx-serve
@@ -110,7 +110,7 @@ engines:
     formats: [mlx]
     overhead_factor: 1.2
     overhead_gb: 4
-    settings: [task, context_length, parallel, drafting, idle_unload_s, resident, memory_gb, options]
+    settings: [task, context_length, parallel, drafting, idle_unload_s, keep_loaded, memory_gb, options]
     context_length: { default: 32768, max: 4000000 }
   mlx-serve-images:
     type: mlx-serve
@@ -121,7 +121,7 @@ engines:
     formats: [mlx]
     overhead_factor: 1.2
     overhead_gb: $IMAGE_GB
-    settings: [task, idle_unload_s, resident, memory_gb, options]
+    settings: [task, idle_unload_s, keep_loaded, memory_gb, options]
 YML
 if [ -n "$3" ]; then cat >> "$T/berth.yml" <<YML
   omlx:
@@ -132,7 +132,7 @@ if [ -n "$3" ]; then cat >> "$T/berth.yml" <<YML
     $3
     overhead_factor: 1.15
     overhead_gb: 1.2
-    settings: [task, parallel, idle_unload_s, resident, memory_gb]
+    settings: [task, parallel, idle_unload_s, keep_loaded, memory_gb]
 YML
 fi; uv run berth check --config "$T/berth.yml"; }
 ```

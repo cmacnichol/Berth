@@ -55,7 +55,7 @@ How much text one request may use, prompt and answer together. It is per request
 _Avoid_: using it for an engine's total across parallel requests
 
 **Engine profile**:
-The load settings for one model on one engine: context length, requests in parallel, whether drafting is on and with which draft, idle unload time, the resident mark, engine options. Kept in Berth, by a workload or as a model's default.
+The load settings for one model on one engine: context length, requests in parallel, whether drafting is on and with which draft, idle unload time, whether it is kept loaded, engine options. Kept in Berth, by a workload or as a model's default.
 
 **Inventory**:
 The catalog's list of every model Berth may serve, by alias: format, size, the context length the model was made for, dependencies, matching drafts and whether the files are on the serving tier. It holds no workloads. Berth keeps the last one it received.
@@ -68,6 +68,14 @@ Berth asking the catalog to make one model's files ready on the serving tier, wi
 
 **Load**:
 One artifact or registered model in memory on one engine with one set of load settings. Names that agree on all three share one load. Each request in it still gets the request settings of its own name.
+
+**Codec**:
+A file of its own that some speech models need to turn what they make into sound. It is loaded with the model and counts in its memory.
+_Avoid_: "codec" for an audio format such as MP3
+
+**Voice folder**:
+The folder `voices` in Berth's data folder, for voice files and recordings of people whose voice a speech model on CrispASR copies. Berth lists names in it, and never opens, writes or deletes what is there.
+_Avoid_: keeping recordings in the catalog or beside a model
 
 **Engine option**:
 An option of the engine's own, such as `cache-ram` of `llama-server`, that an engine profile gives by name with one value. On oMLX it is one of the settings oMLX saves for a model. Which can be given is up to the support profile of the engine type, or where it has none, all but a blocked list. Each is a load setting, or on oMLX a request setting.
@@ -86,7 +94,7 @@ What an engine instance is started from, such as `llama-server`, by a name that 
 _Avoid_: "command"
 
 **Load setting**:
-A setting in an engine profile that the engine is given when it loads the model, such as context length. Two profiles that differ in one need separate loads. Idle unload time, the resident mark and request settings are not load settings.
+A setting in an engine profile that the engine is given when it loads the model, such as context length. Two profiles that differ in one need separate loads. Idle unload time, `keep_loaded` and request settings are not load settings.
 
 **Request setting**:
 An engine option of oMLX, such as `temperature`, that it can use for some requests to a loaded model and not for others, so names that differ only in these share a load. Which options are, is a fixed list. With a draft they are load settings, and also while oMLX cannot be given them for each request.
@@ -139,8 +147,12 @@ _Avoid_: "pool" for this
 A mark in an engine profile: the model is loaded when Berth starts and is never unloaded for room or idleness.
 _Avoid_: "pinned" (in the catalog that is a storage policy)
 
+**Kept loaded when possible**:
+A mark in an engine profile, `keep_loaded: when_possible`: the model is loaded when Berth starts and is not unloaded for idleness, but only in room that no other model needs. It is the last to be evicted, and comes back by itself once there is room again. It takes nothing from other models for good.
+_Avoid_: "resident" for this, which is a promise; "pinned"
+
 **Evict**:
-To unload an idle model so another fits. Least recently used first; never a resident model, never one with a request in flight.
+To unload an idle model so another fits. Least recently used first, and those that are kept loaded when possible after all others; never a resident model, never one with a request in flight.
 
 **Drain**:
 To stop giving a busy model new requests so that it becomes idle and can be evicted, unloaded or reloaded. Running requests finish; new ones queue. Never done to a resident model to make room.
@@ -191,14 +203,14 @@ A copy of an artifact's files on one storage tier whose checksums the catalog ha
 A storage tier, usually on a network share, that holds copies ready to be brought to the serving tier.
 
 **Dependency**:
-Another artifact a model needs to serve, such as a draft model, a vision projector or a per-layer embedding table. It is loaded with the model and is not served under its own name.
+Another artifact a model needs to serve, such as a draft model, a vision projector, a per-layer embedding table or a codec. It is loaded with the model and is not served under its own name.
 
 **Per-layer embedding table**:
 A part of some GGUF models, also called an n-gram or engram table. In a **split build** it is a file of its own, and the model does not load without it.
 _Avoid_: "shard" for that file
 
 **Role**:
-What a file is to the model it is loaded with: the model itself, a projector, a per-layer embedding table or a draft. Berth tells the catalog which roles it knows.
+What a file is to the model it is loaded with: the model itself, a projector, a per-layer embedding table, a codec or a draft. Berth tells the catalog which roles it knows.
 
 **Retired**, **removed**, **superseded**:
 States in which the catalog will not serve an artifact: kept only on the archive, deleted from every tier, or replaced by a newer revision.

@@ -35,7 +35,7 @@ from berth.forward import (
     new_app,
 )
 from berth.history import History
-from berth.host_config import Engine
+from berth.host_config import CrispasrEngine, Engine
 from berth.inventory import MODEL
 from berth.keys import UNNAMED, Access, KeyRing
 from berth.load_runner import LoadRunner, Place, RequestStopped
@@ -49,6 +49,7 @@ from berth.sessions import Sessions
 from berth.settings import Addresses
 from berth.speed import SpeedMeter
 from berth.usage import Ended, Outcome, Usage, as_text
+from berth.voices import FOLDER, request_problem
 from berth.web_ui import Page, pages
 
 log = logging.getLogger(__name__)
@@ -447,6 +448,11 @@ class FrontDoor:
                     place.goes_on = answered
 
                 unseen = engine.finishes_unseen(task)
+                if task == "speech" and isinstance(engine, CrispasrEngine):
+                    voices = checked.config.data_dir / FOLDER
+                    if why := await asyncio.to_thread(request_problem, body, voices):
+                        place.free_at_once = True  # the engine has nothing of it
+                        raise BadRequestBody(why)
                 for_engine = model.replace(body, place.model)  # which can still refuse the request
                 place.handed_over()
                 response = await forward(

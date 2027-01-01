@@ -13,6 +13,9 @@ from pathlib import Path
 from quick_server import QuickServer
 
 HOW, ARGUMENTS = sys.argv[1], sys.argv[2:]
+if ARGUMENTS == ["--version"]:
+    print("0.25.0")
+    sys.exit()
 READY_AT = time.monotonic() + 0.4
 SWITCHES = {"--rest", "--pin-model", "--no-mtp", "--no-wired-limit", "--no-default-config"}
 SWITCHES |= {"--no-cloud-fallback"}

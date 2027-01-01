@@ -312,7 +312,7 @@ Only `data_dir` and `keys.admin_file` are required, and only these, `programs` a
 | `drain_after_s` | `30` | [Berth keeps it](#settings-that-berth-keeps). How long a request waits for room before a busy model is drained, and with `memory.keep_free_gb` how long before an idle model is unloaded for free memory. 0 or more; at `hold_s` or above, neither is ever done |
 | `memory.budget_gb` | None. Nothing is loaded until it is set | [Berth keeps it](#settings-that-berth-keeps). What loaded models may use together on all engines, pools included. Above 0. On a Mac see "The GPU limit of macOS" |
 | `memory.keep_free_gb` | None | [Berth keeps it](#settings-that-berth-keeps). How much of the host's memory must stay free when a model is loaded, 0 or more. Without it Berth goes by the budget alone. See "Free memory" |
-| `data_dir` | Required | The folder that holds `workloads.json`, `settings.json` and `keys.json`. `settings.before.json` there has the settings from before the last change. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `inventory.json`, the catalog's last list of models, and `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` and, with a persistent prompt cache, `splash-prompt-cache`, which holds prompts and replies ("The prompt cache of Splash"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"); do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
+| `data_dir` | Required | The folder that holds `workloads.json`, `settings.json` and `keys.json`. `settings.before.json` there has the settings from before the last change. `voices` is the [voice folder](#voices-of-crispasr), with recordings of people. Berth also keeps `instances.json` and `instances.lock` there, to find its engine instances after a crash, `omlx-settings.json` and `omlx-profiles.json` when a profile gives oMLX `options`, with the catalog source `inventory.json`, the catalog's last list of models, and `catalog-doubts.json`, the files that may not be loaded while the catalog is down, and with an `mlx-serve` engine the folder `mlx-serve-home` ("The `mlx-serve` support profile"), with a `splash` engine the folder `splash-home` and, with a persistent prompt cache, `splash-prompt-cache`, which holds prompts and replies ("The prompt cache of Splash"), with a `basalt` engine the folder `basalt-home` ("The Basalt support profile"), and the empty folder `version-questions`, in which it asks the programs for their versions; do not edit them. The usage totals are in `usage.sqlite3`. One Berth per folder |
 | `ui` | `true` | [Berth keeps it](#settings-that-berth-keeps). The web UI on the client address ([http-api.md](http-api.md), "The web UI") and the browser sessions it needs. The management API works without it |
 | `usage_keep_days` | `400` | [Berth keeps it](#settings-that-berth-keeps). How many days the [usage totals](http-api.md#usage-totals) are kept, in `usage.sqlite3` in `data_dir`. `0` turns them off: Berth then neither reads nor writes the file, and does not delete it. At most 36,500 |
 | `log_level` | `info` | `info` or `debug`, see [The log](#the-log). [Berth keeps it](#settings-that-berth-keeps) |
@@ -344,7 +344,7 @@ A change counts without a restart, but for `models.source` and `usage_keep_days`
 
 | Setting | From when |
 |---|---|
-| `memory.budget_gb` | At once. With a higher budget, loads that wait can start. With a lower one, idle models are unloaded, least recently used first, until the rest fits. A resident model and one with a request in flight stay, and a busy one goes once it is idle. Until then more is reserved than the budget has, and nothing new is loaded |
+| `memory.budget_gb` | At once. With a higher budget, loads that wait can start. With a lower one, idle models are unloaded, least recently used first and those kept loaded when possible last, until the rest fits. A resident model and one with a request in flight stay, and a busy one goes once it is idle. Until then more is reserved than the budget has, and nothing new is loaded |
 | `memory.keep_free_gb` | For the next loads. Nothing is unloaded because of the change alone |
 | `hold_s` | For requests that arrive after it |
 | `drain_after_s` | At once, also for requests that wait |
@@ -601,7 +601,7 @@ Berth [keeps the engines itself](#settings-that-berth-keeps). In the host config
 | `formats` | All | Required | List: `gguf`, `mlx`. For `mlx-serve` and `basalt` only `mlx`, for `crispasr` only `gguf` |
 | `overhead_factor` | All | Required | Memory used for each byte of model file. 1 or more |
 | `overhead_gb` | All | `0`, on `splash` `2` | Memory a load takes whatever its size, in GB. 0 or more. See "Memory" |
-| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`, `basalt` no `context_length`, `drafting` or `gpu_layers`, and `crispasr` only `task`, which it needs, `idle_unload_s`, `resident`, `memory_gb` and `options`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images, video, speech or transcription has no `context_length` and `parallel` either |
+| `settings` | All | Required | The engine profile settings a workload or model default may use here. `omlx` has no `context_length` and `gpu_layers`, `mlx-serve` no `gpu_layers`, `basalt` no `context_length`, `drafting` or `gpu_layers`, and `crispasr` only `task`, which it needs, `idle_unload_s`, `keep_loaded`, `memory_gb` and `options`. An engine whose `tasks` leave out `chat` has no `drafting` and needs `task`. One for images, video, speech or transcription has no `context_length` and `parallel` either |
 | `tasks` | `mlx-serve` | `[chat, embeddings]` | What the engine is for: `chat`, `embeddings` or both, or `[images]`, `[video]`, `[speech]` or `[transcription]`. Each of these four needs an engine of its own: see "An `mlx-serve` engine for images" and those after it. `mlx-serve` has no rerank. |
 | `program` | `llama-server`, `mlx-serve`, `basalt`, `splash`, `crispasr` | Required | The program, such as `/usr/local/bin/llama-server`, without options or a command. A path with a space needs quotes of its own: `program: '"/opt/my engines/llama-server"'`. On the Engines page it is a name from [Programs](#programs), and no path |
 | `options` | `llama-server`, `mlx-serve`, `basalt`, `splash`, `crispasr` | None. `basalt` has to give `prompt-cache-mb` | Options of the engine for every load of it, from its support profile, below |
@@ -640,7 +640,7 @@ Berth attaches to an oMLX that the service manager keeps running. Of its setting
 | Listen address | Loopback | Clients can reach it without Berth, and each request can load a model |
 | Model folder | One of `models.folders`, or a folder inside one. With the catalog source, the catalog's serving tier | A model is found by its path, so Berth would not find it |
 | Idle timeout, for all and per model | Off | oMLX unloads models that Berth keeps. Shown as a problem |
-| Pinned models | None. Use `resident` in Berth | oMLX loads them without Berth. Shown as a problem |
+| Pinned models | None. Use `keep_loaded` in Berth | oMLX loads them without Berth. Shown as a problem |
 | Single model mode | Off | Each load unloads the others. Shown as a problem |
 | Memory guard | A fixed number of GB (`--memory-guard-gb`), clearly above `memory_pool_gb` or `memory_max_gb`, whichever is set: it unloads from a limit below that number, and its caches count too | It unloads models that Berth has loaded. Shown as a problem when its limit is below the pool or maximum. A tier such as `balanced` moves with the free memory, so that may come and go. With `memory_max_gb` a tier is worse still: each model on another engine lowers it |
 | Model fallback (`model_fallback`) | Off, as it is from the start | Workloads that differ only in request settings take turns, each time with a load. Shown as a problem when there are such settings |
@@ -661,7 +661,7 @@ The problems are in the web UI's State page, in `GET state` and in the log. Bert
 
 When ModelHarbor's agent also lists this oMLX, its entry there needs `front_door:` with the name of the Berth entry. Otherwise ModelHarbor has oMLX rescan too, which can unload a model Berth is using ([its host agent guide](https://github.com/cmacnichol/ModelHarbor/blob/main/docs/host-agent.md#omlx-behind-berth)).
 
-A model folder that is put there while oMLX runs is found only by a rescan, which unloads everything. Berth asks for one when a request needs it and oMLX has nothing in memory; otherwise the request fails with that reason, and unloading its models lets the next one through. For a model the catalog has put there, Berth unloads the others itself: idle ones at once, busy ones once their answers are done. It never does that to a `resident` one: then the request fails, and nothing else is unloaded, until that is unloaded by hand. When oMLX still does not find the model, its folder is most likely not one that oMLX looks in: check that oMLX's model folders are those of the catalog's serving tier. Berth does not unload the others again for the same files, so restart oMLX after changing its folders ([design.md](design.md), "Emptying oMLX for a new model").
+A model folder that is put there while oMLX runs is found only by a rescan, which unloads everything. Berth asks for one when a request needs it and oMLX has nothing in memory; otherwise the request fails with that reason, and unloading its models lets the next one through. For a model the catalog has put there, Berth unloads the others itself: idle ones at once, busy ones once their answers are done. It never does that to a resident one: then the request fails, and nothing else is unloaded, until that is unloaded by hand. When oMLX still does not find the model, its folder is most likely not one that oMLX looks in: check that oMLX's model folders are those of the catalog's serving tier. Berth does not unload the others again for the same files, so restart oMLX after changing its folders ([design.md](design.md), "Emptying oMLX for a new model").
 
 When Berth says that oMLX **cannot list its models**, look in oMLX's model folders for one whose files are missing, or are links to nothing, and in oMLX's own log. Berth loads nothing there meanwhile. It has oMLX scan the folders again once, when nothing is in memory; after repairing or removing the folder, restart oMLX if the list does not come back.
 
@@ -737,7 +737,7 @@ llama-server:
 | `seed` | -1 to 4294967295 | -1, random | Seed of the random numbers |
 | `pooling` | `none`, `mean`, `cls`, `last`, `rank` | The model's own | Pooling of embeddings |
 
-The names, values and defaults were read in the source of llama.cpp at commit 96585a55b. The State page shows that commit beside the version that runs. An older `llama-server` does not have every option: one it does not know fails the load. `llama-server` b1-1a064ab, for one, has no `load-mode` and no `reasoning-effort`.
+The names, values and defaults were read in the source of llama.cpp at commit 96585a55b. The State page shows the version that you have. An older `llama-server` does not have every option: one it does not know fails the load. `llama-server` b1-1a064ab, for one, has no `load-mode` and no `reasoning-effort`.
 
 Berth gives these itself, so none of them is a setting: `--host 127.0.0.1`, `--port`, `--model`, `--alias`, `--fit off`, `--ctx-size` (the context length times the parallel requests), `--parallel` and `--cache-ram`. It also adds:
 
@@ -804,7 +804,7 @@ mlx-serve:
 | `reasoning-budget` | -1 or more | -1, no limit | Tokens a model may think for. `0` turns thinking off |
 | `no-w8a8`, `w8a8` | `true`, one of the two | `w8a8` on an M5 with 64 GB or more | For models for images and video. It does nothing for speech |
 
-The names and values were read in the documentation of `mlx-serve` at commit 9b6e8e1. The State page shows that commit beside the version that runs.
+The names and values were read in the documentation of `mlx-serve` at commit 9b6e8e1. The State page shows the version that you have.
 
 Berth gives these itself, so none of them is a setting: `--host 127.0.0.1`, `--port`, `--model`, `--ctx-size` from the context length, `--log-file off`, `--no-plugins`, the key below, and `--metrics`, which tells Berth what the engine is working on. With `drafting` on it also gives `--drafter <path>`. With it off it gives `--no-drafter`, because `mlx-serve` otherwise loads some drafts it finds inside the model's folder. `mlx-serve` does not divide its context among parallel requests, and Berth itself limits those.
 
@@ -886,7 +886,7 @@ splash:
   formats: [gguf, mlx]
   overhead_factor: 1.2
   overhead_gb: 2
-  settings: [task, context_length, parallel, drafting, idle_unload_s, resident, memory_gb, prompt_cache, options]
+  settings: [task, context_length, parallel, drafting, idle_unload_s, keep_loaded, memory_gb, prompt_cache, options]
   context_length: { default: 16384, max: 131072 }
   prompt_cache: persistent   # the default; keeps prompts and replies unencrypted on disk
 ```
@@ -993,7 +993,7 @@ crispasr:
   formats: [gguf]
   overhead_factor: 1.2
   overhead_gb: 1
-  settings: [task, idle_unload_s, resident, memory_gb, options]
+  settings: [task, idle_unload_s, keep_loaded, memory_gb, options]
 ```
 
 A workload or model default has to name the engine and set `task: speech` or `task: transcription`.
@@ -1001,18 +1001,30 @@ A workload or model default has to name the engine and set `task: speech` or `ta
 | Option | Value | Left out | What it does |
 |---|---|---|---|
 | `backend` | A name such as `kokoro` | Found by what the model file says it is | The kind of model, for a file that CrispASR does not recognise |
-| `voice` | A name, not a path | The model's own default, if it has one | The voice for requests that name none |
+| `voice` | A name, not a path and without the ending of a file | The model's own default, if it has one | The voice for requests that name none |
 | `language` | A language such as `en` | `auto` | The language of requests that name none. Some models need one |
 | `tts-steps` | 1 to 100 | The model's own | Steps for speech, on models that work in steps |
 | `tts-max-input-chars` | A whole number, 0 or more | 4096 | The longest text of one request for speech. `0` means no limit |
 | `threads` | 1 to 512 | 4, or fewer on a small processor | Threads of the processor, for what does not run on the GPU |
 | `no-watermark` | `true` | Speech carries an inaudible mark | Leaves the mark out of WAV and MP3. See "Marks in speech" below |
 
-- **Voices** are built into some models. Others, such as Kokoro, have a file for each voice: put it in the folder of the model, and ask for it by its name without the ending. Berth does not count its size.
+- **Voices** are built into some models. Files of others go into the [voice folder](#voices-of-crispasr).
 - **Marks in speech.** CrispASR marks speech so that software can tell that it was made by AI, which the EU's AI Act asks for: with an inaudible sound, and in WAV and MP3 with a signed note (C2PA) in the file. `no-watermark` leaves out the sound in WAV and MP3 only. **You then take on the duty to say that the speech was made by AI**, where the law asks for it. AAC, Opus, PCM and streams always have the sound, and the note cannot be turned off here.
 - **One request at a time.** When a client leaves, CrispASR ends a transcription soon, but makes speech to its end. The place stays taken until then.
 - **A key for each engine instance**, random, in `CRISPASR_API_KEYS`, and **a home of its own**: `crispasr-home` in `data_dir`.
-- **Models that need a second file**, such as a codec, are not supported yet.
+- **A model that needs a codec** gets it by path, as `--codec-model`, from any folder. With the local model source, `files.codec` of the registered model names it; with the catalog, the catalog links it. Its size counts in the memory of the load. Only `crispasr` takes one: on another engine the name is unavailable, with the reason. `codec-model` is refused as an option.
+- **A codec that is missing.** Without it Qwen3-TTS does not start, and Orpheus, Zonos and Chatterbox start and then fail on each request. Berth opens no model file, so it goes by the option `backend`, or without it by the name of the file and the catalog's alias. When that says one of these kinds and no codec is named, the name is unavailable before a load, also when CrispASR would have found one beside the model. If the name misleads, set `backend` to what the model is. For any other model Berth guesses nothing.
+- **A GGUF file made for another program may not load.** The Qwen3-TTS files of `Serveurperso/Qwen3-TTS-GGUF` do not: CrispASR 0.8.61 expects other names inside them (seen on 2027-01-01).
+
+##### Voices of CrispASR
+
+Voice files and recordings of people live in `voices` in `data_dir`, the **voice folder**. Berth makes it when there is a `crispasr` engine, and gives only its own account access; on Windows it has the rights of `data_dir`. Berth lists names there, and never opens, writes, moves or deletes what is in it. **You put files there and delete them yourself.** CrispASR reads them.
+
+- **A name, not a path.** `anna.wav` is asked for as `anna`, in a request or as the option `voice`. Berth refuses a name with `/`, `\`, `:` or `..`, one that begins with `.` or `~`, one with the ending of a file, and a file that is a link to somewhere outside the folder. The folder itself may not be a link either.
+- **A recording to copy** is a `.wav`, and for some models the text that is said in it goes beside it as `.txt`. The client has to say in the request that it may copy the voice, with `consent_attestation`. Berth passes that on and never fills it in.
+- **A voice file**, such as one of Kokoro's for each voice, is a `.gguf`. Berth does not count its size.
+- **A voice beside the model is not found by its name any more.** Up to `1.0.0rc3` the folder of the model was the voice folder, so the model itself counted as a voice. Kokoro still takes its default voice from `kokoro-voice-af_heart.gguf` beside the model when nobody names one.
+- **No name of a voice is in Berth's log.** One that is set as the option `voice` is in the engine profile, which the web UI and the management API show.
 
 ##### Helper models of CrispASR
 
@@ -1068,6 +1080,7 @@ This was read in the source of 0.8.61. The files for `vad` and the three `diariz
 | `models.<alias>.format` | Required. `gguf` or `mlx` |
 | `models.<alias>.files.model` | Required. The GGUF file, or the first shard of a split one; for MLX, the model's folder |
 | `models.<alias>.files.projector` | A GGUF vision projector |
+| `models.<alias>.files.codec` | The GGUF codec of a speech model, for CrispASR only. It may be in another folder than the model |
 | `models.<alias>.drafts` | Draft models by alias, each with its path. Registering one does not turn drafting on |
 | `model_defaults.<alias>` | `engine` and `profile` for the model. They apply to requests by alias and to its workloads |
 | `workloads.<name>` | `alias` (required), `engine` and `profile` |
@@ -1088,11 +1101,32 @@ This was read in the source of 0.8.61. The files for `vad` and the three `diariz
 | `drafting` | `false`, on `splash` `true` | Whether to use a draft. For `chat` only. If the engine does not use the draft, the load fails; it is never served without. For `omlx` see "Setting up oMLX", for `mlx-serve` "The `mlx-serve` support profile" |
 | `draft` | The model's only draft | A draft's alias. Used only with `drafting` on, and needed when the model has several. A single one is written in when the entry is saved. With the catalog, only drafts that work with the engine count for that ([hook-contract.md](hook-contract.md), "Which draft"). Allowed where `drafting` is |
 | `gpu_layers` | Not passed | A whole number, 0 or more, or `"all"`. `llama-server` only |
-| `idle_unload_s` | `900` | 1 or more. For never, use `resident` |
-| `resident` | `false` | Loaded at start and kept |
+| `idle_unload_s` | `900` | 1 or more. For never, use `keep_loaded` |
+| `keep_loaded` | `no` | `no`, `when_possible` or `always`. See "Keeping a model loaded" |
 | `memory_gb` | Estimated | The size of the whole load, draft included. Not below the size of its files, except on Splash, where it has to be above `overhead_gb`. Required when the catalog does not know that size |
 | `prompt_cache` | The engine's | `persistent`, `session` or `off`, never more than the engine's. `splash` only; other engine types take `off`, which changes nothing there. See "The prompt cache of Splash" |
 | `options` | None | Options of the engine's own. See "Engine options" |
+
+### Keeping a model loaded
+
+| `keep_loaded` | Loaded when Berth starts | Unloaded when idle for long | Unloaded for room |
+|---|---|---|---|
+| `no` | No | Yes, after `idle_unload_s` | Yes |
+| `when_possible` | Yes, in room that is there | No | Yes, as the last choice |
+| `always`, a resident model | Yes | No | Never |
+
+**`always` is a promise with a price**: the resident models have to fit in the budget together, and what they take is lost to all others, so some workloads can become unavailable. `when_possible` takes nothing from others for good:
+
+- It is loaded at the start after the resident models, and only if it fits beside them. Nothing is unloaded for it.
+- When another model needs its memory, idle models without the mark go first. If that is not enough, this one goes too, the least recently used first when there are several. That holds for the budget and for [free memory](#free-memory). One that is answering is drained after `drain_after_s`, like any other, and its answers finish.
+- It is loaded again with the next request, as always, or by itself once there has been room for it for `drain_after_s`, without unloading anything. So two such models that do not fit together do not take turns by themselves: the one that is loaded stays.
+- After an unload by hand, and after it could not be loaded, it stays away until the next request or a restart. The catalog can have it unloaded while it is idle. It then comes back once the catalog has its files ready.
+
+The State page lists under "Not loaded now" each such model that is not in memory, and why.
+
+A workload's value goes before that of its model default, also when it is the weaker one. Names that share a load share the strongest value.
+
+**`resident` is the old name**, until `1.0.0rc3`. In a profile, an import and the management API, `resident: true` is read as `always` and `false` as `no`, and giving both settings is refused. In an engine's `settings` it stands for `keep_loaded`. Berth writes only the new name, and a file with the old one stays as it is until something in it is edited. In YAML an unquoted `no` means false, so `keep_loaded` takes `false` as `no`. `true` is refused.
 
 ### Engine options
 
@@ -1111,7 +1145,7 @@ This was read in the source of 0.8.61. The files for `vad` and the three `diariz
 - On `llama-server`, `cache-ram` counts towards the size of a chat load, and on Basalt `prompt-cache-mb` towards every load. No other option changes the size Berth counts, `prefix-cache-mem` of `mlx-serve` included. State `memory_gb` when one takes much memory.
 - **An option that is not in the list** can only come from the [custom options](#custom-options) file on the host, which Berth does not support.
 - An oMLX of another version than the support profile's may not have an option, or not take a value: that is found when the model loads, and the load fails.
-- The support profiles were made from one version of each engine, and a newer one can have options that belong on them. The State page shows that version beside the one that runs, under "Versions".
+- The support profiles were made from one version of each engine, and a newer one can have options that belong on them. Which one is in [`blocked_options_from`](http-api.md) in state, and the State page shows the version that you have, under "Versions".
 
 #### Custom options
 
@@ -1254,7 +1288,7 @@ Not offered, with the reason that Berth gives:
 
 ### Memory
 
-A load counts as `memory_gb`, or as the bytes of its files (model, projector, per-layer embedding table, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. A chat load on `llama-server` also counts its prompt cache: the profile's option `cache-ram`, else the engine's, else 2048 MiB. A load on Basalt counts it too: the option `prompt-cache-mb` of the profile, else of the engine. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
+A load counts as `memory_gb`, or as the bytes of its files (model, projector, per-layer embedding table, codec, and draft if used) times `overhead_factor`, plus `overhead_gb` once for the load, not for each file. A chat load on `llama-server` also counts its prompt cache: the profile's option `cache-ram`, else the engine's, else 2048 MiB. A load on Basalt counts it too: the option `prompt-cache-mb` of the profile, else of the engine. Nothing is added to `memory_gb`. With the catalog, the sizes are those in the inventory, and Berth looks at no file. Names with the same alias, engine and load settings share one load, which counts at the highest `memory_gb` among them.
 
 - Resident loads must fit together: in the pool of an `omlx` that has one, otherwise in the budget less all pools. Those of an `omlx` with `memory_max_gb` must also fit in that.
 - Any other load must fit in what the resident ones leave.
@@ -1264,7 +1298,7 @@ A load counts as `memory_gb`, or as the bytes of its files (model, projector, pe
 
 `memory_pool_gb` keeps a part of the budget for oMLX, also while it is empty, and oMLX never gets more. With `memory_max_gb` in its place, oMLX takes its memory from the same budget as the other engines, and nothing is kept for it. Any mix of models then loads as long as it fits in the budget, and oMLX's part in its maximum. Keep the pool when you want to be sure of room for oMLX, or that a large model there and one on another engine are not loaded together.
 
-- **Models of all engines make room for each other**: idle ones least recently used first, and busy ones are drained after `drain_after_s`. To keep a model in memory, make it `resident`.
+- **Models of all engines make room for each other**: idle ones least recently used first, and busy ones are drained after `drain_after_s`. To keep a model in memory, set its `keep_loaded`.
 - **While oMLX does not answer**, what Berth had loaded there still counts, and other engines use what is left. A load that needs more waits and says so in state.
 - **The whole maximum counts while Berth cannot know what oMLX has in memory**: from Berth's start until oMLX first answers, while it has a model that Berth did not load, and when it stops answering during a load. An oMLX that is not running at Berth's start holds nothing back. A maximum below the budget leaves the other engines room in the meantime.
 - **Set oMLX's memory guard to a fixed number clearly above `memory_max_gb`** ("Setting up oMLX"). It must not follow the free memory, because other engines take of that now.
@@ -1275,8 +1309,9 @@ A load counts as `memory_gb`, or as the bytes of its files (model, projector, pe
 The budget is what you allow the models. It cannot know that a model takes more than its estimate, or that other programs use the host too. With `memory.keep_free_gb`, a load has to fit twice: in the budget, and in what the host really has free, less `keep_free_gb` and less what the loaded models may still take of the memory reserved for them. This holds for every engine and for resident loads.
 
 - A load that does not fit in free memory waits, and its requests are held as usual. Berth measures again every 2 s. State and the State page say how much the load needs and how much is free for it, and the log says it once.
-- Once a load has waited `drain_after_s`, Berth unloads idle models for it, of any engine, least recently used first, and no more than needed. It does so only when that gives enough memory. What comes free is kept for that load.
+- Once a load has waited `drain_after_s`, Berth unloads idle models for it, of any engine, least recently used first and those kept loaded when possible last, and no more than needed. It does so only when that gives enough memory. What comes free is kept for that load.
 - **A resident model, or one with a request in flight, is never unloaded or drained because free memory is short.** The load then waits until the hold ends, as it does when other programs have the memory.
+- A model that is [kept loaded when possible](#keeping-a-model-loaded) comes back only when free memory has been enough for `drain_after_s`, measured every 10 s. So a number that is too low for a while delays it, and unloads nothing.
 - A smaller load may start before one that waits for free memory, until something has been unloaded for that one.
 - When the system does not say how much is free, the budget alone counts, and the log has a warning.
 - Look at the free memory on the State page before you set it, with and without a model loaded. The number is there without the setting too. It is the system's, and on macOS Berth adds the pages of files that the system still keeps and no engine needs, such as those of an unloaded model. The pages of a loaded model never count as free. When Berth cannot see the process of an oMLX, because it runs under another account, nothing is added and the number can be too low after a model with a mapped file was unloaded ([design.md](design.md), "File pages on macOS"). Memory on a separate graphics card is not in it, so leave the setting out on such a host.

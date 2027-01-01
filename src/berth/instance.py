@@ -233,9 +233,10 @@ class Launcher(Protocol):
         """The bytes of killed engines that did not come back to the host since Berth started."""
         ...
 
-    def versions(self) -> Mapping[str, str]:
-        """The version each engine gave last, by the engine's name. One that has not given any is
-        not in it. It is only shown, so it is not in `EngineStatus` either."""
+    def versions(self) -> Mapping[str, str | None]:
+        """The version of each engine, by the engine's name. None when it was asked and did not
+        say. One that has not answered yet is not in it. It is only shown, so it is not in
+        `EngineStatus` either."""
         ...
 
     async def look_inside(self, limit_s: float) -> "OthersNow":

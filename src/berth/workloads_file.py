@@ -25,6 +25,7 @@ class ModelFiles(Strict):
 
     model: AbsolutePath
     projector: AbsolutePath | None = None
+    codec: AbsolutePath | None = None
 
 
 class RegisteredModel(Strict):

@@ -82,9 +82,13 @@ def model(
     engine: str = "llama",
     revision: str | None = None,
     draft: str | None = None,
+    resident: bool = False,
     **settings: Any,
 ) -> Resolved:
-    """What `name` gets, with files of `gb` GB and no overhead."""
+    """What `name` gets, with files of `gb` GB and no overhead. `resident` is short for
+    `keep_loaded="always"`."""
+    if resident:
+        settings["keep_loaded"] = "always"
     alias = alias or name
     profile = EffectiveProfile(
         **{
@@ -95,7 +99,7 @@ def model(
             "draft": draft,
             "gpu_layers": None,
             "idle_unload_s": 900,
-            "resident": False,
+            "keep_loaded": "no",
             "memory_gb": None,
         }
         | settings
@@ -267,7 +271,7 @@ class FakeLauncher:
         self.instances: list[FakeInstance] = []
         self.engines: dict[str, EngineStatus] = {}
         """What is known of the multi-model engines at the start."""
-        self.known_versions: dict[str, str] = {}
+        self.known_versions: dict[str, str | None] = {}
         self.changed_to: list[HostConfig] = []
         """The configs with other engines, as they came."""
         self.missing = 0
@@ -305,7 +309,7 @@ class FakeLauncher:
     def not_given_back(self) -> int:
         return self.missing
 
-    def versions(self) -> dict[str, str]:
+    def versions(self) -> dict[str, str | None]:
         return self.known_versions
 
     async def look_inside(self, limit_s: float) -> OthersNow:

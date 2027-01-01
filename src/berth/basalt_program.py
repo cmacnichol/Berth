@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import secrets
 from collections.abc import Mapping
 from pathlib import Path
@@ -19,7 +20,7 @@ from berth.basalt import build_command
 from berth.host_config import BasaltEngine
 from berth.instance import EngineError
 from berth.resolve import Resolved
-from berth.versions import version_in
+from berth.versions import version_in, version_in_text
 
 log = logging.getLogger(__name__)
 
@@ -36,12 +37,35 @@ _PASSED_ON = {
 }
 
 
+_SAYS_VERSION = re.compile(r"^(\d[\w.+-]*)\s*$", re.MULTILINE | re.ASCII)
+"""In what it prints for `--version`: `0.24.0`."""
+
+
 class BasaltPrograms:
     def __init__(self, session: aiohttp.ClientSession, data_dir: Path) -> None:
         self.session = session
         self.home = data_dir / HOME_NAME
         """The engine's home folder. Below it, it reads its settings and keeps its logs, so it never
         gets the one of Berth's account."""
+
+    def environment(self) -> dict[str, str]:
+        """Also makes the home folder when it is not there."""
+        home = self.home
+        try:
+            home.mkdir(mode=0o700, exist_ok=True)
+        except OSError as error:
+            log.error("the home folder of Basalt cannot be made: %s", error.strerror)
+            raise EngineError("the data folder cannot be written") from None
+        kept = {
+            name: value
+            for name, value in os.environ.items()
+            if name.upper() in _PASSED_ON or name.startswith("LC_")
+        }
+        # Basalt asks macOS for the account's home, not `HOME`: only `CFFIXED_USER_HOME` moves that.
+        return kept | {"HOME": str(home), "CFFIXED_USER_HOME": str(home)}
+
+    def version_said(self, output: str) -> str | None:
+        return version_in_text(output, _SAYS_VERSION)
 
     def new(self, engine: BasaltEngine, load: Resolved) -> "BasaltProgram":
         return BasaltProgram(self, engine, load)
@@ -70,20 +94,7 @@ class BasaltProgram:
         )
 
     def environment(self) -> dict[str, str]:
-        """Also makes the home folder when it is not there."""
-        home = self._programs.home
-        try:
-            home.mkdir(mode=0o700, exist_ok=True)
-        except OSError as error:
-            log.error("the home folder of Basalt cannot be made: %s", error.strerror)
-            raise EngineError("the data folder cannot be written") from None
-        kept = {
-            name: value
-            for name, value in os.environ.items()
-            if name.upper() in _PASSED_ON or name.startswith("LC_")
-        }
-        # Basalt asks macOS for the account's home, not `HOME`: only `CFFIXED_USER_HOME` moves that.
-        return kept | {"HOME": str(home), "CFFIXED_USER_HOME": str(home), KEY_VARIABLE: self._key}
+        return self._programs.environment() | {KEY_VARIABLE: self._key}
 
     async def is_ready(self, url: str) -> bool:
         try:

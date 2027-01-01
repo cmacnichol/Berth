@@ -614,11 +614,15 @@ def test_random_events(seed: int) -> None:
         # `resolve` lets nobody have a load beside the resident one of the same model.
         same_load = len({"turboquant-kv-enabled" in dict(some) for some in given}) == 1
         marked = chance.randrange(4) if same_load and chance.random() < 0.5 else None
+        kept = {"keep_loaded": "when_possible"} if seed % 2 else {}
         some = [
             named_so(f"n{number}", *one, parallel=number + 1, resident=number == marked)
+            if number == marked or chance.random() < 0.5
+            else named_so(f"n{number}", *one, parallel=number + 1, **kept)
             for number, one in enumerate(given)
         ]
-        return [*some, pooled("b", b_gb), pooled("q", 1, resident=True), model("x", 2)]
+        b = pooled("b", b_gb, **kept)
+        return [*some, b, pooled("q", 1, resident=True), model("x", 2, **kept)]
 
     b_gb = chance.choice([2, 5])  # so it may not fit beside the other
     berth = Host(*names(), config=host(20, pool_gb=8, drain_after_s=chance.choice([0, 30])))
@@ -692,5 +696,11 @@ def test_random_events(seed: int) -> None:
     assert all(one in berth.placed for one in late)
     berth.wait(2000)
     berth.settle()
-    assert all(one.resident for one in berth.state().loads)
+    berth.wait(100)
+    berth.settle()
+    assert all(one.keep_loaded != "no" for one in berth.state().loads)
     assert "q" in berth.phases()
+    quiet = list(berth.log)
+    berth.wait(5000)
+    berth.settle()
+    assert berth.log == quiet

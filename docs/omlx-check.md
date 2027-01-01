@@ -53,7 +53,7 @@ engines:
     memory_pool_gb: <pool>
     overhead_factor: 1.15
     overhead_gb: 1.2
-    settings: [task, parallel, idle_unload_s, resident, memory_gb]
+    settings: [task, parallel, idle_unload_s, keep_loaded, memory_gb]
 YML
 cat > "$T/data/workloads.json" <<JSON
 { "version": 1,
@@ -229,7 +229,7 @@ Berth empties oMLX for a new model only with the catalog source ([design.md](des
 |---|---|---|
 | A new model | With `first` loaded and idle, ask for `<new>` | `first` is unloaded, oMLX's log shows one new scan, and `<new>` answers. The next request for `first` loads it again beside `<new>` when both fit |
 | While another answers | `ask first true 2000 &`, then ask for `<new>`, and look at `state` | The answer from `first` is complete. Until then `<new>` shows `waits_for` in `state` |
-| Beside a resident model | Mark `first` resident, then ask for another new model | `502` with the reason, and nothing is unloaded |
+| Beside a resident model | Set `keep_loaded` of `first` to `always`, then ask for another new model | `502` with the reason, and nothing is unloaded |
 | Not in oMLX's folders | Start the test oMLX with only one of the catalog's two folders as `--model-dir`, `mlx-views` for example, with `first` a model in it and `<new>` one in the other. Load `first`, and ask for `<new>` twice | `502` both times. `first` is unloaded for the first request only |
 
 ## 6. Clean up

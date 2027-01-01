@@ -25,7 +25,7 @@ from berth.memory import (
     loads_that_never_fit,
     residents_that_do_not_fit,
 )
-from berth.profile import GivenOptions
+from berth.profile import GivenOptions, KeepLoaded, strongest, weaker
 from berth.reservation import Reservation
 from berth.resolve import (
     Resolved,
@@ -40,6 +40,8 @@ SETTLE_S = 1.0
 """How long after its place was given a request is sure to have reached the engine."""
 MEASURE_EVERY_S = 2.0
 """How often the host's memory is measured while a load waits for it."""
+LOOK_FOR_ROOM_EVERY_S = 10.0
+"""The same while only models that come back by themselves wait for it."""
 COUNTED_AFTER_S = 2.0
 """How long after a model is gone the system may not count all of its memory as free yet."""
 
@@ -267,8 +269,18 @@ class Load:
         return bool(self.asked_for and self.group.load is self and self.group.queue)
 
     @property
+    def keep_loaded(self) -> KeepLoaded:
+        return self.group.share.keep_loaded
+
+    @property
     def resident(self) -> bool:
         return self.group.share.resident
+
+    @property
+    def goes_after(self) -> tuple[bool, float]:
+        """In this order idle loads are unloaded for room: first those that nobody asked to keep,
+        the least recently used first."""
+        return self.keep_loaded == "when_possible", self.last_used
 
     @property
     def stands_in(self) -> bool:
@@ -305,6 +317,22 @@ class Group:
     """Loaded without a request because the user asked for it: by which of its names, and since
     when. Apart from `wanted_since`, because these can be taken back and end with their name. They
     stay until the load is in memory or has failed, for when it has to wait again."""
+    wants_back: bool = False
+    """It is to be kept loaded when possible and is not in memory: it is loaded without a request
+    once there is room for it, and nothing is unloaded for that. Not after an unload by hand or a
+    failure, until the next request."""
+    at_once: bool = False
+    """With `wants_back`: the mark is new, as at the start, so the room need not have been free for
+    a while. Over once there was no room."""
+    room_since: float | None = None
+    """Since when there has been room for it to come back."""
+    back_at: float | None = None
+    """When that has been long enough, if it is not yet."""
+    empties_engine: bool = False
+    """Its multi-model engine can look for its model only while it has nothing else in memory. Kept
+    from the last try to come back."""
+    why_not_back: str = ""
+    """Why it does not come back now, as the last `decide` found."""
     load: Load | None = None
     """Not one that is unloading."""
     short_since: float | None = None
@@ -332,6 +360,12 @@ class Group:
     @property
     def in_memory(self) -> bool:
         return self.load is not None and self.load.phase not in NOT_IN_MEMORY
+
+    @property
+    def is_asked_for(self) -> bool:
+        """Something asks for a load, which others make room for. Otherwise a load that is not in
+        memory is there only to use room that is free."""
+        return bool(self.queue or self.commands) or self.wanted_since is not None
 
     @property
     def waited_from(self) -> float:
@@ -536,10 +570,26 @@ class LoadState:
     unloads_in_s: float | None
     """Until it is unloaded because no request has come. None for a load that is not idle, is not
     unloaded for that, or whose engine is away."""
-    resident: bool
+    keep_loaded: KeepLoaded
     draining: Literal["unload", "reload", "room"] | None
     outdated: bool
     """Its alias has moved to other files since it was loaded. A reload gives it those."""
+
+    @property
+    def resident(self) -> bool:
+        return self.keep_loaded == "always"
+
+
+@dataclass(frozen=True)
+class NotLoaded:
+    """A model that is to be kept loaded when possible, and has no load now."""
+
+    names: list[str]
+    alias: str
+    engine: str
+    size: int
+    size_stated: bool
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -581,6 +631,7 @@ class State:
     """How many each of the catalog's artifacts has had, by alias and revision."""
     events: list[Event]
     """The last ones, newest first."""
+    not_loaded: list[NotLoaded] = field(default_factory=list)
     reservation: Reservation | None = None
 
 
@@ -658,6 +709,8 @@ class Loads:
         self._measuring = False
         self._measured_too_early = False
         """A model has come or gone since the measurement that is under way was asked for."""
+        self._looks_for_room = False
+        """A model would come back if the host has the memory."""
         self._just_freed = False
         """A model has gone since the last `decide`."""
         self._counted_from = 0.0
@@ -701,6 +754,7 @@ class Loads:
         self._hold_s = config.hold_s
         # A request never waits longer than the hold, so at or above it nothing is ever drained.
         self._drain_after_s = config.drain_after_s if config.drain_after_s < config.hold_s else None
+        self._back_after_s = config.drain_after_s
         keep_free = config.memory.keep_free_gb
         self._keep_free = None if keep_free is None else gb_to_bytes(keep_free)
 
@@ -788,7 +842,9 @@ class Loads:
         shares: dict[Hashable, SharedLoad] = {}
         for name, resolved in names.items():
             key = resolved.load_key(engines[resolved.engine])
-            shares.setdefault(key, SharedLoad()).add(name, resolved.size, resolved.profile.resident)
+            shares.setdefault(key, SharedLoad()).add(
+                name, resolved.size, resolved.profile.keep_loaded
+            )
         return shares
 
     def _shares(self, resolved: Resolved) -> bool:
@@ -826,7 +882,10 @@ class Loads:
                 parts = {stays: parts[stays]}
             for key, some in parts.items():
                 members[key] = some
-                shares[key] = whole.part([one.name for one in some], whole.resident)
+                keep = strongest(one.profile.keep_loaded for one in some)
+                shares[key] = whole.part(
+                    [one.name for one in some], "always" if whole.resident else keep
+                )
         return members, shares
 
     def _part_that_stays(
@@ -857,8 +916,10 @@ class Loads:
             if key not in shares:
                 group.names = []
                 group.commands.clear()
-                if edited and group.share.resident:
-                    group.wanted_since = None
+                if edited:
+                    group.wants_back = False
+                    if group.share.resident:
+                        group.wanted_since = None
         for key, share in shares.items():
             self._set_group(key, share, members[key], now if edited else None)
         for group in self._groups.values():
@@ -874,7 +935,7 @@ class Loads:
         for limit in self._limits:
             here = {
                 # One that stands in does not come on top of the one that it stands in for.
-                key: group.share if group.names else replace(group.share, resident=False)
+                key: group.share if group.names else replace(group.share, keep_loaded="no")
                 for key, group in self._groups.items()
                 if group.spec.engine in limit.engines
             }
@@ -910,7 +971,7 @@ class Loads:
 
     def _hand_over(self, group: Group, *, edited: bool) -> None:
         """What was wanted of a group that has no names any more is wanted of its heir. Its load
-        stays resident as long as it stands in for one."""
+        is kept as its heir's would be, as long as it stands in for that."""
         heir = self._heir(group)
         if heir is not None:
             if group.wanted_since is not None:
@@ -918,8 +979,11 @@ class Loads:
             if heir.failure is None and not edited:
                 heir.failure, heir.failed_at = group.failure, group.failed_at
                 heir.refused = group.refused
-        stays = group.in_memory and heir is not None and heir.share.resident
-        group.share.resident = group.share.resident and stays
+            if group.wants_back and heir.share.keep_loaded == "when_possible":
+                heir.wants_back = not heir.in_memory
+        group.wants_back = False
+        keep = heir.share.keep_loaded if heir is not None and group.in_memory else "no"
+        group.share.keep_loaded = weaker(group.share.keep_loaded, keep)
 
     def _why_kept_out(self, resolved: Resolved) -> str | None:
         """Why there can be no load for this one, whose names or requests would share a resident
@@ -968,7 +1032,7 @@ class Loads:
         given = request.given
         return Group(
             self._spec(given),
-            request.group.share.part([request.name], False, given.size),
+            request.group.share.part([request.name], "no", given.size),
             whole=self._whole_key(given),
             parallel=given.profile.parallel,
             idle_unload_s=given.profile.idle_unload_s,
@@ -986,7 +1050,7 @@ class Loads:
         """`edited` is the time when an edit is the reason, which can have a load wanted."""
         spec = self._spec(members[0])
         group = self._groups.setdefault(key, Group(spec, SharedLoad()))
-        was_resident = group.share.resident
+        was_resident, was_kept = group.share.resident, group.share.keep_loaded
         may_be_ready_now = group.refused and group.spec != spec
         group.spec, group.share, group.names = spec, share, share.names
         group.whole = self._whole_key(spec)
@@ -1015,8 +1079,13 @@ class Loads:
             if share.resident:
                 # It may have been drained until now. `_make_room` does not look at it any more.
                 load.room_for = None
+        if share.keep_loaded != "when_possible":
+            group.wants_back = False
         if edited is None:
             return
+        is_new = was_kept != "when_possible" or may_be_ready_now
+        if share.keep_loaded == "when_possible" and is_new and not group.in_memory:
+            group.wants_back = group.at_once = True
         if share.resident and (not was_resident or may_be_ready_now):
             if load is None or load.phase in NOT_IN_MEMORY:
                 group.wanted_since = edited
@@ -1055,6 +1124,8 @@ class Loads:
             measurement=measurement,
         )
         group.queue.append(request)
+        if group.share.keep_loaded == "when_possible" and not group.in_memory:
+            group.wants_back = True  # also when this one leaves before there is room
         if measurement is None:
             group.last_request_at = at
         return request
@@ -1168,6 +1239,7 @@ class Loads:
         if self._is_preparing(load):
             del self._loads[load.id]
             load.group.load = load.group.wanted_since = None
+            load.group.wants_back = False
             load.group.commands.clear()
             load.group.refused = True
             load.group.failed_for(reason)
@@ -1188,7 +1260,7 @@ class Loads:
         if not waits or _files(given) != _files(load.given):
             return
         load.look = "done"
-        load.needs_empty = needs_empty
+        load.needs_empty = load.group.empties_engine = needs_empty
         if failure is not None:
             self.failed(load, failure)
             load.group.wanted_since = None
@@ -1211,6 +1283,9 @@ class Loads:
     def _look_again(self, engine: str, *, had_trouble: bool = False) -> None:
         """The engine may have looked at its folders: a new model of the catalog's that waits there
         may be known now. After trouble, what it said before is worth nothing for any load."""
+        for group in self._groups.values():
+            if group.spec.engine == engine:
+                group.empties_engine = False
         for load in self._loads.values():
             if load.phase is not Phase.WAITING or load.given.engine != engine:
                 continue
@@ -1228,6 +1303,7 @@ class Loads:
         self._look_again(load.given.engine)
         self._memory_changed()
         load.group.failed_for(None)
+        load.group.wants_back = False
         load.group.commands.clear()
 
     def failed(self, load: Load, reason: str) -> None:
@@ -1237,6 +1313,7 @@ class Loads:
             self._memory_changed(freed=True)
         del self._loads[load.id]
         load.group.load = None
+        load.group.wants_back = False
         load.group.commands.clear()
         self._happened(load, f"{_called(load)} could not be loaded: {reason}")
         self._fail(load, reason)
@@ -1248,7 +1325,7 @@ class Loads:
             return self.failed(load, reason)
         load.enter(Phase.WAITING, now)
         del load.took[Phase.LOADING]
-        load.needs_empty = True
+        load.needs_empty = load.group.empties_engine = True
         (self._heir(load.group) or load.group).wanted_since = load.wanted_since
         self._memory_changed(freed=True)
         return None
@@ -1257,7 +1334,7 @@ class Loads:
         """The instance of a loaded load ended by itself."""
         if load.phase is Phase.LOADED:
             self._fail(load, reason)
-            self._unload(load, now, "its engine instance is gone", event=reason)
+            self._unload(load, now, "its engine instance is gone", event=reason, back=False)
 
     def stopped(self, load: Load) -> None:
         """The instance is gone and its memory is free."""
@@ -1445,7 +1522,7 @@ class Loads:
     def _end_reservation(self) -> None:
         self._reservation = None
         for load in self._loads.values():
-            if load.in_reservation and load.by_hand == "unload" and load.resident:
+            if load.in_reservation and load.by_hand == "unload" and load.keep_loaded != "no":
                 load.by_hand = None  # it would be loaded again as soon as it is gone
 
     def stop_request(self, request_id: str) -> Request:
@@ -1513,32 +1590,31 @@ class Loads:
             self._renew(group, now)
             self._forward(group, now)
         if self._has_to_measure(now):
-            self._measuring = True
-            self._actions.append(Measure())
+            self._measure()
         self._shrink(now)
         self._host_room = self._room_on_host()
         for room in self._rooms:
             self._make_room(room, now)
+        self._use_free_room(now)
         for group in self._groups.values():
             self._forward(group, now)  # a drain that is no longer needed has been taken back
         for load in list(self._loads.values()):
             if load.phase is Phase.LOADED and not load.in_flight:
                 if self._away(load):
                     continue  # nobody can be asked to unload it
-                idle_until = self._idle_until(load)
                 if load.by_hand is not None:
                     event = "by hand" if load.by_hand == "unload" else "by hand, to load it again"
                     self._unload(load, now, f"{load.by_hand} by hand", event=event)
                 elif load.room_for is not None:
                     event = self._why_it_makes_way(load, load.room_for)
                     self._unload(load, now, "its room is needed", event=event)
-                elif idle_until is None or load.group.queue:
+                elif not self._is_idle(load) or load.group.queue:
                     continue
                 elif (other := self._waits_for_its_files(load)) is not None:
                     why = "the catalog can replace its files only once it is gone"
                     event = f"{why}, and {_called(other)} needs the new ones"
                     self._unload(load, now, f"{why}, for {other.given.alias}", event=event)
-                elif now >= idle_until:
+                elif (idle_until := self._idle_until(load)) is not None and now >= idle_until:
                     self._unload(load, now, f"idle for {load.group.idle_unload_s:g} s")
         for key, group in list(self._groups.items()):
             self._renew(group, now)
@@ -1547,7 +1623,7 @@ class Loads:
             if not group.names and not group.queue and group.load is None:
                 del self._groups[key]
         self._note_other_work()
-        if not self._somebody_needs_memory():
+        if self._measure_every() is None:
             self._host = None  # the next load to wait gets a measurement of its own
         self._events.at(at)
         actions, self._actions = self._actions, []
@@ -1556,20 +1632,24 @@ class Loads:
     def next_time(self) -> float | None:
         """When `decide` has something to do if nothing happens before."""
         times = []
-        if not self._measuring and self._somebody_needs_memory():
-            next_look = 0 if self._host is None else MEASURE_EVERY_S
+        if not self._measuring and (every := self._measure_every()) is not None:
+            next_look = 0 if self._host is None else every
             times.append(self._measured_at + next_look)
         if self._reservation is not None:
             times.append(self._reservation.until)
         for group in self._groups.values():
             # In order of arrival, so the first that has a limit is the next one due.
             times += [one.deadline for one in group.queue if one.measurement is None][:1]
+            if group.back_at is not None:
+                times.append(group.back_at)
             load = group.load
             if load is None:
                 continue
             if self._status_of(load).away is not None:
                 continue  # `engine_is` tells when it is back
             if load.phase is Phase.WAITING:
+                if not group.is_asked_for:
+                    continue
                 stuck = group.overdue or self._status_of(load).blocked is not None
                 if self._drain_after_s is not None and not stuck:
                     times.append(group.waited_from + self._drain_after_s)
@@ -1621,6 +1701,21 @@ class Loads:
             engines=dict(self._status),
             requests=dict(self._requests),
             events=self._events.newest_first(),
+            not_loaded=[
+                NotLoaded(
+                    list(group.names),
+                    group.spec.alias,
+                    group.spec.engine,
+                    group.share.size,
+                    group.share.stated,
+                    self._why_not_loaded(group),
+                )
+                for group in self._groups.values()
+                if group.share.keep_loaded == "when_possible"
+                and group.names
+                and group.load is None
+                and group.unservable is None
+            ],
             reservation=self._reservation,
         )
 
@@ -1643,10 +1738,15 @@ class Loads:
     def _idle_until(self, load: Load) -> float | None:
         """When it is unloaded because nobody uses it, if no request comes before. None when it is
         not idle, or something else decides how long it stays."""
-        idle = load.phase is Phase.LOADED and not load.in_flight and not load.waits_for_profile
-        if not idle or load.resident or load.draining or self._away(load):
+        if not self._is_idle(load) or load.keep_loaded != "no":
             return None
         return load.last_used + load.group.idle_unload_s
+
+    def _is_idle(self, load: Load) -> bool:
+        """Whether nobody uses it and nothing has been decided about it yet. Never for a resident
+        one."""
+        idle = load.phase is Phase.LOADED and not load.in_flight and not load.waits_for_profile
+        return idle and not (load.resident or load.draining or self._away(load))
 
     def _waits_for_its_files(self, load: Load) -> Load | None:
         """The load that gets its files only once this one, with another revision of one of them, is
@@ -1658,6 +1758,7 @@ class Loads:
         for other in self._loads.values():
             if (
                 other.phase is Phase.PREPARING
+                and other.group.is_asked_for
                 and other.preparation.waits_for_unload
                 and _have_other_revisions(load.given, other.given)
             ):
@@ -1684,23 +1785,34 @@ class Loads:
         by_itself = group.wanted_since is not None and self._reservation is None
         needed = bool(group.queue or group.commands) or by_itself
         if load is None and needed:
-            load = group.load = Load(
-                self._new_id(), group, group.spec, group.share.size, self._first_phase, now
-            )
-            self._loads[load.id] = load
-            if self._first_phase is Phase.PREPARING:
-                self._prepare(load, now)
+            load = self._new_load(group, now)
         elif load is not None and load.phase in NOT_IN_MEMORY and not needed:
-            if load.phase is Phase.PREPARING:
-                self._actions.append(Drop(load))
-            del self._loads[load.id]
-            load = group.load = None
+            may_use_free_room = group.wants_back and group.unservable is None
+            if not may_use_free_room or self._reservation is not None:
+                self._drop(load)
+                load = None
 
         short = needed and load is not None and (load.phase is Phase.WAITING or load.draining)
         if not short:
             group.short_since, group.overdue = None, False
         elif group.short_since is None:
             group.short_since = now
+
+    def _new_load(self, group: Group, now: float) -> Load:
+        load = group.load = Load(
+            self._new_id(), group, group.spec, group.share.size, self._first_phase, now
+        )
+        self._loads[load.id] = load
+        if self._first_phase is Phase.PREPARING:
+            self._prepare(load, now)
+        return load
+
+    def _drop(self, load: Load) -> None:
+        """Nothing needs it, and it is not in memory."""
+        if load.phase is Phase.PREPARING:
+            self._actions.append(Drop(load))
+        del self._loads[load.id]
+        load.group.load = None
 
     def _prepare(self, load: Load, now: float) -> None:
         load.given = load.group.spec
@@ -1758,7 +1870,7 @@ class Loads:
                 continue
             idle = [
                 load
-                for load in sorted(stay, key=lambda load: load.last_used)
+                for load in sorted(stay, key=lambda load: load.goes_after)
                 if load.phase is Phase.LOADED
                 and not (load.resident or load.in_flight or load.waits_for_profile)
                 and not (load.group.queue or self._away(load))
@@ -1808,7 +1920,7 @@ class Loads:
         rooms = self._rooms_now(part, loads, shut, going)
         others = [
             load
-            for load in sorted(here, key=lambda load: load.last_used)
+            for load in sorted(here, key=lambda load: load.goes_after)
             if load.phase is Phase.LOADED
             and (not load.resident or load.stands_in)
             and load.by_hand is None
@@ -1826,6 +1938,7 @@ class Loads:
             load
             for load in self._loads.values()
             if load.phase is Phase.WAITING
+            and load.group.is_asked_for
             and self._room(load.given) == part
             and load.given.engine not in self._shut_engines
             and _trouble(self._status_of(load)) is None
@@ -1970,21 +2083,172 @@ class Loads:
             if fits and load.size <= free and not replaces_one:
                 for room in need.rooms:
                     room.free -= load.size
-                self._host_room.free -= load.size
-                load.enter(Phase.LOADING, now)
-                load.claims_memory = "no"
                 loads.append(load)  # for the next one, which may need the same model
-                load.wanted_since = group.wanted_since
-                group.wanted_since = group.short_since = None
-                group.overdue = False
-                self._actions.append(Start(load))
-                self._happened(load, f"{_called(load)} is loading on {engine}")
+                self._start(load, now)
             elif load.needs_empty:
                 held.add(engine)
         for load in others:
             if load in drained and load.room_for is None:
                 self._actions.append(Drain(load))
             load.room_for = drained.get(load)
+
+    def _start(self, load: Load, now: float) -> None:
+        group = load.group
+        by_itself = "" if group.is_asked_for else ", to be kept loaded when possible"
+        self._host_room.free -= load.size
+        load.enter(Phase.LOADING, now)
+        load.claims_memory = "no"
+        load.wanted_since = group.wanted_since
+        group.wanted_since = group.short_since = None
+        group.overdue = False
+        self._actions.append(Start(load))
+        self._happened(load, f"{_called(load)} is loading on {load.given.engine}{by_itself}")
+
+    def _use_free_room(self, now: float) -> None:
+        """Load the models that are to be kept loaded when possible and are not in memory, as far
+        as there is room. Nothing is unloaded or drained for one, so two of them never take turns,
+        and it comes only once its room has been free for as long as a load waits before others are
+        drained for it. That holds for the budget and for the free memory of the host.
+
+        The room of what something has asked for is not free, also while that is not loading yet.
+
+        A model that waits for room here has no load: one that waits would look like a use of its
+        files, and the catalog could not replace them."""
+        self._looks_for_room = False
+        groups = []
+        for group in self._groups.values():
+            group.back_at = None
+            if not group.wants_back:
+                group.at_once, group.room_since = False, None
+            elif group.in_memory or group.is_asked_for or group.unservable is not None:
+                group.room_since = None
+            else:
+                groups.append(group)
+        if not groups:
+            return
+        asked_for = [
+            load
+            for load in self._loads.values()
+            if load.phase in NOT_IN_MEMORY and load.group.is_asked_for
+        ]
+        on_host = min(self._host_room.free, self._host_room.available)
+        on_host -= _total(load for load in asked_for if load.claims_memory != "yes")
+        rooms: dict[str | None, list[_Room]] = {}
+        for group in sorted(groups, key=lambda group: group.load is None):
+            engine, part = group.spec.engine, self._room(group.spec)
+            loads, shut = self._in_memory(part), self._shut(part)
+            status = self._status.get(engine, EngineStatus())
+            held_up = None
+            """Why nothing comes back now, whatever room there is."""
+            if self._reservation is not None:
+                held_up = "the host is reserved"
+            elif engine in self._shut_engines:
+                held_up = f"engine {engine} is being changed"
+            elif (trouble := _trouble(status)) is not None:
+                held_up = trouble
+            elif engine in shut:
+                held_up = f"engine {engine} may have models in memory that Berth did not load"
+            if held_up is not None:
+                self._stays_away(group, held_up, in_preparation=True)
+                continue
+            if (why := self._why_kept_apart(group)) is not None:
+                self._stays_away(group, why)
+                group.at_once = False
+                continue
+            if part not in rooms:
+                rooms[part] = self._rooms_now(part, loads, shut, ())
+                for room in rooms[part]:
+                    room.free -= room.total(asked_for)
+            its_rooms = [room for room in rooms[part] if engine in room.engines]
+            size, free = group.share.size, min(room.free for room in its_rooms)
+            if size > free:
+                self._stays_away(group, _too_little(size, free, "of the memory budget"))
+                group.at_once = False
+                continue
+            if self._keep_free is not None:
+                self._looks_for_room = True
+                if self._measuring or self._host is None:
+                    self._measure()
+                    for room in its_rooms:
+                        room.free -= size
+                    continue  # what is free is known in a moment, and until then nothing changes
+                if size > on_host:
+                    why = _too_little(size, int(on_host), "of the host's memory")
+                    self._stays_away(group, why, in_preparation=True)
+                    group.at_once = False
+                    continue
+            for room in its_rooms:
+                room.free -= size
+            if group.room_since is None:
+                group.room_since = now
+            group.why_not_back = (
+                f"there is room for it, and it is loaded once that has been so for "
+                f"{self._back_after_s:g} s"
+            )
+            back_at = group.room_since + self._back_after_s
+            if group.load is None and not group.at_once and now < back_at:
+                group.back_at = back_at
+                continue
+            if self._keep_free is not None and now >= self._measured_at + MEASURE_EVERY_S:
+                self._measure()
+                continue
+            if self._come_back(group, now):
+                on_host -= size
+
+    def _come_back(self, group: Group, now: float) -> bool:
+        """There is room for it. One step further to having it loaded, and whether it is now
+        loading."""
+        load = group.load or self._new_load(group, now)
+        if load.phase is Phase.PREPARING:
+            return False
+        if load.given.engine not in self._status:
+            load.look = "done"
+        elif load.look == "no":
+            load.look = "asked"
+            self._actions.append(Look(load, load.new_files))
+            load.new_files = False
+        if load.look != "done":
+            return False
+        self._start(load, now)
+        return True
+
+    def _stays_away(self, group: Group, why: str, *, in_preparation: bool = False) -> None:
+        """With `in_preparation` the catalog may go on with its files: this may pass before they
+        are ready."""
+        group.room_since, group.why_not_back = None, why
+        load = group.load
+        if load is not None and not (in_preparation and load.phase is Phase.PREPARING):
+            self._drop(load)
+
+    def _why_kept_apart(self, group: Group) -> str | None:
+        """Why this group can have no load beside those in memory now, whatever room there is."""
+        engine = group.spec.engine
+        others = [
+            one
+            for one in self._loads.values()
+            if one.phase not in NOT_IN_MEMORY and one.given.engine == engine
+        ]
+        if any(one.group is group for one in others):
+            return "it is still being unloaded"
+        if engine not in self._status:
+            return None
+        if others and group.empties_engine:
+            return "the engine can look for this new model only once its others are unloaded"
+        if any(one.needs_empty for one in others):
+            return "another model needs the engine for itself"
+        if any(group.spec.is_same_model(one.given) for one in others):
+            return "its engine holds a model once, and has this one with other load settings"
+        return None
+
+    def _why_not_loaded(self, group: Group) -> str:
+        """For one that is to be kept loaded when possible."""
+        if group.wants_back:
+            return group.why_not_back or "the model is waiting for room in memory"
+        if group.failure is not None:
+            return "it failed the last time, and the next request tries again"
+        if (why := self._why_kept_apart(group)) is not None:
+            return why
+        return "it was unloaded by hand, and the next request loads it again"
 
     def _stands_in_for(self, one: Load, load: Load) -> bool:
         return one.stands_in and self._heir(one.group) is load.group
@@ -2021,15 +2285,28 @@ class Loads:
 
     # The host's memory. It keeps loads waiting, and in the end has idle ones unloaded for them.
 
-    def _somebody_needs_memory(self) -> bool:
-        return self._keep_free is not None and any(
-            load.phase is Phase.WAITING and _trouble(self._status_of(load)) is None
+    def _measure_every(self) -> float | None:
+        """None when nothing needs it."""
+        if self._keep_free is None:
+            return None
+        if any(
+            load.phase is Phase.WAITING
+            and load.group.is_asked_for
+            and _trouble(self._status_of(load)) is None
             for load in self._loads.values()
-        )
+        ):
+            return MEASURE_EVERY_S
+        return LOOK_FOR_ROOM_EVERY_S if self._looks_for_room else None
 
     def _has_to_measure(self, now: float) -> bool:
-        old = self._host is None or now >= self._measured_at + MEASURE_EVERY_S
-        return old and not self._measuring and self._somebody_needs_memory()
+        if self._measuring or (every := self._measure_every()) is None:
+            return False
+        return self._host is None or now >= self._measured_at + every
+
+    def _measure(self) -> None:
+        if not self._measuring:
+            self._measuring = True
+            self._actions.append(Measure())
 
     def _room_on_host(self) -> _HostRoom:
         """What is free belongs in part to the loads in memory: they may still grow to the size
@@ -2096,7 +2373,7 @@ class Loads:
         if load.size > left and load.group.overdue and not too_early:
             idle = [
                 one
-                for one in sorted(self._loads.values(), key=lambda one: one.last_used)
+                for one in sorted(self._loads.values(), key=lambda one: one.goes_after)
                 if one.phase is Phase.LOADED
                 and not (one.resident or one.in_flight or one.draining or self._away(one))
                 and not one.waits_for_profile
@@ -2209,14 +2486,22 @@ class Loads:
         given = load.given
         self._events.happened(text, given.engine, load.group.names, given.alias, same=same)
 
-    def _unload(self, load: Load, now: float, why: str, *, event: str | None = None) -> None:
-        """`why` is for the log, and for the event too when that has no words of its own."""
+    def _unload(
+        self, load: Load, now: float, why: str, *, event: str | None = None, back: bool = True
+    ) -> None:
+        """`why` is for the log, and for the event too when that has no words of its own. Without
+        `back` the model does not come back by itself, whatever its profile says."""
         load.enter(Phase.UNLOADING, now)
         load.unloaded_for = why
-        self._happened(load, f"{_called(load)} is unloaded: {event or why}")
         load.group.load = None
         comes_back = load.in_reservation and load.by_hand == "unload" and load.resident
         heir = self._heir(load.group)
+        text = f"{_called(load)} is unloaded: {event or why}"
+        back &= load.by_hand is None or (load.by_hand == "unload" and load.in_reservation)
+        if back and heir is not None and heir.share.keep_loaded == "when_possible":
+            heir.wants_back = not heir.in_memory
+            text += ". It is loaded again once there is room"
+        self._happened(load, text)
         if heir is not None and (load.by_hand == "reload" or comes_back):
             heir.wanted_since = now
         self._actions.append(Stop(load))
@@ -2249,6 +2534,10 @@ class Loads:
 
 def _called(load: Load) -> str:
     return called(load.group.names, load.given.alias)
+
+
+def _too_little(size: int, free: int, what: str) -> str:
+    return f"it needs {show_gb(size)}, and {show_gb(max(0, free))} {what} is free for it"
 
 
 def _total(loads: Iterable[Load]) -> int:
@@ -2383,7 +2672,7 @@ def _load_state(
         queued=len(group.queue) if current else 0,
         last_request_at=group.last_request_at,
         unloads_in_s=None if idle_until is None else max(0.0, idle_until - now),
-        resident=load.resident,
+        keep_loaded=load.keep_loaded,
         draining="room" if load.room_for and load.by_hand is None else load.by_hand,
         outdated=current and bool(group.names) and _files(load.given) != _files(group.spec),
     )
