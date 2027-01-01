@@ -542,13 +542,21 @@ def test_a_later_load_does_not_take_room_that_was_made_for_an_earlier_one() -> N
     assert berth.log == ["start a", "stop a", "start b"]
 
 
-def test_a_small_load_may_pass_one_that_waits_for_a_busy_model() -> None:
-    berth = Host(model("a", 6), model("b", 8), model("c", 3))
-    berth.ask("a")
+def test_a_small_load_passes_one_that_waits_only_when_both_fit() -> None:
+    berth = Host(model("a", 6), model("b", 8), model("c", 3), model("d", 2))
+    busy = berth.ask("a")
     berth.settle()
     berth.ask("b")
-    berth.ask("c")
-    assert berth.log == ["start a", "start c"]
+    berth.ask("c")  # would be in the way of `b` once `a` is gone
+    assert berth.log == ["start a"]
+    berth.ask("d")  # and so would this, while `c` comes first
+    assert berth.log == ["start a"]
+    berth.loads.leave(berth.loads.find(berth.load("c").id).group.queue[0], berth.now)
+    berth.decide()
+    assert berth.log == ["start a", "start d"]
+    berth.finish(busy)
+    berth.settle()
+    assert berth.log[2:] == ["stop a", "start b"]
 
 
 def test_a_load_that_can_never_fit_is_refused_with_the_reason() -> None:
@@ -684,14 +692,12 @@ def test_a_parallel_limit_is_not_a_load_setting_there() -> None:
     assert berth.log == ["start a"]
 
 
-def test_a_busy_load_of_the_same_model_is_drained_after_30_seconds() -> None:
+def test_a_busy_load_of_the_same_model_is_drained() -> None:
     berth = attached(pooled("a"), pooled("embed", alias="a", task="embeddings"))
     running = berth.ask("a")
     berth.settle()
     waiting = berth.ask("embed")
-    berth.wait(29)
     later = berth.ask("a")
-    berth.wait(1)
     assert berth.log == ["start a"]
     berth.finish(running)
     berth.settle()
@@ -725,6 +731,7 @@ def test_replacing_a_model_that_needs_more_room_unloads_nothing_in_vain() -> Non
     berth.serve("a")
     berth.ask("embed")
     assert berth.log == ["start r", "start b", "start a"]  # `a` alone would not be enough
+    assert berth.load("b").draining == "room"
     berth.finish(running)
     assert sorted(berth.log[3:]) == ["stop a", "stop b"]
     berth.settle()
@@ -1075,14 +1082,11 @@ def test_a_long_answer_is_not_idle() -> None:
 # --- Draining for room ---
 
 
-def test_a_busy_model_is_drained_after_30_seconds() -> None:
+def test_a_busy_model_is_drained_at_once() -> None:
     berth = Host(model("a"), model("b"))
     running = berth.ask("a")
     berth.settle()
     waiting = berth.ask("b")
-    berth.wait(29)
-    assert berth.load("a").draining is None
-    berth.wait(1)
     assert berth.load("a").draining == "room"
     late = berth.ask("a")
     assert late not in berth.placed  # new requests queue
@@ -1094,7 +1098,7 @@ def test_a_busy_model_is_drained_after_30_seconds() -> None:
 
 
 def test_two_busy_models_take_turns() -> None:
-    """Steady traffic to both: each new turn starts 30 s after the other began to wait."""
+    """Steady traffic to both is served in the order it came, which reloads a model each time."""
     berth = Host(model("a"), model("b"))
     requests = {name: [berth.ask(name) for _ in range(2)] for name in "ab"}
     berth.settle()
@@ -1111,28 +1115,26 @@ def test_two_busy_models_take_turns() -> None:
         loaded = "".join(berth.phases()[name] == "loaded" and name or "" for name in "ab")
         if not turns or turns[-1][0] != loaded:
             turns.append((loaded, berth.now))
-    assert [name for name, _ in turns] == list("abababa")
-    gaps = [later[1] - earlier[1] for earlier, later in zip(turns, turns[1:], strict=False)]
-    assert gaps == [29, 30, 30, 30, 30, 30]  # the first turn is seen only after a second
+    names = "".join(name for name, _ in turns)
+    assert len(names) > 100 and "aa" not in names and "bb" not in names
+    came = [request.number for request in berth.placed]
+    assert came == sorted(came)
     assert not berth.refused
 
 
-def test_a_new_load_first_answers_all_that_queued_for_it() -> None:
+def test_a_drained_model_first_answers_all_that_came_before() -> None:
     berth = Host(model("a"), model("b"))
     busy = berth.ask("a")
     berth.settle()
     queued = [berth.ask("b") for _ in range(3)]
-    berth.wait(30)
     berth.finish(busy)
     berth.settle()
     berth.ask("a")
-    berth.wait(35)  # a has waited long enough, b still has the three to answer
     late = berth.ask("b")
-    seen = []
     for request in queued:
-        seen.append(berth.load("b").draining)
+        assert berth.load("b").draining == "room"
+        assert berth.log == ["start a", "stop a", "start b"]
         berth.finish(request)
-    assert seen == [None, None, "room"]  # it may drain while it answers the last of them
     assert set(queued) <= set(berth.placed)
     assert late not in berth.placed
     berth.settle()
@@ -1203,14 +1205,21 @@ def test_room_that_is_being_drained_is_kept_for_the_one_that_waited() -> None:
     assert berth.log == ["start a", "stop a", "start b"]
 
 
-def test_no_model_is_drained_when_that_takes_as_long_as_the_hold() -> None:
-    berth = Host(model("a"), model("b"), config=host(drain_after_s=120, hold_s=120))
+def test_the_next_in_line_goes_on_when_one_has_waited_too_long() -> None:
+    berth = Host(model("a", 6), model("b", 8), model("c", 3), config=host(hold_s=20))
     berth.ask("a")
     berth.settle()
     waiting = berth.ask("b")
-    berth.wait(500)
+    berth.wait(10)
+    queued, later = berth.ask("a"), berth.ask("c")
+    berth.wait(10)
     assert isinstance(berth.refused[waiting], HoldExpired)
+    # Without the names of others, which the model list may hide.
+    assert str(berth.refused[waiting]) == "the model is waiting for room in memory"
     assert berth.load("a").draining is None
+    berth.settle()
+    assert later in berth.placed
+    assert queued not in berth.refused
 
 
 # --- Resident models ---
@@ -1489,7 +1498,7 @@ def test_the_hold_covers_the_queue_and_room() -> None:
     berth.settle()
     queued, short = berth.ask("a"), berth.ask("b")
     berth.wait(20)
-    assert "loaded" in str(berth.refused[queued])
+    assert "took too long" in str(berth.refused[queued])
     assert "room" in str(berth.refused[short])
     assert running not in berth.refused  # an answer in progress has no limit
     assert berth.phases() == {"a": "loaded"}
@@ -1845,9 +1854,6 @@ def test_a_busy_model_of_the_other_engine_is_drained(omlx_has_it: bool) -> None:
     running = berth.ask("a")
     berth.settle()
     waiting = berth.ask("b")
-    berth.wait(29)
-    assert berth.load("a").draining is None
-    berth.wait(1)
     assert berth.load("a").draining == "room"
     queued = berth.ask("a")
     assert berth.log == ["start a"]
@@ -1855,7 +1861,7 @@ def test_a_busy_model_of_the_other_engine_is_drained(omlx_has_it: bool) -> None:
     berth.settle()
     assert berth.log == ["start a", "stop a", "start b"]
     assert waiting in berth.placed
-    assert queued not in berth.placed  # it takes its turn after 30 s of its own
+    assert queued not in berth.placed  # it came after
 
 
 def test_other_engines_go_on_in_the_room_that_is_left_while_one_is_away() -> None:
@@ -2145,13 +2151,10 @@ def test_random_events_in_a_shared_budget(seed: int) -> None:
         stays = [one for one in loads if one.phase in (Phase.LOADING, Phase.LOADED)]
         waits = {one.id: one for one in loads if one.phase is Phase.WAITING}
         short = [one for one in waits.values() if "too little free memory" in one.waits_for]
-        budget = 20 * GB - sum(one.size for one in stays if not one.draining)
         turns = [
             one
             for one in waits.values()
-            if one not in short and "cannot have now" not in one.waits_for
-            # One that has waited long enough keeps its turn, whatever has to go for it.
-            if one.size <= budget or berth.loads.find(one.id).group.overdue
+            if one not in short and berth.loads.find(one.id).keeps_turn
         ]
         free = (berth.memory_gb - keep_free) * GB - sum(one.size for one in [*stays, *turns])
         assert all(one.size > free for one in short), "held back in vain"
@@ -2558,9 +2561,11 @@ def test_free_memory_that_is_gone_is_not_kept_for_a_load_once_its_engine_answers
     berth.answers_looks = False
     engine_is(berth, EngineStatus())  # it is asked about `p` again
     berth.ask("t")
-    assert berth.log == ["start g", "stop g", "start s", "start t"]
-    berth.settle()
+    assert berth.log == ["start g", "stop g", "start s"]  # it waits for that answer
     berth.loads.looked(berth.looks[-1], berth.looks[-1].given)
+    berth.wait(3)
+    assert berth.log[3:] == ["start t"]
+    berth.settle()
     berth.finish(busy, *berth.loads.find(berth.load("t").id).in_flight)
     berth.wait(30)
     berth.settle()
@@ -2617,7 +2622,7 @@ def test_a_load_behind_another_of_its_engine_keeps_free_memory_only_once_it_has_
     berth.decide()
     assert berth.log[3:] == ["start q"]
     berth.ask("b")  # `m` waits for `v` to be gone, and comes first again
-    assert "0 GB is free" in berth.load("b").waits_for
+    assert "m was asked for before" in berth.load("b").waits_for
     berth.settle()
     assert berth.log[4:] == ["start m"]
 
@@ -2808,34 +2813,19 @@ def test_a_changed_hold_is_for_later_requests() -> None:
     assert first not in berth.refused
 
 
-def test_a_changed_drain_counts_for_those_that_wait() -> None:
+@pytest.mark.parametrize("drain_after_s", [10, 60, 100])  # sooner, later, and never
+def test_a_changed_wait_for_free_memory_counts_for_those_that_wait(drain_after_s: float) -> None:
     models = [model("a", 6), model("b", 6)]
-    berth = Host(*models, config=host(hold_s=100, drain_after_s=100))
-    berth.ask("a")
-    berth.settle()
+    berth = on(10, *models, hold_s=100, drain_after_s=30)
+    berth.serve("a")
     berth.ask("b")
     berth.wait(20)
-    assert not berth.load("a").draining
-    change(berth, *models, hold_s=100, drain_after_s=10)
-    assert berth.load("a").draining
-
-
-@pytest.mark.parametrize("drain_after_s", [60, 100])  # later, and never
-def test_a_longer_drain_ends_one_that_began(drain_after_s: float) -> None:
-    models = [model("a", 6, parallel=2), model("b", 6)]
-    berth = Host(*models, config=host(hold_s=100, drain_after_s=10))
-    berth.ask("a")
-    berth.settle()
-    berth.ask("b")
-    berth.wait(20)
-    assert berth.load("a").draining
-    held = berth.ask("a")
-    assert held not in berth.placed
-    change(berth, *models, hold_s=100, drain_after_s=drain_after_s)
-    assert not berth.load("a").draining
-    assert held in berth.placed
-    berth.wait(45)  # b has waited 65 s
-    assert bool(berth.load("a").draining) == (drain_after_s == 60)
+    assert berth.log == ["start a"]
+    change(berth, *models, budget_gb=100, keep_free_gb=2, hold_s=100, drain_after_s=drain_after_s)
+    berth.wait(25)
+    assert (berth.log[1:] == ["stop a"]) == (drain_after_s == 10)
+    berth.wait(45)
+    assert (berth.log[1:] == ["stop a"]) == (drain_after_s != 100)
 
 
 def test_settings_the_residents_do_not_fit_change_nothing() -> None:

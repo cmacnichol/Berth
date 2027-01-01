@@ -60,7 +60,7 @@ function stage(id, name, loads) {
   if (loads.some((load) => load.running_requests.some((one) => one.id === id))) return "The model answers.";
   const load = loads.find((one) => one.names.includes(name) && one.phase !== "unloading");
   if (!load) return "It waits for its load.";
-  if (load.waits_for) return `Not loaded yet: ${load.waits_for}.`;
+  if (load.waits_for && load.phase !== "loaded") return `Not loaded yet: ${load.waits_for}.`;
   return load.phase === "loaded" ? "It waits in the queue of its load." : `Its load: ${PHASES[load.phase]}.`;
 }
 

@@ -437,7 +437,7 @@ function loadRow(load, engines, act) {
     ),
     (mayAct || load.in_flight > 0) && running(load, act),
     load.preparing && h("p", { class: "attention" }, prepares(load.preparing)),
-    load.waits_for && h("p", null, `Not loaded yet: ${load.waits_for}.`),
+    load.waits_for && h("p", null, `${load.phase === "loaded" ? "Requests wait" : "Not loaded yet"}: ${load.waits_for}.`),
     load.phase === "unknown" && h("p", { class: "attention" }, cannotTell(load, engines)),
     load.draining && h("p", { class: "attention" }, waitsFor(load)),
     // For the others Berth reserves what was measured, a moment later.

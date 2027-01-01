@@ -284,13 +284,10 @@ def test_an_estimate_above_all_there_is_keeps_nobody_out() -> None:
     assert second in berth.placed
 
 
-def test_a_busy_model_is_drained_for_a_request_that_has_waited() -> None:
+def test_a_busy_model_is_drained_for_a_request() -> None:
     berth = loaded(model("b", 8), grows("a"))
     busy = ask(berth, "b")
     request = ask(berth, "a", tokens=10_000)
-    berth.wait(29)
-    assert berth.load("b").draining is None
-    berth.wait(1)
     assert berth.load("b").draining == "room"
     berth.finish(busy)
     berth.settle()
@@ -298,7 +295,7 @@ def test_a_busy_model_is_drained_for_a_request_that_has_waited() -> None:
 
 
 def test_a_request_that_gets_no_memory_is_told_so() -> None:
-    berth = loaded(model("b", 8), grows("a"), drain_after_s=500)
+    berth = loaded(model("b", 8), grows("a"))
     ask(berth, "b")
     request = ask(berth, "a", tokens=10_000)
     berth.wait(120)

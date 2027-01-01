@@ -394,7 +394,7 @@ Start Berth.
 | 6.1 Both fit | `image c1 1024x1024 to=flux; ask gguf; image c1 "$BIG" to=flux & ask gguf true 1500 & sleep 3; check loads; wait` | Both loaded, 1 in flight each. A picture, and an answer with `[DONE]` | Seconds of both, beside those alone |
 | 6.2 An idle chat model makes room | `ask gguf; image c2 1024x1024 to=flux; image c2 1024x1024 to=qwen; check loads` | `gguf` was used longest ago, and is unloaded: `its room is needed for qwen-files`. `flux` stays | What was unloaded |
 | 6.3 An idle image model makes room | `ask gguf; check loads` | `flux` is unloaded for it. `qwen` stays | What was unloaded |
-| 6.4 A busy one is not cut off | `image c4 "$BIG" to=qwen & ask gguf true 4000 & sleep 2; image c5 1024x1024 to=flux & follow 60; wait` | `flux` waits for room. After 10 s one of the busy ones has `draining: room`. Whichever is idle first is unloaded, and not before. Two pictures, and an answer with `[DONE]`. **Trial: Time**: if the picture takes less than 10 s nothing is drained, and that is all right | Which one went, and how long `flux` waited |
+| 6.4 A busy one is not cut off | `image c4 "$BIG" to=qwen & ask gguf true 4000 & sleep 2; image c5 1024x1024 to=flux & follow 60; wait` | `flux` waits for room. At once one of the busy ones has `draining: room`. Whichever is idle first is unloaded, and not before. Two pictures, and an answer with `[DONE]`. | Which one went, and how long `flux` waited |
 
 ### 7. Memory
 

@@ -184,9 +184,6 @@ def test_a_busy_model_is_drained_for_it_and_finishes_its_answer() -> None:
     running = berth.ask("a")
     berth.settle()
     berth.command("b")
-    berth.wait(29)
-    assert berth.load("a").draining is None
-    berth.wait(1)
     assert berth.load("a").draining == "room"
     queued = berth.ask("a")
     berth.wait(20)
@@ -876,7 +873,9 @@ async def test_cancel_over_http(files: Files) -> None:
             "waiting",
             True,
         )
-        assert waits.data["waits_for"] == "the model is waiting for room in memory"
+        assert waits.data["waits_for"] == (
+            "the model is waiting for room in memory, and coding has to finish first"
+        )
         cancel = f"{LOADS}/{waits.data['id']}/cancel"
 
         queued = asyncio.create_task(berth.chat("second"))

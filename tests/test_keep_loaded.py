@@ -233,13 +233,10 @@ def test_of_two_marked_ones_the_least_recently_used_goes() -> None:
     assert berth.log[-2:] == ["stop b", "start c"]
 
 
-def test_a_busy_one_is_drained_after_the_usual_time_and_its_answer_ends() -> None:
+def test_a_busy_one_is_drained_at_once_and_its_answer_ends() -> None:
     berth = started(soft("a"), model("b"))
     running = berth.ask("a")
     berth.ask("b")
-    berth.wait(29)
-    assert not berth.load("a").draining
-    berth.wait(2)
     assert berth.load("a").draining == "room"
     assert berth.log == ["start a"]
     berth.finish(running)
