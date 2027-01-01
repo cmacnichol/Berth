@@ -193,21 +193,29 @@ def test_the_same_line_twice_is_no_mistake(ring: Ring) -> None:
     assert keys.client("Bearer key-two") == "app"
 
 
-_BAD_NAME = "has a wrong name after client="
+_BAD_NAME = "has a wrong name after client=: it "
+_SPACE = _BAD_NAME + "cannot contain spaces. Use '-', '_' or '.' instead, as in 'my-app'"
+_CHARACTER = _BAD_NAME + "can have only the letters A to Z, digits, '-', '_' and '.'"
 _MORE = "holds more than a key: only client=<name> may follow"
 _SWAPPED = "starts with client=: the key comes first"
 
 # What SECRET stands for is anything the user may have typed there.
 WRONG_LINES = {
-    "no name": ("key-SECRET client=", _BAD_NAME),
-    "a name with a space": ("key-SECRET client=SECRET app", _BAD_NAME),
-    "a space before the name": ("key-SECRET client= SECRET", _BAD_NAME),
-    "a name with another character": ("key-SECRET client=SECRET/app", _BAD_NAME),
-    "a name that is not ASCII": ("key-SECRET client=SECRETÄ", _BAD_NAME),
-    "a name that is too long": ("key-SECRET client=SECRET" + "x" * 35, _BAD_NAME),
-    "the name for keys without one": ("key-SECRET client=unnamed", _BAD_NAME),
-    "a comment after the name": ("key-SECRET client=app # SECRET", _BAD_NAME),
-    "two names": ("key-SECRET client=app client=SECRET", _BAD_NAME),
+    "no name": ("key-SECRET client=", _BAD_NAME + "cannot be empty"),
+    "a name with a space": ("key-SECRET client=SECRET app", _SPACE),
+    "a space before the name": ("key-SECRET client= SECRET", _SPACE),
+    "a name with another character": ("key-SECRET client=SECRET/app", _CHARACTER),
+    "a name that is not ASCII": ("key-SECRET client=SECRETÄ", _CHARACTER),
+    "a name that is too long": (
+        "key-SECRET client=SECRET" + "x" * 35,
+        _BAD_NAME + "can have at most 40 characters",
+    ),
+    "the name for keys without one": (
+        "key-SECRET client=unnamed",
+        _BAD_NAME + "cannot be 'unnamed': ",
+    ),
+    "a comment after the name": ("key-SECRET client=app # SECRET", _SPACE),
+    "two names": ("key-SECRET client=app client=SECRET", _SPACE),
     "a name without the word": ("key-SECRET SECRET", _MORE),
     "a name before the key": ("SECRET key-SECRET", _MORE),
     "a comment after the key": ("key-SECRET # SECRET", _MORE),

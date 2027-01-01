@@ -28,15 +28,13 @@ UNNAMED = "unnamed"
 """The client of an inference key without a name. No name may be the same."""
 
 _CLIENT = "client="
-_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}")
+_NAME_CHARACTERS = re.compile(r"[A-Za-z0-9._-]+")
+_LONGEST_NAME = 40
 
 _IN_BOTH = "this key is also an inference key, which may not give operator access"
 _NO_KEY = "is not a key: it holds a space or a special character"
 _NO_CLIENT = f"holds more than a key: only {_CLIENT}<name> may follow, after a space"
-_NO_NAME = (
-    f"has a wrong name after {_CLIENT}: 1 to 40 letters, digits, '-', '_' and '.', "
-    f"but not '{UNNAMED}'"
-)
+_NO_NAME = f"has a wrong name after {_CLIENT}: it"
 _ONLY_A_NAME = f"starts with {_CLIENT}: the key comes first"
 
 
@@ -184,9 +182,18 @@ def clients_in(path: Path) -> tuple[dict[bytes, str], list[str]]:
 
 
 def client_name(text: str) -> str:
-    """Raises ValueError."""
-    if not _NAME.fullmatch(text) or text == UNNAMED:
-        raise ValueError(f"must be 1 to 40 letters, digits, '-', '_' and '.', but not '{UNNAMED}'")
+    """Raises ValueError, which says what is wrong, without the name: it may be a key that was put
+    in the wrong place. `clientFault` in `ui/keys.js` says the same."""
+    if not text:
+        raise ValueError("cannot be empty")
+    if any(character.isspace() for character in text):
+        raise ValueError("cannot contain spaces. Use '-', '_' or '.' instead, as in 'my-app'")
+    if not _NAME_CHARACTERS.fullmatch(text):
+        raise ValueError("can have only the letters A to Z, digits, '-', '_' and '.'")
+    if len(text) > _LONGEST_NAME:
+        raise ValueError(f"can have at most {_LONGEST_NAME} characters")
+    if text == UNNAMED:
+        raise ValueError(f"cannot be '{UNNAMED}': Berth uses it for keys without a name")
     return text
 
 
@@ -243,10 +250,10 @@ def _key_and_client(text: str) -> tuple[str, str]:
         return key, UNNAMED
     if not more.startswith(_CLIENT):
         raise _BadLine(_NO_CLIENT)
-    name = more.removeprefix(_CLIENT)
-    if not _NAME.fullmatch(name) or name == UNNAMED:
-        raise _BadLine(_NO_NAME)
-    return key, name
+    try:
+        return key, client_name(more.removeprefix(_CLIENT))
+    except ValueError as problem:
+        raise _BadLine(f"{_NO_NAME} {problem}") from None
 
 
 def _key(text: str) -> str:

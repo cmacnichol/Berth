@@ -59,9 +59,17 @@ def _sendable(value: str) -> str:
         raise ValueError(str(problem)) from None
 
 
+def _kept_name(value: str) -> str:
+    """What is wrong with the file is shown without the place in it."""
+    try:
+        return client_name(value)
+    except ValueError as problem:
+        raise ValueError(f"the name of a client {problem}") from None
+
+
 class ClientKey(Strict):
     id: Id
-    client: Annotated[str, AfterValidator(client_name)] | None = None
+    client: Annotated[str, AfterValidator(_kept_name)] | None = None
     digest: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")] = Field(repr=False)
     set_at: str
 

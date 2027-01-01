@@ -201,6 +201,7 @@ input, select, textarea {
   font: inherit;
 }
 input.path { font: 0.875rem var(--path); }
+input[aria-invalid="true"] { border-color: var(--red); }
 input::placeholder { color: var(--soft); opacity: 1; }
 input[readonly] { background: none; border-color: transparent; padding-left: 0; }
 .ticks { margin: 0; padding: 0; border: 0; }

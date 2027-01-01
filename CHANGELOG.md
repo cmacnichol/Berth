@@ -2,6 +2,12 @@
 
 What each release of Berth does, for the people who run it. [CONTEXT.md](CONTEXT.md) defines the terms. The reasons are in [docs/design.md](docs/design.md), and every change by date is in [docs/plan.md](docs/plan.md), "What changed".
 
+## Unreleased
+
+### Changed and fixed
+
+- **A wrong client name for an inference key now says what is wrong with it**, such as a space: on the Keys page at the field "Client" before anything is sent, and in the answer of the management API, which no longer begins with `key:`. A key file of the host config gives the same reasons. What a name may have is as before. The Keys page no longer cuts a name after 40 characters, but refuses it.
+
 ## 1.0.0rc3 (2026-12-31)
 
 The second candidate for 1.0 with a tag. This section is what is new since `1.0.0rc2`. What 1.0 does as a whole is in the section of [1.0.0rc2](#100rc2-2026-12-29).

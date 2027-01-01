@@ -672,7 +672,7 @@ Each edit needs `?version=` from the last answer. State has it as `keys_version`
 | Status | `code` | When |
 |---|---|---|
 | `400` | `version_required` | Without `?version=` |
-| `400` | `invalid_entry` | The body is not as above, or the name of the client is not allowed. With `reasons` |
+| `400` | `invalid_entry` | The body is not as above, or the name of the client is not allowed: that reason begins with `Client:`. With `reasons` |
 | `400` | `invalid_key` | The key cannot be used. With `reasons` |
 | `404` | `key_not_found` | No such key, or no such `omlx` engine |
 | `409` | `stale_version` | A key was changed since. The current ones are in `keys` |
