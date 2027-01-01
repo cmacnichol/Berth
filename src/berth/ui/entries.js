@@ -251,11 +251,18 @@ function contextAdvice(asked) {
     const input = element.parentElement?.querySelector("input");
     // What the model default says stays as it is.
     if (input?.placeholder.startsWith("Default")) {
-      input.placeholder = context && context.set_by !== "profile" ? `Default: ${length}` : "Default";
+      input.placeholder = context && length !== null && context.set_by !== "profile" ? `Default: ${length}` : "Default";
     }
     if (unread) return say("Supported: not known, because a setting is not complete or Berth does not answer.");
     if (!context) return say(reasons.length ? `Supported: not known. This cannot be served: ${reasons.join("; ")}.` : "");
-    const { supported, bound, model, set_by: from, warnings } = context;
+    const { supported, bound, model, set_by: from, warnings, picked_at_load: picked } = context;
+    if (picked) {
+      const most = model === null ? "" : `, at most the ${tokens(model)} that the model was made for`;
+      return say(
+        `Left empty, the engine picks the length when it loads the model: what fits in the memory reserved for the load${most}. The State page shows it then. More memory gives a longer one.`,
+        warnings,
+      );
+    }
     const why = {
       model: "the length that the model was made for",
       memory: "what the memory has room for, by an estimate",

@@ -507,8 +507,9 @@ class FrontDoor:
                 # Beside one that is unloading, the next one may be loading already.
                 if name not in phases or load.phase is not Phase.UNLOADING:
                     phases[name] = load.reported
-                if load.phase is Phase.LOADED and load.context_cut_to and name in lengths:
-                    lengths[name] = load.context_cut_to
+                gives = load.context_cut_to or load.context_length
+                if load.phase is Phase.LOADED and gives and name in lengths:
+                    lengths[name] = gives
         ready = {name for name in names if name not in state.rejected}
         outputs = {name: [OUTPUT_MODALITIES[names[name].profile.task]] for name in ready}
         # A workload hides an alias of the same name. One that the catalog no longer lists is still

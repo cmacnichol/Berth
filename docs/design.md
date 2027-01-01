@@ -399,7 +399,7 @@ Not in `EngineStatus`: a change of that has the loads decided anew, and these nu
 
 ### The supported context length
 
-Built on 2027-01-01 (issue 231, rule 1 of issue 206), in `src/berth/resolve.py`. What it does is in [configuration.md](configuration.md), "The context length". Tested with a fake catalog and fake engines only.
+Built on 2027-01-01 (issue 231, rule 1 of issue 206), in `src/berth/resolve.py`. What it does is in [configuration.md](configuration.md), "The context length". Tested with a fake catalog, and with a real Splash on macOS. Not with a real `mlx-serve`.
 
 | Topic | Decision | Reason |
 |---|---|---|
@@ -408,11 +408,21 @@ Built on 2027-01-01 (issue 231, rule 1 of issue 206), in `src/berth/resolve.py`.
 | A length that somebody set | Used as it is, with a warning when it is above the model's own or seems not to fit | The memory per token is an estimate, and for a model with a sliding window far too high. A refusal would forbid what works |
 | The engine's maximum | Optional, and only for what Berth chooses. Not chosen: leaving it a limit for everybody | It was a guess that the operator had to make for all models at once. Saved ones are kept |
 | `llama-server` | Keeps its default until issue 232 | It takes the memory for all of the context at the load |
-| Splash | Goes by the memory that the load reserves, and never below the engine's default for that reason | It is started with that memory as its limit. With a context that it cannot fit there it may not start, and with a lower limit it keeps less of the model in memory |
+| Splash | Gets no length when nobody has set one, and picks it at the load. State then says which. Not chosen: working it out from the memory that the load reserves, as built first | Splash is started with that memory as its limit, and knows what it can leave on the SSD. The worked-out length was far too short ("With a real Splash", below). Always asking for the model's own length was not chosen either: where it does not fit, Splash does not start |
+| Splash with a maximum below the model's own length | The worked-out length, and never below the engine's default because of the memory | Splash takes only an exact length, so a maximum cannot be given to it as one. An exact length that is above its memory stops the start |
 | Steps of 1,024 tokens, and less than 2,048 counts as not known | For what the memory bounds | The model is not loaded again for each small change of the budget. A number that leaves room for less is wrong or the model hardly fits, and the speed could not be measured with it |
 | The form asks Berth | `POST context-length` with what is not saved yet | The requests in parallel, the draft, the engine and `memory_gb` all change the answer, and the rules stay in one place |
 
 Changing the catalog's numbers, the budget or the engine is the same as an edit of the length: the load with the old one finishes its requests.
+
+**With a real Splash** (1.9.2, 2027-01-01): Qwen4-35B-A3B as a GGUF of 35.2 GB with its draft, made for 1,048,576 tokens, behind a test Berth on the inference host. The fake catalog said 23,040 bytes for a token, worked out from the model's layers. Splash's own plan had about 11,000.
+
+| Reserved | Worked out, as built first | The model's own, set by hand | Picked by Splash, as it is now |
+|---|---|---|---|
+| 45.2 GB, from the files | 311,296, and 77,824 with 4 requests in parallel | Starts, as fast | 1,048,576, also with 4 in parallel |
+| 14 GB | Not known, so the default of 16,384 | Does not start: at most 434,161 fit | 65,521 |
+
+Two prompts of 136,058 tokens at once were both answered in the load for 4 requests, the second after the first. A prompt near the full length was not tried, and neither was a model that Splash cannot leave on the SSD in parts.
 
 ### Counting what a load uses
 

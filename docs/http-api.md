@@ -220,7 +220,7 @@ In state, a load is `outdated` when its alias has moved to other files since it 
 
 A load's `keep_loaded` is `no`, `when_possible` or `always`, the strongest of the names that share it. `resident` is `true` only for `always`. `served` of an entry has both for the name alone. In a `profile` that is sent, `resident` with `true` or `false` is still taken for `always` or `no`, but not beside `keep_loaded`; every answer has `keep_loaded` there.
 
-A load's `context_length` is what its profile asks for one request, or `null` where the engine has no such setting. `context_cut_to` is what the engine gives when that is less, else `null`: `llama-server` and `mlx-serve` cut it to the length the model was made for. It is known once the model is loaded; `served` of an entry shows what is asked for.
+A load's `context_length` is what its profile asks for one request, or `null` where the engine has no such setting. When nobody set one and the engine picks it, it is `null` until the model is loaded, and then what the engine picked. `context_cut_to` is what the engine gives when that is less, else `null`: `llama-server` and `mlx-serve` cut it to the length the model was made for. It is known once the model is loaded; `served` of an entry shows what is asked for.
 
 A load's `prompt_cache` is its prompt cache on disk, or `null` for an engine without the setting and while there is no process: `setting` (`persistent`, `session` or `off`, as the load was started), `used_bytes` and `limit_bytes` (what it takes and may take now), `persistent` (whether the engine says that it keeps it after it stops) and `off_reason` (why it keeps none although it was asked to, with folders left out). A value that the engine does not give is `null`. `served` of an entry has `prompt_cache` too, the setting alone. With `persistent`, prompts and replies are on the host's disk unencrypted ([configuration.md](configuration.md), "The prompt cache of Splash").
 
@@ -569,8 +569,9 @@ With the catalog, `models` holds its models, and each has `revision`, `size_byte
 | `supported` | The supported context length, or `null` when it is not known |
 | `bound` | What keeps it from being longer: `model`, `memory` or `engine` |
 | `model` | What the model was made for, or `null` |
-| `set_by` | Where `context_length` comes from: `profile` (the workload or the model default), `supported` or `engine` (its default) |
+| `set_by` | Where `context_length` comes from: `profile` (the workload or the model default), `supported`, `engine` (its default) or `load`: the engine picks it when it loads the model, and `context_length` is `null` until a load in State has it |
 | `warnings` | Why a length that somebody set may not work, as sentences without a full stop. It is used all the same |
+| `picked_at_load` | `true` when the engine picks the length unless somebody sets one, as Splash does. `supported` is then `null` |
 
 `POST context-length` gives the same for an entry that is not saved, so that a form can show it:
 

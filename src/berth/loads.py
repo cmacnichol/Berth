@@ -591,7 +591,7 @@ class LoadState:
     """How much of that is for the context of its requests, above the fixed part."""
     size_stated: bool
     context_length: int | None
-    """What its profile asks for."""
+    """What its profile asks for, or once it is loaded, what the engine has picked."""
     context_cut_to: int | None
     """What the engine gives, when that is less."""
     in_flight: int
@@ -3453,6 +3453,7 @@ def _load_state(
     group = load.group
     current = group.load is load
     seconds = load.seconds(now)
+    asked = load.given.profile.context_length
     return LoadState(
         id=load.id,
         names=list(group.names),
@@ -3476,8 +3477,8 @@ def _load_state(
         if _has_peak(load)
         else max(0, load.size - load.base) + _context_at_load(load),
         size_stated=group.share.stated,
-        context_length=load.given.profile.context_length,
-        context_cut_to=load.context_cut_to,
+        context_length=asked if asked is not None else load.context_cut_to,
+        context_cut_to=load.context_cut_to if asked is not None else None,
         in_flight=len(load.in_flight),
         running_requests=[_request_state(request, now) for request in load.in_flight],
         queued=len(group.queue) if current else 0,

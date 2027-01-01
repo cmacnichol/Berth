@@ -68,7 +68,7 @@ export const KEEP_LOADED = { no: "no", when_possible: "when possible", always: "
 export function served(one) {
   return [
     one.task,
-    one.context_length && tokens(one.context_length),
+    one.context_length ? tokens(one.context_length) : one.context?.set_by === "load" && "context length picked by the engine",
     `${count(one.parallel, "request")} at once`,
     one.drafting && `draft ${one.draft}`,
     one.on_demand_bytes > 0

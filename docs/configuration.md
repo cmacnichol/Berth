@@ -609,8 +609,8 @@ Berth [keeps the engines itself](#settings-that-berth-keeps). In the host config
 | `prompt_cache_gb` | `splash` | `34.359738368`, which is 32 GiB | The most one engine instance keeps there, in GB. 0.001 or more |
 | `prompt_cache_daily_writes_gb` | `splash` | No limit | The most one engine instance writes there a day, in GB. 0.001 or more |
 | `ports` | One-model | Required | Range for its engine instances, such as `9100-9119` |
-| `context_length.default` | `llama-server`, `mlx-serve`, `splash` | Required | Tokens for one request when nobody has set a length and the supported one is not known, and always on `llama-server`. See [The context length](#the-context-length). Not on an engine for images, video, speech or transcription. `basalt` and `crispasr` have no such setting |
-| `context_length.max` | `llama-server`, `mlx-serve`, `splash` | No limit, on `splash` 1048576 | The longest that Berth chooses by itself. A length that somebody set may be above it. Not below the default |
+| `context_length.default` | `llama-server`, `mlx-serve`, `splash` | Required | Tokens for one request when nobody has set a length and the supported one is not known, and always on `llama-server`. On `splash` it counts only with a `context_length.max`. See [The context length](#the-context-length). Not on an engine for images, video, speech or transcription. `basalt` and `crispasr` have no such setting |
+| `context_length.max` | `llama-server`, `mlx-serve`, `splash` | No limit | The longest that Berth chooses by itself. Leave it out on `splash`, which then picks the length. A length that somebody set may be above it. Not below the default |
 | `start_timeout_s` | All | `300` | How long a load may take. Above 0. May be longer than `hold_s` |
 | `endpoint` | `omlx` | Required | Loopback URL |
 | `admin_key_file` | `omlx` | None | A file with oMLX's main key and nothing else, at the first start. [Berth keeps the key](#keys-that-berth-keeps). Used for its admin endpoints and for every request forwarded to it |
@@ -923,7 +923,7 @@ splash:
 
 The names, values and defaults were read from `splash serve --help` of 1.9.3, in its source. Each was given to a real 1.9.2 with a Qwen4 model; 1.9.3 has not run behind Berth. Which of them a model family ignores was not tried.
 
-Berth gives these itself, so none of them is a setting: `serve`, `--host 127.0.0.1`, `--port`, `--model berth/model` (the name Berth sends Splash), `--model-dir`, `--draft-model`, `--mmproj`, `--offline`, `--no-webui`, `--allowed-origin '*'` (Berth passes a client's `Origin` on, and Splash would refuse the request; only a request with the key gets an answer), `--max-context`, `--max-concurrent-requests`, `--max-memory`, `--idle-release off` and those of the prompt cache, below.
+Berth gives these itself, so none of them is a setting: `serve`, `--host 127.0.0.1`, `--port`, `--model berth/model` (the name Berth sends Splash), `--model-dir`, `--draft-model`, `--mmproj`, `--offline`, `--no-webui`, `--allowed-origin '*'` (Berth passes a client's `Origin` on, and Splash would refuse the request; only a request with the key gets an answer), `--max-context` (only when there is a length to give), `--max-concurrent-requests`, `--max-memory`, `--idle-release off` and those of the prompt cache, below.
 
 Each engine instance gets a random key in `SPLASH_API_KEY`. It also gets `SPLASH_APP_PID`, so that it stops when Berth ends in any way, and **a `HOME` of its own**: `splash-home` in `data_dir`. Of Berth's environment it gets what `mlx-serve` gets, so no `SPLASH_…` or `HF_…` variable has an effect.
 
@@ -1116,11 +1116,12 @@ Leave `context_length` empty in a workload and in the model default, and Berth g
 - the longest that the memory budget has room for when this model is loaded alone, with all its requests in parallel. What memory pools take is not in it. What else is loaded changes nothing, and neither do resident models or `keep_free_gb`,
 - the engine's `context_length.max`, when it has one.
 
-It holds on `mlx-serve`, for embeddings too, and on Splash. The rest:
+It holds on `mlx-serve`, for embeddings too. The rest:
 
 - **The catalog has to say two things**: `context_length` and `context_bytes_per_token`. When one is missing, and for registered models, the supported length is not known and the engine's default is used. It is used too when the memory has room for less than 2,048 tokens, because such a number says nothing. ModelHarbor does not send the second one yet (its issue 464).
 - **On `llama-server` the engine's default is used**, because it takes the memory for the whole context when it loads the model. The form still says what is supported.
-- **Splash gets a fixed limit for its memory at the start**, so the second point there is what the load's reserved memory has room for, not the whole budget. To give it a longer context, raise its `memory_gb`. When there is room for less than the engine's default, the length counts as not known: Splash then keeps less of the model in memory.
+- **Splash picks the length itself when it loads the model**, for registered models too: what fits in the memory reserved for the load, at most the length that the model was made for. The State page and the model list show it once the model is loaded, and the log has it. With little memory it stops at about 65,000 tokens, to keep more of the model in memory. To get a longer context, raise `memory_gb`, or set the length: then Splash reads more of the model from the SSD, or does not start when even that is not enough.
+- **With a `context_length.max`, Splash can only be told an exact length**, so Berth works it out as above, but for the memory that the load reserves, not the whole budget. That is often far too short. With room for less than the engine's default, or a number missing, the default is used. A maximum that is not below the model's own length changes nothing.
 - **Basalt and oMLX have no such setting.**
 
 **A length that you set is used as it is**, also above the engine's maximum. Berth never refuses one because of the memory and never shortens it. When it is above the model's own length, or seems not to fit in the budget, it is saved and Berth shows a warning. The numbers for memory are estimates, and often too high. Refused is only what an engine cannot be given at all: more than 1,048,576 on Splash, and more than 2,147,483,647 anywhere. What the engine really gives is on the State page, once the model is loaded.

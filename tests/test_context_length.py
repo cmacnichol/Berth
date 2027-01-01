@@ -162,17 +162,38 @@ def test_llama_server_keeps_its_default_and_says_what_is_supported(
     assert known(resolved(files, catalog, "coding")).supported == 32768
 
 
-def test_splash_gets_what_the_memory_of_the_load_has_room_for(
-    files: Files, catalog: FakeCatalog
-) -> None:
-    """It is started with that as its limit, and does not start with a context that is above it."""
-    serve(files, catalog, "splash")
+def serve_with_splash(files: Files, catalog: FakeCatalog, **engine: Any) -> None:
+    serve(files, catalog, "splash", **engine)
     small = catalog.artifacts["small"]
     small.context_length, small.context_bytes_per_token = 1_000_000, 10
     small.engines, small.drafts = ["splash"], ["helper"]
     catalog.put(
         "helper", "small-mlx", listed=False, format="mlx", bytes=500_000, engines=["splash"]
     )
+
+
+@pytest.mark.parametrize("most", [None, 1_000_000, 1_048_576])
+def test_splash_picks_the_length_itself(
+    files: Files, catalog: FakeCatalog, most: int | None
+) -> None:
+    """It knows what it can leave on the disk, so the catalog's numbers say less."""
+    serve_with_splash(files, catalog, context_length={"default": 4096, "max": most})
+    chat = resolved(files, catalog)
+    assert (chat.profile.context_length, chat.longest_context) == (None, 1_000_000)
+    assert known(chat) == ContextSupport(None, None, 1_000_000, "load", (), True)
+    chat = resolved(files, catalog, context_length=8192)
+    assert chat.profile.context_length == 8192
+    assert known(chat) == ContextSupport(None, None, 1_000_000, "profile", (), True)
+    catalog.artifacts["small"].context_length = None
+    chat = resolved(files, catalog)
+    assert chat.profile.context_length == (4096 if most == 1_000_000 else None)
+
+
+def test_with_a_maximum_splash_gets_what_the_memory_of_the_load_has_room_for(
+    files: Files, catalog: FakeCatalog
+) -> None:
+    """It takes a length only as it is, and does not start with one that is above its memory."""
+    serve_with_splash(files, catalog, context_length={"default": 4096, "max": 500_000})
     assert resolved(files, catalog).profile.context_length == 19456  # 0.2 MB beside the files
     assert resolved(files, catalog, memory_gb=0.003).profile.context_length == 199680
     squeezed = resolved(files, catalog, memory_gb=0.0005)
@@ -240,7 +261,8 @@ async def test_the_entries_and_a_form_say_what_is_supported(
         served = (await entries(berth))["workloads"]["chat"]["served"]
         supported = {"supported": 32768, "bound": "model", "model": 32768}
         assert served["context_length"] == 32768
-        assert served["context"] == supported | {"set_by": "supported", "warnings": []}
+        says = supported | {"set_by": "supported", "warnings": [], "picked_at_load": False}
+        assert served["context"] == says
         listed = (await berth.call("GET", "/v1/models")).data["data"]
         assert {one["id"]: one["max_model_len"] for one in listed}["chat"] == 32768
 
@@ -253,7 +275,7 @@ async def test_the_entries_and_a_form_say_what_is_supported(
         assert answer.data == {
             "engine": "quick",
             "context_length": 32768,
-            "context": supported | {"set_by": "supported", "warnings": []},
+            "context": says,
             "reasons": [],
         }
         answer = await ask(

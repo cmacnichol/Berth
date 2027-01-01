@@ -86,6 +86,9 @@ ContextBound = Literal["model", "memory", "engine"]
 memory, or the maximum of the engine."""
 
 
+ContextFrom = Literal["profile", "supported", "engine", "load"]
+
+
 @dataclass(frozen=True)
 class ContextSupport:
     """What is known about the context length of a name, beside the one that it has."""
@@ -95,9 +98,13 @@ class ContextSupport:
     bound: ContextBound | None = None
     model: int | None = None
     """What the model was made for, as far as it is known."""
-    set_by: Literal["profile", "supported", "engine"] = "engine"
-    """Where the length of the name is from. `profile` is the workload's or the model default's."""
+    set_by: ContextFrom = "engine"
+    """Where the length of the name is from. `profile` is the workload's or the model default's, and
+    `load` is an engine that picks it when it loads the model."""
     warnings: tuple[str, ...] = ()
+    picked_at_load: bool = False
+    """The engine picks the length when nobody has set one, so what is supported is not known
+    before."""
 
 
 @dataclass(frozen=True)
@@ -740,6 +747,8 @@ class _Resolver:
         )
         effective = replace(effective, options=custom.options)
         given = any(layer.profile.context_length is not None for layer in layers)
+        if picked := _picks_context(engine, None) and not isinstance(model, CatalogModel):
+            effective = effective if given else replace(effective, context_length=None)
         try:
             if isinstance(model, CatalogModel):
                 served = _of_the_catalog(
@@ -776,8 +785,10 @@ class _Resolver:
             draft_format=engine.draft_format(model.format),
             engine_from=engine_from,
             custom_options=custom.custom,
-            context=ContextSupport(set_by="profile" if given else "engine")
-            if effective.context_length is not None
+            context=ContextSupport(
+                set_by="profile" if given else "load" if picked else "engine", picked_at_load=picked
+            )
+            if picked or effective.context_length is not None
             else None,
         )
         _look_for_codec(resolved, engine, [model.files.model.name])
@@ -1050,6 +1061,17 @@ _LEAST = 2048
 model, and is too short to measure the speed with."""
 
 
+def _picks_context(engine: Engine, own: int | None) -> bool:
+    """Whether the engine picks the length for a model that was made for `own` tokens. Not when its
+    configured maximum may be below what it would pick: it can only be told an exact length."""
+    limits = engine.context
+    return (
+        engine.picks_context
+        and limits is not None
+        and (limits.max is None or (own is not None and limits.max >= own))
+    )
+
+
 def _with_context(
     load: Resolved, model: CatalogModel, engine: Engine, budget: int, given: bool
 ) -> Resolved:
@@ -1062,6 +1084,7 @@ def _with_context(
     if limits is None or asked is None:
         return load
     own, fits = model.context_length, None
+    picked = _picks_context(engine, own)
     if load.context_bytes_per_token is not None:
         room = load.size.size if engine.context_in_load else budget
         fixed = load.size.files + gb_to_bytes(engine.overhead_gb) + engine.cache_bytes(load.profile)
@@ -1076,7 +1099,7 @@ def _with_context(
     # Splash makes its models smaller to fit, so there this is no reason for less than the default.
     least = limits.default if engine.context_in_load else _LEAST
     supported, bound = None, None
-    if own is not None and fits is not None and fits >= min(least, own):
+    if not picked and own is not None and fits is not None and fits >= min(least, own):
         lengths: dict[ContextBound, int] = {"model": own, "memory": fits}
         if limits.max is not None:
             lengths["engine"] = limits.max
@@ -1101,14 +1124,14 @@ def _with_context(
             f"is loaded: by the catalog's numbers {fits:,} do. That is often too low, so the "
             "length is used all the same"
         )
-    set_by: Literal["profile", "supported", "engine"] = (
-        "profile" if given else "supported" if chosen else "engine"
-    )
+    set_by: ContextFrom = "profile" if given else "supported" if chosen else "engine"
+    if picked and not given:
+        set_by = "load"
     return replace(
         load,
-        profile=replace(load.profile, context_length=length),
-        longest_context=length,
-        context=ContextSupport(supported, bound, own, set_by, tuple(warnings)),
+        profile=replace(load.profile, context_length=None if set_by == "load" else length),
+        longest_context=own if set_by == "load" else length,
+        context=ContextSupport(supported, bound, own, set_by, tuple(warnings), picked),
     )
 
 

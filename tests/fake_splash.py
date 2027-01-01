@@ -91,7 +91,7 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ready": not recovering,
-                    "maximum_context_tokens": min(int(OPTIONS["--max-context"]), MODEL_MAX),
+                    "maximum_context_tokens": min(CONTEXT, MODEL_MAX),
                     "streamed_experts": {"cap_bytes": 1} if HOW == "streams" else None,
                     "memory_plan": {"budget": {"context_bounds": {"bound": BOUND}}},
                     "active_requests": [] if recovering else active,
@@ -162,6 +162,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 OPTIONS = options()
+# Without one, the real one takes the longest that fits.
+CONTEXT = int(OPTIONS.get("--max-context", MODEL_MAX))
 RUNNING: list[None] = []
 KEYS: list[str] = []
 """The `Authorization` of every request that needs one."""
@@ -176,7 +178,7 @@ if HOW == "fails":
     print("looked in", os.environ["HOME"], "with", os.environ["SPLASH_API_KEY"], flush=True)
     sys.exit(1)
 # The real one does not cut a context that is above the model's: it does not start.
-if HOW not in ("streams", "context-cut-for-memory") and int(OPTIONS["--max-context"]) > MODEL_MAX:
+if HOW not in ("streams", "context-cut-for-memory") and CONTEXT > MODEL_MAX:
     print(f"error: Qwen4 serves at most {MODEL_MAX} tokens of context", file=sys.stderr, flush=True)
     sys.exit(1)
 if "--persistent-cache" in OPTIONS:

@@ -479,7 +479,10 @@ class OneModelInstance:
         if self._stop_asked or self._ended.done():
             raise EngineError("the engine was stopped while it was starting")
         asked = self._load.profile.context_length
-        if asked is not None and least is not None and least < asked:
+        if self._load.context is not None and self._load.context.set_by == "load":
+            self._context_cut_to = least  # no length was asked for, so State shows this one
+            log.info("%s gets the context that its engine picked: %s", self._load.alias, least)
+        elif asked is not None and least is not None and least < asked:
             self._context_cut_to = least
             log.warning(
                 "%s gets a context of %d tokens per request, not the %d of its profile: "

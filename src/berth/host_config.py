@@ -419,6 +419,10 @@ class _EngineBase(Strict):
     """The context has to fit in what the load reserves, which is a limit that the engine is given.
     Otherwise it can take what the memory budget leaves."""
 
+    picks_context: ClassVar[bool] = False
+    """Without a context length, the engine takes the longest that fits when it loads the model, up
+    to what the model was made for. It knows that better than the catalog's numbers say."""
+
     default_drafting: ClassVar[bool] = False
     """The setting `drafting` of a profile that does not give it."""
 
@@ -788,6 +792,7 @@ class SplashEngine(OneModelEngine):
     reads_from_disk: ClassVar[bool] = True
     chooses_context: ClassVar[bool] = True
     context_in_load: ClassVar[bool] = True
+    picks_context: ClassVar[bool] = True
 
     @field_validator("settings")
     @classmethod
@@ -805,7 +810,8 @@ class SplashEngine(OneModelEngine):
     @property
     def context(self) -> ContextLimits | None:
         given = self.context_length
-        return ContextLimits(given.default, given.max or splash.MAX_CONTEXT)
+        # A maximum that is the most that Splash takes at all limits nothing.
+        return ContextLimits(given.default, None if given.max == splash.MAX_CONTEXT else given.max)
 
     @property
     def default_prompt_cache(self) -> PromptCache:
