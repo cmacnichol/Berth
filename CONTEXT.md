@@ -54,6 +54,10 @@ _Avoid_: "image model" for a chat model that reads pictures, "audio" or "voice" 
 How much text one request may use, prompt and answer together. It is per request, whatever the number of requests in parallel. A load for images, video, speech or transcription has none.
 _Avoid_: using it for an engine's total across parallel requests
 
+**Supported context length**:
+The context length that Berth chooses for a name when nobody has set one: the model's own, or the longest that the memory has room for when the model is loaded alone, or the engine's maximum, whichever is shortest. It is known only when the catalog says what the model was made for and how much memory a token takes. A length that somebody set is never changed.
+_Avoid_: "maximum" alone; it refuses nothing
+
 **Engine profile**:
 The load settings for one model on one engine: context length, requests in parallel, whether drafting is on and with which draft, idle unload time, whether it is kept loaded, engine options. Kept in Berth, by a workload or as a model's default.
 

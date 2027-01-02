@@ -30,7 +30,7 @@ Every answer from an engine, an error too, has the header `Berth-Alias` with the
 
 `/v1/models` is the OpenAI list with every workload and alias, except those that the operator hides ([configuration.md](configuration.md#the-model-list)). A hidden name still answers. Each entry has four fields more.
 
-`max_model_len` is the context length of that name: the tokens for one request, prompt and answer together, whatever the number of requests in parallel. For embeddings on `mlx-serve` it is for one input ([configuration.md](configuration.md), "The `mlx-serve` support profile"). It is what the name's engine profile asks for, with the defaults filled in. While the model is loaded and its engine gives less, it is that lower number. It is `null` when `ready` is `false`, for images, video, speech and transcription, and for a model on oMLX, whose context length Berth does not set.
+`max_model_len` is the context length of that name: the tokens for one request, prompt and answer together, whatever the number of requests in parallel. For embeddings on `mlx-serve` it is for one input ([configuration.md](configuration.md), "The `mlx-serve` support profile"). It is what the name's engine profile asks for, else the supported length or the engine's default ([configuration.md](configuration.md), "The context length"). While the model is loaded and its engine gives less, it is that lower number. It is `null` when `ready` is `false`, for images, video, speech and transcription, and for a model on oMLX, whose context length Berth does not set.
 
 `context_length` is always the same as `max_model_len`, and `architecture` is an object with `output_modalities`, a list of what the name answers with. They have the names and shape of OpenRouter's model list, for clients that find their models with it:
 
@@ -188,7 +188,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 
 | Endpoint | What it does |
 |---|---|
-| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, `engine_types`, what each type of engine can be given (its `kind`, `formats`, `tasks`, `settings`, the `profile_settings` a model may be allowed, `support_options` and `support_notes`), and each engine's name, formats, allowed settings, `tasks` it can be used for, context length limits and `support_options`: for an engine type with a support profile, each option that can be set, with its `name`, `kind` (`flag`, `whole number`, `number`, `choice`, `size`, `true or false`, `text`, `JSON object` or `JSON list`; with `choices`, a `whole number` or `number` takes only those), `choices`, `minimum`, `maximum`, `when_left_out` and `help`, and `null` for any other. An engine type with something to know before choosing it, as `splash`, also has `support_notes`, a text. An engine with the setting `prompt_cache`, as `splash`, has its value in `prompt_cache`. An engine where drafting is on without being asked for, as `splash`, has `drafting`, `true`, which comes before that of `setting_defaults`. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
+| `GET host` | The host name, `api_version` (`1`), Berth's version, the model source, the default engine for each format, `engine_types`, what each type of engine can be given (its `kind`, `formats`, `tasks`, `settings`, the `profile_settings` a model may be allowed, `support_options` and `support_notes`), and each engine's name, formats, allowed settings, `tasks` it can be used for, context length default and maximum (`max` is `null` when there is none) and `support_options`: for an engine type with a support profile, each option that can be set, with its `name`, `kind` (`flag`, `whole number`, `number`, `choice`, `size`, `true or false`, `text`, `JSON object` or `JSON list`; with `choices`, a `whole number` or `number` takes only those), `choices`, `minimum`, `maximum`, `when_left_out` and `help`, and `null` for any other. An engine type with something to know before choosing it, as `splash`, also has `support_notes`, a text. An engine with the setting `prompt_cache`, as `splash`, has its value in `prompt_cache`. An engine where drafting is on without being asked for, as `splash`, has `drafting`, `true`, which comes before that of `setting_defaults`. `setting_defaults` and `max_parallel` are what a setting gets that no profile states, and the most requests in parallel |
 | `GET state` | The memory reserved and measured in each part of the budget, the host's free memory, the workloads, every load with its requests, the names that cannot be served (`rejected`) and those whose last load failed (`failed`), with the reasons, and when it failed (`failed_at`). In `not_loaded`, each model with `keep_loaded` of `when_possible` that has no load now: its `names`, `alias`, `engine`, `size_bytes`, `size_stated` and the `reason`. The last `events`, and `measurements`, `reservation`, `engines` and `catalog`, below. Also the host name, `api_version` and the entries' `version` |
 | `POST loads` | Loads a model without a request: [below](#loading-a-model-without-a-request) |
 | `POST loads/<id>/unload` | Unloads a load, resident or not. A busy one is drained first: the answer is `202` at once, and `in_flight` in state is what it still waits for |
@@ -210,6 +210,7 @@ All of it is under `/api/v1/`. Paths of registered model files appear here and n
 | `GET settings`, `PUT settings` | The settings that Berth keeps itself: [below](#settings) |
 | `GET settings/export` | The same settings, in the form of `settings.json`. `409` with `code: settings_unusable` while some of them cannot be used |
 | `GET files?folder=<path>` | What one folder inside the model folders holds: name, path, `kind` (`folder`, `file` or `link`) and size. Without `folder`, the model folders. A `link` leads out of the model folders, or to nothing, and is not followed |
+| `POST context-length` | What context length an entry would get that is not saved: [below](#the-context-length-of-an-entry). Changes nothing |
 
 For the three on a load: `404` when there is no such load, `409` when it cannot be done now, for example while the model is loading, or a reload while its engine can load nothing. A `cancel` that ends a load answers `200` with the load as it was last; every other success is a `202`. An unload or reload of an `unknown` load is accepted, and carried out once Berth can use the engine again.
 
@@ -219,7 +220,7 @@ In state, a load is `outdated` when its alias has moved to other files since it 
 
 A load's `keep_loaded` is `no`, `when_possible` or `always`, the strongest of the names that share it. `resident` is `true` only for `always`. `served` of an entry has both for the name alone. In a `profile` that is sent, `resident` with `true` or `false` is still taken for `always` or `no`, but not beside `keep_loaded`; every answer has `keep_loaded` there.
 
-A load's `context_length` is what its profile asks for one request, or `null` where the engine has no such setting. `context_cut_to` is what the engine gives when that is less, else `null`: `llama-server` and `mlx-serve` cut it to the length the model was made for. It is known once the model is loaded; `served` of an entry shows what is asked for.
+A load's `context_length` is what its profile asks for one request, or `null` where the engine has no such setting. When nobody set one and the engine picks it, it is `null` until the model is loaded, and then what the engine picked. `context_cut_to` is what the engine gives when that is less, else `null`: `llama-server` and `mlx-serve` cut it to the length the model was made for. It is known once the model is loaded; `served` of an entry shows what is asked for.
 
 A load's `prompt_cache` is its prompt cache on disk, or `null` for an engine without the setting and while there is no process: `setting` (`persistent`, `session` or `off`, as the load was started), `used_bytes` and `limit_bytes` (what it takes and may take now), `persistent` (whether the engine says that it keeps it after it stops) and `off_reason` (why it keeps none although it was asked to, with folders left out). A value that the engine does not give is `null`. `served` of an entry has `prompt_cache` too, the setting alone. With `persistent`, prompts and replies are on the host's disk unencrypted ([configuration.md](configuration.md), "The prompt cache of Splash").
 
@@ -555,9 +556,30 @@ The records have no text of a request or an answer. **A parameter that Berth can
 
 A name can have both `reasons` and `served`: its files were there and are missing now, or the catalog no longer has a model for it that can be served. It answers while it is loaded.
 
-With the catalog, `models` holds its models, and each has `revision`, `size_bytes`, `on_demand_bytes` (how many of them are a table that `llama-server` can read when it needs it, or `null`; dependencies and drafts have it too), `context_length` (the most tokens the model was made for, or `null` when the catalog does not say), `on_serving_tier`, `engines`, `suggested_engines`, `incompatible_engines`, `dependencies` and `drafts` in place of the files. Each draft has `incompatible_engines` too. That list is empty when the catalog does not send it. The models are not Berth's to change: `PUT` and `DELETE` on a model, and `GET files`, get `409` with `code: models_from_catalog`. Registered models stay in `workloads.json`, and in an export and import.
+With the catalog, `models` holds its models, and each has `revision`, `size_bytes`, `on_demand_bytes` (how many of them are a table that `llama-server` can read when it needs it, or `null`; dependencies and drafts have it too), `context_length` (the most tokens the model was made for, or `null` when the catalog does not say), `context_bytes_per_token` (what one more token of a request takes in memory, or `null`; drafts have it too), `on_serving_tier`, `engines`, `suggested_engines`, `incompatible_engines`, `dependencies` and `drafts` in place of the files. Each draft has `incompatible_engines` too. That list is empty when the catalog does not send it. The models are not Berth's to change: `PUT` and `DELETE` on a model, and `GET files`, get `409` with `code: models_from_catalog`. Registered models stay in `workloads.json`, and in an export and import.
 
 `problems` lists what is wrong with the host itself, such as a missing model folder, and why Berth does not use the catalog's latest inventory or cannot keep it on disk.
+
+### The context length of an entry
+
+`served` of a workload or model has `context` beside `context_length`. It is `null` where the engine has no such setting:
+
+| Field | Content |
+|---|---|
+| `supported` | The supported context length, or `null` when it is not known |
+| `bound` | What keeps it from being longer: `model`, `memory` or `engine` |
+| `model` | What the model was made for, or `null` |
+| `set_by` | Where `context_length` comes from: `profile` (the workload or the model default), `supported`, `engine` (its default) or `load`: the engine picks it when it loads the model, and `context_length` is `null` until a load in State has it |
+| `warnings` | Why a length that somebody set may not work, as sentences without a full stop. It is used all the same |
+| `picked_at_load` | `true` when the engine picks the length unless somebody sets one, as Splash does. `supported` is then `null` |
+
+`POST context-length` gives the same for an entry that is not saved, so that a form can show it:
+
+```json
+{ "alias": "coder", "workload": "coding", "engine": null, "profile": { "parallel": 2 } }
+```
+
+Without `workload` the question is about the model default of `alias`. `engine` and `profile` may be left out. The answer has `engine`, `context_length`, `context` as above and `reasons`. When the entry could not be served, the first three are `null` and `reasons` says why. Whether the model fits in the memory budget is not checked here. A question that cannot be read gets `400`.
 
 ### Edits
 

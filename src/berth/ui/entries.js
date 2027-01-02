@@ -4,7 +4,7 @@ import { call, entryPath, Refused } from "./api.js";
 import { ask, h, list, show, showFields } from "./dom.js";
 import { chooseFile } from "./files.js";
 import { PHASES } from "./state.js";
-import { count, engineOf, KEEP_LOADED, SECTIONS, served, SETTINGS, size } from "./words.js";
+import { count, engineOf, KEEP_LOADED, SECTIONS, served, SETTINGS, size, tokens } from "./words.js";
 
 // --- Sending an edit ---
 
@@ -236,9 +236,73 @@ const plain = (setting, value) => {
   return value ? "on" : "off";
 };
 
+// What Berth says about the context length of a form that is not saved yet: what is supported, what
+// bounds it, and what is doubtful about a longer one. `asked` gives the question, or null.
+function contextAdvice(asked) {
+  const element = h("p", { class: "hint", id: "f-context_length-supported", role: "status" });
+  let timer;
+  let latest = 0;
+  // A text that stays the same is not put there again, or a screen reader would repeat it.
+  const say = (text, warnings = []) => {
+    const parts = [text, ...warnings.map((one) => h("span", { class: "attention" }, ` ${one}.`))];
+    if (element.textContent !== parts.map((one) => one.textContent ?? one).join("")) show(element, parts);
+  };
+  const tell = ({ context_length: length, context, reasons = [], unread }) => {
+    const input = element.parentElement?.querySelector("input");
+    // What the model default says stays as it is.
+    if (input?.placeholder.startsWith("Default")) {
+      input.placeholder = context && length !== null && context.set_by !== "profile" ? `Default: ${length}` : "Default";
+    }
+    if (unread) return say("Supported: not known, because a setting is not complete or Berth does not answer.");
+    if (!context) return say(reasons.length ? `Supported: not known. This cannot be served: ${reasons.join("; ")}.` : "");
+    const { supported, bound, model, set_by: from, warnings, picked_at_load: picked } = context;
+    if (picked) {
+      const most = model === null ? "" : `, at most the ${tokens(model)} that the model was made for`;
+      return say(
+        `Left empty, the engine picks the length when it loads the model: what fits in the memory reserved for the load${most}. The State page shows it then. More memory gives a longer one.`,
+        warnings,
+      );
+    }
+    const why = {
+      model: "the length that the model was made for",
+      memory: "what the memory has room for, by an estimate",
+      engine: "the engine's maximum",
+    }[bound];
+    const known =
+      supported === null
+        ? `Supported: not known.${model === null ? "" : ` The model was made for ${tokens(model)}.`}`
+        : `Supported: ${tokens(supported)}, ${why}.`;
+    const own =
+      supported !== null && from === "engine"
+        ? ` Left empty, this engine gives its default of ${tokens(length)}, because it takes the memory for all of it at once.`
+        : "";
+    say(known + own, warnings);
+  };
+  const look = async (mine) => {
+    let answer;
+    try {
+      const question = asked();
+      answer = question ? await call("POST", "context-length", { body: question }) : {};
+    } catch {
+      answer = { unread: true };
+    }
+    if (mine === latest && element.isConnected) tell(answer);
+  };
+  return {
+    element,
+    look: () => {
+      const mine = ++latest; // at once, so that an answer on the way is late from now on
+      clearTimeout(timer);
+      timer = setTimeout(() => look(mine), 300);
+    },
+  };
+}
+
+const doubts = (one) => (one.served?.context?.warnings ?? []).map((text) => h("p", { class: "attention" }, `${text}.`));
+
 // The engine and settings part, which a workload and a model default share. `values` and `chosen`
 // hold what the user has entered, as text; empty means left out.
-function settingsFields({ host, model, fallback, values, chosen, redraw }) {
+function settingsFields({ host, model, fallback, values, chosen, redraw, advice }) {
   const format = model?.format;
   const engines = host.engines.filter((engine) => !format || engine.formats.includes(format));
   // Berth says which engine it picks when none is named here: it depends on the task.
@@ -294,9 +358,10 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
     const shared = {
       id,
       value: values[setting] ?? "",
-      "aria-describedby": `${id}-hint`,
+      "aria-describedby": setting === "context_length" ? `${id}-hint ${advice.element.id}` : `${id}-hint`,
       oninput: (event) => {
         values[setting] = event.target.value;
+        advice.look();
         // Another task can mean another engine, and what is said about the cache depends on it.
         if (setting === "task" || setting === "prompt_cache") redraw();
       },
@@ -342,7 +407,7 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
       ];
     }
     const limits = {
-      context_length: { min: 1, max: engine?.context_length?.max, step: 1 },
+      context_length: { min: 1, step: 1 },
       parallel: { min: 1, max: host.max_parallel, step: 1 },
       idle_unload_s: { min: 1, step: 1 },
       memory_gb: { min: 0, step: "any" },
@@ -363,7 +428,6 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
     if (!allowed(setting) && values[setting]) {
       return `${name ?? "This engine"} does not allow this. Leave it out to save.`;
     }
-    const most = setting === "context_length" && engine?.context_length?.max;
     if (setting === "drafting" && !Object.keys(model?.drafts ?? {}).length) {
       return "This model has no draft.";
     }
@@ -372,11 +436,11 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
     return (
       SETTINGS[setting].hint +
       (none ? ` ${name} takes none yet.` : "") +
-      (most ? ` Up to ${most}.` : "") +
       (also ? ` Added to those of the model default: ${plain(setting, also)}.` : "")
     );
   };
 
+  advice.look();
   return [
     field(
       "f-engine",
@@ -413,7 +477,11 @@ function settingsFields({ host, model, fallback, values, chosen, redraw }) {
           offered(setting) || values[setting] || (setting === "prompt_cache" && cacheInTheWay),
       )
       .filter((setting) => setting !== "draft" || Object.keys(model?.drafts ?? {}).length || values.draft)
-      .map((setting) => field(`f-${setting}`, SETTINGS[setting].label, control(setting), hint(setting))),
+      .map((setting) => {
+        const shown = field(`f-${setting}`, SETTINGS[setting].label, control(setting), hint(setting));
+        if (setting === "context_length") shown.append(advice.element);
+        return shown;
+      }),
   ];
 }
 
@@ -624,6 +692,7 @@ export function workloadsPage(context) {
               ),
               h("p", null, one.alias, one.served && ` on ${engineOf(one.served)}`),
               one.served && h("p", { class: "hint" }, served(one.served)),
+              doubts(one),
               reasonsOf(one),
               one.switches_with.length > 0 &&
                 h(
@@ -661,6 +730,9 @@ export function workloadPage(context, name, alias) {
   const chosen = { name: name ?? "", alias: one?.alias ?? alias ?? "", engine: one?.engine ?? "" };
   const values = asText(one?.profile);
   const known = Object.keys(entries.models);
+  const body = () => ({ alias: chosen.alias, engine: chosen.engine || null, profile: asProfile(values) });
+  // The name has no part in it, and may not be typed yet.
+  const advice = contextAdvice(() => (chosen.alias ? { ...body(), workload: name ?? "new" } : null));
 
   const fields = (redraw) => [
     field(
@@ -701,6 +773,7 @@ export function workloadPage(context, name, alias) {
       values,
       chosen,
       redraw,
+      advice,
     }),
   ];
   return [
@@ -713,7 +786,7 @@ export function workloadPage(context, name, alias) {
       what: { kind: "workload", list: "workloads", isNew: name === null },
       name: () => chosen.name,
       fields,
-      body: () => ({ alias: chosen.alias, engine: chosen.engine || null, profile: asProfile(values) }),
+      body,
       yes: "Save anyway",
       submit: "Save workload",
       after: (result, saved) => context.saved(result, `Saved workload ${saved}.`, "good", "#/workloads"),
@@ -783,6 +856,7 @@ export function modelsPage(context) {
               ),
               filesOf(one),
               one.served && h("p", { class: "hint" }, `${engineOf(one.served)}, ${served(one.served)}`),
+              doubts(one),
               reasonsOf(one),
               h("p", { class: "hint" }, users.length ? `Used by ${users.join(", ")}` : "No workload uses it"),
               h(
@@ -1063,6 +1137,8 @@ function defaultForm(context, alias, model) {
   const existing = entries.model_defaults[alias];
   const chosen = { engine: existing?.engine ?? "" };
   const values = asText(existing?.profile);
+  const body = () => ({ engine: chosen.engine || null, profile: asProfile(values) });
+  const advice = contextAdvice(() => ({ ...body(), alias }));
   return h(
     "section",
     { class: "second" },
@@ -1074,8 +1150,8 @@ function defaultForm(context, alias, model) {
       key: "model_defaults",
       what: { kind: "model default", list: "models", isNew: false },
       name: () => alias,
-      fields: (redraw) => settingsFields({ host, model, fallback: undefined, values, chosen, redraw }),
-      body: () => ({ engine: chosen.engine || null, profile: asProfile(values) }),
+      fields: (redraw) => settingsFields({ host, model, fallback: undefined, values, chosen, redraw, advice }),
+      body,
       yes: "Save anyway",
       submit: "Save model default",
       after: (result) => context.saved(result, `Saved the default of ${alias}.`, "good", "#/models"),

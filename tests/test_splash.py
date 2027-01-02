@@ -113,6 +113,19 @@ def test_the_command_line() -> None:
     ]
 
 
+def test_without_a_context_length_it_is_given_none() -> None:
+    built = build_command(
+        ["splash"],
+        port=1,
+        model=Path("m"),
+        projector=None,
+        draft=Path("d"),
+        max_memory=1,
+        profile=profile(context_length=None),
+    )
+    assert "--max-context" not in built
+
+
 @pytest.mark.parametrize(
     ("changes", "draft", "said"),
     [({"task": "embeddings"}, Path("d"), "chat only"), ({}, None, "needs a draft")],
@@ -607,6 +620,28 @@ async def test_chat_is_held_until_it_is_ready_and_streamed(
         assert (await berth.call("POST", unload, headers=OPERATOR)).status == 202
         await berth.until_loads_are()
         assert running(files) == []
+
+
+@run_async
+async def test_it_picks_the_context_length_when_nobody_set_one(
+    files: Files, engines: FakeOmlx
+) -> None:
+    add_engine(files, context_length={"default": 4096})
+    async with engines.running(), berth_with(files, engines) as berth:
+        served = (await berth.call("GET", "/api/v1/entries", headers=OPERATOR)).data
+        served = served["workloads"]["chat"]["served"]
+        assert served["context_length"] is None
+        assert (served["context"]["set_by"], served["context"]["picked_at_load"]) == ("load", True)
+
+        async def listed() -> int | None:
+            models = (await berth.call("GET", "/v1/models")).data["data"]
+            return next(one["max_model_len"] for one in models if one["id"] == "chat")
+
+        assert await listed() is None
+        await chat(berth, "chat")
+        [load] = (await berth.state())["loads"]
+        assert (load["context_length"], load["context_cut_to"]) == (16384, None)
+        assert await listed() == 16384
 
 
 def test_it_may_reserve_less_than_the_files_take(files: Files) -> None:

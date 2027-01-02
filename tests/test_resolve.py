@@ -155,10 +155,6 @@ def test_a_profiles_own_prompt_cache_counts(files: Files) -> None:
         ({"alias": "gone"}, "there is no registered model with the alias gone"),
         ({"engine": "gone"}, "there is no engine gone that can be used"),
         ({"engine": "omlx"}, "engine omlx does not serve gguf"),
-        (
-            {"profile": {"context_length": 32769}},
-            "context_length 32769 (workload coding) is above the maximum of 32768",
-        ),
         ({"profile": {"memory_gb": 0.0009}}, "is below the size of the files, 0.001 GB"),
         ({"profile": {"drafting": True}}, "drafting is on and the model has no draft"),
     ],

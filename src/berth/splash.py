@@ -270,8 +270,6 @@ def build_command(
         raise ValueError(f"Berth uses Splash for chat only, not for {profile.task}")
     if draft is None:
         raise ValueError("Splash always drafts, so the load needs a draft")
-    if profile.context_length is None:
-        raise ValueError("Splash needs a context length")
     command = [*program, "serve", "--host", LISTEN_HOST, "--port", str(port)]
     command += ["--model", MODEL_NAME, "--model-dir", str(model), "--draft-model", str(draft)]
     options = PROFILE.merge(engine_options, dict(profile.options))
@@ -281,7 +279,8 @@ def build_command(
     # Without it Splash refuses a request with an `Origin` header, which Berth passes on. Only a
     # request with the instance's key gets an answer.
     command += ["--allowed-origin", "*"]
-    command += ["--max-context", str(profile.context_length)]
+    if profile.context_length is not None:
+        command += ["--max-context", str(profile.context_length)]
     command += ["--max-concurrent-requests", str(profile.parallel)]
     # What it reads from the SSD to stay within this is its own choice: some of its models are
     # made to run so.

@@ -165,6 +165,14 @@ async def test_what_the_entries_show(files: Files) -> None:
                 "next_engine": None,
                 "task": "chat",
                 "context_length": 8192,
+                "context": {
+                    "supported": None,
+                    "bound": None,
+                    "model": None,
+                    "set_by": "profile",
+                    "picked_at_load": False,
+                    "warnings": [],
+                },
                 "parallel": 2,
                 "drafting": False,
                 "draft": None,
@@ -317,12 +325,6 @@ async def test_the_version_outlives_a_restart(files: Files) -> None:
             {"alias": "small", "profile": {"drafting": True}},
             422,
             "drafting is on and the model has no draft",
-        ),
-        (
-            "workloads/new",
-            {"alias": "coder", "profile": {"context_length": 32769}},
-            422,
-            "is above the maximum of 32768",
         ),
         (
             "workloads/new",

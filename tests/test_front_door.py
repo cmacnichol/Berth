@@ -712,7 +712,7 @@ async def test_the_model_list_says_what_each_name_answers_with(files: Files) -> 
         "order": {"alias": "coder", "profile": {"task": "rerank"}},
         "broken": {"alias": "gone"},
         # Its task is known, but it cannot be served.
-        "too-long": {"alias": "coder", "profile": {"context_length": 65536}},
+        "no-draft": {"alias": "coder", "profile": {"drafting": True}},
     }
     async with door(files, FakeEngine(echo)) as berth:
         listed = (await berth.call("GET", "/v1/models")).data["data"]
@@ -724,7 +724,7 @@ async def test_the_model_list_says_what_each_name_answers_with(files: Files) -> 
             "search": {"output_modalities": ["embeddings"]},
             "order": {"output_modalities": ["rerank"]},
             "broken": {"output_modalities": []},
-            "too-long": {"output_modalities": []},
+            "no-draft": {"output_modalities": []},
         }
 
 
@@ -735,7 +735,7 @@ async def test_the_model_list_has_the_context_length_of_each_name(files: Files) 
         # For one request, so not the 65536 that the engine is given for both together.
         "long": {"alias": "coder", "profile": {"context_length": 32768, "parallel": 2}},
         "broken": {"alias": "gone"},
-        "too-long": {"alias": "coder", "profile": {"context_length": 65536}},
+        "longer": {"alias": "coder", "profile": {"context_length": 65536}},
         "too-large": {"alias": "coder", "profile": {"context_length": 2048, "memory_gb": 1}},
     }
     engine = FakeEngine(echo)
@@ -744,8 +744,9 @@ async def test_the_model_list_has_the_context_length_of_each_name(files: Files) 
             "coding": 8192,
             "coder": 8192,
             "long": 32768,
+            "longer": 65536,  # above the engine's maximum, which is only for what Berth chooses
             # oMLX is told none, and these cannot be served.
-            **dict.fromkeys(("chat", "small", "broken", "too-long", "too-large")),
+            **dict.fromkeys(("chat", "small", "broken", "too-large")),
         }
         assert berth.launcher.instances == []
         assert engine.received == []

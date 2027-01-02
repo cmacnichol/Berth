@@ -168,6 +168,8 @@ def _print_names(checked: Checked) -> None:
         details = [resolved.alias, resolved.engine, profile.task]
         if profile.context_length is not None:
             details.append(f"context {profile.context_length}")
+        elif resolved.context is not None:
+            details.append("context picked by the engine")
         details.append(f"parallel {profile.parallel}")
         if resolved.draft is not None:
             details.append(f"draft {resolved.draft.alias}")

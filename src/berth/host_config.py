@@ -6,7 +6,7 @@ Reading it opens this one file and nothing else.
 import ipaddress
 import re
 from collections.abc import Callable, Container, Hashable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Self, get_args
 from urllib.parse import urlsplit
@@ -360,11 +360,12 @@ HooksAddress = Annotated[Address, BeforeValidator(_loopback_address), PlainSeria
 
 class ContextLength(Strict):
     default: Annotated[int, Field(ge=1)]
-    max: Annotated[int, Field(ge=1)]
+    max: Annotated[int, Field(ge=1)] | None = None
+    """The longest that Berth chooses by itself. A length that somebody set may be above it."""
 
     @model_validator(mode="after")
     def _in_order(self) -> Self:
-        if self.default > self.max:
+        if self.max is not None and self.default > self.max:
             raise ValueError(f"default {self.default} is above max {self.max}")
         return self
 
@@ -410,6 +411,18 @@ class _EngineBase(Strict):
     before the request goes there. Otherwise it takes all of it when it loads the model, or has been
     given a limit for everything."""
 
+    chooses_context: ClassVar[bool] = False
+    """A name without a context length gets the one that is supported. Otherwise it gets the
+    engine's default."""
+
+    context_in_load: ClassVar[bool] = False
+    """The context has to fit in what the load reserves, which is a limit that the engine is given.
+    Otherwise it can take what the memory budget leaves."""
+
+    picks_context: ClassVar[bool] = False
+    """Without a context length, the engine takes the longest that fits when it loads the model, up
+    to what the model was made for. It knows that better than the catalog's numbers say."""
+
     default_drafting: ClassVar[bool] = False
     """The setting `drafting` of a profile that does not give it."""
 
@@ -439,6 +452,11 @@ class _EngineBase(Strict):
         """What the engine takes for the context when it loads the model, at `per_token` bytes for
         a token with 16-bit values."""
         return 0
+
+    def bytes_per_token(self, profile: EffectiveProfile, per_token: int) -> int:
+        """What one more token of context for each request takes, with all requests in parallel.
+        `per_token` is as for `context_bytes`."""
+        return per_token * profile.parallel
 
     def reads_on_demand(self, profile: EffectiveProfile, version: str | None) -> bool:
         """Whether this version surely reads a table that the catalog gives as `on_demand_bytes`
@@ -577,6 +595,9 @@ class LlamaServerEngine(OneModelEngine):
     def context_bytes(self, profile: EffectiveProfile, per_token: int) -> int:
         return llama_server.context_bytes(profile, self.options, per_token)
 
+    def bytes_per_token(self, profile: EffectiveProfile, per_token: int) -> int:
+        return self.context_bytes(replace(profile, context_length=1), per_token)
+
     def reads_on_demand(self, profile: EffectiveProfile, version: str | None) -> bool:
         options = llama_server.PROFILE.merge(self.options, dict(profile.options))
         return llama_server.reads_on_demand(options, version)
@@ -599,6 +620,7 @@ class MlxServeEngine(OneModelEngine):
     """One for images, video or sound has none, and any other needs it."""
     tasks: Annotated[tuple[Task, ...], BeforeValidator(_mlx_serve_tasks)] = ("chat", "embeddings")
     context_grows: ClassVar[bool] = True
+    chooses_context: ClassVar[bool] = True
 
     support: ClassVar = mlx_serve.PROFILE
     blocked_options_from: ClassVar = mlx_serve.PROFILE.made_from
@@ -768,6 +790,9 @@ class SplashEngine(OneModelEngine):
     model_name: ClassVar[str | None] = splash.MODEL_NAME
     default_drafting: ClassVar[bool] = True
     reads_from_disk: ClassVar[bool] = True
+    chooses_context: ClassVar[bool] = True
+    context_in_load: ClassVar[bool] = True
+    picks_context: ClassVar[bool] = True
 
     @field_validator("settings")
     @classmethod
@@ -777,9 +802,16 @@ class SplashEngine(OneModelEngine):
 
     @model_validator(mode="after")
     def _context_exists(self) -> Self:
-        if self.context_length is not None and self.context_length.max > splash.MAX_CONTEXT:
+        given = self.context_length
+        if max(given.default, given.max or 0) > splash.MAX_CONTEXT:
             raise ValueError(f"context_length: Splash takes at most {splash.MAX_CONTEXT} tokens")
         return self
+
+    @property
+    def context(self) -> ContextLimits | None:
+        given = self.context_length
+        # A maximum that is the most that Splash takes at all limits nothing.
+        return ContextLimits(given.default, None if given.max == splash.MAX_CONTEXT else given.max)
 
     @property
     def default_prompt_cache(self) -> PromptCache:
@@ -818,6 +850,11 @@ class SplashEngine(OneModelEngine):
             problems.append(
                 f"prompt_cache is {asked}, and the engine's is {self.prompt_cache}: a profile may "
                 "only lower it"
+            )
+        if (profile.context_length or 0) > splash.MAX_CONTEXT:
+            problems.append(
+                f"context_length is {profile.context_length}, and Splash takes at most "
+                f"{splash.MAX_CONTEXT}"
             )
         if profile.parallel > splash.MAX_PARALLEL:
             problems.append(
