@@ -415,6 +415,10 @@ class _EngineBase(Strict):
     """A name without a context length gets the one that is supported. Otherwise it gets the
     engine's default."""
 
+    sizes_context: ClassVar[bool] = False
+    """It takes the memory for the whole context of a chat model when it loads it, so the load gets
+    a length by what is free then, and is loaded again when a request needs a longer one."""
+
     context_in_load: ClassVar[bool] = False
     """The context has to fit in what the load reserves, which is a limit that the engine is given.
     Otherwise it can take what the memory budget leaves."""
@@ -574,6 +578,7 @@ class LlamaServerEngine(OneModelEngine):
     known_settings: ClassVar = tuple(name for name in ALL_SETTINGS if name != "prompt_cache")
     tasks: ClassVar[tuple[Task, ...]] = TEXT_TASKS
     parallel_is_load_setting: ClassVar[bool] = True
+    sizes_context: ClassVar[bool] = True
 
     @model_validator(mode="before")
     @classmethod

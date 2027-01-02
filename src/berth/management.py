@@ -1235,6 +1235,7 @@ def _load(
         "prompt_cache": asdict(cache) if cache is not None else None,
         "context_length": load.context_length,
         "context_cut_to": load.context_cut_to,
+        "context_now": load.context_now,
         "in_flight": load.in_flight,
         "running_requests": [_request(one) for one in load.running_requests],
         "queued": load.queued,

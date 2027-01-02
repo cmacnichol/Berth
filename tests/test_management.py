@@ -171,6 +171,7 @@ async def test_what_the_entries_show(files: Files) -> None:
                     "model": None,
                     "set_by": "profile",
                     "picked_at_load": False,
+                    "sized_at_load": False,
                     "warnings": [],
                 },
                 "parallel": 2,

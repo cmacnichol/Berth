@@ -78,6 +78,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 - Idle models that go for low free memory although nothing waits (issue 192), on a real host: that one model goes, that the free memory rises by what it had, and that the event is right.
 - A table that `llama-server` reads when it needs it (issue 227), with a real model of more than 4 GiB of it: the memory of the process after the load and after long answers, beside the same model with `lazy-mode` off; and `on_demand_bytes` from a real ModelHarbor. No such model is on the inference host, and a download needs the owner's word.
 - The supported context length (issue 231) with a real catalog, and that `mlx-serve` starts with a model's own long context. On Splash, which picks the length itself: a model that is no mixture of experts, and a prompt near the full length.
+- The context of `llama-server` at each load (issue 232): a large model, several requests in parallel, `keep_free_gb` being what bounds it, and a real catalog, which does not send the memory of a token yet.
 - Each model's `context_length` from a real ModelHarbor (issue 175), which sends it since its `1.0.0rc6`.
 - Rerank, and embeddings and rerank inputs over 2048 tokens, on macOS and Linux. On Windows they were right on 2026-12-25 with a real `llama-server` on the CPU and on a graphics card.
 - A long prompt on a real `llama-server` with `--sse-ping-interval 10` through the LLM gateway. With a fake engine that sends the same comment lines it came through ([design.md](design.md), "What the LLM gateway does with Berth's answers").
@@ -108,6 +109,7 @@ Everything that touches an engine, a catalog or the inference host, except what 
 
 | Date | Change |
 |---|---|
+| 2027-01-01 | On `llama-server` a chat model gets the context that fits in the memory free at each load, and is loaded again for a longer conversation (issue 232): [design.md](design.md), "The context of `llama-server`". Ran on macOS with a real `llama-server`, a small model and a fake catalog |
 | 2027-01-01 | A name without a context length gets the supported one: the model's own or the longest that fits alone in the memory budget. The engine's maximum is optional, and a length that somebody sets is never refused but gets a warning (issue 231): [design.md](design.md), "The supported context length". On Splash the engine picks the length, which ran on macOS with Splash 1.9.2. The rest was tested with a fake catalog and fake engines only |
 | 2027-01-01 | Memory is given in the order in which requests came, across all models, and a busy model in the way is drained at once (issue 230): [design.md](design.md), "One order for memory". Tested with fake engines and at random only |
 | 2027-01-01 | With `keep_free_gb`, idle models go one at a time when free memory stays low although nothing waits, and no more once that does not help (issue 192): [design.md](design.md), "Free memory". Tested with made-up measurements only |

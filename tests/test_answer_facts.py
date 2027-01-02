@@ -228,6 +228,14 @@ def test_what_is_no_error(body: dict[str, Any]) -> None:
     assert not of_stream(RESPONSES, body).error
 
 
+def test_the_tokens_of_a_prompt_that_was_refused() -> None:
+    error = {"code": 400, "message": "too long", "n_prompt_tokens": 9000, "n_ctx": 4096}
+    assert of_whole(CHAT, {"error": error}).too_long == 9000
+    assert of_whole(CHAT, {"error": error}).tokens is None
+    for other in ({"n_prompt_tokens": "9000"}, "n_prompt_tokens", None, {}):
+        assert of_whole(CHAT, {"error": other}).too_long is None
+
+
 def test_when_a_stream_has_said_its_last_word() -> None:
     assert not of_stream(CHAT, TEXT).finished
     assert of_stream(CHAT, TEXT, b"[DONE]").finished

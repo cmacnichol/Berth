@@ -255,7 +255,7 @@ function contextAdvice(asked) {
     }
     if (unread) return say("Supported: not known, because a setting is not complete or Berth does not answer.");
     if (!context) return say(reasons.length ? `Supported: not known. This cannot be served: ${reasons.join("; ")}.` : "");
-    const { supported, bound, model, set_by: from, warnings, picked_at_load: picked } = context;
+    const { supported, bound, model, set_by: from, warnings, picked_at_load: picked, sized_at_load: sized } = context;
     if (picked) {
       const most = model === null ? "" : `, at most the ${tokens(model)} that the model was made for`;
       return say(
@@ -276,7 +276,10 @@ function contextAdvice(asked) {
       supported !== null && from === "engine"
         ? ` Left empty, this engine gives its default of ${tokens(length)}, because it takes the memory for all of it at once.`
         : "";
-    say(known + own, warnings);
+    const each = sized
+      ? " This is the most. Each time the model is loaded, it gets what fits in the memory that is free then, and it is loaded again when a request needs more."
+      : "";
+    say(known + own + each, warnings);
   };
   const look = async (mine) => {
     let answer;

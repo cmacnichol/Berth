@@ -20,6 +20,7 @@ from berth.resolve import ContextSupport, Resolved
 SETTINGS = ["task", "context_length", "parallel", "keep_loaded", "memory_gb", "options"]
 # The pool of oMLX leaves 6 MB of the budget, and the files of `small` take 0.5 MB.
 ROOM = 5_500_000
+AT_LOAD = {"picked_at_load": False, "sized_at_load": False}
 
 
 def serve(
@@ -146,20 +147,65 @@ def test_a_registered_model_has_the_engines_default(files: Files) -> None:
     assert files.check().names["chat"].context is None  # oMLX has no such setting
 
 
-def test_llama_server_keeps_its_default_and_says_what_is_supported(
+def on_llama_server(files: Files, catalog: FakeCatalog, **profile: Any) -> Resolved:
+    files.host["engines"]["llama"]["context_length"] = {"default": 4096}
+    files.store["workloads"]["coding"]["profile"] = profile
+    return resolved(files, catalog, "coding")
+
+
+def test_on_llama_server_the_length_of_a_chat_model_is_the_most(
     files: Files, catalog: FakeCatalog
 ) -> None:
-    """It takes the memory for all of the context when it loads the model."""
+    """What a load gets is chosen when it is started. Until then room for the default counts."""
     coder = catalog.artifacts["coder"]
     coder.context_length, coder.context_bytes_per_token = 1_000_000, 100
-    files.host["engines"]["llama"]["context_length"] = {"default": 4096}
-    for task in ("chat", "embeddings", "rerank"):
-        files.store["workloads"]["coding"]["profile"] = {"task": task}
-        coding = resolved(files, catalog, "coding")
-        assert coding.profile.context_length == 4096
-        assert known(coding) == ContextSupport(49152, "memory", 1_000_000, "engine")
-    files.store["workloads"]["coding"]["profile"] = {"options": {"cache-type-k": "f32"}}
-    assert known(resolved(files, catalog, "coding")).supported == 32768
+    plain = ContextSupport(49152, "memory", 1_000_000, "supported", sized_at_load=True)
+    coding = on_llama_server(files, catalog)
+    assert (coding.profile.context_length, known(coding)) == (49152, plain)
+    assert coding.sizing is not None
+    assert (coding.sizing.first, coding.sizing.most, coding.sizing.each) == (4096, 49152, 100)
+    assert coding.size.size == coding.sizing.size(4096)
+
+    coding = on_llama_server(files, catalog, context_length=2048, parallel=2)
+    assert coding.sizing is not None
+    assert (coding.sizing.first, coding.sizing.most, coding.sizing.each) == (2048, 2048, 200)
+    coding = on_llama_server(files, catalog, context_length=60_000)
+    assert coding.profile.context_length == 60_000
+    assert "gets what fits when it is loaded" in known(coding).warnings[0]
+    coding = on_llama_server(files, catalog, options={"cache-type-k": "f32"})
+    assert coding.profile.context_length == 32768
+    coding = on_llama_server(files, catalog, options={"cache-type-k": "q8_0"})
+    assert coding.profile.context_length == 49152  # as 16 bits: too high and not too low
+
+
+def test_with_a_stated_size_llama_server_gets_what_fits_in_it(
+    files: Files, catalog: FakeCatalog
+) -> None:
+    coder = catalog.artifacts["coder"]
+    coder.context_length, coder.context_bytes_per_token = 1_000_000, 100
+    files_mb = on_llama_server(files, catalog).size.files / 1e6
+    coding = on_llama_server(files, catalog, memory_gb=(files_mb + 2) / 1000)
+    assert (coding.profile.context_length, coding.sizing) == (19456, None)
+    coding = on_llama_server(files, catalog, memory_gb=(files_mb + 0.1) / 1000)
+    assert (coding.profile.context_length, known(coding).set_by) == (4096, "engine")
+
+
+@pytest.mark.parametrize("task", ["embeddings", "rerank"])
+def test_llama_server_keeps_its_default_for_other_tasks(
+    files: Files, catalog: FakeCatalog, task: str
+) -> None:
+    coder = catalog.artifacts["coder"]
+    coder.context_length, coder.context_bytes_per_token = 1_000_000, 100
+    coding = on_llama_server(files, catalog, task=task)
+    assert (coding.profile.context_length, coding.sizing) == (4096, None)
+    assert known(coding) == ContextSupport(49152, "memory", 1_000_000, "engine")
+
+
+def test_llama_server_keeps_its_default_without_the_numbers(
+    files: Files, catalog: FakeCatalog
+) -> None:
+    coding = on_llama_server(files, catalog)
+    assert (coding.profile.context_length, coding.sizing) == (4096, None)
 
 
 def serve_with_splash(files: Files, catalog: FakeCatalog, **engine: Any) -> None:
@@ -261,7 +307,7 @@ async def test_the_entries_and_a_form_say_what_is_supported(
         served = (await entries(berth))["workloads"]["chat"]["served"]
         supported = {"supported": 32768, "bound": "model", "model": 32768}
         assert served["context_length"] == 32768
-        says = supported | {"set_by": "supported", "warnings": [], "picked_at_load": False}
+        says = supported | {"set_by": "supported", "warnings": []} | AT_LOAD
         assert served["context"] == says
         listed = (await berth.call("GET", "/v1/models")).data["data"]
         assert {one["id"]: one["max_model_len"] for one in listed}["chat"] == 32768
@@ -335,3 +381,55 @@ async def test_another_number_cuts_off_no_running_request(
         assert (await berth.chat("chat")).status == 200
         lengths = [one.load.profile.context_length for one in berth.launcher.instances]
         assert lengths == [32768, 16384]
+
+
+@run_async
+async def test_a_prompt_that_was_longer_than_estimated_is_answered_the_next_time(
+    files: Files, catalog: FakeCatalog, stack: AsyncExitStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`llama-server` says how many tokens a prompt has that it refuses. Berth goes by that, and
+    loads the model again with a context that is long enough."""
+    async with stack:
+        serve(files, catalog)
+        files.store["workloads"]["chat"]["profile"] = {"memory_gb": 0.003}
+        coder = catalog.artifacts["coder"]
+        coder.context_length, coder.context_bytes_per_token = 1_000_000, 100
+        files.host["engines"]["llama"]["context_length"] = {"default": 4096}
+        berth: Any = None
+
+        def context() -> int:
+            return berth.launcher.instances[-1].load.profile.context_length
+
+        async def refuses(engine: Any, writer: asyncio.StreamWriter) -> None:
+            tokens, longest = len(engine.received[-1].body), context()
+            if tokens < longest or berth.launcher.instances[-1].load.alias != "coder":
+                return await echo(engine, writer)
+            what = {
+                "code": 400,
+                "type": "exceed_context_size_error",
+                "message": "the request exceeds the available context size",
+                "n_prompt_tokens": tokens,
+                "n_ctx": longest,
+            }
+            body = json.dumps({"error": what}).encode()
+            head = b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n"
+            writer.write(head + b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
+            return await writer.drain()
+
+        monkeypatch.setattr(test_catalog_serving, "echo", refuses)
+        berth = await start(stack, files, catalog)
+        assert (await berth.chat("chat")).status == 200
+        assert (await berth.chat("coding")).status == 200
+        short = context()
+        assert 8192 < short < 30_000
+        [load] = [one for one in (await berth.state())["loads"] if one["alias"] == "coder"]
+        assert (load["context_now"], load["context_length"]) == (short, 49152)
+        listed = (await berth.call("GET", "/v1/models")).data["data"]
+        assert {one["id"]: one["max_model_len"] for one in listed}["coding"] == 49152
+
+        long = json.dumps({"model": "coding", "messages": "x" * short}).encode()
+        path = "/v1/chat/completions"
+        assert (await berth.call("POST", path, long)).status == 400
+        assert context() == short
+        assert (await berth.call("POST", path, long)).status == 200
+        assert context() > short

@@ -619,6 +619,10 @@ class LoadRunner:
                 log.info("%s waits: %s", _named(load), reason)
             case Start(load):
                 log.info("%s is loading, with %s", _named(load), show_gb(load.size))
+                most = load.given.profile.context_length
+                if load.context is not None and most is not None and load.context < most:
+                    why = "%s gets a context of %d tokens per request for now, of %d at the most"
+                    log.info(why, _named(load), load.context, most)
                 self._spawn(self._running, load.id, self._run(load))
             case Stop(load):
                 log.info("%s is being unloaded: %s", _named(load), load.unloaded_for)
@@ -792,7 +796,10 @@ class LoadRunner:
             # An engine that is given a limit gets what is reserved for the load, which names that
             # share it can state differently from the one whose settings it was given.
             reserved = replace(load.given.size, size=load.size)
-            instance = self._launcher.new_instance(replace(load.given, size=reserved))
+            profile = replace(load.given.profile, context_length=load.context)
+            instance = self._launcher.new_instance(
+                replace(load.given, size=reserved, profile=profile)
+            )
             self._instances[load.id] = instance
             await instance.start()
         except Exception as error:

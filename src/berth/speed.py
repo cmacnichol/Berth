@@ -293,7 +293,7 @@ class SpeedMeter:
         ) as place:
             log.debug("measurement %s has a place: load %s", run.id, short(place.load_id))
             load = self._find(place.load_id)
-            context_length = load.context_cut_to or load.context_length
+            context_length = load.context_now
             if problem := _too_short(context_length):
                 place.free_at_once = True  # nothing has gone to the engine
                 raise _NoResult(problem)
