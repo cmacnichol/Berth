@@ -65,6 +65,11 @@ WORTH_LOADING_AGAIN = 1.5
 """So many times as long a context has to be when the model is loaded again for a request that may
 not fit in that either."""
 
+BESIDE_A_PROCESS = 2 * 10**9
+"""How much free memory of the host stays when a context is chosen by it. The host loses more than
+the process of an engine shows: 1.2 to 2.3 GB on macOS. Without this it had less than it is to keep
+at once, and the model was unloaded again as soon as it was idle for a while."""
+
 COUNTED_AFTER_S = 2.0
 """How long after a model is gone the system may not count all of its memory as free yet."""
 
@@ -2869,7 +2874,8 @@ class Loads:
             and group.load is None
             and group.unservable is None
         ]
-        left = min(free, self._most_beside_others(load))
+        on_host = self._spare(self._place(load), load, ()) - BESIDE_A_PROCESS
+        left = min(free, on_host, self._most_beside_others(load))
         for size, engine in others:
             elsewhere = engine in self._rooms and self._keep_free is None
             if not elsewhere and load.size + size <= left:
@@ -3363,7 +3369,9 @@ class Loads:
         left = without_claims - claimed
         if load.size <= left:
             sizing = self._sizing(load)
-            if sizing is None or not self._counts_too_little() or sizing.spare(left) == sizing.most:
+            if sizing is None or not self._counts_too_little():
+                return []
+            if sizing.spare(left - BESIDE_A_PROCESS) == sizing.most:
                 return []
             load.short_of_memory = "the free memory is looked at again, for a longer context"
             return None

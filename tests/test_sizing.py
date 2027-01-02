@@ -152,7 +152,7 @@ def test_the_free_memory_of_the_host_counts() -> None:
     berth.memory_gb = 10
     ask(berth, "a")
     ready(berth, "a")
-    assert now(berth, "a") == 39 * K  # 10 - 2 - 4 GB
+    assert now(berth, "a") == 19 * K  # 10 - 2 - 4 GB, and 2 GB stay free
 
 
 def test_a_stated_size_is_not_changed() -> None:
@@ -432,6 +432,15 @@ def test_an_idle_model_with_more_context_than_it_needed_makes_way_at_once() -> N
     stopped(berth, "a")
     berth.wait(4)
     assert berth.log[-1] == "start c" and berth.now - asked_at < 10
+
+
+def test_a_model_that_takes_more_than_its_process_shows_stays_loaded() -> None:
+    """As `llama-server` on macOS: the host loses up to 2 GB more than the process has."""
+    berth = on_host(sized("a", most=300 * K))
+    berth.serve("a")
+    berth.others_gb = 1.9
+    berth.wait(300)
+    assert berth.log == ["start a"]
 
 
 def test_with_a_size_stated_since_it_is_loaded_again_once() -> None:

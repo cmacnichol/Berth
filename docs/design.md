@@ -399,7 +399,7 @@ Not in `EngineStatus`: a change of that has the loads decided anew, and these nu
 
 ### The supported context length
 
-Built on 2027-01-01 (issue 231, rule 1 of issue 206), in `src/berth/resolve.py`. What it does is in [configuration.md](configuration.md), "The context length". Tested with a fake catalog, and with a real Splash on macOS. Not with a real `mlx-serve`.
+Built on 2027-01-01 (issue 231, rule 1 of issue 206), in `src/berth/resolve.py`. What it does is in [configuration.md](configuration.md), "The context length". Tested with a fake catalog, and with a real Splash and `mlx-serve` on macOS.
 
 | Topic | Decision | Reason |
 |---|---|---|
@@ -422,7 +422,16 @@ Changing the catalog's numbers, the budget or the engine is the same as an edit 
 | 45.2 GB, from the files | 311,296, and 77,824 with 4 requests in parallel | Starts, as fast | 1,048,576, also with 4 in parallel |
 | 14 GB | Not known, so the default of 16,384 | Does not start: at most 434,161 fit | 65,521 |
 
-Two prompts of 136,058 tokens at once were both answered in the load for 4 requests, the second after the first. A prompt near the full length was not tried, and neither was a model that Splash cannot leave on the SSD in parts.
+Two prompts of 136,058 tokens at once were both answered in the load for 4 requests, the second after the first. A prompt near the full length was answered later that day: 998,290 tokens in 128 s, with the process at 36.3 GB at the most, where 45.2 were reserved. Muse-Glimmer 1.5 30B, which is no mixture of experts, as MLX with the draft of its family, got 921,489 of its 1,048,576 tokens from Splash and answered a prompt of 47,905. Its process took 24.0 GB at the most of 32.1 reserved. Not run: another family, and two Splash processes at once.
+
+**With a real `mlx-serve`** (26.12.6, 2027-01-01), a fake catalog and no length set, the models started with their own 262,144 tokens:
+
+| Model | Files | Prompt | Time | Most of the process | Most reserved |
+|---|---|---|---|---|---|
+| Gemma 4 26B-A4B, 4 bits | 15.6 GB | 233,281 tokens | 207 s | 30.7 GB | 30.6 GB |
+| Gemma 4 31B, 4 bits, dense | 20.5 GB | 38,906 tokens | 59 s | 37.8 GB | 33.0 GB |
+
+The dense one was up to 8.5 GB above what was reserved, for about 2 s at the end of reading the prompt ("Counting what a load uses"). The Muse-Glimmer build above does not load on `mlx-serve` (`MissingWeight`).
 
 ### The context of `llama-server`
 
@@ -433,6 +442,7 @@ Built on 2027-01-01 (issue 232, from the table of issue 206). `ContextSizing` in
 | How long | All that fits in the memory free at the start, up to the length of the name. Nothing is evicted for the extra | The owner's decision in issue 206. A model alone on the host can use all of it, as on the engines that grow |
 | What is not free | The sizes of the models that were asked for and are not loaded yet, and of those to be kept loaded when possible, as far as they fit beside it | Otherwise the first of several to be loaded would take the room of the others, and have to go at once |
 | What is left over | The part of `overhead_factor`, which counts as room for the context everywhere else | What the engine takes beside the files and the context has to fit too. Without it the budget is used up to the last byte, and requests would wait for each other |
+| What stays free on the host | `keep_free_gb`, and 2 GB more | The host loses more than the process shows: 1.2 to 2.3 GB with `llama-server` on macOS on 2027-01-01, for processes of 7 to 34 GB. Without this a small model had the host 0.5 GB below `keep_free_gb`, and was unloaded after 30 s without a request |
 | At the least | The estimated prompt and 8,192 tokens, and no more than there can be. Without a request the engine's default | Berth reads no field but `model`, so it does not know how long an answer may get, and the engine ends one at the end of the context |
 | Loaded again | When a request needs more than the load has, and enough can be had once what may be unloaded is gone, or at least half as much again | The estimate can be too high, as with an image. A context that gets longer each time, by so much, cannot go on for ever |
 | Memory for a longer context, while requests still run | Later loads leave it, as for a context that grows | Otherwise one of them could take it, and the request that came first would wait until that one is done |
@@ -444,7 +454,13 @@ Built on 2027-01-01 (issue 232, from the table of issue 206). `ContextSizing` in
 | Free memory of the host, short for another model | An idle load that has more context than it needed goes at once, without the wait that holds for other idle loads | Berth gave it the memory only because nobody else wanted it |
 | With `memory_gb` | The context that fits in it, fixed, and never below the engine's default. A load that was there before with less is loaded again for the first request that needs more | Somebody has said what the load takes |
 
-Two such models that are used in turns each take all the memory and so unload each other, also when both would fit with shorter contexts. That follows from the first row. A shorter length for both, or a `memory_gb`, avoids it. To load a model again Berth has to unload it first. When the catalog will not give its files again, it is gone, as after any eviction.
+Two such models that are used in turns each take all the memory and so unload each other, also when both would fit with shorter contexts. That follows from the first row. A shorter length for both, or a `memory_gb`, avoids it. Seen on 2027-01-01: with a budget of 88 GB, a model of 35 GB for 2 requests at once took 970,752 tokens and 81 GB. To load a model again Berth has to unload it first. When the catalog will not give its files again, it is gone, as after any eviction.
+
+**With large models** (2027-01-01, the same `llama-server`, a fake catalog, a budget of 90 GB and `keep_free_gb: 12`):
+
+- Qwen4-35B-A3B with 35 GB of files, for 4 requests in parallel and beside a model that counted as 42 GB, got 51,200 tokens per request. Four prompts of 14,917 tokens at once were all answered after 34 s. A prompt of 62,915 tokens that came while an answer of 1,500 tokens ran waited for its end, had the model loaded again with 68,956 tokens in 2 s, and was answered. The process had 31.8 GB, and 43.2 were reserved.
+- A model with 64 GB of files got 519,168 of its 1,048,576 tokens alone. Its process had 55.6 GB, and 78.0 were reserved.
+- With `keep_free_gb` as what bounds the context, a small model for 4 requests got 109,568 of 262,144 tokens and stayed loaded, with 1.6 GB more free than `keep_free_gb`. Before the 2 GB in the table it was unloaded after 30 s, and would have been each time. When another model was asked for, it made way at once.
 
 ### Counting what a load uses
 
@@ -477,12 +493,12 @@ Built on 2027-01-01 (issue 229, from the design of issue 206). Until then a load
 | oMLX 0.8.9, its whole process | 4.44 | 5.33 | 5.83, 6.94, 8.61 | 5.14, 6.15, 7.72 | 4.57 to 5.52 |
 
 - **Once a second costs next to nothing**: 1.4 to 1.8 ms for each process, and less than 2 % of one processor for Berth, with the questions of the test.
-- **It does not see all in time.** `mlx-serve` took up to 5.3 GB more within one second when it began to read a prompt, so it was up to 3.5 GB above what was reserved for up to a second, Basalt up to 0.6 and oMLX up to 1.4. A shorter interval would not change that much: the memory is taken before anything can be unloaded for it. `overhead_gb` is what covers it, and in the example it is 5 GB for `mlx-serve`, where this test had 1.
+- **It does not see all in time.** `mlx-serve` took up to 5.3 GB more within one second when it began to read a prompt, so it was up to 3.5 GB above what was reserved for up to a second, Basalt up to 0.6 and oMLX up to 1.4. A dense model of 20.5 GB on `mlx-serve` was up to 8.5 GB above it, for about 2 s. With large models keep that in mind for `keep_free_gb`. A shorter interval would not change that much: the memory is taken before anything can be unloaded for it. `overhead_gb` is what covers it, and in the example it is 5 GB for `mlx-serve`, where this test had 1.
 - **What the context takes is the smaller part** for so small a model. Most of the peak is working memory for reading the prompt, which the memory per token does not have.
 - The first estimate was too low by a third: the prompts had many numbers, at 0.36 tokens a byte.
 - oMLX's own number, by which Berth goes, was up to 0.4 GB below what the system shows for its process, as on 2026-12-24, and it is up to 2 s old.
 - With a budget of 11 GB, an idle model on `mlx-serve` was unloaded for a prompt of 136,037 tokens on Basalt before that was forwarded, and the event says so. Basalt then counted as 7.62 GB where it had started with 3.94.
-- **Not run**: Splash, which has no model it can use on that host any more; speech and transcription; a large model; and a real catalog that sends the number.
+- **Not run**: speech and transcription, and a real catalog that sends the number. Larger models and Splash ran later that day: "The supported context length".
 
 Not chosen: **refusing a request that cannot fit by the estimate** (above); **measuring only on events**, which misses a prompt that is read for a minute; and **counting the engine's own numbers for its caches**, which each engine gives in another way or not at all.
 
@@ -517,7 +533,10 @@ Built on 2026-12-24. The owner decided that low free memory holds a load back, a
 | An edit, or a new inventory | Changes nothing of this, unless it changes `keep_free_gb` or `drain_after_s` | Edits and inventories come often |
 | While a load or a request waits for memory | Its own rules count, and the time starts again | They unload only what is enough for it |
 
-Not chosen: **a setting of its own**, because `keep_free_gb` already says what has to stay free; and **unloading as many as are needed at once**, because the cause is not known. Tested with made-up measurements only.
+Not chosen: **a setting of its own**, because `keep_free_gb` already says what has to stay free; and **unloading as many as are needed at once**, because the cause is not known.
+
+**Seen on macOS on 2027-01-01**, with three idle models and a program that took 11 GB. `keep_free_gb` was set high, at 89, so the host itself was never short. The model used longest ago, of 15.8 GB, was unloaded 37 s after the program had started, with the right event. The two others stayed for the 70 s that were watched. An unload that does not help, and a host that is really short, were not tried.
+
 #### File pages on macOS
 
 Built and measured on macOS on 2027-01-01 (issue 189). macOS keeps the pages of a file that nobody uses any more, and calls many of them active. It drops them when memory is needed, but `available` does not have them. Seen on 2026-12-24: after a `llama-server` with a mapped file of 0.81 GB had ended, the number stayed 0.75 GB lower for the three minutes it was watched. On 2026-12-31, with a mapped file of 35 GB, it was still 4.4 GB lower 4 minutes after the unload.
@@ -1055,6 +1074,8 @@ Built on 2026-12-22 (issue 4). `src/berth/loads.py` makes every decision and is 
 | A prompt that is longer than the context length | **Not refused by Berth.** The engine does that | Berth knows only the bytes of a request. A picture has many for few tokens, and Berth does not read whether there is one. An estimate would refuse requests that the engine answers |
 | `drain_after_s` | Left for free memory that is low, and for a model that comes back by itself | The reasons for that wait are not those of a request: a low number may pass |
 | What is said | State names the models that a request waits for. The error to a client does not | The model list may hide them |
+
+**With real engines** (macOS, 2027-01-01, a budget of 88 GB): a model of 35 GB on `llama-server` and one of 63 GB on `mlx-serve`, which do not fit together. While the first wrote 2,500 tokens, four requests came within 2 s: for the second, twice for the first, and for the second again. All were answered in full and in that order, after 44, 54, 54 and 66 s. The first took about 4 s to load and the second about 7, each after 2 to 3 s for the unload. A prompt of 52,243 tokens for the first waited for a running answer of the second, and a later request for the second came after it.
 
 On a multi-model engine (issue 10), which holds a model once:
 
