@@ -8,11 +8,11 @@ const engineOf = (format) => `models.default_engine.${format}`;
 const FIELDS = [
   ["Memory", [
     ["memory.budget_gb", "Memory budget", "GB that the loaded models may use together, on all engines. When it is lowered, idle models are unloaded until the rest fits. A resident model and one with a running request stay.", { required: true }],
-    ["memory.keep_free_gb", "Free memory to keep", "GB of the host's memory that loading a model must leave free, whoever uses the rest. When less has been free for as long as \"Wait before draining\" says, idle models are unloaded one at a time. Left empty, Berth goes by the budget alone.", {}],
+    ["memory.keep_free_gb", "Free memory to keep", "GB of the host's memory that loading a model must leave free, whoever uses the rest. When less has been free for as long as \"Wait for free memory\" says, idle models are unloaded one at a time. Left empty, Berth goes by the budget alone.", {}],
   ]],
   ["Requests", [
     ["hold_s", "Hold limit", "Seconds that a request waits for its model before it is refused. It counts for requests that come after the change.", { required: true }],
-    ["drain_after_s", "Wait before draining", "Seconds that a request waits for room before a busy model gets no new requests. At the hold limit or above, that is never done. Also how long free memory is low before an idle model is unloaded.", { required: true }],
+    ["drain_after_s", "Wait for free memory", "Seconds that free memory has to stay low before an idle model is unloaded for it. Also how long there has to be room before a model that is kept loaded when possible comes back. For a request that needs the room of a busy model, that one is drained at once.", { required: true }],
   ]],
 ];
 const LEVELS = { info: "info: loads, and requests that failed", debug: "debug: every request too" };

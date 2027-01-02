@@ -545,9 +545,9 @@ three() { ask gguf true "$1" & ask chat true "$1" & ask on-omlx true "$1" & slee
 | 5.2 Three at once | `ask gguf; ask chat; ask on-omlx; three 1500` | All three are loaded, with 1 in flight each at the same moment. What is reserved is within the budget and the pool. Three answers with `[DONE]` | The three times, and the measured memory |
 | 5.3 An idle one makes room | `ask gguf; ask chat; ask on-omlx; ask chat-2; check loads` | `gguf` was used longest ago, and is unloaded: the log says `its room is needed for mlx-chat`. `chat`, `chat-2` and `on-omlx` stay. A model of `llama-server` made room for one of `mlx-serve` | What was unloaded |
 | 5.4 The other way round | `ask gguf; check loads` | `chat` on `mlx-serve` is unloaded for it, and `gguf` answers | What was unloaded |
-| 5.5 A busy one is not cut off | `check unload chat-2; ask gguf; ask chat`, then `ask gguf true 4000 & ask chat true 4000 & sleep 2; ask chat-2 & follow 30; wait` | `chat-2` waits for room. After 10 s one of the busy ones has `draining: room`. Whichever of the two is idle first is unloaded, and not before. Then `chat-2` loads. Three answers with `[DONE]` | Which one was drained, which one went, and how long `chat-2` waited |
+| 5.5 A busy one is not cut off | `check unload chat-2; ask gguf; ask chat`, then `ask gguf true 4000 & ask chat true 4000 & sleep 2; ask chat-2 & follow 30; wait` | `chat-2` waits for room. At once one of the busy ones has `draining: room`. Whichever of the two is idle first is unloaded, and not before. Then `chat-2` loads. Three answers with `[DONE]` | Which one was drained, which one went, and how long `chat-2` waited |
 
-If the answers in 5.5 end within the 10 s, nothing is drained: raise 4000 and do it again.
+If an answer in 5.5 ends before `chat-2` is asked, nothing is drained: raise 4000 and do it again.
 
 ## 6. Memory
 

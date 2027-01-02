@@ -28,7 +28,7 @@ keys:                            # one key per line
 # After the first start all but data_dir, keys.admin_file, openid_connect, programs and custom_options_file is changed in the web UI,
 # and what is here is not used any more. Of each engine only the program stays in use from here.
 hold_s: 120                      # how long a request waits before 503 with Retry-After
-drain_after_s: 30                # how long it waits for room before a busy model gets no new requests
+drain_after_s: 30                # how long free memory has to be low before an idle model goes for it
 
 memory:
   budget_gb: 110                 # what loaded models may use together, engine pools included

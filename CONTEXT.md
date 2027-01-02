@@ -113,7 +113,7 @@ One of the four calls between Berth and the catalog: inventory and prepare (Bert
 Keeping a request's connection open while its model is made ready, loaded or busy, up to the hold limit.
 
 **Queue**:
-Requests for one load beyond the number its engine profile runs at once. They wait in arrival order, inside the hold.
+Requests for one load beyond the number its engine profile runs at once. They wait in arrival order, inside the hold. Memory is given in arrival order too, across the queues of all loads.
 
 **Reservation**:
 The inference host kept for one program for a while, such as one that times the models. The program names it in each request. Other new requests are refused meanwhile, and Berth loads nothing by itself. It is about requests, not about memory.
@@ -158,7 +158,7 @@ _Avoid_: "resident" for this, which is a promise; "pinned"
 To unload an idle model so another fits, or because the host has too little free memory. Least recently used first, and those that are kept loaded when possible after all others; never a resident model, never one with a request in flight.
 
 **Drain**:
-To stop giving a busy model new requests so that it becomes idle and can be evicted, unloaded or reloaded. Running requests finish; new ones queue. Never done to a resident model to make room.
+To stop giving a busy model new requests so that it becomes idle and can be evicted, unloaded or reloaded. Running requests finish; new ones queue. To make room it is done as soon as an earlier request needs that, and never to a resident model.
 
 **Release**:
 The catalog asking Berth to unload a model so its files can be replaced or removed. Berth refuses while the model is loading, while a request is in flight, for a resident model and while its engine does not answer.

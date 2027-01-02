@@ -296,11 +296,11 @@ def test_requests_that_wait_or_run_when_it_changes(berth: Host) -> None:
     assert berth.state().loads[0].in_flight == 1  # it goes on, with its own settings
     berth.finish(running)
     berth.settle()
-    # `a` has the load that is in memory, and `hot` one of its own.
-    assert second in berth.placed
-    berth.finish(second)
+    # `a` has the load that is in memory, and `hot`, which came before, one of its own.
+    assert first in berth.placed and second not in berth.placed
+    berth.finish(first)
     berth.settle()
-    assert first in berth.placed
+    assert second in berth.placed
     assert berth.refused == {}
 
 

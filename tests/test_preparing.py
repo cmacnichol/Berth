@@ -78,9 +78,6 @@ def test_waiting_for_files_does_not_drain_a_busy_model() -> None:
     berth.wait(60)
     assert berth.load("a").draining is None
     berth.is_prepared("b")
-    berth.wait(29)
-    assert berth.load("a").draining is None
-    berth.wait(1)
     assert berth.load("a").draining == "room"
     berth.finish(running)
     berth.settle()
@@ -389,17 +386,14 @@ def test_idle_models_go_at_once_for_a_model_the_engine_has_to_look_for() -> None
     assert berth.phases() == {"new": "loaded", "a": "loaded"}
 
 
-def test_a_busy_model_is_drained_for_it_after_the_usual_time() -> None:
+def test_a_busy_model_is_drained_for_it() -> None:
     berth = pool_with(on_omlx("a"), on_omlx("idle"), on_omlx("late"), on_omlx("new"))
     berth.serve_prepared("idle")
     running = berth.serve_prepared("a", finish=False)
     berth.ask("new")
     berth.is_prepared("new")
     start_needs_empty(berth, "new")
-    berth.wait(29)
-    assert berth.load("a").draining is None
     assert berth.phases()["idle"] == "loaded"  # nothing goes before all of it can
-    berth.wait(1)
     assert berth.load("a").draining == "room"
     berth.ask("late")
     berth.is_prepared("late")
@@ -583,18 +577,14 @@ def test_a_steady_stream_for_a_busy_model_does_not_keep_a_new_one_out() -> None:
 
 def test_loads_that_come_later_do_not_keep_a_new_one_out() -> None:
     """Else something could be loading there at every moment, which is never drained."""
-    models = [on_omlx(alias) for alias in ("a", "slow", "late", "new")]
+    models = [on_omlx(alias) for alias in ("a", "late", "new")]
     berth = with_unknown("new", models=models)
     running = berth.serve_prepared("a", finish=False)
     new = ask_prepared(berth, "new")
-    berth.wait(20)
-    slow = ask_prepared(berth, "slow")
-    assert berth.phases()["slow"] == "loading"  # its turn is not lost before the usual time
-    berth.wait(11)
     late = ask_prepared(berth, "late")
     assert berth.phases()["late"] == "waiting"
     berth.settle()
-    berth.finish(running, slow)
+    berth.finish(running)
     berth.settle()
     assert new in berth.placed and late in berth.placed
     assert berth.log.index("start new") < berth.log.index("start late")
@@ -650,7 +640,9 @@ def test_state_says_what_a_load_waits_for() -> None:
     ask_prepared(berth, "new")
     assert "once its others are unloaded" in berth.load("new").waits_for
     ask_prepared(berth, "b")
-    assert berth.load("b").waits_for == "the model is waiting for room in memory"
+    assert berth.load("b").waits_for == (
+        "the model is waiting for room in memory, and new was asked for before"
+    )
     assert berth.load("a").waits_for is None
 
 

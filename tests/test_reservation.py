@@ -364,8 +364,7 @@ def test_commands_and_requests_with_the_id_load_meanwhile() -> None:
     assert len(berth.log) == loaded  # the resident model is there already
 
 
-def test_a_wait_for_room_counts_from_the_end_of_the_reservation() -> None:
-    """Else a resident model that waited through it would have a busy one drained at once."""
+def test_nothing_is_drained_for_a_resident_model_before_the_reservation_is_over() -> None:
     berth = Host(model("a", 8), model("r", 2, resident=True))
     berth.settle()
     berth.rename(model("a", 8), model("r", 2), model("s", 2))
@@ -378,10 +377,11 @@ def test_a_wait_for_room_counts_from_the_end_of_the_reservation() -> None:
     berth.settle()
     kept = ask_with(berth, "s")
     berth.rename(model("a", 8), model("r", 2, resident=True), model("s", 2))
-    berth.wait(100)
-    assert berth.load("r").phase == Phase.WAITING
+    berth.wait(99)
+    assert "r" not in berth.phases()
     assert berth.load("a").draining is berth.load("s").draining is None
-    berth.wait(30)
+    berth.wait(1)
+    assert berth.load("r").phase == Phase.WAITING
     assert "room" in (berth.load("a").draining, berth.load("s").draining)
     berth.finish(busy, kept)
 
