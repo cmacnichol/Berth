@@ -46,6 +46,7 @@ from berth.loads import (
 )
 from berth.processes import LOCK_NAME
 from berth.speed import AnswerReader, Speeds, request_body
+from berth.usage_file import FILE_NAME as USAGE_FILE
 
 MEASUREMENTS = "/api/v1/measurements"
 
@@ -508,11 +509,14 @@ async def test_each_kind_of_engine_loaded_and_not_loaded(
 
 async def nothing_is_kept(files: Files, berth: Door, caplog: pytest.LogCaptureFixture) -> None:
     """Of the prompt or the answer, in what Berth shows, logs and writes."""
+    # Berth holds these, so Windows refuses them: the lock, and for a moment SQLite's journal, which
+    # has only what the usage file had before.
+    held = {LOCK_NAME, f"{USAGE_FILE}-journal"}
     kept = [caplog.text, json.dumps(await berth.state())]
     kept += [
         path.read_text(encoding="utf-8", errors="replace")
         for path in files.root.rglob("*")
-        if path.is_file() and path.name != LOCK_NAME  # which Berth holds, so Windows refuses it
+        if path.name not in held and path.is_file()
     ]
     for text in kept:
         for private in (fake_chat.SECRET, "harbour", "PRIVATE"):
