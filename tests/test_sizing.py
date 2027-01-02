@@ -257,6 +257,24 @@ def test_the_order_of_requests_stays() -> None:
     assert berth.placed[-2:] == [first, other]
 
 
+def test_a_later_load_leaves_the_memory_that_a_longer_context_needs() -> None:
+    """The load goes on with a running request meanwhile, and another model is asked for."""
+    berth = squeezed(parallel=2)
+    berth.rename(model("b", 14), sized("a", parallel=2), model("c", 14))
+    running = ask(berth, "a")
+    berth.wait(1)
+    first = ask(berth, "a", tokens=30_000)
+    berth.wait(1)
+    other = ask(berth, "c")
+    assert berth.log == []
+    berth.finish(running)
+    berth.settle()
+    assert first in berth.placed and other not in berth.placed
+    berth.finish(first)
+    berth.settle()
+    assert other in berth.placed
+
+
 def test_a_request_that_leaves_changes_nothing() -> None:
     berth = squeezed(parallel=2)
     running = ask(berth, "a")

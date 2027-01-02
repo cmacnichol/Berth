@@ -255,6 +255,9 @@ class Load:
     longer_for: Request | None = None
     """This request needs a longer context, and there is memory for that: once the load is idle, it
     is unloaded and loaded again."""
+    longer_by: int = 0
+    """How much more memory it needs for that than it has. Later ones leave it, also while the load
+    still has running requests."""
     shorter: bool = False
     """It is resident and its context keeps another load out, so it is loaded again with less."""
     context_cut_to: int | None = None
@@ -2040,7 +2043,7 @@ class Loads:
     def _forward_all(self, now: float) -> None:
         """The request that came first goes first, across all models: memory can be short."""
         for load in self._loads.values():
-            load.longer_for = None
+            load.longer_for, load.longer_by = None, 0
         waiting = [(one, group) for group in self._groups.values() for one in group.queue]
         kept: Counter[Group] = Counter()
         """Places for the requests before that wait for their profile."""
@@ -2503,9 +2506,15 @@ class Loads:
         return sorted((one for one in claims if one.turn < turn), key=lambda one: one.turn)
 
     def _claims_of_requests(self) -> list[_Claim]:
-        """Of those for loaded models, and the first one for each that is loading."""
+        """Of those for loaded models, which grow or are loaded again with a longer context, and
+        the first one for each that is loading."""
         claims = [
             _Claim(one.load, one.size, self._turn(one.request)) for one in self._growing.values()
+        ]
+        claims += [
+            _Claim(load, load.longer_by, self._turn(load.longer_for))
+            for load in self._loads.values()
+            if load.longer_for is not None
         ]
         for load in self._loads.values():
             if load.phase is Phase.LOADING and (size := self._first_context(load)):
@@ -2963,12 +2972,13 @@ class Loads:
         if sizing is None:
             if group.size > self._most_for(load):
                 return False
-            load.longer_for = request
+            load.longer_for = request  # what it takes is reserved already
             return True
         longest = sizing.fits(self._most_for(load))
         if longest < wants and longest < load.context * WORTH_LOADING_AGAIN:
             return False
-        load.longer_for = request
+        needs = sizing.size(min(wants, longest))
+        load.longer_for, load.longer_by = request, max(0, needs - load.size)
         return True
 
     def _keeps_others_out(self, load: Load) -> bool:
