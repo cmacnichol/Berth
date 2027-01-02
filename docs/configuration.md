@@ -100,7 +100,7 @@ Tried on Windows 11 without a service, with the installed `berth.exe` and a fake
 
 One package serves every OS, with the web UI in it. Each [release](https://github.com/cmacnichol/Berth/releases) has it attached, as `berth-<version>-py3-none-any.whl` with the `requirements.txt` that belongs to it. For any other commit, build it from this repository. **It is not on a package index**: `pip install berth` installs an unrelated project. Each build gets a folder of its own on the host, and a link, `current`, says which one the service runs. The one before stays there, so going back needs no build and no download.
 
-The commands are for bash and zsh, on Linux and macOS, with the paths of the examples. `<build>` stands for a name you choose for a build, such as its date and commit: the version number does not change with every commit. They were run on Ubuntu 24.04, not yet on macOS.
+The commands are for bash and zsh, on Linux and macOS, with the paths of the examples. `<build>` stands for a name you choose for a build, such as its date and commit: the version number does not change with every commit. They were run on Ubuntu 24.04. On macOS only the installing was, with Python 3.15, without `sudo`, the account and the link.
 
 ### Build
 

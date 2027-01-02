@@ -67,7 +67,7 @@ Follow [Go back](docs/configuration.md#go-back). `1.0.0rc3` does not know `keep_
 
 ### Not checked with a real engine
 
-The code of this candidate ran on macOS 27.2.1 on 2027-01-01 from its source, beside the installed Berth, with a stand-in for the catalog and models of up to 64 GB. It started with the files of a `1.0.0rc3`, and that started again after the steps above. The built package has not been installed there. What follows has only been checked with the stand-ins of the tests, or only in part. The lists of [1.0.0rc3](#100rc3-2026-12-31) and [1.0.0rc2](#100rc2-2026-12-29) still hold for the rest.
+The code of this candidate ran on macOS 27.2.1 on 2027-01-01 from its source, beside the installed Berth, with a stand-in for the catalog and models of up to 64 GB. It started with the files of a `1.0.0rc3`, and that started again after the steps above. On 2027-01-02 the built package was installed alone there, in a folder of its own and not as a service, and did the same with models of up to 16 GB. What follows has only been checked with the stand-ins of the tests, or only in part. The lists of [1.0.0rc3](#100rc3-2026-12-31) and [1.0.0rc2](#100rc2-2026-12-29) still hold for the rest.
 
 - **The memory of a token from a real catalog.** ModelHarbor does not send it yet (its issue 464). Until it does, `llama-server` and `mlx-serve` go on with the engine's default length, and nothing of what they do with longer ones takes effect.
 - **A dense model on `mlx-serve` can take more than Berth counts for a moment.** One of 20 GB was up to 8.5 GB above it for about 2 s, at the end of a long prompt. Leave room for that with `memory.keep_free_gb`.
