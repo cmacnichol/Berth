@@ -8,7 +8,7 @@ import asyncio
 import logging
 import os
 import shutil
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from typing import NamedTuple, Protocol
@@ -99,6 +99,8 @@ class ProgramVersions:
         """What a running engine gave last, for a program that does not say it itself."""
         self._key_names: set[str] = set()
         self._look_now = asyncio.Event()
+        self._tell: Callable[[Mapping[str, str | None]], None] | None = None
+        self._told: Mapping[str, str | None] | None = None
         self._task: asyncio.Task[None] | None = None
 
     def use(self, engines: Mapping[str, Engine]) -> None:
@@ -114,6 +116,19 @@ class ProgramVersions:
         self._answers = {one: got for one, got in self._answers.items() if one in programs}
         self._heard = {one: said for one, said in self._heard.items() if one in programs}
         self._look_now.set()
+        self._told = None  # an edit has left out the version of a program that it changed
+        self._changed()
+
+    def when_changed(self, tell: Callable[[Mapping[str, str | None]], None]) -> None:
+        """Tell this one what `by_engine` gives, now and after each change."""
+        self._tell, self._told = tell, None
+        self._changed()
+
+    def _changed(self) -> None:
+        now = self.by_engine()
+        if self._tell is not None and now != self._told:
+            self._told = now
+            self._tell(now)
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._watch())
@@ -127,6 +142,7 @@ class ProgramVersions:
         """A running engine has said it."""
         if program in self._engines.values():
             self._heard[program] = version
+            self._changed()
 
     def by_engine(self) -> dict[str, str | None]:
         """None for an engine whose program did not say it. One that is still being asked is not
@@ -179,6 +195,7 @@ class ProgramVersions:
         if last is not None and last.files != files:
             self._heard.pop(program, None)  # that was the version of the former file
         self._answers[program] = _Answer(files, version)
+        self._changed()
 
     def _environment(self, program: AskedProgram) -> dict[str, str]:
         return {

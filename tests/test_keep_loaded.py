@@ -414,6 +414,8 @@ def test_a_dip_after_it_came_back_does_not_unload_it() -> None:
     berth = on(20, soft("a", 6))
     berth.settle()
     berth.others_gb = 15
+    berth.wait(25)
+    berth.others_gb = 0
     berth.wait(1000)
     assert berth.log == ["start a"]
 

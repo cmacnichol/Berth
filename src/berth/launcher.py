@@ -13,7 +13,7 @@ import logging
 import re
 import socket
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from types import TracebackType
@@ -226,6 +226,11 @@ class OneModelLauncher:
 
     def versions(self) -> Mapping[str, str | None]:
         return {**self._program_versions.by_engine(), **dict(self._running_versions.values())}
+
+    def when_programs_change(self, tell: Callable[[Mapping[str, str | None]], None]) -> None:
+        """Tell this one the version of each engine's program, now and after each change. What is
+        loaded may still run an older one, which `versions` has."""
+        self._program_versions.when_changed(tell)
 
     def not_given_back(self) -> int:
         return self._not_given_back

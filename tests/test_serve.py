@@ -537,6 +537,29 @@ async def test_a_token_that_cannot_be_used_stops_the_start(files: Files, berth: 
 
 
 @run_async
+async def test_what_the_program_says_of_its_version_counts_for_the_size(
+    files: Files, berth: Berth
+) -> None:
+    catalog = FakeCatalog(files.models)
+    catalog.put("coder", "coder.gguf", on_demand_bytes=600_000)
+    options = files.root / "custom.yml"
+    options.write_text('engines: {llama: {lazy-mode: "on"}}\n', encoding="utf-8")
+    files.host["custom_options_file"] = str(options)
+    async with catalog.running():
+        berth.use_catalog(catalog)
+        async with berth.running(), asyncio.timeout(20):
+            while True:
+                _, page = await berth.call("GET", "/api/v1/entries", headers=OPERATOR)
+                served = page["workloads"]["coding"]["served"]
+                if served and served["on_demand_bytes"]:
+                    break
+                await asyncio.sleep(0.02)
+            assert (await berth.chat())[0] == 200
+            [load] = await berth.loads()
+            assert load["size_bytes"] == served["size_bytes"] == 400_000 * 1.5
+
+
+@run_async
 async def test_the_catalog_sees_and_releases_a_real_process(files: Files, berth: Berth) -> None:
     """Over a restart, and until Berth stops: from then on it gets no answer."""
     catalog = FakeCatalog(files.models)

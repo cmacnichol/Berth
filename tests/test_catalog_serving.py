@@ -615,6 +615,7 @@ async def test_the_management_api_shows_the_catalogs_models(
             "format": "gguf",
             "revision": f"coder@{revision}",
             "size_bytes": 1_000_000,
+            "on_demand_bytes": None,
             "context_length": 131072,
             "on_serving_tier": True,
             "engines": ["llama-server"],
@@ -625,12 +626,18 @@ async def test_the_management_api_shows_the_catalogs_models(
                 {"engine": "llama", "engine_from": "host"},
             ),
             "dependencies": {
-                "mmproj": {"alias": "eyes", "revision": f"eyes@{revision}", "size_bytes": 5}
+                "mmproj": {
+                    "alias": "eyes",
+                    "revision": f"eyes@{revision}",
+                    "size_bytes": 5,
+                    "on_demand_bytes": None,
+                }
             },
             "drafts": {
                 "quick": {
                     "revision": f"quick@{revision}",
                     "size_bytes": 6,
+                    "on_demand_bytes": None,
                     "on_serving_tier": False,
                     "engines": ["llama-server"],
                     "incompatible_engines": ["omlx", "lm-studio"],

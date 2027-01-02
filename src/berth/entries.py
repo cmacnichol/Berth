@@ -17,7 +17,7 @@ from typing import Protocol
 
 from berth import logs, settings
 from berth.client_side import ClientSide
-from berth.host_config import Address, HostConfig, OneModelEngine, conflicts
+from berth.host_config import Address, Engine, HostConfig, OneModelEngine, conflicts
 from berth.inventory import FILE_NAME as INVENTORY
 from berth.inventory import Inventory, write_cache
 from berth.key_store import KeyStore
@@ -125,6 +125,8 @@ class Entries:
         self._use = use
         self._engines = engines
         self._with_a_load = with_a_load
+        self._versions = checked.versions
+        """The latest ones of the engines' programs."""
         self._offered = checked.inventory
         """The latest inventory. It is not in use while the resident models do not fit with it."""
         self._cached = checked.inventory
@@ -315,6 +317,20 @@ class Entries:
 
         await to_the_end(change(), self._running)
 
+    def use_versions(self, versions: Mapping[str, str | None]) -> None:
+        """Those of the engines' programs now. What a model of the catalog needs can depend on it.
+        Nobody waits for this."""
+        self._versions = versions
+        if self.checked.from_catalog:
+            task = asyncio.create_task(self._use_versions())
+            self._running.add(task)
+            task.add_done_callback(self._running.discard)
+
+    async def _use_versions(self) -> None:
+        async with self._one_at_a_time:
+            if self.checked.versions != self._versions or self.trouble:
+                await self._look_again()
+
     def revisions_with_a_path(self, alias: str) -> set[str]:
         """Of this alias's files, in every inventory Berth could still load from: the one in use,
         one that an edit could take into use, and the one on disk, which it starts with again."""
@@ -476,6 +492,11 @@ class Entries:
         """The `new` settings were just checked, so none of them is a bad one."""
         now = self.checked
         config = now.config if new is None else settings.applied(now.config, new)
+        versions = {
+            name: version
+            for name, version in self._versions.items()
+            if _same_program(now.config.engines.get(name), config.engines.get(name))
+        }
         keep = {
             name: served
             for name in with_a_load
@@ -499,6 +520,7 @@ class Entries:
             has_settings=now.has_settings or new is not None,
             kept_settings=new or now.kept_settings,
             custom=now.custom,
+            versions=versions,
             # A new default engine counts at once, also for what is loaded.
             stay=config.models.default_engine == now.config.models.default_engine,
         )
@@ -514,6 +536,15 @@ class Entries:
         self.version = version_of(checked.file)
         if checked.inventory is self._offered:
             self.trouble = []
+
+
+def _same_program(one: Engine | None, other: Engine | None) -> bool:
+    """Whether what is known of the version still holds."""
+    return (
+        isinstance(one, OneModelEngine)
+        and isinstance(other, OneModelEngine)
+        and (one.type, one.program) == (other.type, other.program)
+    )
 
 
 def _with(file: WorkloadsFile, section: Section, entries: Mapping[str, Entry]) -> WorkloadsFile:

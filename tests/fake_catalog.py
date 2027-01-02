@@ -35,11 +35,15 @@ class Artifact:
     """What the model was made for. None is a catalog that does not send it."""
     context_bytes_per_token: object = None
     """What a token of its context takes, for a draft too. None is a catalog that does not say."""
+    on_demand_bytes: object = None
+    """How many of `bytes` are a table that can stay on the disk. None does not say."""
     needs: list[tuple[str, str]] = field(default_factory=list)
     """The role and alias of what it always needs."""
     table: tuple[str, int] | None = None
     """The path and size of its per-layer embedding table, when that is a file of its own. It is one
     of the model's files, so it has the model's alias and revision."""
+    table_on_demand: object = None
+    """The `on_demand_bytes` of that file."""
     drafts: list[str] = field(default_factory=list)
     refusal: str | None = None
     """Why prepare cannot make it ready, though it may be listed."""
@@ -164,7 +168,9 @@ class FakeCatalog:
         needs = [(role, self.artifacts[alias]) for role, alias in one.needs]
         if one.table is not None:
             path, size = one.table
-            needs.append(("ple", replace(one, path=path, bytes=size)))
+            needs.append(
+                ("ple", replace(one, path=path, bytes=size, on_demand_bytes=one.table_on_demand))
+            )
         return needs
 
     def inventory(self, known: frozenset[str] | None = None) -> dict[str, Any]:
@@ -189,6 +195,7 @@ class FakeCatalog:
             "bytes": one.bytes,
             **({"context_length": one.context_length} if one.context_length is not None else {}),
             **_per_token(one),
+            **_on_demand(one),
             "format": one.format,
             "engines": one.engines,
             **({"suggested_engines": one.suggested} if one.suggested is not None else {}),
@@ -200,6 +207,7 @@ class FakeCatalog:
                     "alias": needed.alias,
                     "revision": needed.revision,
                     "bytes": needed.bytes,
+                    **_on_demand(needed),
                     "role": role,
                 }
                 for role, needed in needs
@@ -212,6 +220,7 @@ class FakeCatalog:
                     **_ruled_out(draft),
                     **_per_token(draft),
                     "bytes": draft.bytes,
+                    **_on_demand(draft),
                     "on_serving_tier": draft.on_tier,
                     **({"file": self.file(draft)} if draft.on_tier else {}),
                 }
@@ -261,6 +270,10 @@ def _ruled_out(one: Artifact) -> dict[str, list[str]]:
 def _per_token(one: Artifact) -> dict[str, object]:
     per_token = one.context_bytes_per_token
     return {} if per_token is None else {"context_bytes_per_token": per_token}
+
+
+def _on_demand(one: Artifact) -> dict[str, object]:
+    return {} if one.on_demand_bytes is None else {"on_demand_bytes": one.on_demand_bytes}
 
 
 def _json(status: int, body: dict[str, Any]) -> web.Response:

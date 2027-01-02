@@ -18,6 +18,9 @@ class Size:
     """How much of `size` is for the context that the engine takes when it loads the model. Only
     estimated, and often too high, so nothing is refused because of it."""
     files: int = 0
+    """Without `on_demand`."""
+    on_demand: int = 0
+    """Of the files, what the engine reads only when it needs it. It is not in `size`."""
 
     @property
     def least(self) -> int:
@@ -33,6 +36,7 @@ def load_size(
     cache_bytes: int = 0,
     context_bytes: int = 0,
     *,
+    on_demand_bytes: int = 0,
     in_part: bool = False,
 ) -> Size:
     """`file_bytes` are those of all files of the load, so `overhead_gb` counts once, as do
@@ -42,16 +46,21 @@ def load_size(
     `context_bytes` are what the engine takes for the context at the load. What `overhead_factor`
     adds is there for that too, so only what goes beyond it is added.
 
+    `on_demand_bytes` are those of the files that the engine does not hold in memory but reads when
+    it needs them. They count for nothing, and not for the lowest `memory_gb` either.
+
     `in_part` is for an engine that can read parts of a model from the disk while it runs: its
     `memory_gb` may be below the size of the files, and has to be above `overhead_gb`, the part
     that the engine is not given for the model.
 
     Raises ValueError when `memory_gb` is below what it has to be."""
+    file_bytes -= on_demand_bytes
     if memory_gb is None:
         estimate = math.ceil(file_bytes * overhead_factor) + gb_to_bytes(overhead_gb)
         in_factor = math.ceil(file_bytes * overhead_factor) - file_bytes
         context = max(0, context_bytes - in_factor)
-        return Size(estimate + cache_bytes + context, False, context, file_bytes)
+        size = estimate + cache_bytes + context
+        return Size(size, False, context, file_bytes, on_demand_bytes)
     stated = gb_to_bytes(memory_gb)
     if in_part:
         if stated <= gb_to_bytes(overhead_gb):
@@ -60,10 +69,14 @@ def load_size(
                 "engine takes beside the model"
             )
     elif stated < file_bytes:
-        raise ValueError(
-            f"memory_gb {memory_gb:g} is below the size of the files, {show_gb(file_bytes)}"
+        without = (
+            f" without the {show_gb(on_demand_bytes)} that the engine reads when it needs them"
+            if on_demand_bytes
+            else ""
         )
-    return Size(stated, stated=True, files=file_bytes)
+        files = f"{show_gb(file_bytes)}{without}"
+        raise ValueError(f"memory_gb {memory_gb:g} is below the size of the files, {files}")
+    return Size(stated, stated=True, files=file_bytes, on_demand=on_demand_bytes)
 
 
 @dataclass(frozen=True)
