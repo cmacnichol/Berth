@@ -36,6 +36,7 @@ _MAX_COUNT = 1_000_000_000
 _CACHED = "cached_tokens in the details"
 _COUNTS = {
     *("prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens"),
+    "n_prompt_tokens",
     *("prompt_n", "cache_n", "cached_n", "predicted_n"),
 }
 _NULL = b"null"
@@ -89,6 +90,8 @@ class AnswerFacts:
         self.whole_sent = False
         """All of the answer has gone to the client. A client may leave right after the last event
         of a stream, before the engine has closed it."""
+        self.too_long: int | None = None
+        """The tokens of a prompt that `llama-server` has refused because its context is shorter."""
         self._path = path
         self._timings = timings
         self._usage: dict[str, int] = {}
@@ -110,6 +113,7 @@ class AnswerFacts:
         one. `value` is as it stands there."""
         if name == ERROR:
             self.error = self.error or value != _NULL
+            self.too_long = _counts(value).get("n_prompt_tokens", self.too_long)
         elif name == TYPE:
             self.error = self.error or value == ERROR
             self.finished = self.finished or (streamed and value in _LAST_EVENTS)

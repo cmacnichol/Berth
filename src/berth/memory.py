@@ -79,6 +79,44 @@ def load_size(
     return Size(stated, stated=True, files=file_bytes, on_demand=on_demand_bytes)
 
 
+CONTEXT_STEP = 1024
+"""A context length that the memory bounds is a multiple of this, so that it is not another one, and
+the model loaded again, with each small change of a file or the budget."""
+
+
+@dataclass(frozen=True)
+class ContextSizing:
+    """What a load takes with each context length, on an engine that has the memory for all of it
+    from the start. Its length is chosen when it is started, by the memory that is free then."""
+
+    least: int
+    """Without any context."""
+    in_least: int
+    """How much of that is there for the context too."""
+    each: int
+    """For one more token in each of its requests in parallel."""
+    first: int
+    """The length to make room for when no request says what it needs."""
+    most: int
+    """The length of the name."""
+
+    def size(self, length: int) -> int:
+        return self.least + max(0, length * self.each - self.in_least)
+
+    def fits(self, room: int) -> int:
+        """The longest for which there is this much."""
+        return self._length(room - self.least + self.in_least) if room >= self.least else 0
+
+    def spare(self, free: int) -> int:
+        """The longest to take of what nobody needs. Less than `fits`: what the engine takes beside
+        the files and the context stays free, or the budget would be used up to the last byte."""
+        return self._length(free - self.least)
+
+    def _length(self, size: int) -> int:
+        length = max(0, size) // self.each
+        return self.most if length >= self.most else length // CONTEXT_STEP * CONTEXT_STEP
+
+
 @dataclass(frozen=True)
 class HostMemory:
     """What the system and the engines said about memory at one moment. None, and a load or engine

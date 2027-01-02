@@ -21,6 +21,7 @@ from berth.events import Event, Events, called
 from berth.host_config import Engine, HostConfig
 from berth.instance import EngineStatus, profile_key
 from berth.memory import (
+    ContextSizing,
     HostMemory,
     SharedLoad,
     loads_that_never_fit,
@@ -56,6 +57,14 @@ UNLOAD_HANGS_AFTER_S = 120.0
 engine that Berth started is killed well before that."""
 MOST_ROUNDS = 5
 """How often `decide` looks again at once, because what it found lets something else go on."""
+ANSWER_TOKENS = 8192
+"""What a context has to have beside the prompt when it is chosen for a request. Berth does not know
+how long an answer gets."""
+
+WORTH_LOADING_AGAIN = 1.5
+"""So many times as long a context has to be when the model is loaded again for a request that may
+not fit in that either."""
+
 COUNTED_AFTER_S = 2.0
 """How long after a model is gone the system may not count all of its memory as free yet."""
 
@@ -161,6 +170,15 @@ _RESIDENT_STAYS = (
 )
 
 
+_LONGER = (
+    "the model is loaded again with a longer context for a request, once those that run are over"
+)
+_SHORTER = (
+    "the model is loaded again with a shorter context, which leaves room for another one, once "
+    "the requests that run are over"
+)
+
+
 @dataclass(frozen=True)
 class Preparation:
     """What the catalog last said about files it makes ready."""
@@ -228,6 +246,17 @@ class Load:
     took: dict[Phase, float] = field(default_factory=dict)
     """Seconds in each phase that it has left, all its turns in one added up."""
     preparation: Preparation = Preparation()
+    context: int | None = None
+    """Tokens one request gets, as its engine is asked for when it is started. With a `sizing` that
+    is by the memory that is free then, and until then what it needs at the least."""
+    sized_for: Request | None = None
+    """The request that its context was chosen for. It goes to the engine whatever is estimated by
+    then, so that no model is loaded for nothing."""
+    longer_for: Request | None = None
+    """This request needs a longer context, and there is memory for that: once the load is idle, it
+    is unloaded and loaded again."""
+    shorter: bool = False
+    """It is resident and its context keeps another load out, so it is loaded again with less."""
     context_cut_to: int | None = None
     """Tokens one request gets, when the engine gives less than the profile asks for."""
     in_flight: list[Request] = field(default_factory=list)
@@ -594,6 +623,9 @@ class LoadState:
     """What its profile asks for, or once it is loaded, what the engine has picked."""
     context_cut_to: int | None
     """What the engine gives, when that is less."""
+    context_now: int | None
+    """What a request gets in this load, once that is known. Less than `context_length` too when
+    there was no memory for more at the start: a request that needs more has it loaded again."""
     in_flight: int
     """Dropped requests the engine may still be working on are included, so for a short time it can
     be above the parallel limit."""
@@ -1057,7 +1089,11 @@ class Loads:
             # An estimate made from other files says nothing about the load it has.
             load = group.load if group.names else None
             if load and (group.share.stated or _files(load.given) == _files(group.spec)):
-                load.base = group.size
+                sizing = group.spec.sizing
+                if group.share.stated or not load.context or load.phase in NOT_IN_MEMORY:
+                    load.base = group.size
+                elif load.given.sizing is None:  # else it has what it was started with
+                    load.base = sizing.size(load.context) if sizing else group.size
             group.never_fits = reasons.get(key)
             if group.spec.engine in self._removed:
                 group.never_fits = f"engine {group.spec.engine} was removed"
@@ -1748,6 +1784,10 @@ class Loads:
         for group in self._groups.values():
             self._expire_holds(group, now)
             self._renew(group, now)
+        for load in self._loads.values():
+            self._set_least_context(load)
+        for load in self._loads.values():
+            load.shorter = self._keeps_others_out(load)
         self._growing = {}
         self._forward_all(now)
         if self._has_to_measure(now):
@@ -1771,12 +1811,16 @@ class Loads:
                 if load.by_hand is not None:
                     event = "by hand" if load.by_hand == "unload" else "by hand, to load it again"
                     self._unload(load, now, f"{load.by_hand} by hand", event=event)
+                elif load.longer_for is not None:
+                    self._load_again(load, now, "a request needs a longer context")
                 elif load.room_for is not None:
                     if self._has_before(load, load.room_turn):
                         continue
                     event = self._why_it_makes_way(load, load.room_for)
                     self._unload(load, now, "its room is needed", event=event)
-                elif not self._is_idle(load) or load.group.queue:
+                elif load.shorter:
+                    self._load_again(load, now, "its context leaves another model no room")
+                elif load.group.queue or not self._is_idle(load):
                     continue
                 elif (other := self._waits_for_its_files(load)) is not None:
                     why = "the catalog can replace its files only once it is gone"
@@ -1973,6 +2017,7 @@ class Loads:
             self._new_id(), group, group.spec, group.size, self._first_phase, now
         )
         self._loads[load.id] = load
+        self._set_least_context(load)
         if self._first_phase is Phase.PREPARING:
             self._prepare(load, now)
         return load
@@ -1994,6 +2039,8 @@ class Loads:
 
     def _forward_all(self, now: float) -> None:
         """The request that came first goes first, across all models: memory can be short."""
+        for load in self._loads.values():
+            load.longer_for = None
         waiting = [(one, group) for group in self._groups.values() for one in group.queue]
         kept: Counter[Group] = Counter()
         """Places for the requests before that wait for their profile."""
@@ -2008,11 +2055,15 @@ class Loads:
         load = group.load
         if load is None or load.phase is not Phase.LOADED or self._away(load):
             return False
-        if load.by_hand or (load.room_for and self._turn(request) >= load.room_turn):
+        if load.by_hand or load.shorter:
+            return False
+        if load.room_for and self._turn(request) >= load.room_turn:
             return False  # it is drained, and only what came before goes on
         if len(load.in_flight) + kept[group] >= group.parallel and (
             load.engine_at_most is None or load.engine_at_most + kept[group] >= group.parallel
         ):
+            return False
+        if self._has_to_be_longer(group, request, load):
             return False
         if (context := self._room_for_request(group, request, load)) is None:
             return False
@@ -2384,6 +2435,9 @@ class Loads:
             )
             free = self._spare(turn, load, need.rooms, drained)
             if fits and load.size <= free and not replaces_one:
+                before = load.size
+                self._choose_context(load, free)
+                _leave(rooms, load, load.size - before)
                 for room in need.rooms:
                     room.free -= load.size
                 loads.append(load)  # for the next one, which may need the same model
@@ -2636,12 +2690,18 @@ class Loads:
             if self._keep_free is not None and now >= self._measured_at + MEASURE_EVERY_S:
                 self._measure()
                 continue
-            if self._come_back(group, now):
-                on_host -= on_host_size
+            if group.spec.sizing is not None and self._counts_too_little():
+                continue
+            more = max(0, min([on_host - on_host_size, *(room.free for room in its_rooms)]))
+            if self._come_back(group, now, more):
+                extra = group.load.size - size if group.load is not None else 0
+                on_host -= on_host_size + extra
+                for room in its_rooms:
+                    room.free -= extra
 
-    def _come_back(self, group: Group, now: float) -> bool:
-        """There is room for it. One step further to having it loaded, and whether it is now
-        loading."""
+    def _come_back(self, group: Group, now: float, more: float) -> bool:
+        """There is room for it, and `more`. One step further to having it loaded, and whether it is
+        now loading."""
         load = group.load or self._new_load(group, now)
         if load.phase is Phase.PREPARING:
             return False
@@ -2653,6 +2713,7 @@ class Loads:
             load.new_files = False
         if load.look != "done":
             return False
+        self._choose_context(load, load.size + more)
         self._start(load, now)
         return True
 
@@ -2735,6 +2796,202 @@ class Loads:
         sharing = [name for name in self._engines if name not in self._rooms and name not in shut]
         maxima = {name: most for name, most in self._maxima.items() if name not in shut}
         return [room(sharing, capacity), *(room({name}, most) for name, most in maxima.items())]
+
+    # The context of a load that has the memory for all of it from the start.
+
+    def _counts_too_little(self) -> bool:
+        """Whether a model is just gone, and the system may not count its memory as free yet."""
+        return self._keep_free is not None and self._measured_at < self._counted_from
+
+    def _sizing(self, load: Load) -> ContextSizing | None:
+        """Not when a name that shares it says what it takes. The catalog may have sent the numbers
+        only since it was loaded."""
+        group = load.group
+        if group.share.stated:
+            return None
+        same_files = group.names and _files(load.given) == _files(group.spec)
+        return load.given.sizing or (group.spec.sizing if same_files else None)
+
+    def _wants(self, load: Load, sizing: ContextSizing, request: Request | None) -> int:
+        """The context length that is enough for this request."""
+        if request is None:
+            return sizing.first
+        tokens = self._tokens.tokens(load.given.alias, request.size, None)
+        return min(sizing.most, tokens + ANSWER_TOKENS)
+
+    def _set_least_context(self, load: Load) -> None:
+        """What it needs at the least when it is started, and room is made for that. It is never
+        more than there can be, or it would wait for ever, and an estimate alone is no reason for
+        less than what it would get without a request."""
+        if load.phase not in NOT_IN_MEMORY:
+            return
+        sizing = self._sizing(load)
+        if sizing is None:
+            load.context = load.given.profile.context_length
+            return
+        group = load.group
+        request = group.queue[0] if group.load is load and group.queue else None
+        wants, most = self._wants(load, sizing, request), self._most_for(load)
+        load.context = max(min(wants, sizing.fits(most)), min(wants, sizing.first))
+        load.base = load.size = max(sizing.least, min(sizing.size(load.context), most))
+
+    def _choose_context(self, load: Load, free: float) -> None:
+        """It is started now, and `free` is there for it: it gets all the context that fits in that.
+        What other models that are not loaded yet were asked for is not free, as far as both fit."""
+        sizing = self._sizing(load)
+        queue = load.group.queue
+        load.sized_for = queue[0] if sizing is not None and queue else None
+        if sizing is None or load.context is None:
+            return
+        before = {claim.load for claim in self._claims_before(self._place(load))}
+        others = [
+            (one.size, one.given.engine)
+            for one in sorted(self._loads.values(), key=lambda one: one.entered)
+            if one is not load
+            and one not in before
+            and one.phase in NOT_IN_MEMORY
+            and one.group.is_asked_for
+        ]
+        others += [
+            (group.size, group.spec.engine)
+            for group in self._groups.values()
+            if group.wants_back
+            and group is not load.group
+            and group.load is None
+            and group.unservable is None
+        ]
+        left = min(free, self._most_beside_others(load))
+        for size, engine in others:
+            elsewhere = engine in self._rooms and self._keep_free is None
+            if not elsewhere and load.size + size <= left:
+                left -= size
+        length = sizing.spare(int(left))
+        if length > load.context:
+            load.context = length
+            load.base = load.size = max(load.size, sizing.size(length))
+
+    def _place(self, load: Load) -> Turn:
+        """Its turn. One that only comes back goes after all others."""
+        return self._turn(load) if load.group.is_asked_for else (2, 0.0, 0)
+
+    def _most_for(self, load: Load) -> int:
+        """The most memory it can have once all that may be unloaded is gone."""
+        part = self._room(load.given)
+        loads, shut = self._in_memory(part), self._shut(part)
+        others = [
+            one
+            for one in self._loads.values()
+            if one is not load
+            and one.phase not in NOT_IN_MEMORY
+            and (not one.resident or _is_going(one))
+            and not self._away(one)
+        ]
+        its_own = load.size if load in loads else 0
+        rooms = [
+            room.free + room.total(one for one in others if one in loads) + its_own
+            for room in self._rooms_now(part, loads, shut, (), ())
+            if load.given.engine in room.engines
+        ]
+        host = math.inf
+        if not self._counts_too_little():
+            host = self._room_on_host().free + self._give_back(others)
+            if load.phase not in NOT_IN_MEMORY:
+                host += self._gives_back(load)
+        most = min([host, *rooms, self._most_beside_others(load)])
+        return int(max(0, most))
+
+    def _most_beside_others(self, load: Load) -> float:
+        """A resident load makes way for nobody, so it leaves the other resident ones and the
+        largest of the rest their room. Any other load can be unloaded for them."""
+        if not load.resident:
+            return math.inf
+        limits = [
+            (limit.capacity, limit.engines)
+            for limit in self._limits
+            if load.given.engine in limit.engines
+        ]
+        if self._keep_free is not None and not self._counts_too_little():
+            there = [one for one in self._loads.values() if one.phase not in NOT_IN_MEMORY]
+            on_host = self._room_on_host().free + self._give_back(there)
+            limits.append((on_host, frozenset(self._engines)))
+        most = math.inf
+        for capacity, engines in limits:
+            others = [
+                group
+                for group in self._groups.values()
+                if group is not load.group
+                and group.spec.engine in engines
+                and group.names
+                and group.never_fits is None
+            ]
+            residents = sum(
+                group.load.size if group.load is not None and group.in_memory else group.size
+                for group in others
+                if group.share.resident
+            )
+            largest = max((one.size for one in others if not one.share.resident), default=0)
+            most = min(most, capacity - residents - largest)
+        return most
+
+    def _has_to_be_longer(self, group: Group, request: Request, load: Load) -> bool:
+        """Whether the load is to be loaded again for this request, with a longer context, or that
+        is known only after a look at the free memory.
+
+        When no context that is long enough can be had, the engine says whether the request fits:
+        the estimate may be too high. Only for a much longer one the model is loaded again all the
+        same. So each time it gets longer, and that comes to an end."""
+        if load.context is None or request is load.sized_for:
+            return False
+        if load.context_cut_to is not None:
+            return False  # that is all that the model can have
+        sizing = self._sizing(load)
+        if sizing is not None:
+            wants = self._wants(load, sizing, request)
+        elif load.context < (load.given.profile.context_length or 0):
+            # Somebody has said since what it takes, and then it gets all of its length.
+            tokens = self._tokens.tokens(load.given.alias, request.size, None)
+            wants = min(tokens + ANSWER_TOKENS, load.given.profile.context_length or 0)
+        else:
+            return False
+        if wants <= load.context:
+            return False
+        if self._keep_free is not None:
+            asks = self._host is None or self._now >= self._measured_at + MEASURE_EVERY_S
+            if asks or self._counts_too_little():
+                self._growing[group] = _Growth(request, load, 0, asks=asks)
+                return True
+        if sizing is None:
+            if group.size > self._most_for(load):
+                return False
+            load.longer_for = request
+            return True
+        longest = sizing.fits(self._most_for(load))
+        if longest < wants and longest < load.context * WORTH_LOADING_AGAIN:
+            return False
+        load.longer_for = request
+        return True
+
+    def _keeps_others_out(self, load: Load) -> bool:
+        """Whether a resident load has more context than it may have, since an edit, a new model of
+        the catalog's or another program that takes memory, and another load waits that could be
+        started if it had less."""
+        if not load.resident or load.phase is not Phase.LOADED or self._sizing(load) is None:
+            return False
+        gain = load.base - max(load.group.size, self._most_beside_others(load))
+        return gain > 0 and any(
+            (most := self._most_for(one)) < one.size <= most + gain
+            for one in self._loads.values()
+            if self._waits_for_room(one)
+        )
+
+    def _has_extra_context(self, load: Load) -> bool:
+        return self._sizing(load) is not None and load.base > load.group.size
+
+    def _load_again(self, load: Load, now: float, why: str) -> None:
+        heir = self._heir(load.group)
+        if heir is not None and load.resident:
+            heir.wanted_since = now  # also when the request that needs it leaves
+        self._unload(load, now, why)
 
     # What loads use, and the requests that need more.
 
@@ -3077,7 +3334,11 @@ class Loads:
         or other programs may have the memory for long, so the load then keeps no turn.
 
         Just after a model is gone the system may count too little as free. A load that fits by that
-        starts, and for one that does not nothing is unloaded and its turn is kept."""
+        starts, but for one that would get a longer context, and for one that does not nothing is
+        unloaded and its turn is kept.
+
+        An idle load that took more context than it needed goes at once: Berth gave it that only
+        because nobody else wanted the memory."""
         turn, part = self._turn(load), self._room(load.given)
         leaving = [
             one
@@ -3091,7 +3352,11 @@ class Loads:
         without_claims = room.available + self._give_back(gone)
         left = without_claims - claimed
         if load.size <= left:
-            return []
+            sizing = self._sizing(load)
+            if sizing is None or not self._counts_too_little() or sizing.spare(left) == sizing.most:
+                return []
+            load.short_of_memory = "the free memory is looked at again, for a longer context"
+            return None
         if self._measured_at < self._counted_from:
             load.short_of_memory = self._short_of_memory(load, left)
             return None
@@ -3099,8 +3364,7 @@ class Loads:
         idle = [
             one
             for one in sorted(self._loads.values(), key=lambda one: one.goes_after)
-            if due_at is not None
-            and self._now >= due_at
+            if ((due_at is not None and self._now >= due_at) or self._has_extra_context(one))
             and one.phase is Phase.LOADED
             and not (one.resident or one.in_flight or one.by_hand or self._away(one))
             and not (one.waits_for_profile or self._has_before(one, turn))
@@ -3162,6 +3426,10 @@ class Loads:
         if load.phase is Phase.LOADED:
             if not group.queue or load.by_hand or self._away(load):
                 return None
+            if load.longer_for is not None:
+                return _LONGER
+            if load.shorter:
+                return _SHORTER
             if load.room_for is not None and not self._has_before(load, load.room_turn):
                 return f"{_called(load.room_for)} was asked for before, and this model makes room"
             if grows is None:
@@ -3194,6 +3462,10 @@ class Loads:
             return "the model makes room for another one that was asked for before this request"
         match load.phase:
             case Phase.LOADED:
+                if load.longer_for is not None:
+                    return _LONGER
+                if load.shorter:
+                    return _SHORTER
                 if group in self._growing:
                     return (
                         "the model is loaded, and there is too little memory for the context of "
@@ -3479,6 +3751,7 @@ def _load_state(
         size_stated=group.share.stated,
         context_length=asked if asked is not None else load.context_cut_to,
         context_cut_to=load.context_cut_to if asked is not None else None,
+        context_now=None if load.phase in NOT_IN_MEMORY else load.context_cut_to or load.context,
         in_flight=len(load.in_flight),
         running_requests=[_request_state(request, now) for request in load.in_flight],
         queued=len(group.queue) if current else 0,

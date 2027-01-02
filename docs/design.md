@@ -407,7 +407,7 @@ Built on 2027-01-01 (issue 231, rule 1 of issue 206), in `src/berth/resolve.py`.
 | What else is loaded | Does not count, and neither do resident models | The length is a load setting. If it went by free memory, a model would be loaded again with every change, and clients could not rely on it |
 | A length that somebody set | Used as it is, with a warning when it is above the model's own or seems not to fit | The memory per token is an estimate, and for a model with a sliding window far too high. A refusal would forbid what works |
 | The engine's maximum | Optional, and only for what Berth chooses. Not chosen: leaving it a limit for everybody | It was a guess that the operator had to make for all models at once. Saved ones are kept |
-| `llama-server` | Keeps its default until issue 232 | It takes the memory for all of the context at the load |
+| `llama-server` | For chat the length is the most, and each load gets what fits ("The context of `llama-server`", below). Embeddings and rerank keep the engine's default | It takes the memory for all of the context at the load. For the other tasks the batch grows with it, which the catalog's number does not have |
 | Splash | Gets no length when nobody has set one, and picks it at the load. State then says which. Not chosen: working it out from the memory that the load reserves, as built first | Splash is started with that memory as its limit, and knows what it can leave on the SSD. The worked-out length was far too short ("With a real Splash", below). Always asking for the model's own length was not chosen either: where it does not fit, Splash does not start |
 | Splash with a maximum below the model's own length | The worked-out length, and never below the engine's default because of the memory | Splash takes only an exact length, so a maximum cannot be given to it as one. An exact length that is above its memory stops the start |
 | Steps of 1,024 tokens, and less than 2,048 counts as not known | For what the memory bounds | The model is not loaded again for each small change of the budget. A number that leaves room for less is wrong or the model hardly fits, and the speed could not be measured with it |
@@ -423,6 +423,27 @@ Changing the catalog's numbers, the budget or the engine is the same as an edit 
 | 14 GB | Not known, so the default of 16,384 | Does not start: at most 434,161 fit | 65,521 |
 
 Two prompts of 136,058 tokens at once were both answered in the load for 4 requests, the second after the first. A prompt near the full length was not tried, and neither was a model that Splash cannot leave on the SSD in parts.
+
+### The context of `llama-server`
+
+Built on 2027-01-01 (issue 232, from the table of issue 206). `ContextSizing` in `src/berth/memory.py` has the numbers, and `src/berth/loads.py` decides ("The context of a load that has the memory for all of it from the start"). Run on macOS on 2027-01-01 with `llama-server` 1.2.0 (build 13368) and an 0.8B model, with a fake catalog and a budget of 4.6 GB. Beside another model it got 58,368 of its 262,144 tokens, and a second name shared the load. A conversation of 79,000 tokens waited for a running answer, had the model loaded again with all 262,144, and was answered. The process then took 4.50 GB, and 4.46 GB was reserved. A prompt of 60,010 tokens that was estimated at far fewer was refused, and answered when it was sent again.
+
+| Topic | Decision | Reason |
+|---|---|---|
+| How long | All that fits in the memory free at the start, up to the length of the name. Nothing is evicted for the extra | The owner's decision in issue 206. A model alone on the host can use all of it, as on the engines that grow |
+| What is not free | The sizes of the models that were asked for and are not loaded yet, and of those to be kept loaded when possible, as far as they fit beside it | Otherwise the first of several to be loaded would take the room of the others, and have to go at once |
+| What is left over | The part of `overhead_factor`, which counts as room for the context everywhere else | What the engine takes beside the files and the context has to fit too. Without it the budget is used up to the last byte, and requests would wait for each other |
+| At the least | The estimated prompt and 8,192 tokens, and no more than there can be. Without a request the engine's default | Berth reads no field but `model`, so it does not know how long an answer may get, and the engine ends one at the end of the context |
+| Loaded again | When a request needs more than the load has, and enough can be had once what may be unloaded is gone, or at least half as much again | The estimate can be too high, as with an image. A context that gets longer each time, by so much, cannot go on for ever |
+| The request that it is loaded for | Goes to the engine whatever is estimated by then | No model is loaded for nothing, and it does not start over |
+| A prompt that the engine refuses as too long | Berth reads the number of its tokens in the error, and estimates by that from then on. Not chosen: sending it again by itself | Otherwise the same request would fail each time. To send it again Berth would have to keep requests after they were passed on |
+| The load settings | Have the length of the name. What the load has is no part of them | Names that share a load go on sharing it, whatever it has now |
+| Resident models | Leave room for the other resident ones and the largest of the rest, and are loaded again shorter when another model waits that could then be started. New requests wait meanwhile, as in a drain. Both the budget and the free memory of the host count | They make way for nobody, so a resident model with all the memory would keep every other one out |
+| Just after a model is gone | The context is chosen only after the next look at the free memory of the host | For about 2 s the system may count too little as free, and the context would be too short until the next start |
+| Free memory of the host, short for another model | An idle load that has more context than it needed goes at once, without the wait that holds for other idle loads | Berth gave it the memory only because nobody else wanted it |
+| With `memory_gb` | The context that fits in it, fixed, and never below the engine's default. A load that was there before with less is loaded again for the first request that needs more | Somebody has said what the load takes |
+
+Two such models that are used in turns each take all the memory and so unload each other, also when both would fit with shorter contexts. That follows from the first row. A shorter length for both, or a `memory_gb`, avoids it. To load a model again Berth has to unload it first. When the catalog will not give its files again, it is gone, as after any eviction.
 
 ### Counting what a load uses
 

@@ -428,6 +428,7 @@ function loadRow(load, engines, act) {
       fact("Engine", load.engine),
       fact("Reserved memory", reserved(load)),
       load.prompt_cache && fact("Prompt cache on disk", cacheOf(load.prompt_cache)),
+      hasEngine && load.context_now !== null && fact("Context length", contextOf(load)),
       hasEngine && fact("Measured memory", load.measured ? measuredAt(load.measured) : "Not known"),
       fact("In flight", String(load.in_flight)),
       fact("Queued", String(load.queued)),
@@ -477,6 +478,9 @@ function loadRow(load, engines, act) {
       ),
   );
 }
+
+const contextOf = ({ context_now: now, context_length: most, context_cut_to: cut }) =>
+  most > now && !cut ? `${tokens(now)} for each request now, at most ${tokens(most)}` : `${tokens(now)} for each request`;
 
 // Always there for a loaded one, so that the page does not jump each time a request comes or ends.
 const reserved = (load) =>

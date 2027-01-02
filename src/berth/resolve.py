@@ -5,6 +5,7 @@ With the local model source it lists names and reads sizes in the model folders.
 opens the last inventory instead, looks at no model file and asks the catalog nothing.
 """
 
+import math
 import os
 import re
 import shutil
@@ -45,6 +46,8 @@ from berth.inventory import FILE_NAME as INVENTORY
 from berth.key_store import FILE_NAME as KEYS
 from berth.key_store import SIGN_IN_SECRET, KeyStore
 from berth.memory import (
+    CONTEXT_STEP,
+    ContextSizing,
     SharedLoad,
     Size,
     load_size,
@@ -105,6 +108,8 @@ class ContextSupport:
     picked_at_load: bool = False
     """The engine picks the length when nobody has set one, so what is supported is not known
     before."""
+    sized_at_load: bool = False
+    """The length is the most. Each load gets what fits in the memory that is free then."""
 
 
 @dataclass(frozen=True)
@@ -134,6 +139,10 @@ class Resolved:
     size: Size
     context_bytes_per_token: int | None = None
     """Of the model and the draft together, when the catalog says it."""
+    sizing: ContextSizing | None = None
+    """When the context length of its load is chosen at the start, by the memory that is free. The
+    length in `profile` is then the most, and `size` is with the one that room is made for without
+    a request."""
     longest_context: int | None = None
     """The most tokens one request can have, as far as it is known."""
     context: ContextSupport | None = None
@@ -1052,10 +1061,6 @@ def _of_the_catalog(
         return resolved
 
 
-_STEP = 1024
-"""A length that the memory bounds is a multiple of this, so that it is not another one, and the
-model loaded again, with each small change of a file or the budget."""
-
 _LEAST = 2048
 """With room for less, the length counts as not known: it says more about the numbers than about the
 model, and is too short to measure the speed with."""
@@ -1085,19 +1090,24 @@ def _with_context(
         return load
     own, fits = model.context_length, None
     picked = _picks_context(engine, own)
+    at_start = engine.sizes_context and load.profile.task == "chat"
+    # With a `memory_gb` somebody has said what the load takes, so its context has to fit in that.
+    in_load = engine.context_in_load or (at_start and load.size.stated)
+    each = None
     if load.context_bytes_per_token is not None:
-        room = load.size.size if engine.context_in_load else budget
+        room = load.size.size if in_load else budget
         fixed = load.size.files + gb_to_bytes(engine.overhead_gb) + engine.cache_bytes(load.profile)
-        if not engine.context_in_load:
+        if not in_load:
             fixed = min(fixed, load.size.least)
         if model.bytes == 0:  # the catalog does not know, so only what was stated is known
             fixed = load.size.least
         each = engine.bytes_per_token(load.profile, load.context_bytes_per_token)
         fits = max(0, room - fixed) // each
-        fits = fits // _STEP * _STEP or fits
+        fits = fits // CONTEXT_STEP * CONTEXT_STEP or fits
 
     # Splash makes its models smaller to fit, so there this is no reason for less than the default.
-    least = limits.default if engine.context_in_load else _LEAST
+    # With a `memory_gb` on `llama-server` the default was always used, whatever it took.
+    least = limits.default if in_load else _LEAST
     supported, bound = None, None
     if not picked and own is not None and fits is not None and fits >= min(least, own):
         lengths: dict[ContextBound, int] = {"model": own, "memory": fits}
@@ -1105,7 +1115,7 @@ def _with_context(
             lengths["engine"] = limits.max
         bound = min(lengths, key=lambda one: lengths[one])
         supported = lengths[bound]
-    chosen = supported is not None and not given and engine.chooses_context
+    chosen = supported is not None and not given and (engine.chooses_context or at_start)
     length = supported if chosen and supported is not None else asked
 
     warnings = []
@@ -1114,15 +1124,26 @@ def _with_context(
             f"{length:,} tokens are more than the {own:,} that the model was made for. The engine "
             "may cut that, give worse answers or not start"
         )
-    enough = limits.default if engine.context_in_load else 0
+    sizing = None
+    if at_start and not in_load and each and fits is not None and fits >= min(_LEAST, length):
+        least_size, first = load.size.least, min(length, limits.default)
+        files = load.size.files
+        in_least = math.ceil(files * engine.overhead_factor) - files
+        sizing = ContextSizing(least_size, in_least, each, first, length)
+        size = sizing.size(first)
+        load = replace(load, size=replace(load.size, size=size, context=size - least_size))
+
+    enough = limits.default if in_load else 0
     if given and fits is not None and length > max(fits, enough):
-        where = (
-            "the memory that the load reserves" if engine.context_in_load else "the memory budget"
-        )
+        where = "the memory that the load reserves" if in_load else "the memory budget"
         warnings.append(
             f"{length:,} tokens for each request may not fit in {where}, also when nothing else "
-            f"is loaded: by the catalog's numbers {fits:,} do. That is often too low, so the "
-            "length is used all the same"
+            f"is loaded: by the catalog's numbers {fits:,} do. "
+            + (
+                "The model gets what fits when it is loaded"
+                if sizing is not None
+                else "That is often too low, so the length is used all the same"
+            )
         )
     set_by: ContextFrom = "profile" if given else "supported" if chosen else "engine"
     if picked and not given:
@@ -1130,8 +1151,11 @@ def _with_context(
     return replace(
         load,
         profile=replace(load.profile, context_length=None if set_by == "load" else length),
+        sizing=sizing,
         longest_context=own if set_by == "load" else length,
-        context=ContextSupport(supported, bound, own, set_by, tuple(warnings), picked),
+        context=ContextSupport(
+            supported, bound, own, set_by, tuple(warnings), picked, sizing is not None
+        ),
     )
 
 

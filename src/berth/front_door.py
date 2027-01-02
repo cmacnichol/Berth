@@ -472,6 +472,8 @@ class FrontDoor:
                 call.came_to_an_end()
                 if call.outcome == "answered" and facts.tokens is not None:
                     place.had_tokens(facts.tokens.input)
+                elif facts.too_long is not None:  # so the next one is not taken to be as short
+                    place.had_tokens(facts.too_long)
                 return response
         except RequestRefused as problem:
             call.outcome = "refused"

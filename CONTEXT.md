@@ -51,7 +51,7 @@ What a load is for: chat, embeddings, rerank, images, video, speech or transcrip
 _Avoid_: "image model" for a chat model that reads pictures, "audio" or "voice" for speech, "speech" or "audio" for transcription
 
 **Context length**:
-How much text one request may use, prompt and answer together. It is per request, whatever the number of requests in parallel. A load for images, video, speech or transcription has none.
+How much text one request may use, prompt and answer together. It is per request, whatever the number of requests in parallel. On `llama-server` a load can have less than its name may have, until a request needs more. A load for images, video, speech or transcription has none.
 _Avoid_: using it for an engine's total across parallel requests
 
 **Supported context length**:
